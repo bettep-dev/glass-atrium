@@ -8,8 +8,7 @@
 #   (2) rotate a log
 #   only when size exceeds the threshold (default 50 MiB), else skip silently;
 #   (3) copy to a timestamped sibling, add what the log gained meanwhile and truncate the
-#      original in place, then gzip the sibling: a line written during the rotation is in
-#      the archive or in the log. Truncation (NOT unlink + recreate) is mandatory: launchd
+#      original in place, then gzip the sibling. Truncation (NOT unlink + recreate) is mandatory: launchd
 #      opens the StandardOutPath/StandardErrorPath fds at launch and never reopens
 #      them — replacing the inode orphans the daemon's fd, silently swallowing log
 #      output until restart.
@@ -81,8 +80,7 @@ readonly DATA_SINK_NAMES="${TMP_LOG_NAMES}"
 # 50 MiB threshold — keeps the active log under a single grep buffer, batching
 # rotations to ~weekly cadence at observed write rates.
 readonly MAX_SIZE_BYTES=$((50 * 1024 * 1024))
-# 30 days — compressed archive retention; older .gz files are pruned. Adjust
-# only if regulatory retention requirements change.
+# 30 days — compressed archive retention. Adjust only if regulatory retention requirements change.
 readonly ARCHIVE_RETENTION_DAYS=30
 # The stamp every archive name carries, and the glob the prune knows it by.
 readonly STAMP_FORMAT="%Y-%m-%d_%H%M%S"
