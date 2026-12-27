@@ -8,6 +8,8 @@
 //     (no background queue, no eventual consistency).
 //   - Order: write HTML → DB insert/update (DB last, so a row never points at a missing path).
 //   - DB: single-statement Prisma $queryRaw — row-level atomicity suffices.
+//   - One document at a time: PUT and DELETE of one id hold its write line from the row read to
+//     the last file step (runDocumentWrite) → a save that lost answers 409 and touches no file.
 //   - FS: temp-file + POSIX rename(2) atomic write. On DB failure, rollback via the pre-write
 //     snapshot (POST = unlink new file, PUT = rewrite prev content).
 //   - md_copy_path stays nullable (deprecated) — rows store NULL; column kept for backcompat.
@@ -34,6 +36,7 @@ import { getMonitorPort } from "../monitor-port.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
+import { TurnLine } from "../turn-line.js";
 import {
   ALLOWED_AUDIENCES,
   computeResponseAudience,
@@ -1212,6 +1215,26 @@ function parseHtmlExportMultiBody(raw: unknown): HtmlExportMultiBody | string {
   return { ids: normalized };
 }
 
+// One place per document id, kept only while a write of that id runs or waits.
+const writeLines = new Map<number, TurnLine>();
+
+/**
+ * Runs the PUT and DELETE work of one document one at a time, in call order → each reads the row
+ * and the body file as the one before it left them.
+ * Reach: this process. A write from outside it meets the guarded UPDATE (updateClaudedDocRow).
+ */
+async function runDocumentWrite<T>(id: number, work: () => Promise<T>): Promise<T> {
+  const line = writeLines.get(id) ?? new TurnLine(1);
+  writeLines.set(id, line);
+  const giveBack = await line.take();
+  try {
+    return await work();
+  } finally {
+    giveBack();
+    if (line.length === 0) writeLines.delete(id);
+  }
+}
+
 // PUT /api/clauded-docs/:id
 
 async function handleUpdate(
@@ -1227,9 +1250,17 @@ async function handleUpdate(
   if (typeof parsedResult === "string") {
     return reply.code(400).send({ error: "invalid_body", reason: parsedResult });
   }
-  const parsed: UpdateClaudedDocBody = parsedResult.parsed;
-  const requestFormat: DocFormatToken = parsedResult.format;
-  const requestBody: string = parsedResult.body;
+  return runDocumentWrite(id, () => updateDocument(request, reply, id, parsedResult));
+}
+
+/** The PUT work of one document, run inside its write line. */
+async function updateDocument(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  id: number,
+  update: ParsedUpdateBody,
+): Promise<GetClaudedDocResponse | ClaudedDocsErrorBody> {
+  const { parsed, format: requestFormat, body: requestBody } = update;
 
   // Why fetch the existing row first:
   //   1) decide the exposure(audience) bit (keep existing row value when parsed.audience is unset)
@@ -1319,7 +1350,7 @@ async function handleUpdateHtmlBody(
   const start = Date.now();
   const htmlBody = parsed.html_body;
   if (typeof htmlBody !== "string") {
-    // Unreachable (guaranteed by the handleUpdate dispatcher).
+    // Unreachable (guaranteed by the updateDocument dispatcher).
     return reply.code(500).send({ error: "internal" });
   }
 
@@ -1602,12 +1633,20 @@ async function handleDelete(
   request: FastifyRequest<{ Params: { id: string } }>,
   reply: FastifyReply,
 ): Promise<DeleteClaudedDocResponse | ClaudedDocsErrorBody> {
-  const start = Date.now();
   const id = parseIdParam(request.params.id);
   if (id === null) {
     return reply.code(400).send({ error: "invalid_param", param: "id" });
   }
+  return runDocumentWrite(id, () => deleteDocument(request, reply, id));
+}
 
+/** The DELETE work of one document, run inside its write line. */
+async function deleteDocument(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  id: number,
+): Promise<DeleteClaudedDocResponse | ClaudedDocsErrorBody> {
+  const start = Date.now();
   const prisma = getPrisma();
   // DB row delete first (so the meta-truth disappears even if FS removal
   // partially fails); FS cleanup follows. On DB delete failure → 503; on FS
@@ -2239,13 +2278,13 @@ export async function restoreHtmlBody(log: FastifyBaseLogger, args: HtmlRestoreA
 }
 
 /**
- * Resolves an atomic compare-and-set miss on the PUT UPDATE (red-team #20). The
- * body file was already overwritten before the guarded UPDATE, so restore it
- * FIRST — else the loser's content persists on disk while the DB keeps the
- * winner's hash (DB/FS divergence). A fresh SELECT then separates a concurrent
- * delete (row gone → 404 not_found) from a lost hash race (row present → 409
- * hash_conflict with the winner's current content_hash as `actual`; the caller's
- * `existing.content_hash` equals `expected` here and would be self-contradictory).
+ * Resolves a miss of the guarded UPDATE: a write from outside this process moved or
+ * deleted the row while the PUT held its write line. A fresh SELECT separates a delete
+ * (row gone → 404 not_found) from a lost hash race (row present → 409 hash_conflict with
+ * the winner's current content_hash as `actual`; the caller's `existing.content_hash`
+ * equals `expected` here and would be self-contradictory).
+ * The body file was overwritten before the UPDATE → its snapshot goes back, except when
+ * the row records another body: the file may hold the winner's by then.
  * Exposed for tests.
  */
 export async function replyUpdateCasConflict(
@@ -2256,12 +2295,20 @@ export async function replyUpdateCasConflict(
   expectedHash: string,
   restoreArgs: HtmlRestoreArgs,
 ): Promise<ClaudedDocsErrorBody> {
-  await restoreHtmlBody(request.log, restoreArgs);
   let fresh: ClaudedDocDbRow | undefined;
   try {
     fresh = await findDocRowById(prisma, id);
   } catch (error) {
+    await restoreHtmlBody(request.log, restoreArgs);
     return failWithDb(request, reply, "/api/clauded-docs/:id (PUT CAS re-select)", error);
+  }
+  if (isSnapshotOutdated(restoreArgs, fresh)) {
+    request.log.warn(
+      { id, htmlPath: restoreArgs.htmlPath, contentHash: fresh?.content_hash },
+      "PUT lost to a save from outside this process — body file left as it is; if it does not match the row's content_hash, save the document again",
+    );
+  } else {
+    await restoreHtmlBody(request.log, restoreArgs);
   }
   if (fresh === undefined) {
     reply.code(404);
@@ -2269,6 +2316,12 @@ export async function replyUpdateCasConflict(
   }
   reply.code(409);
   return { error: "hash_conflict", expected: expectedHash, actual: fresh.content_hash };
+}
+
+/** The row records a body other than the snapshot; false when either is missing. */
+function isSnapshotOutdated(args: HtmlRestoreArgs, row: ClaudedDocDbRow | undefined): boolean {
+  if (args.previousHtmlContent === null || row === undefined) return false;
+  return sha256Hex(args.previousHtmlContent) !== row.content_hash;
 }
 
 /**

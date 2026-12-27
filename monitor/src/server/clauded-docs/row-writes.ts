@@ -142,7 +142,7 @@ export interface UpdateClaudedDocArgs {
 
 // Typed outcome of the atomic compare-and-set UPDATE. `cas_conflict`
 // = the guarded WHERE matched no row (deleted or hash moved after the fast-path
-// check) → the caller restores the body file + re-SELECTs, never a generic 5xx.
+// check) → the caller re-SELECTs + rolls the body file back, never a generic 5xx.
 export type UpdateRowResult =
   | { kind: "updated"; row: ClaudedDocDbRow }
   | { kind: "cas_conflict" };
@@ -150,9 +150,10 @@ export type UpdateRowResult =
 /**
  * Single-statement UPDATE … RETURNING with an atomic compare-and-set guard on the
  * CLIENT-supplied expected_hash (it closes the TOCTOU window between the fast-path
- * check and this write). Throws on DB error so the caller triggers
+ * check and this write for a writer outside this process; the routes file runs its own
+ * writes of one document one at a time). Throws on DB error so the caller triggers
  * the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed cas_conflict
- * (not a throw) so the caller can restore + re-SELECT to resolve delete vs. race.
+ * (not a throw) so the caller can re-SELECT to resolve delete vs. race.
  *
  * last_synced_at is fixed NULL (it tracked MD companion sync, now meaningless);
  * md_copy_path is left untouched for legacy-row compatibility.
@@ -196,7 +197,7 @@ export async function updateClaudedDocRow(
   const row = rows[0];
   // Guarded-WHERE miss ⟺ the row was deleted OR its content_hash moved after the
   // fast-path check (a lost optimistic-lock race). Signal a typed conflict — the
-  // caller restores the already-overwritten body then re-SELECTs to reply.
+  // caller re-SELECTs to roll the already-overwritten body back and reply.
   if (row === undefined) {
     return { kind: "cas_conflict" };
   }
