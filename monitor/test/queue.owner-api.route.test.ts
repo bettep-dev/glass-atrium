@@ -920,7 +920,7 @@ describe("permission prompt item", () => {
       [[id, "withdrawn", "prompt_closed", true, false]],
     );
     assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
-    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt is closed; the withdrawal allowed and denied nothing");
+    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt was reported closed; the withdrawal allowed and denied nothing");
   });
 
   describe("a closed item keeps what each call was, in order, and drops the target of every one", () => {

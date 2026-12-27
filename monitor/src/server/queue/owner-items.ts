@@ -28,7 +28,7 @@ type MonitorReason = Extract<QueueItemWithdrawReason, "monitor_request_gone" | "
 /** What an owner act on an item the monitor withdrew is answered with. */
 const MONITOR_WITHDRAWAL: Record<MonitorReason, string> = {
   monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
-  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the withdrawal allowed and denied nothing",
+  prompt_closed: "the monitor withdrew this item because its permission prompt was reported closed; the withdrawal allowed and denied nothing",
 };
 
 /** What a removal's audit row names: ids and a state, never a text. */

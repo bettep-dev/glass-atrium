@@ -1746,7 +1746,7 @@ describe("a permission prompt the monitor shows for a session", () => {
       const read = (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
       const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
 
-      const notice = "Withdrawn by the monitor: the permission prompt this item showed is closed. The withdrawal itself allowed and denied nothing.";
+      const notice = "Withdrawn by the monitor: the permission prompt this item showed was reported closed. The withdrawal itself allowed and denied nothing.";
       assert.deepEqual([read.status, read.source, read.answer, read.notice], [status, "monitor", { code: null, text: null }, row.isClosed ? notice : null]);
       assert.ok(!JSON.stringify(read).includes("npm"), "the session read what the call asked for");
       assert.deepEqual([response.statusCode, response.json().error, await getStatus(BigInt(itemId))], [409, "not_withdrawable", status], response.body);
