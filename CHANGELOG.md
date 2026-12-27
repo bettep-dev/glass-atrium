@@ -1031,9 +1031,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
 - `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
-  target differ, names each pair and ends with exit status 3, and it stops every
-  background job before it moves anything. `scripts/init-test-repos.sh` finishes
-  a test-corpus repository that has no first commit.
+  target differ, names each pair and ends with exit status 3. On macOS it stops
+  every Glass Atrium launchd job before it moves anything.
+  `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
+  first commit.
 
 ### Security
 
