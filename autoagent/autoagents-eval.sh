@@ -60,9 +60,26 @@ else
   exit 4
 fi
 
-LOG_FILE="/tmp/autoagents-eval-$(date +%Y-%m-%d).log"
+# Owner-only, beside the apply script's own log: in /tmp any local account could read it or plant a symlink there.
+LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+LOG_FILE="${LOG_DIR}/autoagents-eval.log"
+# absolute only: every append after the cd below would resolve a relative path against the agents dir
+if [[ "${LOG_DIR}" != /* || -L "${LOG_FILE}" ]] \
+  || ! (umask 077 && mkdir -p -- "${LOG_DIR}" && chmod -- 700 "${LOG_DIR}" && : >>"${LOG_FILE}"); then
+  printf '%s\n' "[autoagents-eval] WARN cannot use the log ${LOG_FILE} (relative path, symlink or not writable) — writing to stderr instead" >&2
+  LOG_FILE=""
+fi
 
-log() { echo "[$(date +%H:%M:%S)] $1" >> "$LOG_FILE"; }
+# Appends one timestamped line to the run log, or to stderr when the log cannot be used.
+log() {
+  local line
+  line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${1}"
+  if [[ -n "${LOG_FILE}" ]]; then
+    printf '%s\n' "${line}" >>"${LOG_FILE}"
+  else
+    printf '%s\n' "${line}" >&2
+  fi
+}
 
 diagnose_failure() {
   local file_list="$1" issues_text="$2"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
-# autoagents-eval.sh verdict and FAIL report: the first line of the eval answer alone decides, and an
-# answer larger than one pipe buffer is judged and reported whole — an early-exit reader (grep -q, head)
+# autoagents-eval.sh verdict, FAIL report and run log: the first line of the eval answer alone decides, and
+# an answer larger than one pipe buffer is judged and reported whole — an early-exit reader (grep -q, head)
 # stops while its writer still holds data, which under pipefail is SIGPIPE 141.
 #
 # Hermetic: a per-test fake HOME supplies the agents dir, the path guard and the preflight and
-# config stubs, and a stub claude prints the eval output. The script's own daily log stays in /tmp.
+# config stubs, a stub claude prints the eval output, and the run log lands below a per-test data root.
 #
 # Run via: bats autoagent/test/autoagents-eval-verdict.bats
 
@@ -17,6 +17,7 @@ setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "autoagents-eval.sh absent"
   FAKE_HOME="${BATS_TEST_TMPDIR}/home"
   AGENTS="${FAKE_HOME}/.claude/agents"
+  DATA_ROOT="${BATS_TEST_TMPDIR}/data-root"
   mkdir -p "${AGENTS}" "${FAKE_HOME}/.glass-atrium/scripts/lib"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/path-guard.sh"
   printf '%s\n' 'llm_preflight() { echo "stub preflight ok"; }' \
@@ -59,9 +60,14 @@ run_eval() {
   else
     set --
   fi
-  run --separate-stderr env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+  run --separate-stderr env HOME="${FAKE_HOME}" GA_DATA_ROOT="${DATA_ROOT}" \
     GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}" AUTOAGENTS_EVAL_CLAUDE_BIN="${CLAUDE_STUB}" \
     bash "${REAL_SCRIPT}" "$@"
+}
+
+# list_shared_logs — owner, size and time of every evaluator log in the temp folder all accounts share.
+list_shared_logs() {
+  find /tmp/ -maxdepth 1 -name 'autoagents-eval*' -exec ls -ld -- {} +
 }
 
 # assert_eval_rows — loops ROWS ("mode|status|stdout glob"), one run_eval per row; prints the row
@@ -140,4 +146,66 @@ assert_eval_rows() {
     'unstaged|1|RESULT: FAIL*DIAG-FIX: language → Translate to English*DIAG-FIX: YAML → Fix structure*RECOMMENDATION:*'
   )
   assert_eval_rows
+}
+
+@test "a run logs its verdict owner-only in the data folder and leaves the shared temp folder as it was" {
+  load '../../test/lib/stat-mode'
+  local row name log_dir modes before
+  before="$(list_shared_logs)"
+  mkdir -p "${FAKE_HOME}/.glass-atrium/logs"
+  chmod 755 "${FAKE_HOME}/.glass-atrium/logs"
+  printf '%s\n' 'RESULT: FAIL' 'FILES_CHECKED: probe.md' 'SUMMARY: probe run' >"${EVAL_OUTPUT}"
+  ROWS=('unstaged|1|RESULT: FAIL*' 'default|1|')
+  for row in \
+    "a data root without a log folder|${DATA_ROOT}" \
+    "no data root set, a log folder open to other accounts|"; do
+    IFS='|' read -r name DATA_ROOT <<<"${row}"
+    log_dir="${DATA_ROOT:-${FAKE_HOME}/.glass-atrium}/logs"
+    assert_eval_rows || {
+      echo "${name}"
+      return 1
+    }
+    grep -q 'post-commit FAIL' "${log_dir}/autoagents-eval.log" && grep -q 'FAIL — awaiting approval' "${log_dir}/autoagents-eval.log" || {
+      echo "${name}: the log misses a verdict"
+      return 1
+    }
+    modes="$(mode_of "${log_dir}") $(mode_of "${log_dir}/autoagents-eval.log")"
+    [[ "${modes}" == "700 600" ]] || {
+      echo "${name}: folder and file modes ${modes}"
+      return 1
+    }
+  done
+  [[ "$(list_shared_logs)" == "${before}" ]] || {
+    echo "the shared temp folder changed"
+    return 1
+  }
+}
+
+@test "a log that cannot be used sends the run's lines to stderr, writes nothing else and keeps the verdict" {
+  local row name victim="${BATS_TEST_TMPDIR}/victim.txt"
+  cd -- "${BATS_TEST_TMPDIR}"
+  printf 'victim\n' >"${victim}"
+  mkdir -p linked/logs blocked
+  ln -s "${victim}" linked/logs/autoagents-eval.log
+  printf 'victim\n' >blocked/logs
+  printf '%s\n' 'RESULT: PASS' 'SUMMARY: probe run' >"${EVAL_OUTPUT}"
+  ROWS=('unstaged|0|RESULT: PASS*')
+  for row in \
+    "a symlink at the log path|${BATS_TEST_TMPDIR}/linked" \
+    "a file where the log folder belongs|${BATS_TEST_TMPDIR}/blocked" \
+    "a relative data root|relative-root"; do
+    IFS='|' read -r name DATA_ROOT <<<"${row}"
+    assert_eval_rows || {
+      echo "${name}"
+      return 1
+    }
+    [[ "${stderr}" == *"WARN cannot use the log"*"post-commit PASS"* ]] || {
+      echo "${name}: stderr ${stderr}"
+      return 1
+    }
+    [[ "$(cat "${victim}" blocked/logs)" == $'victim\nvictim' && ! -e relative-root && ! -e "${AGENTS}/relative-root" ]] || {
+      echo "${name}: the run wrote outside its log"
+      return 1
+    }
+  done
 }
