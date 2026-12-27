@@ -968,6 +968,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A session that writes its id in upper case is the same session to the queue:
   it can send, its refusals count toward one hourly limit, and its transcript is
   found.
+- A nightly database dump gets its final name only once it is complete, so a
+  failed run takes no place among the 14 kept dumps. The nightly log rotation
+  keeps the lines written while it runs and deletes only its own old archives,
+  never another `.gz` in the log folder.
 
 ### Fixed
 
