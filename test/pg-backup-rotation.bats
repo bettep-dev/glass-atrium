@@ -166,47 +166,44 @@ $1
 STUB
 }
 
-# The names the rotation counts, plus a keep-forever one.
-list_dumps() {
-  (cd -- "${BACKUP_DIR}" && ls -- *.dump)
-}
-
-@test "a dump that does not finish never takes a dump name, so no older dump loses its slot" {
-  local row name command before after
-  # Killing the parent is the one row no failure path of the script gets to clean up after.
+@test "a failed dump leaves the backup dir as it was, so no older dump loses its slot" {
+  local row name before after
   local -a rows=(
     'fails half way|printf HALF >&3; exit 1'
     'ends well but empty|exit 0'
-    'its script is killed half way|printf HALF >&3; kill -KILL "${PPID}"'
   )
   seed_nightly "${RETAIN_COUNT}"
-  before="$(list_dumps)"
+  before="$(ls -A "${BACKUP_DIR}")"
   for row in "${rows[@]}"; do
-    name="${row%%|*}" command="${row#*|}"
-    stub_failing_pg_dump "${command}"
+    name="${row%%|*}"
+    stub_failing_pg_dump "${row#*|}"
     run_backup
     [[ "${status}" -ne 0 ]] || {
       echo "${name}: the run reported success: ${output}"
       return 1
     }
-    after="$(list_dumps)"
+    after="$(ls -A "${BACKUP_DIR}")"
     [[ "${after}" == "${before}" ]] || {
-      echo "${name}: dumps before: ${before} — after: ${after}; out=${output}"
+      echo "${name}: before: ${before} — after: ${after}; out=${output}"
       return 1
     }
   done
 }
 
-@test "a dump that fails half way leaves nothing behind in the backup dir" {
-  seed_nightly 1
-  stub_failing_pg_dump 'printf HALF >&3; exit 1'
+@test "a dump whose script is killed half way takes no dump name" {
+  local before after
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(ls "${BACKUP_DIR}"/*.dump)"
+  # No cleanup runs after this kill → only the dump names are compared, not the whole dir.
+  stub_failing_pg_dump 'printf HALF >&3; kill -KILL "${PPID}"'
   run_backup
   [[ "${status}" -ne 0 ]] || {
     echo "the run reported success: ${output}"
     return 1
   }
-  [[ "$(ls -A "${BACKUP_DIR}")" == "glass_atrium-20260101-000000.dump" ]] || {
-    echo "left behind: $(ls -A "${BACKUP_DIR}")"
+  after="$(ls "${BACKUP_DIR}"/*.dump)"
+  [[ "${after}" == "${before}" ]] || {
+    echo "dumps before: ${before} — after: ${after}; out=${output}"
     return 1
   }
 }
