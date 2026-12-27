@@ -195,6 +195,15 @@ async function post(url: string, payload: object): Promise<void> {
 
 const postEnd = (sessionId: string, agentId: string | null): Promise<void> => post("/api/queue/permission-prompts/end", { sessionId, agentId });
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What a monitor restart leaves: the items, and an empty store. */
 function resetStore(sessionId: string): void {
   permissionPrompts.deleteSession(sessionId);
@@ -338,11 +347,14 @@ describe("a hanging host call", () => {
     const sessionId = await seedSession();
     await report(sessionId);
     const pidPath = path.join(fixtureRoot, "hang-pid");
-    const scheduler = startQueueScheduler(buildDeps([sessionId], buildHost(`echo $$ > '${pidPath}'; sleep 30`, 25_000)), HOUR_MS);
+    // renamed into place → never seen empty, as an empty file reads as pid 0, the test's own process group
+    const prelude = `echo $$ > '${pidPath}.part'; mv '${pidPath}.part' '${pidPath}'; sleep 30`;
+    const scheduler = startQueueScheduler(buildDeps([sessionId], buildHost(prelude, 25_000)), HOUR_MS);
     for (let attempt = 0; attempt < 500 && !existsSync(pidPath); attempt += 1) await delay(20);
     const pid = Number(readFileSync(pidPath, "utf8"));
     await scheduler.stop();
-    await delay(100);
+    // killed by now, gone once the system took it down → far sooner than its own end or the call's limit
+    for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     assert.deepEqual(await getOutline(sessionId), []);
   });
