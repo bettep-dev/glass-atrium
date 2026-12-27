@@ -20,13 +20,15 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
 [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
-# a local takes the export mark of an inherited name → the report would stand in every child's environment
-unset -v event report
+# a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
+unset -v message event report
 
 # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
 source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
 source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/permission-answer.sh
+source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/session-entrypoint.sh
 source "${BASH_SOURCE[0]%/*}/lib/session-entrypoint.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
@@ -41,8 +43,14 @@ readonly ENDED_ROUTE="${OPENED_ROUTE}/end"
 # session's marks under it
 GA_ROOT="$(hook_get_install_root "${BASH_SOURCE[0]%/*}")"
 readonly PORT_PIN="${GA_ROOT}/data/monitor-port.pin"
-# the session's kind, the scan and the request together; an agent's prompt in the background opens only after this hook
+# the session's kind, the check of the call, the scan and the request together; an agent's prompt in the background opens
+# only after this hook
 readonly REPORT_DEADLINE_S=5
+# of that, for the check of the call alone: past it nothing is held, and the report still has its time
+readonly CHECK_DEADLINE_S=2
+# the largest call the monitor holds: monitor/src/server/queue/held-calls.ts → HELD_CALL_LIMIT.CALL_BYTES;
+# queue-permission-prompt.bats compares the two
+readonly CALL_MAX_BYTES=1048576
 
 # The host's event, slurped → "opened" or "ended", the session's and the agent's id each as a file name on one line, the
 # route's body on the next; nothing for an event that names no session, or a prompt without its turn or tool.
@@ -83,23 +91,137 @@ select(length == 1) | .[0] | objects
    else empty end) as [$kind, $report]
 | ([$kind, ($report.sessionId, ($agent // "") | @uri)] | join("\u001f")), ($report | tojson)'
 
+# The host's event as a stream → true when no field of the message itself is given twice, names compared as they read once
+# unescaped. A field ends with its one value, or with the end mark of the list or object it holds.
+readonly SINGLE_FIELDS_JQ='
+[inputs
+  | select((length == 2 and (.[0] | length) == 1) or (length == 1 and (.[0] | length) == 2))
+  | .[0][0]]
+| length == (unique | length)'
+
+# The host's event → "hold" for a call the monitor may be asked to hold, else the word why not
+# - mode: a dialog of these tools was seen in this one alone; the mode never proves one by itself (get_session_kind)
+# - tool: a shell call or a file change
+readonly CALL_JQ='
+if .permission_mode != "default" then "mode"
+elif .tool_name | IN("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit") | not then "tool"
+elif .tool_input | type != "object" then "unclear"
+else "hold" end'
+
 # The host's event on stdin → one report to the monitor; nothing without a recorded port, as queue_send would then look for
 # one itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
 # for an agent whose prompt was reported: a mark in the session's awaiting set says so → the other batches of a session
 # send nothing.
+# Status 0 only for a prompt whose call may be held; its report is the same either way.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
-  local event kind session agent mark session_kind
-  event="$(/usr/bin/jq -sre "${EVENT_JQ}")" || return 0
+  local message event kind session agent mark session_kind verdict
+  message="$(get_message)"
+  message="${message%.}"
+  event="$(printf '%s' "${message}" | /usr/bin/jq -sre "${EVENT_JQ}")" || return 1
   IFS=$'\x1f' read -r kind session agent <<<"${event%%$'\n'*}"
   # shellcheck disable=SC2310  # the status is the verdict
-  mark="$(queue_get_awaiting_dir "${session}")/.prompt.${agent}" || return 0
-  [[ "${kind}" == opened || -f "${mark}" ]] || return 0
+  mark="$(queue_get_awaiting_dir "${session}")/.prompt.${agent}" || return 1
+  [[ "${kind}" == opened || -f "${mark}" ]] || return 1
   # shellcheck disable=SC2310  # the status is the verdict
-  QUEUE_PINNED_PORT="$(hook_get_pinned_port "${PORT_PIN}")" || return 0
+  QUEUE_PINNED_PORT="$(hook_get_pinned_port "${PORT_PIN}")" || return 1
   session_kind="$(get_session_kind)"
-  [[ -n "${session_kind}" ]] || return 0
-  if [[ "${kind}" == opened ]]; then send_opened "${event#*$'\n'}" "${mark}"; else send_ended "${event#*$'\n'}" "${mark}"; fi
+  [[ -n "${session_kind}" ]] || return 1
+  if [[ "${kind}" != opened ]]; then
+    send_ended "${event#*$'\n'}" "${mark}"
+    return 1
+  fi
+  # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
+  verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "${message}" "${QUEUE_PINNED_PORT}")" || verdict=""
+  send_opened "${event#*$'\n'}" "${mark}"
+  [[ "${verdict}" == hold ]]
+}
+
+# stdin → every byte of it and one dot behind them, as a shell drops line ends from the end. A NUL, which a shell drops
+# anywhere, comes as a byte no text holds → such a message never reads as a clear one.
+# shellcheck disable=SC2329  # invoked through report_event
+get_message() {
+  LC_ALL=C /usr/bin/tr '\000' '\377' && printf .
+}
+
+# <message> <recorded port> → "hold" for a call the monitor may be asked to hold, else one word why not:
+#   off · port · too_large · unclear · mode · tool · project · foreign_hook · unchecked
+# Only the word "hold" says yes → a check that fails, says nothing or never ends holds nothing. The settings first, as they
+# are off on most installs; a held call goes to the port they name, so the recorded one has to be the same.
+# shellcheck disable=SC2329  # invoked through run_with_deadline
+get_hold_verdict() {
+  local verdict
+  set_permission_answer_settings
+  if [[ "${ANSWER_SETTINGS_LEVEL}" == off ]]; then
+    printf 'off\n'
+  elif [[ "${ANSWER_SETTINGS_PORT}" != "$2" ]]; then
+    printf 'port\n'
+  else
+    verdict="$(get_message_verdict "$1")"
+    [[ "${verdict}" != hold ]] || verdict="$(get_settings_verdict)"
+    printf '%s\n' "${verdict}"
+  fi
+}
+
+# <message> → "hold", or what in the host's event itself speaks against it
+# shellcheck disable=SC2329  # invoked through get_hold_verdict
+get_message_verdict() {
+  # the size counts in bytes
+  local LC_ALL=C
+  # shellcheck disable=SC2310  # the status is the verdict
+  if ((${#1} > CALL_MAX_BYTES)); then
+    printf 'too_large\n'
+  elif ! is_message_clear "$1"; then
+    printf 'unclear\n'
+  else
+    printf '%s' "$1" | /usr/bin/jq -r "${CALL_JQ}"
+  fi
+}
+
+# <message> → 0 for whole UTF-8 text, read as strictly as the monitor reads it, with every field of the message given once
+# shellcheck disable=SC2329  # invoked through get_message_verdict
+is_message_clear() {
+  printf '%s' "$1" | /usr/bin/python3 -I -S -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' \
+    && printf '%s' "$1" | /usr/bin/jq -ne --stream "${SINGLE_FIELDS_JQ}" >/dev/null
+}
+
+# → "hold", or what a settings file speaks against it with. Another's hook on this event may answer first, and its answer
+# would stand. Which hook is another's: project-settings-guard.sh, by the home folder → the account's, given to it alone.
+# shellcheck disable=SC2329  # invoked through get_hold_verdict
+get_settings_verdict() {
+  local home files findings file count
+  home="$(get_answer_settings_home)"
+  if [[ "${home}" != /* || "${CLAUDE_CONFIG_DIR:-/}" != /* ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  # shellcheck disable=SC2310  # a failed look is no finding of none
+  findings="$(HOME="${home}" project_guard_findings)" || findings=unchecked
+  if [[ -n "${findings}" ]]; then
+    if [[ "${findings}" == *foreignPermissionRequestHook* ]]; then printf 'foreign_hook\n'; else printf 'project\n'; fi
+    return 0
+  fi
+  files="$(get_user_settings_files "${home}")"
+  while IFS= read -r file; do
+    [[ -n "${file}" ]] || continue
+    # shellcheck disable=SC2310  # the status is the verdict
+    count="$(HOME="${home}" project_guard_count_foreign_permission_hooks "${file}")" || count=""
+    [[ "${count}" != 0 ]] || continue
+    if [[ -z "${count}" ]]; then printf 'unchecked\n'; else printf 'foreign_hook\n'; fi
+    return 0
+  done <<<"${files}"
+  printf 'hold\n'
+}
+
+# <the account's home> → each settings file of the user's this session may read, one per line, a linked one once. The home's
+# own under another profile too: a session started in the home folder reads those as its project's.
+# shellcheck disable=SC2329  # invoked through get_settings_verdict
+get_user_settings_files() {
+  local own="$1/.claude" profile="${CLAUDE_CONFIG_DIR:-$1/.claude}" name
+  for name in settings.json settings.local.json; do
+    [[ ! -e "${own}/${name}" ]] || printf '%s\n' "${own}/${name}"
+    [[ ! -e "${profile}/${name}" || "${profile}/${name}" -ef "${own}/${name}" ]] || printf '%s\n' "${profile}/${name}"
+  done
 }
 
 # <report> <mark> → the report goes out, its short field only when the scan called it clean. The mark stands before it →

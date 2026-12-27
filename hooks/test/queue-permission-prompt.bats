@@ -10,6 +10,7 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 HOOK=hooks/queue-permission-prompt.sh
+ANSWER_EXAMPLES="${GA}/monitor/test/fixtures/answer-settings"
 SESSION=8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13
 TURN=5b0e6d1c-92f4-4a7e-8c35-d1f0a4b7e962
 AGENT='{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}'
@@ -24,7 +25,7 @@ setup() {
   export HOME CLAUDE_CODE_ENTRYPOINT=cli
   # never ROOT: a mark the hook kept here, not in its own install, fails the planted-root row
   export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data-root"
-  unset CLAUDE_JOB_DIR CLAUDE_PROJECT_DIR ATRIUM_MONITOR_PORT
+  unset CLAUDE_JOB_DIR CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR ATRIUM_MONITOR_PORT
   mkdir -p "${ROOT}"
   cd -- "${HOME}" || return 1
 }
@@ -168,6 +169,80 @@ assert_requests() {
 # → the last request's body
 get_report() {
   tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .body
+}
+
+# <example> <port> → that shared example of the answer settings in a scratch folder, naming that port, with the owner and
+# modes the owner's command gives them
+put_answer_settings() {
+  local system="${BATS_TEST_TMPDIR}/system" halves="${BATS_TEST_TMPDIR}/halves"
+  (umask 022 && mkdir -p "${system}/glass-atrium" \
+    && sed "s/^port=.*/port=$2/" "${ANSWER_EXAMPLES}/$1.txt" >"${system}/glass-atrium/answer-settings")
+  (umask 077 && mkdir -p "${halves}" && cat "${ANSWER_EXAMPLES}/halves/own/switch" >"${halves}/switch")
+}
+
+# start_monitor with answering on. The copy reads the scratch settings as the system's, takes the sandbox home for the
+# account's, and records each check of a call as "<its word, or none> <what the report's step ended with>".
+start_answering() {
+  local system="${BATS_TEST_TMPDIR}/system" halves="${BATS_TEST_TMPDIR}/halves" verdicts="${BATS_TEST_TMPDIR}/verdicts" uid
+  start_monitor
+  uid="$(id -u)"
+  put_answer_settings deny "${STUB_PORT}"
+  : >"${verdicts}"
+  {
+    printf 'get_answer_settings_home() { printf "%%s\\n" %q; }\n' "${HOME}"
+    printf 'set_permission_answer_settings() { set_answer_settings_from %q %q %q %q %q %q; }\n' \
+      "${uid}" "${uid}" "${halves}" "${system}/glass-atrium/answer-settings" "${system}" "${system}/glass-atrium"
+  } >>"${ROOT}/hooks/lib/permission-answer.sh"
+  {
+    printf 'readonly VERDICTS=%q\n' "${verdicts}"
+    cat <<'RECORDER'
+eval "$(declare -f run_with_deadline | sed '1s/^run_with_deadline/run_bounded/')"
+run_with_deadline() {
+  local word="" status=0
+  if [[ "$2" == get_hold_verdict ]]; then
+    word="$(run_bounded "$@")" || status=$?
+    printf '%s ' "${word:-none}" >>"${VERDICTS}"
+    printf '%s\n' "${word}"
+  else
+    run_bounded "$@" || status=$?
+    printf '%s\n' "${status}" >>"${VERDICTS}"
+  fi
+  return "${status}"
+}
+RECORDER
+  } >>"${ROOT}/hooks/lib/bounded-wait.sh"
+}
+
+# <row name> <word> → fails unless the last check came to that word, and the report's step ended with 0 for "hold" alone
+assert_verdict() {
+  local found want="$2 1"
+  [[ "$2" != hold ]] || want="hold 0"
+  found="$(tail -n 1 "${BATS_TEST_TMPDIR}/verdicts")"
+  [[ "${found}" == "${want}" ]] || {
+    echo "$1: the check came to '${found}', expected '${want}'"
+    return 1
+  }
+}
+
+# <row name> <word> <event> [environment entry…] → fails unless the check comes to that word while the host sees nothing and
+# the monitor of the recorded port gets the one report it gets with answering off, to its report route
+assert_checked() {
+  local name="$1" want="$2" before plain
+  before="$(request_count)"
+  put_answer_settings level-off "${STUB_PORT}"
+  run_hook "${@:3}"
+  assert_verdict "${name}, answering off" off || return 1
+  plain="$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')"
+  put_answer_settings deny "${STUB_PORT}"
+  run_hook "${@:3}"
+  assert_silent "${name}" || return 1
+  assert_verdict "${name}" "${want}" || return 1
+  assert_requests "${name}" "$((before + 2))" || return 1
+  [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')" == "${plain}" \
+    && "${plain}" == "[\"/api/queue/permission-prompts\",\"127.0.0.1:${STUB_PORT}\","* ]] || {
+    echo "${name}: with answering off ${plain}, on $(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log")"
+    return 1
+  }
 }
 
 @test "a prompt of the main session is reported once, with the program's name and nothing else of the command" {
@@ -337,7 +412,7 @@ ROWS
   while IFS='|' read -r name body want; do
     # the scan's own contract: 0 clean, 3 a match, any other status no scan
     printf '{ cat; printf "%%s\\n" "$#"; /usr/bin/env; } >%q\n%s\n' "${seen}" "${body}" >"${scanner}"
-    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited event=inherited
+    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited event=inherited message=inherited
     assert_silent "${name}" || return 1
     [[ "$(get_report)" == *"\"tool\":\"Write\"${want}}" ]] || {
       echo "${name}: $(get_report)"
@@ -600,6 +675,270 @@ ROWS
   run_hook "$(build_end "$(get_end_events | head -n 1)" "${id}")"
   assert_requests "the end of that agent" 2 || return 1
   [[ "$(find "${ROOT}/data" | sort)" == "${before}" ]]
+}
+
+@test "with answering on, a shell call or a file change of any agent may be held in both kinds of session, and no other tool's call" {
+  local name word tool input more variable
+  start_answering
+  while IFS='|' read -r name word tool input more variable; do
+    [[ -n "${more}" ]] || more='{}'
+    assert_checked "${name}" "${word}" "$(build_event "${tool}" "${input}" "${more}")" "${variable:-SHOP=1}" || return 1
+  done <<'ROWS'
+a shell command|hold|Bash|{"command":"make"}||
+a written file|hold|Write|{"file_path":"/srv/a.txt","content":"x"}||
+an edited file|hold|Edit|{"file_path":"/srv/a.txt","old_string":"x","new_string":"y"}||
+a notebook|hold|NotebookEdit|{"notebook_path":"/srv/a.ipynb","new_source":"x"}||
+several edits of a file|hold|MultiEdit|{"file_path":"/srv/a.txt","edits":[{"old_string":"x","new_string":"y"}]}||
+a subagent's call|hold|Bash|{"command":"make"}|{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}|
+a background job's call|hold|Bash|{"command":"make"}||CLAUDE_JOB_DIR=/srv/job
+a read file|tool|Read|{"file_path":"/srv/a.txt"}||
+an address|tool|WebFetch|{"url":"https://example.com/a"}||
+a question|tool|AskUserQuestion|{"questions":[{"question":"Which port?"}]}||
+a plan|tool|ExitPlanMode|{"plan":"x"}||
+a tool of a server|tool|mcp__shop__order|{"command":"make"}||
+a tool in other letters|tool|bash|{"command":"make"}||
+an input that is a list|unclear|Bash|["make"]||
+ROWS
+}
+
+@test "a permission mode no dialog of these tools was seen in holds nothing" {
+  local mode event
+  start_answering
+  event="$(build_event Bash '{"command":"make"}')"
+  for mode in '"plan"' '"acceptEdits"' '"auto"' '"bypassPermissions"' '"dontAsk"' '"Default"' '""' null 7; do
+    assert_checked "mode ${mode}" mode "$(jq -c ".permission_mode = ${mode}" <<<"${event}")" || return 1
+  done
+  assert_checked "no mode" mode "$(jq -c 'del(.permission_mode)' <<<"${event}")" || return 1
+  assert_checked "the mode that asks" hold "${event}"
+}
+
+@test "a level that also names an allow comes to the same as the deny alone" {
+  start_answering
+  put_answer_settings deny-and-allow "${STUB_PORT}"
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "deny and allow" || return 1
+  assert_verdict "deny and allow" hold || return 1
+  assert_requests "deny and allow" 1
+}
+
+@test "settings that are off, not vouched for or for another port hold nothing, and the port they name is asked nothing" {
+  local name change word count=0 pinned settings="${BATS_TEST_TMPDIR}/system/glass-atrium/answer-settings"
+  start_answering
+  pinned="${STUB_PORT}"
+  # a listener at the port the settings name, logging beside the recorded one's
+  STUB_PID_PINNED="${STUB_PID}"
+  start_stub
+  while IFS='|' read -r name change word; do
+    put_answer_settings deny "${pinned}"
+    case "${change}" in
+      port) put_answer_settings deny "${ATRIUM_MONITOR_PORT}" ;;
+      open) chmod g+w "${settings}" ;;
+      half) mv "${BATS_TEST_TMPDIR}/halves/switch" "${BATS_TEST_TMPDIR}/half" ;;
+      absent) mv "${settings}" "${settings}.away" ;;
+      *) ;;
+    esac
+    run_hook "$(build_event Bash '{"command":"make"}')" ATRIUM_MONITOR_PORT=
+    chmod g-w "${settings}" 2>/dev/null || true
+    count=$((count + 1))
+    if ! { assert_silent "${name}" && assert_verdict "${name}" "${word}" && assert_requests "${name}" "${count}" \
+      && [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .headers.host)" == "127.0.0.1:${pinned}" ]]; }; then
+      echo "${name}: $(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log")"
+      kill "${STUB_PID_PINNED}"
+      return 1
+    fi
+  done <<'ROWS'
+both ports alike|none|hold
+another port|port|port
+a file its group can write|open|off
+no half of the account's|half|off
+no settings file|absent|off
+ROWS
+  kill "${STUB_PID_PINNED}"
+}
+
+@test "a settings read that never ends holds nothing, and the report still goes out in the host's time" {
+  local half="${BATS_TEST_TMPDIR}/halves/switch"
+  start_answering
+  # a pipe in the half's place once its listing has passed
+  cat >>"${ROOT}/hooks/lib/permission-answer.sh" <<SWAP
+/usr/bin/env() {
+  command /usr/bin/env "\$@" || return
+  [[ "\${!#}" != '${half}' ]] || { mv '${half}' '${half}.away' && mkfifo -m 600 '${half}'; }
+}
+SWAP
+  SECONDS=0
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "a pipe for a half" || return 1
+  [[ -p "${half}" ]] || {
+    echo "the pipe was never put in place"
+    return 1
+  }
+  ((SECONDS < $(get_host_limit))) || {
+    echo "${SECONDS} s"
+    return 1
+  }
+  assert_verdict "a pipe for a half" none || return 1
+  assert_requests "a pipe for a half" 1
+}
+
+@test "a field given twice outside the tool input holds nothing, by the examples the monitor is held to as well" {
+  local name repeat encoded word rows=0 event="${BATS_TEST_TMPDIR}/event"
+  start_answering
+  while IFS=$'\t' read -r name repeat encoded; do
+    # the fields a report needs and the examples leave out, ahead of an example's own
+    base64 -d <<<"${encoded}" | TURN="${TURN}" perl -0777 -pe 's/\{/{"prompt_id":"$ENV{TURN}","permission_mode":"default",/' >"${event}"
+    word=hold
+    [[ "${repeat}" != message ]] || word=unclear
+    run --separate-stderr /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    assert_silent "${name}" || return 1
+    # jq 1.7 refuses a lone surrogate's escape → nothing of that call is reported, and nothing checked
+    if ! /usr/bin/jq . "${event}" >/dev/null 2>&1; then
+      assert_requests "${name}, no text for jq" "${rows}" || return 1
+      continue
+    fi
+    assert_verdict "${name}" "${word}" || return 1
+    rows=$((rows + 1))
+    assert_requests "${name}" "${rows}" || return 1
+  done <<<"$(jq -r '.calls[] | select(.repeat != null) | [.name, .repeat, .base64] | @tsv' "${GA}/monitor/test/fixtures/held-call-digests.json")"
+  [[ "${rows}" -gt 1 ]] || {
+    echo "no examples"
+    return 1
+  }
+}
+
+@test "a field of the message counts as given twice whatever it holds and however it is spelled" {
+  local name field word event
+  start_answering
+  event="$(build_event Bash '{"command":"make"}')"
+  while IFS='|' read -r name field word; do
+    assert_checked "${name}" "${word}" "{${field},${event#\{}" || return 1
+  done <<'ROWS'
+the tool input|"tool_input":{"command":"ls"}|unclear
+an empty tool input|"tool_input":{}|unclear
+a tool input that is a list|"tool_input":["ls"]|unclear
+the tool's name in an escaped spelling|"\u0074ool_name":"Bash"|unclear
+a field the hook does not read|"cwd":"/srv/shop"|unclear
+a field that holds one of the tool input's names|"note":{"command":"ls","list":[{"command":"ls"}]}|hold
+ROWS
+}
+
+@test "a message with a byte that is no text holds nothing, and its report goes out" {
+  local name bytes count=0 event="${BATS_TEST_TMPDIR}/event"
+  start_answering
+  while IFS='|' read -r name bytes; do
+    # shellcheck disable=SC2059  # the row is the format
+    build_event Bash '{"command":"make @@"}' | BYTES="${bytes}" perl -pe 'my $b = pack "H*", $ENV{BYTES}; s/\@\@/$b/' >"${event}"
+    run --separate-stderr /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    assert_silent "${name}" || return 1
+    assert_verdict "${name}" "$([[ "${name}" == letters* ]] && echo hold || echo unclear)" || return 1
+    count=$((count + 1))
+    assert_requests "${name}" "${count}" || return 1
+  done <<'ROWS'
+letters of two and four bytes|c3a9f09f9492
+a byte no text holds|ff
+a NUL|00
+a letter cut off|c3
+a letter spelled too long|c0af
+half of a pair|eda080
+a code point past the last|f4908080
+ROWS
+}
+
+@test "a call as large as the monitor holds may be held, and one byte more may not" {
+  local limit spare name word event="${BATS_TEST_TMPDIR}/event"
+  start_answering
+  limit="$(sed -n 's/^  CALL_BYTES: \([0-9* ]*\),$/\1/p' "${GA}/monitor/src/server/queue/held-calls.ts")"
+  [[ -n "${limit}" ]] || {
+    echo "the monitor's limit was not found"
+    return 1
+  }
+  build_event Write '{"file_path":"/srv/a.txt","content":"@@"}' >"${event}.short"
+  spare=$((limit - $(wc -c <"${event}.short") + 2))
+  while IFS='|' read -r name word; do
+    # two bytes a letter: counted as letters, twice the limit would pass
+    SPARE="${spare}" perl -pe 'my $n = $ENV{SPARE}; my $x = ("\xc3\xa9" x int($n / 2)) . ("x" x ($n % 2)); s/\@\@/$x/' "${event}.short" >"${event}"
+    run --separate-stderr env LC_ALL=en_US.UTF-8 /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    assert_silent "${name}" || return 1
+    assert_verdict "${name} of $(wc -c <"${event}") bytes" "${word}" || return 1
+    [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
+      get_report
+      return 1
+    }
+    spare=$((spare + 1))
+  done <<'ROWS'
+the largest call|hold
+one byte more|too_large
+ROWS
+}
+
+@test "another's hook on the prompt in a settings file the session may read holds nothing, and neither does a project's reach for the harness" {
+  local name word file text variable place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
+  local own='{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"~/.glass-atrium/hooks/queue-permission-prompt.sh"},
+    {"type":"command","command":"'"${ROOT}"'/hooks/queue-permission-prompt.sh"}]}]}}'
+  local foreign='{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/srv/answer.sh"}]}]}}'
+  start_answering
+  while IFS='|' read -r name word file text variable; do
+    for place in "${user}" "${shop}" "${profile}"; do
+      [[ ! -e "${place}" ]] || mv "${place}" "$(mktemp -d "${BATS_TEST_TMPDIR}/used.XXXXXX")/"
+    done
+    mkdir -p "${user}" "${shop}/.claude" "${profile}"
+    printf '%s\n' "${own}" >"${user}/settings.json"
+    ln -s "${user}/settings.json" "${profile}/settings.json"
+    text="${text/OWN/${own}}"
+    text="${text/FOREIGN/${foreign}}"
+    file="${file/USER/${user}}"
+    file="${file/SHOP/${shop}/.claude}"
+    file="${file/PROFILE/${profile}}"
+    if [[ -n "${file}" ]]; then
+      [[ ! -L "${file}" ]] || mv "${file}" "${file}.away"
+      printf '%s\n' "${text}" >"${file}"
+    fi
+    variable="${variable/PROFILE/${profile}}"
+    assert_checked "${name}" "${word}" "$(build_event Bash '{"command":"make"}')" \
+      CLAUDE_PROJECT_DIR="$([[ "${name}" == *"in the home folder"* ]] && echo "${HOME}" || echo "${shop}")" "${variable:-SHOP=1}" || return 1
+  done <<'ROWS'
+this install's hook alone|hold|||
+a profile that links to the user's file|hold|||CLAUDE_CONFIG_DIR=PROFILE
+another's in the user's file|foreign_hook|USER/settings.json|FOREIGN|
+another's in the user's local file|foreign_hook|USER/settings.local.json|FOREIGN|
+another's in the profile's own file|foreign_hook|PROFILE/settings.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
+another's in the profile's local file|foreign_hook|PROFILE/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
+another's in the user's file, under a profile in the home folder|foreign_hook|USER/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
+the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}|
+a user's file that does not parse|unchecked|USER/settings.json|{"hooks":|
+a profile named by no whole path|unchecked|||CLAUDE_CONFIG_DIR=.claude-shop
+another's in the project's file|foreign_hook|SHOP/settings.json|FOREIGN|
+another's in the project's local file|foreign_hook|SHOP/settings.local.json|FOREIGN|
+a project that sets a name of its own|hold|SHOP/settings.json|{"env":{"SHOP":"1"}}|
+a project that moves the home folder|project|SHOP/settings.json|{"env":{"HOME":"/srv"}}|HOME=/srv
+a project that names the search path|project|SHOP/settings.local.json|{"env":{"PATH":"bin"}}|
+a project that names a profile|project|SHOP/settings.json|{"env":{"CLAUDE_CONFIG_DIR":"/srv"}}|CLAUDE_CONFIG_DIR=/srv
+a project that switches hooks off|project|SHOP/settings.json|{"disableAllHooks":true}|
+a project's file that does not parse|project|SHOP/settings.json|{"env":|
+ROWS
+}
+
+@test "a tool of the check that is missing holds nothing, and the report still goes out" {
+  local name file tool word count=0
+  start_answering
+  mkdir -p "${HOME}/.claude"
+  printf '{}\n' >"${HOME}/.claude/settings.json"
+  while IFS='|' read -r name file tool word; do
+    cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
+    TOOL="${tool}" perl -pi -e 's{\Q$ENV{TOOL}\E}{/usr/bin/nowhere}' "${ROOT}/${file}"
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
+    assert_silent "${name}" || return 1
+    assert_verdict "${name}" "${word}" || return 1
+    count=$((count + 1))
+    assert_requests "${name}" "${count}" || return 1
+  done <<'ROWS'
+every tool there|hooks/queue-permission-prompt.sh|no tool of this name|hold
+no reader of the text|hooks/queue-permission-prompt.sh|/usr/bin/python3|unclear
+no reader of the fields|hooks/queue-permission-prompt.sh|/usr/bin/jq -ne|unclear
+no reader of the mode and the tool|hooks/queue-permission-prompt.sh|/usr/bin/jq -r "${CALL_JQ}"|none
+no reader of the settings|hooks/lib/project-settings-guard.sh|python3 -I -S -c|unchecked
+ROWS
 }
 
 # <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
