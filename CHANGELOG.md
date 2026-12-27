@@ -1101,6 +1101,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   so where no wheel exists the step fails and says so. The `pip install --user`
   fallback does the same; on a Python older than 3.13 it also installs the
   pinned `typing-extensions` that `psycopg` needs.
+- `glass-atrium update` compares every agent body and roster file of a release
+  with the hash in the release's manifest right after the download, and stops
+  before any installed file changes when one is missing, differs or has no
+  hash. An agent file the manifest does not list is never installed or merged.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped
