@@ -229,7 +229,6 @@ _cut="$(get_cut_teammates_line 2>/dev/null)" || _cut=""
 #     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
 #   · loud: one context line the session must relay, and the same line on stderr
 #   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
-#   · no hook undoes disableAllHooks, a search path, a shell start-up name or a CLAUDE_* switch; the line says so
 #   · best effort: the line is printed by a hook, so it is absent exactly when the file switches every
 #     hook off, and a search path or shell start-up file the project sets is in effect before this
 #     hook's first line. `glass-atrium doctor`, run in the directory, reads the same findings with no

@@ -424,19 +424,11 @@ run_session_start() {
     bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>"$3"' _ "${HOOKS}" "${PROJECT}" "${1:-/dev/null}"
 }
 
-@test "SessionStart puts a loud warning first in the context and on stderr" {
-  write_project_settings '{"disableAllHooks":true}'
-  run_session_start "${BATS_TEST_TMPDIR}/err"
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == "[PROJECT SETTINGS] WARNING"*"disableAllHooks"* ]] || { echo "${output}"; return 1; }
-  grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
-}
-
-@test "SessionStart's warning ends by naming what a hook cannot undo, the same line in the context and on stderr" {
+@test "SessionStart puts a loud warning first in the context and on stderr, ending with what a hook cannot undo" {
   local end=", but disableAllHooks, the search paths, the shell's start-up names and Claude Code's own switches (CLAUDE_*) cannot be undone from a hook."
   write_project_settings '{"disableAllHooks":true}'
   run_session_start "${BATS_TEST_TMPDIR}/err"
-  [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"${end}" ]] || {
+  [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"(.claude/settings.json disableAllHooks)."*"${end}" ]] || {
     echo "status=${status} first line: ${lines[0]}"
     return 1
   }
