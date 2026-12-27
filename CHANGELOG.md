@@ -1023,7 +1023,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `LOGIN CREATEDB NOSUPERUSER`, as it does elsewhere; before, it created a
   superuser role there. A login role that already exists without the right to
   create databases is given `CREATEDB`, and the step says so; any other existing
-  role is left as it is.
+  role is left as it is. When PostgreSQL refuses the grant, the step prints the
+  statement a superuser has to run and goes on.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
@@ -1222,7 +1223,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
   it; `glass-atrium doctor` reports an exposed cluster). When the step fails to
   change the settings or the server does not come back, `pg_hba.conf` and
-  `postgresql.auto.conf` are put back whole, the user's own values included.
+  `postgresql.auto.conf` are put back whole, the user's own values included, and
+  the step says that other local users can log in without a password.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
