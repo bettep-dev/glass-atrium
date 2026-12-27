@@ -570,14 +570,17 @@ describe("the whole-call view for the page on this Mac", () => {
   });
 
   test("of a call that closes while its text is scanned says closed, without the text", async (t) => {
-    const slowScanner = await createClaude("cat > /dev/null; sleep 0.5; exit 0");
-    const instance = await createApp({ scannerPath: slowScanner });
+    const [startedPath, releasePath] = [path.join(tmpRoot, "scan-started"), path.join(tmpRoot, "scan-release")];
+    const heldScanner = await createClaude(`cat > /dev/null; touch '${startedPath}'; while [ ! -e '${releasePath}' ]; do sleep 0.05; done`);
+    const instance = await createApp({ scannerPath: heldScanner });
     t.after(() => instance.close());
     const held = await openCall(buildEvent(await seedSession()));
 
     const reading = read(getViewUrl(held.id), { instance });
-    await delay(150);
+    for (let attempt = 0; attempt < 500 && !existsSync(startedPath); attempt += 1) await delay(20);
+    assert.ok(existsSync(startedPath), "the scan never started, so this proves nothing");
     heldCalls.close(held.id, "listing");
+    await writeFile(releasePath, "");
     const response = await reading;
 
     assert.deepEqual([response.json().state, response.json().reason], ["closed", "listing"]);
@@ -969,11 +972,14 @@ describe("the look at the host's listing after an open", () => {
       const main = await openCall(buildEvent(sessionId), instance);
       const sinceMs = performance.now();
       const inAgent = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
+      // as long as the call's own timer and set after it → it fires after it, however slow the machine
+      const isGoneInTime = delay(HELD_CALL_LIMIT.CONFIRM_MS).then(() => heldCalls.find(inAgent.id) === null);
       const atFirst = await ask(inAgent);
 
       const heldMs = await getHeldMs(inAgent.id, sinceMs);
 
-      assert.ok(heldMs >= HELD_CALL_LIMIT.CONFIRM_MS - 5 && heldMs < HELD_CALL_LIMIT.CONFIRM_MS + 1_500, `let go after ${heldMs} ms`);
+      assert.ok(heldMs >= HELD_CALL_LIMIT.CONFIRM_MS - 5, `let go after ${heldMs} ms`);
+      assert.ok(await isGoneInTime, "the call was still held once its three seconds were over");
       assert.deepEqual([atFirst, await ask(inAgent), (await post(ROUTE.collect, inAgent)).json(), await ask(main)], [HELD, GONE, NOTHING_TO_COLLECT, HELD]);
       assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId: SUBAGENT.id }), { unconfirmed: 1 });
       assert.deepEqual((await findCallRows(inAgent.id, 2)).at(-1)?.payload, { change: { sessionId, callId: inAgent.id, reason: "unconfirmed" } });
