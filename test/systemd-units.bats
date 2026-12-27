@@ -76,13 +76,20 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   [[ ! -s "${REC}" ]] || { echo "the renderer reached systemctl"; cat "${REC}"; return 1; }
 }
 
-@test "the monitor's unit starts Node with its debugger signal switched off" {
+@test "the monitor's unit starts Node with its debugger shut, for the signal and for an option from outside" {
   run bash "${RENDERER}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   local start
   start="$(grep '^ExecStart=' "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service")"
   # Node reads an option only in front of the file it runs
-  [[ "${start}" == *'/node" "--disable-sigusr1" "'*'/dist/server/main.js"' ]] || { echo "${start}"; return 1; }
+  [[ "${start}" == *'/node" "--disable-sigusr1" "--no-inspect" "'*'/dist/server/main.js"' ]] || { echo "${start}"; return 1; }
+}
+
+@test "the monitor's unit gives Node an empty NODE_OPTIONS of its own" {
+  run bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  run grep '^Environment=' "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
+  [[ $'\n'"${output}"$'\n' == *$'\n''Environment="NODE_OPTIONS="'$'\n'* ]] || { echo "${output}"; return 1; }
 }
 
 @test "the renderer roster mirrors LAUNCHD_JOBS" {
