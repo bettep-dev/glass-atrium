@@ -417,7 +417,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   to the running turn. A turn that ends without a `[COMPLETION]` block gets a
   synthesized record of its own tool calls and files, or none when it called no
   tool; an earlier turn's block is recorded once, for that turn. The
-  `budget-truncation` label no longer counts the tool calls of earlier turns.
+  `budget-truncation` label counts the tool calls of that turn only.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
