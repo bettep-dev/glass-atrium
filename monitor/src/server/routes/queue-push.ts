@@ -20,9 +20,10 @@ import {
   putSubscription,
 } from "../queue/push-subscriptions.js";
 import { pushStateQuerySchema, pushSubscribeBodySchema, pushUnsubscribeBodySchema } from "../queue/schemas.js";
-import { refuseBody, refuseUnlessMacPage } from "../remote/admin-routes.js";
+import { refuseUnlessMacPage } from "../remote/admin-routes.js";
 import { replyOpaqueError } from "../remote/gate.js";
 import { WindowLimiter, buildWindowLimitHook } from "../remote/limits.js";
+import { refuseBody } from "../remote/request-body.js";
 import { getPageOriginSignal } from "../request-guards.js";
 import { setNoStoreHeader } from "../response-headers.js";
 import { handleParsed } from "./queue-request.js";

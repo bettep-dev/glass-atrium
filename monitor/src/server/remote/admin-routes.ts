@@ -18,7 +18,7 @@ import { type RemoteAuditEvent, getRoutePayload, recordEvent, replyOpaqueError }
 import { type WindowLimit, WindowLimiter, buildWindowLimitHook } from "./limits.js";
 import type { ListenReason, NetworkLink } from "./network.js";
 import type { RegistrationCodes } from "./registration-code.js";
-import { EMPTY_BODY_LIMIT_BYTES, hasBody } from "./request-body.js";
+import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 
 export const REMOTE_ADMIN_PATH = {
   REGISTRATION: "/api/remote/registration",
@@ -233,10 +233,6 @@ export async function refuseUnlessMacPage(request: FastifyRequest, reply: Fastif
   if (request.headers[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return reply.code(403).send({ error: "not_mac_page" });
   if (!hasOwnerSession(request)) return reply.code(403).send({ error: OWNER_SESSION_ERROR });
   return undefined;
-}
-
-export async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
-  return hasBody(request) ? reply.code(400).send({ error: "body_not_allowed" }) : undefined;
 }
 
 async function openRegistration(request: FastifyRequest, reply: FastifyReply, deps: RemoteAdminDeps): Promise<FastifyReply> {

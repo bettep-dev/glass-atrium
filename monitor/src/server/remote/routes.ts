@@ -9,7 +9,7 @@ import { DEVICE, type DeviceCreation, type DeviceSummary } from "./devices.js";
 import { type RemoteAuditWriter, closeAuditResult, getAdmittedDevice, getRemoteActor, getSourceAddress, recordEvent } from "./gate.js";
 import { REMOTE_LIMITS, WindowLimiter } from "./limits.js";
 import type { RegistrationCodes } from "./registration-code.js";
-import { EMPTY_BODY_LIMIT_BYTES, hasBody } from "./request-body.js";
+import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 import { DEVICE_COOKIE, DEVICE_COOKIE_OPTIONS, getCsrfToken } from "./session.js";
 
 export const REMOTE_DEVICE_PATH = {
@@ -194,10 +194,6 @@ async function finishOff(request: FastifyRequest, deps: RemoteRoutesDeps): Promi
   if (!OFF_REQUESTS.has(request)) return;
   deps.device.turnOff();
   await closeCallerSockets(request, deps);
-}
-
-async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
-  return hasBody(request) ? reply.code(400).send({ error: "body_not_allowed" }) : undefined;
 }
 
 // the gate admits every request these handlers see → a missing device is a wiring fault, never a client state
