@@ -747,7 +747,9 @@ test("daemon-config.json: renders started in the same millisecond each finish, a
 // ----- audit single-writer (AC-9) ----------------------------------------------------
 
 test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old→new payload", async () => {
-  // The mutation targets a concrete id other than the baseline's (an equal-value PUT writes no row → poll timeout).
+  const prisma = getPrisma();
+  // The row's own start value → `old` never rests on what an earlier test left; an equal-value PUT would carry no diff.
+  await prisma.modelConfig.update({ where: { configKey: "model.daemon_cycle_worker" }, data: { configValue: "claude-sonnet-4-6" } });
   const res = await app.inject({
     method: "PUT",
     url: "/api/model-config", headers: PAGE_HEADERS,
@@ -758,7 +760,6 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
   // Fire-and-forget INSERT — poll for the row carrying THIS PUT's diff key (immune to
   // late-landing rows from earlier tests). Exactly 1 matching row = single-writer proof:
   // a second writer (the abandoned in-handler INSERT path) would produce 2 rows.
-  const prisma = getPrisma();
   type AuditRow = {
     action_kind: string;
     payload: { change?: { changes?: Record<string, { old: string | null; new: string }> } };
@@ -778,7 +779,6 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
   }
   assert.strictEqual(rows.length, 1, "exactly 1 audit row for this PUT");
   assert.strictEqual(rows[0].action_kind, "model-config.update");
-  // `old` anchors to the suite BASELINE (concrete id — see the BASELINE note).
   assert.deepStrictEqual(rows[0].payload.change?.changes?.["model.daemon_cycle_worker"], {
     old: "claude-sonnet-4-6",
     new: "claude-opus-4-8",
@@ -800,7 +800,7 @@ test("daemon_config_sync: rendered-view mismatch → 'drift', missing file → '
     `${JSON.stringify({ ...DAEMON_CONFIG_FIXTURE, worker_model: "claude-haiku-4-5" }, null, 2)}\n`,
     "utf8",
   );
-  // DB still says claude-sonnet-4-6 (set in the AC-4 test) → rendered view out of sync.
+  await getPrisma().modelConfig.update({ where: { configKey: "model.daemon_cycle_worker" }, data: { configValue: "claude-sonnet-4-6" } });
   const res = await app.inject({ method: "GET", url: "/api/model-config" });
   assert.strictEqual((res.json() as ModelConfigGetResponse).daemon_config_sync, "drift");
 
