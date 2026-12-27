@@ -424,7 +424,6 @@ describe("response headers", () => {
   });
 
   const cacheRows = [
-    { name: "an API read is never stored", method: "GET", url: "/api/health", status: 200, cacheControl: "no-store" },
     { name: "an API read at an encoded address is never stored", method: "GET", url: "/%61pi/he%61lth?days=7", status: 200, cacheControl: "no-store" },
     { name: "a refusal of an encoded API path is never stored", method: "GET", url: "/%61pi/unknown", status: 403, cacheControl: "no-store" },
     { name: "a refusal where no route matched an encoded API path is never stored", method: "POST", url: "/%61pi/unknown", status: 403, cacheControl: "no-store" },

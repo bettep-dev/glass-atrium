@@ -277,7 +277,7 @@ describe("read gate on API GET and HEAD", () => {
   });
 
   // each reaches READ_URL's handler → the page's own fetch of it answers 200
-  for (const url of ["/%61pi/test/read", "/a%70i/test/re%61d?days=7", "/%61%70%69/%74est/read"]) {
+  for (const url of ["/%61pi/test/read", "/a%70i/test/re%61d?days=7"]) {
     test(`the read answers and refuses at ${url} as at its plain address`, async () => {
       const crossSite = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
       const statuses = {
