@@ -1119,7 +1119,9 @@ function QueueFreshnessQ({ list, failedChecks = 0 }) {
 
 /** Page state: the loaded list, its bands and selection, per-item drafts kept across re-reads, and the owner actions. */
 function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
-	const [list, setList] = useStateQ(EMPTY_LIST_Q);
+	const [loaded, setList] = useStateQ(EMPTY_LIST_Q);
+	const landed = useLandedItemQ(loaded);
+	const list = getListWithLandedQ(loaded, landed);
 	const [drafts, setDrafts] = useStoredStateQ(DRAFT_STORE_Q.ITEMS, {}, getKeptDraftsQ);
 	const [filter, setFilter] = useFilterQ();
 	const [status, setStatus] = useStateQ("");
@@ -1128,14 +1130,14 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
 	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread }, filter, sessions.selectedIds);
 	const { openId, sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
-	const readList = useListReadQ(list, setList);
+	const readList = useListReadQ(loaded, setList, landed?.id);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
 	const reload = useCallbackQ(() => {
 		readList({ isFresh: true });
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
-	const more = useMoreQ(list, setList);
+	const more = useMoreQ(loaded, setList);
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
 	const reloadWithDone = useCallbackQ(() => { reload(); done.reread(); }, [reload, done.reread]);
@@ -1150,9 +1152,10 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const setSeen = useCallbackQ((id) => setList((prev) => (prev.newIds.includes(id) ? { ...prev, newIds: prev.newIds.filter((other) => other !== id) } : prev)), []);
 	const selectRow = useCallbackQ((id) => { openItem(id); setSeen(id); }, [openItem, setSeen]);
 	const [view, setView] = useDeskViewQ();
-	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
-	const push = usePushQ(list.readAt);
-	const isLandedClosed = useLandedItemQ({ openId, list, setList }) && sheet.kind === "none" && isThreadSettledQ(done.thread);
+	// an order is never the landed item → the loaded rows alone, whose object stays the same between reads
+	const openOrderRow = useOrderRowQ({ list: loaded, setCurrentId, sessions, orders, setView });
+	const push = usePushQ(loaded.readAt);
+	const isLandedClosed = landed !== null && landed.status !== "open" && openId === String(landed.id) && sheet.kind === "none" && isThreadSettledQ(done.thread);
 	return {
 		push, isLandedClosed, list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
@@ -1232,13 +1235,16 @@ function setStoredQ(storage, key, value) {
 	}
 }
 
-// one list read at a time (getJoinedReadQ), merged into the list as it stands when the answer lands
-function useListReadQ(list, setList) {
-	const latestList = useRefQ(list);
-	latestList.current = list;
+/**
+ * One list read at a time (getJoinedReadQ), merged into the list as it stands when the answer lands.
+ * @param list - the loaded rows alone, without the landed one (useLandedItemQ)
+ */
+function useListReadQ(list, setList, landedId) {
+	const latest = useRefQ(null);
+	latest.current = { list, landedId };
 	const flight = useRefQ(null);
 	return useCallbackQ(({ isFresh = false, land } = {}) => {
-		const start = () => getListQ({ setList, getList: () => latestList.current, land });
+		const start = () => getListQ({ setList, getList: () => latest.current.list, getLandedId: () => latest.current.landedId, land });
 		return getJoinedReadQ(flight, start, isFresh);
 	}, [setList]);
 }
@@ -1434,23 +1440,30 @@ function useSheetQ(groups, ids) {
 }
 
 /**
- * The item the address names at the page's load (a notification's click leads to one), where the list's first read leaves it out: asked for by itself.
- * Still open, past the loaded rows → it joins the list, so its sheet opens; else it is closed.
- * @returns whether the item still named is known to be closed
+ * The item the address names at the page's load (a notification's click leads to one), while the loaded rows leave it out: read by itself, again with
+ * each read of the list, until it is closed. Kept apart from the loaded rows → no read of theirs vouches for its state or counts it.
+ * A registered device is refused this read → its page never asks.
+ * @returns the item as last read, null while the loaded rows hold it or no read of it has landed
  */
-function useLandedItemQ({ openId, list, setList }) {
-	const landedId = useRefQ(openId);
-	const [closedId, setClosedId] = useStateQ(null);
-	const isMissing = openId === landedId.current && /^\d+$/.test(openId) && list.data !== null && !list.data.items.some((item) => String(item.id) === openId);
+function useLandedItemQ(list) {
+	const [id] = useStateQ(() => getHashStateQ().item);
+	const [landed, setLanded] = useStateQ(null);
+	const isLoaded = list.data !== null && list.data.items.some((item) => String(item.id) === id);
+	const isAsked = /^\d+$/.test(id) && !isRemotePage(window.location) && list.data !== null && !isLoaded && (landed === null || landed.status === "open");
 	useEffectQ(() => {
-		if (!isMissing) return;
-		getItemQ(openId).then((item) => {
-			if (item === null) return;
-			if (item.status !== "open") return setClosedId(openId);
-			setList((prev) => ({ ...prev, data: { ...prev.data, items: putNextPageQ(prev.data.items, [item]) } }));
-		});
-	}, [isMissing]);
-	return closedId === openId;
+		if (isLoaded) setLanded(null);
+		if (!isAsked) return;
+		let isLatest = true;
+		getItemQ(id).then((item) => { if (isLatest && item !== null) setLanded(item); });
+		return () => { isLatest = false; };
+	}, [list.data, isAsked]);
+	return landed;
+}
+
+// an open landed item stands behind the loaded rows
+function getListWithLandedQ(list, landed) {
+	if (landed?.status !== "open") return list;
+	return { ...list, data: { ...list.data, items: putNextPageQ(list.data.items, [landed]) } };
 }
 
 // one item as the list would hold it; not read, or unknown → null
@@ -1851,17 +1864,19 @@ function useFilterQ() {
  * One read of the list, merged by item id into the list as it stands when the answer lands (getMergedDataQ).
  * A failure with rows loaded keeps them and their read time; with none loaded it is the list's error state.
  * @param getList - the list now; absent → nothing loaded
+ * @param getLandedId - the landed item's id (useLandedItemQ): on the page already, so no arrival when a read reaches it
  * @param land - a set of reads' meeting point (getLandingQ): the answer waits there before it lands
  * @returns `{ isGood, arrived, turned }` — `arrived` the items this read tracks as arrivals, in server order; `turned` as getMergedDataQ
  */
-async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
+async function getListQ({ setList, getList = () => EMPTY_LIST_Q, getLandedId = () => undefined, land }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
 	const answers = await getListAnswersQ(getList().data);
 	await land?.();
 	const prev = getList();
 	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
 	if (failed === undefined) {
-		const { data, arrived, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
+		const { data, arrived: entered, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
+		const arrived = entered.filter((item) => item.id !== getLandedId());
 		const kept = (prev.newIds ?? []).filter((id) => data.items.some((item) => item.id === id));
 		setList({ status: "ready", data, error: null, readAt: new Date().toISOString(), newIds: [...kept, ...arrived.map((item) => item.id)] });
 		return { isGood: true, arrived, turned };

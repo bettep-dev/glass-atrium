@@ -29,14 +29,15 @@ type Read = (url: URL) => unknown;
 
 // jsdom ships no types → the one constructor used here, typed by hand
 const require = createRequire(import.meta.url);
-const { JSDOM } = require("jsdom") as { JSDOM: new (html: string, options: { url: string }) => { window: PageWindow } };
+const { JSDOM } = require("jsdom") as { JSDOM: new (html: string, options: { url: string }) => { window: PageWindow; reconfigure: (settings: { url: string }) => void } };
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
 const ORIGIN = "http://localhost";
 const OWNER_API = "/api/queue/owner";
 
 // react-dom reads the global window (event priority) → the jsdom window stands in for this file's run
-const { window } = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${ORIGIN}/#queue` });
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${ORIGIN}/#queue` });
+const { window } = dom;
 const { document } = window;
 // jsdom lays nothing out → no scroll to follow
 window.Element.prototype.scrollIntoView = () => undefined;
@@ -86,7 +87,7 @@ afterEach(async () => {
   Object.assign(page, getRestPage());
   setDisplayTimezone(DEFAULT_ZONE);
   window.sessionStorage.clear();
-  window.history.replaceState(null, "", "#queue");
+  dom.reconfigure({ url: `${ORIGIN}/#queue` });
 });
 after(() => {
   for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
@@ -353,6 +354,76 @@ describe("the page a notification leads to", () => {
     await openPage("#queue?item=1120");
     assert.ok(getSheet()?.textContent?.includes("Report 120."));
     assert.equal(isSaidClosed(), false);
+  });
+
+  describe("an open item behind the loaded rows", () => {
+    const LOADED = 100;
+    // the server's part of an item's end: out of the open list, still answered by its own number
+    const endReport = (number: number) => {
+      const ended = page.fixture.items.find((item) => item.queuePosition === number)!;
+      page.fixture.items = page.fixture.items.filter((item) => item !== ended);
+      page.read = (url) => (getPath(url) === `/items/${ended.id}` ? { ...ended, status: "seen" } : getRead(url));
+    };
+    const ends = [
+      { name: "stays while it is open", end: async () => undefined, isKept: true },
+      { name: "leaves it once the owner marked it as read", end: () => press(/^Mark as read$/), isKept: false },
+      { name: "leaves it once it was handled elsewhere", end: async (number: number) => endReport(number), isKept: false },
+    ];
+    // 250: more than one read of the list brings, so no re-read ever reaches the item
+    for (const open of [120, 250]) {
+      for (const { name, end, isKept } of ends) {
+        test(`with ${open} open, ${name}, and the checks make the list no longer`, async () => {
+          page.fixture.items = buildReports(open);
+          page.reply = () => {
+            endReport(open);
+            return answer({ ok: true });
+          };
+          await openPage(`#queue?item=${1000 + open}`);
+          await end(open);
+          for (let checks = 0; checks < 3; checks += 1) await checkPage();
+
+          const loaded = Array.from({ length: LOADED }, (_, index) => index + 1);
+          assert.deepEqual(getListed(), isKept ? [...loaded, open] : loaded);
+        });
+      }
+    }
+
+    test("is no arrival when the list's own read reaches it", async () => {
+      page.fixture.items = buildReports(LOADED + 1);
+      await openPage(`#queue?item=${1000 + LOADED + 1}`);
+      page.fixture.items = page.fixture.items.slice(1);
+      await checkPage();
+
+      assert.deepEqual(getListed(), page.fixture.items.map((item) => item.queuePosition));
+      assert.doesNotMatch(document.body.textContent!, /New report from/);
+    });
+
+    test("does not come back once it was handled after the list's own read had reached it", async () => {
+      page.fixture.items = buildReports(LOADED + 1);
+      await openPage(`#queue?item=${1000 + LOADED + 1}`);
+      page.fixture.items = page.fixture.items.slice(1);
+      await checkPage();
+      page.fixture.items = page.fixture.items.slice(0, -1);
+      page.read = (url) => (getPath(url).startsWith("/items/") ? neverAnswer() : getRead(url));
+      await checkPage();
+
+      assert.deepEqual(getListed(), page.fixture.items.map((item) => item.queuePosition));
+    });
+
+    // the device's gate refuses the read of one item, and each refusal leaves an audit row
+    test("is not asked for on a registered device's page", async () => {
+      const asked: string[] = [];
+      page.fixture.items = buildReports(120);
+      page.read = (url) => {
+        asked.push(getPath(url));
+        return getRead(url);
+      };
+      dom.reconfigure({ url: "https://owner-mac.local/#queue" });
+      await openPage("#queue?item=1120");
+      await checkPage();
+
+      assert.deepEqual([asked.filter((path) => path.startsWith("/items/")), getListed().length, isSaidClosed()], [[], LOADED, false]);
+    });
   });
 
   const unsaid = [
@@ -1041,6 +1112,21 @@ describe("an act the server took, pressed again before the page has read the ite
       assert.deepEqual(page.posts.map((post) => post.path), [act.path]);
     });
   }
+
+  test("a report the address names, past the loaded rows, marked as read, is sent once until its own read has landed", async () => {
+    page.fixture.items = buildReports(120);
+    page.reply = () => {
+      page.read = (url) => (getPath(url) === "/items/1120" ? neverAnswer() : getRead(url));
+      return answer({ ok: true });
+    };
+    await openPage("#queue?item=1120");
+    await press(/^Mark as read$/);
+    await checkPage();
+
+    await markRead("Report 120.");
+
+    assert.deepEqual(page.posts.map((post) => post.path), ["/items/1120/seen"]);
+  });
 
   test("an item put off for later takes an answer once a check has read it, the read after the act having failed", async () => {
     page.reply = ({ path }) => {
