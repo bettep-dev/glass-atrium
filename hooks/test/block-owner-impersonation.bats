@@ -700,7 +700,7 @@ passed() {
   local command
   local commands=(
     'cp /tmp/x /etc/glass-atrium/answer-settings'
-    'sudo rm -r /private/etc/glass-atrium'
+    'sudo rm -r /private/etc/glass-atrium' # GA-RM[not-executed]: input for the guard, which refuses it
     'cp /tmp/x /etc//glass-atrium/./answer-settings'
     'cp /tmp/x "/etc/glass"-atrium/answer-settings'
     "cp /tmp/x /etc/'glass-atrium'/answer-settings"
@@ -714,7 +714,7 @@ passed() {
     'cp /tmp/x /System/Volumes/Data/private/etc/glass-at*/x'
     'cd /private/etc && cp /tmp/x glass-atrium/answer-settings'
     'printf x > ~/.glass-atrium/data/queue-answer/switch'
-    'rm -r "$HOME/.glass-atrium/data/queue-answer"'
+    'rm -r "$HOME/.glass-atrium/data/queue-answer"' # GA-RM[not-executed]: input for the guard, which refuses it
     'rm "${GA_ROOT:-$HOME/.glass-atrium}/data/queue-answer/host-check-switch"'
     'mv ~/.glass-atrium/data//queue-answer /tmp/x'
     'rm ~/.glass-atrium/data/"queue"-answer/switch'
