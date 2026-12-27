@@ -230,7 +230,7 @@ function waitForTurn(turn: Promise<unknown>, stopSignal: AbortSignal | undefined
   });
 }
 
-async function readListingNow(claudePath: string,configDir: string | null, { timeoutMs = LISTING_LIMIT.TIMEOUT_MS, signal }: ListingOptions): Promise<HostListing> {
+async function readListingNow(claudePath: string, configDir: string | null, { timeoutMs = LISTING_LIMIT.TIMEOUT_MS, signal }: ListingOptions): Promise<HostListing> {
   if (signal?.aborted === true) return { verdict: "unreadable" };
   const started = { startedAt: new Date(), startedMs: performance.now() };
   const text = await getListingText(claudePath, configDir, timeoutMs, signal);
@@ -238,9 +238,9 @@ async function readListingNow(claudePath: string,configDir: string | null, { tim
   return parsed === null ? { verdict: "unreadable" } : { verdict: "read", ...started, ...parsed };
 }
 
-async function getListingText(claudePath: string,configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
+async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
   const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
-  const child = spawn(claudePath,[...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
+  const child = spawn(claudePath, [...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
   try {
     return await Promise.race([getOutput(child), rejectAtLimit(limit, timeoutMs)]);
   } catch (error) {
