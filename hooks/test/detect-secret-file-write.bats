@@ -26,8 +26,8 @@ setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   SANDBOX="$(mktemp -d -t ga-secdetect-bats.XXXXXX)"
   AWS_FIXTURE="AKIA""ABCDEFGHIJKLMNOP"
-  mkdir -p "${SANDBOX}/home" "${SANDBOX}/other" "${SANDBOX}/proj/app/conf" "${SANDBOX}/proj/docs" \
-    "${SANDBOX}/proj/pkg/"{1..40}
+  mkdir -p "${SANDBOX}/home" "${SANDBOX}/other" "${SANDBOX}/proj/app/conf" "${SANDBOX}/proj/conf" \
+    "${SANDBOX}/proj/docs" "${SANDBOX}/proj/src" "${SANDBOX}/proj/pkg/"{1..40}/src
 }
 
 teardown() {
@@ -91,6 +91,10 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "quoted path glued to its redirect#proj/leak.env#echo x >'${proj}/leak.env'"
     "first of two writes with no space between them#proj/leak.env#:>${proj}/leak.env;:>${proj}/none.env"
     "output operand#proj/leak.env#echo x | dd of=${proj}/leak.env"
+    "copy destination in double quotes#proj/leak.env#cp x \"${proj}/leak.env\""
+    "move destination in single quotes#proj/leak.env#mv x '${proj}/leak.env'"
+    "in-place edit of a quoted path after an empty argument#proj/leak.env#sed -i \"\" s/a/b/ \"${proj}/leak.env\""
+    "copy source named cd#proj/leak.env#cp cd ${proj}/leak.env"
     "inline open call#proj/leak.env#python3 -c \"open('${proj}/leak.env','w').write(k)\""
     "tilde#home/leak.env#cp x ~/leak.env"
     "tilde glued to its redirect#home/leak.env#echo x >~/leak.env"
@@ -104,10 +108,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd on an earlier line#other/leak.env#cd ${other}"$'\n'"echo x > leak.env"
     "after two cd steps#proj/app/conf/leak.env#cd app && cd conf && echo x > leak.env"
     "after a cd that a closed subshell took back#proj/docs/leak.env#(cd app && ls); (cd docs && echo x > leak.env)"
+    "after a cd to a name that a closed subshell's folder holds too#proj/conf/leak.env#(cd app && ls); cd conf && echo x > leak.env"
     "back in an earlier folder after two closed subshells#proj/app/leak.env#cd app; (cd conf && ls); (cd ../docs && ls); echo x > leak.env"
     "after a cd to the last of forty folders#proj/pkg/40/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})echo x > leak.env"
+    "after a cd to a name that the last of forty folders shares with the rest#proj/pkg/40/src/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})cd src; echo x > leak.env"
+    "back in an earlier folder after forty subshells in one other#proj/app/leak.env#cd app; $(printf '(cd ../docs && ls %d); ' {1..40})echo x > leak.env"
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
+    "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
+    "copy destination at the end of a nested shell#proj/app/leak.env#bash -c \"cd app && cp x leak.env\""
   )
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true
@@ -119,6 +128,16 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     }
     mv -- "${SANDBOX}/${file}" "${SANDBOX}/found"
   done
+}
+
+@test "violating: a home-folder word beside the written file does not hide it when HOME is unset" {
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
+  run env -u HOME GA_DATA_ROOT="${SANDBOX}" bash "${HOOK_SH}" \
+    <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
+  [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
 }
 
 @test "benign content: a harmless file stays silent when a cd before its write fits only one of the folders entered" {

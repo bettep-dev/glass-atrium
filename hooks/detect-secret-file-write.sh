@@ -15,7 +15,9 @@
 #   1. Scope gate: require a WRITE CHANNEL to a .env-class target (redirect/heredoc/
 #      tee/dd of=/cp/mv/sed -i/install/ed dest, or inline open(...,'w'|'a')), NOT a
 #      bare path mention — a read-only cat/source/grep/--env-file exits 0 (no scan,
-#      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT).
+#      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT). Read on the
+#      command as written and on its words, without the quote or `)` glued to a name;
+#      quoted text that reads as such a write (`git commit -m "cp a .env"`) counts as one.
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
@@ -27,7 +29,9 @@
 # DOCUMENTED RESIDUAL (coverage boundary): a path or a `cd` folder that holds a
 # variable (`> "$F"`, `> $DIR/.env`, `cd "$DIR"`) is known only at runtime and is NOT
 # looked for; neither is a path with a space or a quoted shell operator in it, nor a
-# folder entered by anything but `cd`. Bounded: a DETECTOR (post-write), not a preventer.
+# folder entered by anything but `cd`. A cp, mv, sed -i, install or ed can be missed when its
+# secrets file is not its last word (`cp x .env 2>/dev/null`) or an argument before that file
+# holds a quoted operator (`sed -i 's|a|b|' .env`). Bounded: a DETECTOR (post-write), not a preventer.
 #
 # Fail-safe: any parse error / no command / unreadable file / ERR trap → exit 0
 # silently. Never blocks, never crashes a tool.
@@ -142,38 +146,43 @@ scan_file_content() {
   return 0
 }
 
+# Command text without quotes, every operator a line end, so nothing stays glued to a path.
+# Args: $1 = command text
+get_command_words() {
+  printf '%s\n' "${1}" | LC_ALL=C tr '<>|&;()`\t' '[\n*]' | LC_ALL=C tr -d "\"'"
+}
+
 # `cd` steps and .env-class words in the order written, one per line; only a `cd` line holds a space.
-# Operators → word ends, quotes → dropped, so nothing stays glued to a path.
 # Args: $1 = command text
 get_command_steps() {
-  printf '%s\n' "${1}" | LC_ALL=C tr '<>|&;()`\t' '[\n*]' | LC_ALL=C tr -d "\"'" \
-    | grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true
+  get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
 }
 
 # Existing files the command's .env-class words may name, one path per line.
-# Relative word → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
+# Relative word or `cd` → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
 # ponytail: newest 32 folders only, so a command of thousands of steps stays bounded; raise the cap for a longer one.
 # Word splitting, never a here-string: a matched word can hold a value, and bash 3.2 spills a here-string to a file.
 # Args: $1 = command text, $2 = payload folder
 get_target_paths() (
-  entered=()
+  entered=""
   set -f
   IFS=$'\n'
   for step in $(get_command_steps "${1}"); do
     path="${step##* }"
     path="${path#of=}"
-    [[ "${path}" =~ ^~(/|$) ]] && path="${HOME}${path#\~}"
-    bases=(${entered[@]+"${entered[@]}"} "${2%/}/")
+    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}" # not ${HOME}: it may be unset
+    # shellcheck disable=SC2206  # split into one folder per line, globbing off
+    bases=(${entered} "${2%/}/")
     [[ "${path}" == /* ]] && bases=("")
+    found=""
     for base in "${bases[@]}"; do
       if [[ "${step}" != *' '* ]]; then
         [[ ! -f "${base}${path}" ]] || printf '%s\n' "${base}${path}"
       elif cd -- "${base}${path}" 2>/dev/null; then
-        entered=("${PWD%/}/" ${entered[@]+"${entered[@]}"})
-        unset 'entered[32]' # not a slice: bash 3.2 joins one into a single word under this IFS
-        break
+        found+="${PWD%/}/"$'\n'
       fi
     done
+    [[ -z "${found}" ]] || entered="$(printf '%s' "${found}${entered}" | LC_ALL=C awk '!seen[$0]++ && kept++ < 32')"
   done
 )
 
@@ -196,14 +205,17 @@ if [[ -z "${CMD}" ]]; then
   exit 0
 fi
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-if ! printf '%s\n' "${CMD}" | drain_after grep -qiE -- "${WRITE_TARGET}"; then
+if ! {
+  printf '%s\n' "${CMD}"
+  get_command_words "${CMD}"
+} | drain_after grep -qiE -- "${WRITE_TARGET}"; then
   exit 0
 fi
 
 # Stage 2 — content-scan each .env-class path the command names IF it exists + is
 # readable. `< <(...)` process substitution keeps the loop in the current shell
-# (a pipe would subshell-scope it). The words as matched come last: they alone hold
-# a name with an operator in it, and they are read from the hook's own folder.
+# (a pipe would subshell-scope it). The words as matched go first: the lookup after them
+# reads the file in `cp cd /x/.env` as a folder to enter, and no failure in it can stop them.
 CALL_DIR="$(hook_get_field "${INPUT}" "cwd")"
 [[ "${CALL_DIR}" == /* ]] || CALL_DIR="${PWD}"
 declare -a scanned=()
@@ -225,9 +237,9 @@ while IFS= read -r token; do
   scanned+=("${token}")
   scan_file_content "${token}"
 done < <(
-  # shellcheck disable=SC2312  # a failed step leaves the words as matched, the next line
-  get_target_paths "${CMD}" "${CALL_DIR}"
   printf '%s\n' "${CMD}" | grep -oiE -- "${SECRETS_FILE}" 2>/dev/null || true
+  # shellcheck disable=SC2312  # last in the list: a failure here has nothing left to stop
+  get_target_paths "${CMD}" "${CALL_DIR}"
 )
 
 # Stage 3 alerts (if any) already emitted to stderr inside scan_file_content.
