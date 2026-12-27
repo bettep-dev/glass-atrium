@@ -97,13 +97,9 @@ run_render() {
 @test "the monitor's plist starts Node with its debugger signal switched off" {
   run_render
   [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
-  local start
-  start="$(awk '/<key>ProgramArguments<\/key>/ { on = 1 }
-    on && /<\/array>/ { exit }
-    on && sub(/^[[:space:]]*<string>/, "") { sub(/<\/string>$/, ""); printf " %s", $0 }' \
-    "${OUT}/com.glass-atrium.monitor.plist")"
   # Node reads an option only in front of the file it runs
-  [[ "${start}" == *"/node --disable-sigusr1 "*"/dist/server/main.js" ]] || { echo "start:${start}"; return 1; }
+  run grep -B1 -A1 '<string>--disable-sigusr1</string>' "${OUT}/com.glass-atrium.monitor.plist"
+  [[ "${lines[0]:-}" == *"/node</string>" && "${lines[2]:-}" == *"/dist/server/main.js</string>" ]] || { echo "${output}"; return 1; }
 }
 
 @test "the renderer writes exactly the active roster's plists" {
