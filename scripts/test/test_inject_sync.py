@@ -674,11 +674,8 @@ def test_run_delete_prunes_scope_dev_roster_stanza(
     (paths.agents_dir).mkdir(parents=True, exist_ok=True)
     paths.agent_md(target).write_text("# stub agent\n", encoding="utf-8")
 
-    # Mock the subprocess-backed cleanup steps at the boundary (no git / scripts
-    # in the temp fixture); the scope-dev stanza prune runs for real.
-    monkeypatch.setattr(delete_mod, "git_add", lambda *_a, **_k: None)
-    monkeypatch.setattr(delete_mod, "git_unstage", lambda *_a, **_k: None)
-    monkeypatch.setattr(delete_mod, "regenerate_manifest", lambda *_a, **_k: None)
+    # Mock the farm steps at the boundary (no launcher in the temp fixture); the
+    # scope-dev stanza prune runs for real.
     monkeypatch.setattr(delete_mod, "swap_symlinks", lambda *_a, **_k: None)
     monkeypatch.setattr(delete_mod, "prune_farm_symlink", lambda *_a, **_k: None)
     monkeypatch.setattr(delete_mod, "restore_farm_symlink", lambda *_a, **_k: None)
@@ -762,10 +759,7 @@ def test_run_delete_auto_wires_gate_roster_sync(
     paths.agents_dir.mkdir(parents=True, exist_ok=True)
     paths.agent_md(target).write_text("# stub agent\n", encoding="utf-8")
 
-    # Mock subprocess-backed boundary steps (no git / scripts in the temp fixture).
-    monkeypatch.setattr(delete_mod, "git_add", lambda *_a, **_k: None)
-    monkeypatch.setattr(delete_mod, "git_unstage", lambda *_a, **_k: None)
-    monkeypatch.setattr(delete_mod, "regenerate_manifest", lambda *_a, **_k: None)
+    # Mock the farm steps at the boundary (no launcher in the temp fixture).
     monkeypatch.setattr(delete_mod, "swap_symlinks", lambda *_a, **_k: None)
     monkeypatch.setattr(delete_mod, "prune_farm_symlink", lambda *_a, **_k: None)
     monkeypatch.setattr(delete_mod, "restore_farm_symlink", lambda *_a, **_k: None)

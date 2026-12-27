@@ -20,7 +20,7 @@ import subprocess  # noqa: S404 — list-form only, shell=False, no interpolated
 from pathlib import Path
 from typing import NamedTuple
 
-from .paths import default_ga_root
+from .paths import StorePaths, default_ga_root
 
 
 class StepError(RuntimeError):
@@ -85,6 +85,17 @@ def _run(
             stderr=proc.stderr,
         )
     return proc
+
+
+def get_skipped_steps(paths: StorePaths) -> list[str]:
+    """One line per derived-chain step an install without a git work tree skips."""
+    if paths.has_work_tree:
+        return []
+    return [
+        "git stage skipped: this install has no git work tree",
+        "manifest step skipped: manifest.json is built from git, so it keeps the file "
+        "list of the release",
+    ]
 
 
 def git_add(ga_root: Path, rel_path: str) -> None:
@@ -259,11 +270,25 @@ def prune_farm_symlink(ga_root: Path, name: str) -> None:
         link.unlink()
 
 
+def create_farm_symlink(ga_root: Path, name: str) -> None:
+    """Link <target_home>/agents/<name>.md -> <ga_root>/agents/<name>.md, as the swap does.
+
+    For an agent manifest.json does not list: the `agents-only` swap links manifest rows alone.
+    Idempotent on the same link; any other entry at the path is the user's own and raises
+    FileExistsError.
+    """
+    link = farm_symlink_path(ga_root, name)
+    src = (ga_root / "agents" / f"{name}.md").resolve()
+    if link.is_symlink() and link.readlink() == src:
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(src)
+
+
 def restore_farm_symlink(ga_root: Path, name: str) -> None:
     """Reverse-op for prune_farm_symlink: re-link the farm symlink (rollback).
 
-    Recreates <target_home>/agents/<name>.md -> <ga_root>/agents/<name>.md, the
-    same src/dst the glass-atrium swap builds (GA_ROOT/rel <- TARGET_HOME/rel).
+    Recreates the link create_farm_symlink builds, replacing whatever is there.
     Idempotent: a correct symlink already present is a no-op. Only re-links when
     the GA source .md exists (a restore during rollback runs after the .md is back
     from ~/.Trash; if it is somehow absent, leave the farm untouched rather than
@@ -275,7 +300,6 @@ def restore_farm_symlink(ga_root: Path, name: str) -> None:
         return
     if not src.exists():
         return
-    link.parent.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() or link.exists():
         link.unlink()
-    link.symlink_to(src)
+    create_farm_symlink(ga_root, name)

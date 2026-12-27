@@ -7,6 +7,7 @@ Covers PART-A backend behavior changes:
   - The hardcoded NON-DEV block list still refuses regardless of origin.
   - A row missing origin fail-closes (HALT).
   - The migrate machinery is gone (no migrate subcommand, no migrate module).
+  - ADD and DELETE on an install without a git work tree of its own, and with one.
 
 Tests target isolated temp StorePaths so no live store is touched.
 """
@@ -16,11 +17,14 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from agent_lifecycle.atomic import _atomic_replace, load_json
+from agent_lifecycle.cli import EXIT_OK, EXIT_TX_FAILED, main as cli_main
 from agent_lifecycle.delete import authorize_delete
 from agent_lifecycle.paths import NON_DEV_BLOCK_LIST, StorePaths
 from agent_lifecycle.readers import ReaderError, registry_domains
@@ -32,6 +36,7 @@ from agent_lifecycle.registry_ops import (
     assert_rule_files_known,
     build_entry,
 )
+from agent_lifecycle.subproc import farm_symlink_path, swap_symlinks
 
 
 def _write_registry(root: Path, agents: dict[str, dict]) -> StorePaths:
@@ -469,3 +474,178 @@ def test_when_target_is_new_then_atomic_replace_takes_the_umask_default(
     _atomic_replace(target, "x\n")
 
     assert target.stat().st_mode & 0o777 == 0o666 & ~umask
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROBE = "glass-atrium-dev-probe"
+
+# The stores a DEV add and delete touch, plus the manifest generator and its libraries.
+_INSTALL_FILES = (
+    "agent-registry.json",
+    "agents/glass-atrium-dev-python.md",
+    "hooks/enforce-verification-gate.sh",
+    "hooks/enforce-workflow-verify-stage.sh",
+    "scoped/scope-dev.md",
+    "scripts/gate-audit.sh",
+    "scripts/generate-manifest.sh",
+    "scripts/lib/apply-spine.sh",
+    "scripts/lib/path-guard.sh",
+    "scripts/lib/tracked-paths.sh",
+)
+
+# Stand-in for the launcher's farm swap: links the manifest's agent rows, skips an absent body,
+# and never removes a link.
+_LAUNCHER = """#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == "agents-only" ]]
+root="$(cd "$(dirname "$0")" && pwd -P)"
+jq -r '.files[] | select(startswith("agents/"))' "${GA_MANIFEST}" | while read -r rel; do
+  [[ -e "${root}/${rel}" ]] || continue
+  mkdir -p "$(dirname "${GA_TARGET_HOME}/${rel}")"
+  ln -sfn "${root}/${rel}" "${GA_TARGET_HOME}/${rel}"
+done
+"""
+
+# What a delete leaves on purpose: the row backup, the gate files' `.bak` and the lock file.
+_RESIDUE = (".agent-lifecycle-delete-backup-*.json", "*.bak", ".agent-add-lock")
+
+
+def _write_install(root: Path) -> StorePaths:
+    """A release-shaped install at `root` with its farm linked and no repository of its own."""
+    for rel in _INSTALL_FILES:
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_REPO_ROOT / rel, target)
+    paths = StorePaths.for_root(root)
+    paths.manifest.write_text(json.dumps({"files": _INSTALL_FILES}), encoding="utf-8")
+    paths.install_script.write_text(_LAUNCHER, encoding="utf-8")
+    paths.install_script.chmod(0o755)
+    swap_symlinks(paths.install_script, paths.ga_root)
+    return paths
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+    )
+    return done.stdout
+
+
+def _add(paths: StorePaths, *extra: str) -> int:
+    gate = ["--gate-q1", "pass", "--gate-q2", "pass"]
+    request = ["--scope", "DEV", "--origin", "user", "--domains", "probe-one,probe-two"]
+    return cli_main(["--ga-root", str(paths.ga_root), "add", _PROBE, *request, *gate, *extra])
+
+
+def _delete(paths: StorePaths, *extra: str) -> int:
+    return cli_main(["--ga-root", str(paths.ga_root), "delete", _PROBE, *extra])
+
+
+def _get_tree(root: Path) -> dict[str, tuple[int, bytes]]:
+    """Every file and link below `root` -> mode and content, without the known residue."""
+    tree: dict[str, tuple[int, bytes]] = {}
+    for path in sorted(root.rglob("*")):
+        if any(path.match(pattern) for pattern in _RESIDUE):
+            continue
+        if path.is_symlink():
+            tree[str(path.relative_to(root))] = (0, os.fsencode(path.readlink()))
+        elif path.is_file():
+            tree[str(path.relative_to(root))] = (path.stat().st_mode, path.read_bytes())
+    return tree
+
+
+@pytest.fixture
+def _own_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delete and the rollback move a body to ~/.Trash -> a home inside this test."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+
+@pytest.mark.usefixtures("_own_home")
+@pytest.mark.parametrize(
+    "is_below_repository", [False, True], ids=["no repository", "below a repository"]
+)
+def test_when_root_has_no_work_tree_then_add_links_and_delete_restores_the_tree(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], is_below_repository: bool
+) -> None:
+    """A repository around the install is someone else's: nothing is staged into it."""
+    outer = tmp_path / "outer"
+    paths = _write_install(outer / "install")
+    if is_below_repository:
+        _git(outer, "init", "--quiet")
+    before = _get_tree(paths.ga_root)
+
+    assert _add(paths) == EXIT_OK, capsys.readouterr().err
+    added = capsys.readouterr().out
+    link = farm_symlink_path(paths.ga_root, _PROBE)
+    assert link.is_symlink() and link.resolve() == paths.agent_md(_PROBE)
+
+    assert _delete(paths, "--confirm", _PROBE) == EXIT_OK, capsys.readouterr().err
+    deleted = capsys.readouterr().out
+    assert _get_tree(paths.ga_root) == before
+    if is_below_repository:
+        assert _git(outer, "ls-files") == ""
+    for output in (added, deleted):
+        assert [line.partition(" skipped: ")[0] for line in output.splitlines()[1:]] == [
+            "git stage",
+            "manifest step",
+        ]
+
+
+@pytest.mark.usefixtures("_own_home")
+def test_when_root_is_a_work_tree_then_add_and_delete_go_through_git_and_the_manifest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _write_install(tmp_path / "install")
+    rel = f"agents/{_PROBE}.md"
+    _git(paths.ga_root, "init", "--quiet")
+    _git(paths.ga_root, "add", "--", "glass-atrium", *_INSTALL_FILES)
+
+    assert _add(paths) == EXIT_OK, capsys.readouterr().err
+    assert _git(paths.ga_root, "ls-files", "--", rel) == f"{rel}\n"
+    assert rel in load_json(paths.manifest)["files"]
+    assert farm_symlink_path(paths.ga_root, _PROBE).exists()
+
+    assert _delete(paths, "--confirm", _PROBE) == EXIT_OK, capsys.readouterr().err
+    assert _git(paths.ga_root, "ls-files", "--", rel) == ""
+    assert rel not in load_json(paths.manifest)["files"]
+    assert not farm_symlink_path(paths.ga_root, _PROBE).is_symlink()
+    assert "skipped" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("_own_home")
+@pytest.mark.parametrize("has_work_tree", [False, True], ids=["no work tree", "work tree"])
+def test_when_dry_run_then_it_names_the_steps_the_real_run_skips(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], has_work_tree: bool
+) -> None:
+    paths = _write_install(tmp_path / "install")
+    if has_work_tree:
+        (paths.ga_root / ".git").mkdir()
+
+    assert _add(paths, "--dry-run") == EXIT_OK
+    add_preview = json.loads(capsys.readouterr().out)
+    assert _delete(paths, "--dry-run") == EXIT_OK
+    delete_preview = capsys.readouterr().out
+
+    assert add_preview["allowed"] is True
+    assert ("skipped_steps" in add_preview) is not has_work_tree
+    assert len(add_preview.get("skipped_steps", [])) == (0 if has_work_tree else 2)
+    for step in ("git stage skipped: ", "manifest step skipped: "):
+        named = [line for line in add_preview.get("skipped_steps", []) if step in line]
+        assert len(named) == (0 if has_work_tree else 1)
+        assert (step in delete_preview) is not has_work_tree
+
+
+@pytest.mark.usefixtures("_own_home")
+def test_when_farm_name_is_the_users_own_file_then_add_rolls_back_and_keeps_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without the manifest step the add links the agent itself -> it must not take a user's file."""
+    paths = _write_install(tmp_path / "install")
+    farm_symlink_path(paths.ga_root, _PROBE).write_text("my own agent\n", encoding="utf-8")
+    before = _get_tree(paths.ga_root)
+
+    assert _add(paths) == EXIT_TX_FAILED
+    assert "farm symlink" in capsys.readouterr().err
+    assert _get_tree(paths.ga_root) == before
