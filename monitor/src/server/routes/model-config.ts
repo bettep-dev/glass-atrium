@@ -122,6 +122,7 @@ function getAgentsDir(): string {
   return process.env.MODEL_CONFIG_AGENTS_DIR ?? path.join(resolveAtriumRoot(), "agents");
 }
 
+// Whoever takes this lock (scripts/lib/apply-lock.sh → apply_lock_get_reports_dir) reads no install root → neither does this path
 export function getApplyLockPath(): string {
   return (
     process.env.MODEL_CONFIG_APPLY_LOCK_PATH ??

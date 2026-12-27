@@ -14,7 +14,7 @@
 //   - Audit single-writer (AC-9): the real audit-log middleware is registered on the
 //     test app; rows are scrubbed by target_table in after().
 
-import test, { after, before, beforeEach, describe } from "node:test";
+import test, { after, before, beforeEach, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -161,6 +161,19 @@ interface SavedConfigRow {
   updated_by: string;
 }
 let savedRows: SavedConfigRow[] = [];
+
+/** Of the named variables only those in `env` stay set, until the test ends. */
+function setEnvironment(t: TestContext, variables: readonly string[], env: Record<string, string>): void {
+  const saved = variables.map((variable) => [variable, process.env[variable]] as const);
+  t.after(() => {
+    for (const [variable, value] of saved) {
+      if (value === undefined) delete process.env[variable];
+      else process.env[variable] = value;
+    }
+  });
+  for (const variable of variables) delete process.env[variable];
+  Object.assign(process.env, env);
+}
 
 function agentMarkdown(name: string, extraFrontmatterLines: string[] = []): string {
   return ["---", `name: ${name}`, ...extraFrontmatterLines, "tools: [Read]", "---", "", `${name} body.`, ""].join("\n");
@@ -426,18 +439,10 @@ describe("the agents folder follows the install the server's environment names",
   ];
   for (const row of rows) {
     test(row.name, async (t) => {
-      const saved = FOLDER_VARIABLES.map((variable) => [variable, process.env[variable]] as const);
-      t.after(() => {
-        for (const [variable, value] of saved) {
-          if (value === undefined) delete process.env[variable];
-          else process.env[variable] = value;
-        }
-      });
       const root = path.join(dir.fixture, "other-install");
       mkdirSync(path.join(root, "agents"), { recursive: true });
       writeFileSync(path.join(root, "agents", `${MOVED_AGENT}.md`), agentMarkdown(MOVED_AGENT), "utf8");
-      for (const variable of FOLDER_VARIABLES) delete process.env[variable];
-      Object.assign(process.env, row.getEnv(root));
+      setEnvironment(t, FOLDER_VARIABLES, row.getEnv(root));
 
       const res = await app.inject({ method: "GET", url: "/api/model-config" });
       assert.strictEqual(res.statusCode, 200, res.body);
@@ -1329,6 +1334,33 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
       deleteDirectory(applyLockPath);
     }
     assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
+  }
+});
+
+describe("PUT agents: with the agents under another install root, the lock the apply scripts take for that environment still refuses the write", () => {
+  const LOCK_LIBRARY = path.join(REPO_ROOT, "scripts", "lib", "apply-lock.sh");
+  const PATH_VARIABLES = ["MODEL_CONFIG_AGENTS_DIR", "MODEL_CONFIG_APPLY_LOCK_PATH", "ATRIUM_ROOT", "GA_ROOT", "GA_DATA_ROOT", "AUTOAGENT_REPORTS_DIR", "HOME"] as const;
+  for (const rootVariable of ["ATRIUM_ROOT", "GA_ROOT"] as const) {
+    test(rootVariable, async (t) => {
+      const root = path.join(dir.fixture, `locked-${rootVariable}`);
+      const agentPath = path.join(root, "agents", `${RESEARCHER}.md`);
+      mkdirSync(path.dirname(agentPath), { recursive: true });
+      writeFileSync(agentPath, RESEARCHER_TEXT, "utf8");
+      setEnvironment(t, PATH_VARIABLES, { [rootVariable]: root, HOME: path.join(dir.fixture, `home-${rootVariable}`) });
+      const lockPath = execFileSync("/bin/bash", ["-c", 'source "$1" && apply_lock_get_dir', "apply-lock-dir", LOCK_LIBRARY], { encoding: "utf8" }).trimEnd();
+      assert.ok(lockPath.startsWith(dir.fixture), "the lock stays inside the fixture");
+      const write = { model: "claude-opus-4-8", agents: [{ name: RESEARCHER, expected_pin: "claude-sonnet-5" }] };
+
+      mkdirSync(lockPath, { recursive: true });
+      const refused = await putAgents(write);
+      assert.strictEqual(refused.statusCode, 409, refused.body);
+      assert.strictEqual((refused.json() as { error: string }).error, "daemon_apply_in_progress");
+      assert.strictEqual(readFileSync(agentPath, "utf8"), RESEARCHER_TEXT, "no write under the lock");
+
+      deleteDirectory(lockPath);
+      const applied = await putAgents(write);
+      assert.deepStrictEqual((applied.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "applied" }], "the lock alone held the write back");
+    });
   }
 });
 
