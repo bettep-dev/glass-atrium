@@ -8,7 +8,8 @@
 # handful of symlinked coreutils, so no real apt-get, dpkg-query, sudo, systemctl, service, runuser
 # or psql can resolve — every one of those is a recording stub. The stubs keep a tiny host model in
 # ${STATE}: `pg_up` (the server accepts connections), `role` (the invoking user's role exists) and
-# `role_lacks_createdb` (non-empty: that role may not create databases); the apt-get stub "installs" a package by copying its staged commands onto PATH.
+# `role_lacks_createdb` (non-empty: that role may not create databases); the apt-get stub "installs"
+# a package by copying its staged commands onto PATH.
 #
 # Run via: bats test/deps-apt-backend.bats
 

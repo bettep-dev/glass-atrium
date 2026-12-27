@@ -2,8 +2,8 @@
 # lib/ga-deps.sh restricts GA's PostgreSQL cluster to its owner: ga_detect_pg_exposure names a
 # password-less login another local user can reach, ga_pg_harden fixes GA's own cluster (and only that),
 # ga_pg_initdb makes a fresh cluster already restricted, ga_pg_ensure_role gives GA's role the rights the
-# preflight asks for. Runs against a throwaway cluster on a private
-# socket dir and port; skips where no initdb is on hand or the suite runs as root (initdb refuses root).
+# preflight asks for. Runs against a throwaway cluster on a private socket dir and port; skips where no
+# initdb is on hand or the suite runs as root (initdb refuses root).
 
 setup_file() {
   local bin

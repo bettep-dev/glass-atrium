@@ -32,9 +32,8 @@
 # The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
 # bump the default deliberately); both the native installer and the npm fallback install
 # that exact version. The native installer's address names no version, so its script is pinned by
-# sha256 alone: ga_claude_install runs the download only when its digest is GA_CLAUDE_INSTALL_SHA256.
-# When the vendor changes the script, installs take the npm fallback until the new script is read
-# and its digest recorded here:
+# sha256 alone (checked in ga_claude_native_install). When the vendor changes the script, installs
+# take the npm fallback until the new script is read and its digest recorded here:
 #   curl -fsSL https://claude.ai/install.sh | shasum -a 256
 # The plugin marketplace is a GitHub repository added by `claude plugin`.
 #

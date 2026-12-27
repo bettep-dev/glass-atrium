@@ -192,7 +192,7 @@ run_install_with_pin() {
   [[ "${changed}" -le 1 ]] || { echo "the copy differs from the lib by more than the one assignment" >&2; return 1; }
   STUB_CURL_FILE="${SERVED}" run --separate-stderr env PATH="${PIN_ROW_PATH:-${PATH}}" /bin/bash -c '
     source "$1"
-    [[ "${!3:-}" == "$4" ]] || { echo "the pin was not set for this row" >&2; exit 97; }
+    [[ "${!3}" == "$4" ]] || { echo "the pin was not set for this row" >&2; exit 97; }
     "$2"
   ' _ "${root}/lib/ga-deps.sh" "$1" "$2" "$3"
 }
@@ -256,7 +256,7 @@ run_install_with_pin() {
 
 @test "claude CLI: a successful native install skips the npm fallback" {
   installer_stubs
-  served_installer ": >'${SANDBOX}/installer-ran'" '' ''
+  served_installer ": >'${SANDBOX}/installer-ran'"
   run_install_with_pin ga_claude_install GA_CLAUDE_INSTALL_SHA256 "$(digest_of "${SERVED}")"
   [[ "${status}" -eq 0 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
   [[ -e "${RAN_MARK}" ]] || { echo "the checked installer did not run" >&2; return 1; }
@@ -273,7 +273,7 @@ run_install_with_pin() {
   cp "${SANDBOX}/bin/curl" "${SANDBOX}/bin/npm" "${SANDBOX}/nosha/"
   # name | curl's exit status | PATH | what stderr says of it
   rows=(
-    "another content under the same address|0|${PATH}|$(digest_of "${SERVED}"), not the recorded ${GA_CLAUDE_INSTALL_SHA256:-}"
+    "another content under the same address|0|${PATH}|$(digest_of "${SERVED}"), not the recorded ${GA_CLAUDE_INSTALL_SHA256}"
     "a download that fails part-way|22|${PATH}|download failed"
     "no sha256 tool on the machine|0|${SANDBOX}/nosha|no shasum or sha256sum"
   )
