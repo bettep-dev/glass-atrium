@@ -94,6 +94,12 @@ access_files_are_back() {
   diff "${T}/auto.before" "${DATA}/postgresql.auto.conf" && diff "${T}/hba.before" "${DATA}/pg_hba.conf"
 }
 
+# after a failed harden run: the old rules admit other local users again, and the run said so
+open_access_is_named() {
+  [[ "$(ga_detect_pg_exposure)" == exposed:* && "${output}" == *"other local users can log in to PostgreSQL without a password"* ]] \
+    || { echo "${output}"; return 1; }
+}
+
 # wrap TOOL BODY — a TOOL ahead of the real one on PATH; BODY sees the real one as REAL.
 wrap() {
   mkdir -p "${T}/wrap"
@@ -110,6 +116,7 @@ head -n 1 | "${REAL}" "$@"
 exit 3'
   run ga_pg_harden
   [[ "${status}" -eq 1 && "${output}" == *"ALTER SYSTEM failed"* ]] || { echo "${output}"; return 1; }
+  open_access_is_named
   access_files_are_back
 }
 
@@ -122,6 +129,7 @@ exit 3'
 exit 1'
   run ga_pg_harden
   [[ "${status}" -eq 1 && "${output}" == *"did not come back after the restart"* ]] || { echo "${output}"; return 1; }
+  open_access_is_named
   access_files_are_back
   [[ "$(q 'SHOW listen_addresses')" == "127.0.0.1" && "$(q 'SHOW unix_socket_permissions')" == "0770" ]]
 }
@@ -192,6 +200,17 @@ exit 1'
     got="$(q "SELECT rolcanlogin, rolcreatedb, rolsuper FROM pg_roles WHERE rolname = 'tester'")"
     [[ "${got//|/}" == "${attrs}" && "$(ga_detect_postgres_role)" == "${verdict}" ]] || { printf '%s: %s\n' "${name}" "${got}"; return 1; }
   done
+}
+
+@test "a role that may not give itself CREATEDB lets the step go on, with the statement that settles it for a superuser" {
+  start_trust_cluster
+  id() { printf 'first.last\n'; }
+  q 'CREATE ROLE "first.last" LOGIN'
+  PGUSER=first.last run ga_pg_ensure_role
+  [[ "${status}" -eq 0 && "$(ga_detect_postgres_role)" == "absent" ]] || { echo "status=${status}: ${output}"; return 1; }
+  [[ "${lines[${#lines[@]} - 1]}" == *"as a PostgreSQL superuser: ALTER ROLE "* ]] || { echo "${output}"; return 1; }
+  q "${output##*superuser: }"
+  [[ "$(ga_detect_postgres_role)" == "present" ]]
 }
 
 @test "no server on the socket reads as down and harden is a no-op" {

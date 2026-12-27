@@ -1032,6 +1032,8 @@ ga_pg_wait_ready() {
 # on an existing role — no --if-not-exists — which would block the install). An existing login role that
 # may not create databases is given CREATEDB, with one line that says so; any other existing role is left
 # as it is, one barred from logging in included.
+# A refused grant (without a RUNNER the role itself asks) is no failure: a database an administrator made
+# needs no CREATEDB. One line then carries the statement for a superuser.
 # RUNNER is the command the psql call runs under: none → psql as the invoking user; ga_as_postgres →
 # psql as the postgres system user. Both paths send the same statements.
 # Mechanism: a stdin-fed query interpolates :'rolename' (the -c path does NOT — see ga_detect_postgres_role),
@@ -1055,8 +1057,13 @@ SELECT EXISTS (
 ) AS lacks_createdb
 \gset
 \if :lacks_createdb
+\set ON_ERROR_STOP 0
 ALTER ROLE :"rolename" CREATEDB;
+\if :ERROR
+\warn PostgreSQL role :rolename still may not create databases. To allow it, run this as a PostgreSQL superuser: ALTER ROLE :"rolename" CREATEDB;
+\else
 \echo PostgreSQL role :rolename may create databases now (CREATEDB was missing)
+\endif
 \endif
 SQL
 }
@@ -1192,7 +1199,7 @@ SQL
 }
 
 # ga_pg_access_restore FILE COPY [FILE COPY…] — put each FILE back from its COPY, one line for each; a
-# failed write names the COPY to put back by hand.
+# failed write names the COPY to put back by hand. The last line names what the old rules allow.
 ga_pg_access_restore() {
   while [[ $# -ge 2 ]]; do
     if cp -p -- "$2" "$1"; then
@@ -1202,6 +1209,7 @@ ga_pg_access_restore() {
     fi
     shift 2
   done
+  printf 'ga_pg_harden: with the old rules other local users can log in to PostgreSQL without a password — once the cause is fixed, run: glass-atrium pg-harden\n' >&2
 }
 
 # ga_pg_restart — restart the brew postgresql@$1 cluster at $2: through brew services when it manages the
