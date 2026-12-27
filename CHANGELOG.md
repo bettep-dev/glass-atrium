@@ -1289,6 +1289,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor knows an API request by the route or decoded path it reaches, on
   the local and on the remote listener, so a read is refused the same way
   however its address is spelled.
+- The check that warns when a command has left a credential in a secrets file
+  finds the file by a quoted, a `~/` or a relative path too, also as the target
+  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
+  in the folders the command enters with `cd`. A path held in a variable stays
+  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 
