@@ -130,6 +130,22 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${output}" != *"$(fake_body 32 Q)"* ]] || { echo "token body leaked into the log"; return 1; }
 }
 
+@test "credential: tracked mode prints path:line only, the line itself reaches neither stream" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/cred-repo" text
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  printf 'notes\n2027_deploy_key = %s # rotate-monthly\n' "$(fake_sk_token)" >"${repo}/app.conf"
+  git -C "${repo}" add app.conf
+  install_scanner_copy "${repo}"
+  # run merges stdout and stderr, so ${output} is both streams
+  run bash "${repo}/scripts/pii-scan.sh" --worktree-only --no-machine-ids
+  for text in "$(fake_body 32 Q)" "2027_deploy_key" "rotate-monthly"; do
+    [[ "${output}" != *"${text}"* ]] || { echo "text of the hit line was printed"; return 1; }
+  done
+  [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"app.conf:2"$'\n'* ]] || { echo "${output}"; return 1; }
+}
+
 @test "credential: the allow marker exempts a fake token on its own line only" {
   printf 'FAKE=%s # %s (fake token)\n' "$(fake_sk_token)" "pii-scan: allow" >"${WORK}/fixture.bats"
   run bash "${SCANNER}" "${WORK}"

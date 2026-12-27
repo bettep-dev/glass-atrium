@@ -267,7 +267,8 @@ scan_credential() {
     | while IFS= read -r line; do
       path="${line%%$'\t'*}"
       rest="${line#*$'\t'}"
-      printf '%s:%s\n' "${path}" "${rest%%:*}"
+      # the number ends at ":" from grep, at a NUL from git grep → print its digits alone
+      printf '%s:%s\n' "${path}" "${rest%%[!0-9]*}"
     done
 }
 
