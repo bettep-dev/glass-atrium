@@ -56,6 +56,8 @@ bash autoagent/lib/editable_merge.py
 bash autoagent/lib/gap_arbiter.py
 bash autoagent/lib/roster_merge.py
 bash monitor/src/server/queue/held-calls.ts
+bash monitor/src/server/queue/schemas.ts
+bash monitor/src/server/routes/queue.ts
 bash monitor/test/fixtures/held-call-digests.json
 bash monitor/test/fixtures/unlock-challenges.json
 python requirements.txt

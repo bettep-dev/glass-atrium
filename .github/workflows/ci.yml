@@ -444,6 +444,8 @@ jobs:
               - 'monitor/test/fixtures/held-call-digests.json'
               - 'monitor/test/fixtures/unlock-challenges.json'
               - 'monitor/src/server/queue/held-calls.ts'
+              - 'monitor/src/server/queue/schemas.ts'
+              - 'monitor/src/server/routes/queue.ts'
               # Daemon modules test/ doctor suites load or copy into a sandbox; `autoagent/**` is the
               # python filter. The parts folder whole (the suites copy it whole), the rest exact paths, so
               # other autoagent changes skip this leg. Pinned by scripts/test/ci-change-filter-coverage.bats.
