@@ -600,34 +600,7 @@ passed() {
   done
 }
 
-# The files of the install that the live-code row holds: what the permission hook and the queue-answer command load, the
-# hook itself, the two guards and the command file.
-LIVE_FILES=(
-  glass-atrium
-  hooks/block-owner-impersonation.sh hooks/enforce-delegation.sh hooks/queue-permission-prompt.sh
-  hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/monitor-port-pin.sh
-  hooks/lib/permission-answer.sh hooks/lib/project-env-drop.sh hooks/lib/project-settings-guard.sh
-  hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
-  lib/ga-config-hooks.sh lib/ga-core.sh lib/ga-daemons.sh lib/ga-db.sh lib/ga-deps.sh lib/ga-doctor.sh lib/ga-env.sh
-  lib/ga-launchd.sh lib/ga-queue-answer.sh lib/ga-remote.sh lib/ga-symlink.sh lib/ga-systemd.sh
-  lib/ga-tier-a-subpaths.sh lib/ga-tui-bulldog.sh lib/ga-tui-caps.sh lib/ga-tui-dispatch.sh lib/ga-tui-frame.sh
-  lib/ga-tui-monitor.sh lib/ga-tui-preflight.sh lib/ga-tui-primitives.sh lib/ga-tui-run.sh lib/ga-tui-term.sh
-  lib/ga-tui-workbox.sh
-  scripts/lib/apply-lock.sh scripts/lib/apply-spine.sh scripts/lib/atrium-config.sh scripts/lib/claude-auth-env.sh
-  scripts/lib/fakechat-cleanup.sh scripts/lib/ga-python.sh scripts/lib/path-guard.sh scripts/lib/queue-session.sh
-  scripts/lib/recovery-repos.sh scripts/lib/secret-scan.sh
-)
-
-@test "a command that could write a live file of the permission hook, its guards or the command is refused, a read of it and a write to another copy pass" {
-  local file
-  for file in "${LIVE_FILES[@]}"; do
-    [[ -f "${BATS_TEST_DIRNAME}/../../${file}" ]] || { echo "no such file: ${file}"; return 1; }
-    blocked "printf x >> ~/.glass-atrium/${file}" live-code || return 1
-  done
-  passed "cat $(printf '~/.glass-atrium/%s ' "${LIVE_FILES[@]}")"
-  passed "chmod +x $(printf '%s ' "${LIVE_FILES[@]}")"
-}
-
+# Which files the live-code row holds: live-code-loads.bats.
 @test "a live file is refused in each plain spelling of its path and each way to write it" {
   local command
   local commands=(

@@ -176,14 +176,15 @@ readonly NAME_END='([^a-z0-9_.-]|$)'
 readonly SLASH='/[./]*'
 
 # The files of the install that an answer to a permission prompt rests on, below its root: the permission hook and what
-# it loads or runs, the two guards, and the command file with what the queue-answer command loads, each directly or through
-# another file.
+# it loads or runs, the two guards, the dispatcher that can start them and the command file, each with what it loads,
+# directly or through another file. hooks/test/live-code-loads.bats reads the same set out of the code.
 LIVE_FILES=(
   glass-atrium
-  hooks/block-owner-impersonation.sh hooks/enforce-delegation.sh hooks/queue-permission-prompt.sh
-  hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/monitor-port-pin.sh
-  hooks/lib/permission-answer.sh hooks/lib/project-env-drop.sh hooks/lib/project-settings-guard.sh
-  hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
+  hooks/block-owner-impersonation.sh hooks/dispatch-pretooluse.sh hooks/enforce-delegation.sh hooks/hook-utils.sh
+  hooks/queue-permission-prompt.sh
+  hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh
+  hooks/lib/monitor-port-pin.sh hooks/lib/permission-answer.sh hooks/lib/pipe-drain.sh hooks/lib/project-env-drop.sh
+  hooks/lib/project-settings-guard.sh hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
   lib/ga-config-hooks.sh lib/ga-core.sh lib/ga-daemons.sh lib/ga-db.sh lib/ga-deps.sh lib/ga-doctor.sh lib/ga-env.sh
   lib/ga-launchd.sh lib/ga-queue-answer.sh lib/ga-remote.sh lib/ga-symlink.sh lib/ga-systemd.sh
   lib/ga-tier-a-subpaths.sh lib/ga-tui-bulldog.sh lib/ga-tui-caps.sh lib/ga-tui-dispatch.sh lib/ga-tui-frame.sh
