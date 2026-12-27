@@ -620,6 +620,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.
+- Two saves of Models & budgets at once run one after the other, so both changes
+  are stored and `daemon-config.json` holds both; a save that names an unknown
+  settings group is refused with nothing written. The screen lists and writes
+  the agents of the install that `ATRIUM_ROOT` or `GA_ROOT` names.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
