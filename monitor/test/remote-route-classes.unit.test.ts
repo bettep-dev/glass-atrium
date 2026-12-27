@@ -470,8 +470,13 @@ const RESIGNED_CLAUSES = [
       "only when the host's listing last confirmed the wait; where a deny was pressed on it, it also carries the state of the latest one (sent, denied or not taken) with the monitor's fixed words and the pressed call's tool name and since when that call was held, its program name dropped by the closing; no held call is offered here, and never a held call's id, digest, text, one-time value or that value's hash; the one exception to writing nothing: a look at the held-call store first removes the calls whose hook stopped asking, and each such end writes its one audit row",
   },
 ];
-// SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
-const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
+/** SHA-256 over `route reason` lines (getReasonsDigest), each reason as its sign-off signed it. */
+const REASONS_SHA256 = {
+  // the rows the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE)
+  scan: "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6",
+  // every row of the live table → changes only with a sign-off that signs the changed reason
+  live: "bdd4da5dfdd1f57d614ab6d5153c68a3be491f80d0abaa7ad21003ee5892ed6d",
+};
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
   "POST /api/queue/scan-approvals/consume agent",
@@ -527,6 +532,10 @@ function getTableBeforeUncalledRemoval(): ReviewedRoute[] {
   return rows;
 }
 
+function getReasonsDigest(routes: readonly ReviewedRoute[]): string {
+  return createHash("sha256").update(routes.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
+}
+
 /** Every `METHOD path` the loopback and remote assemblies register, HEAD included as Fastify exposes it. */
 async function collectLiveRoutes(): Promise<Set<string>> {
   const app = Fastify({ logger: false });
@@ -564,6 +573,10 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: REVIEWED_ROUTES.length, sha256: getRouteClassDigest(REVIEWED_ROUTES) }, SIGNED_TABLE);
   });
 
+  test("every reason in the live table is its signed text, so one changed character of any reason fails", () => {
+    assert.equal(getReasonsDigest(REVIEWED_ROUTES), REASONS_SHA256.live, "a changed reason needs a new reviewer sign-off");
+  });
+
   test("the latest sign-off records the signed table and is not superseded", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
@@ -580,8 +593,7 @@ describe("reviewer sign-offs", () => {
       const clauses = RESIGNED_CLAUSES.filter((candidate) => candidate.route === entry.route).reverse();
       return { ...entry, reason: clauses.reduce((reason, clause) => reason.replace(clause.signed, clause.replaced), entry.reason) };
     });
-    const digest = createHash("sha256").update(reverted.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
-    assert.deepEqual([signedCounts, digest], [RESIGNED_CLAUSES.map(() => 1), SCAN_REASONS_TEXT_SHA256]);
+    assert.deepEqual([signedCounts, getReasonsDigest(reverted)], [RESIGNED_CLAUSES.map(() => 1), REASONS_SHA256.scan]);
   });
 
   test("with the two uncalled rows put back, each earlier table listed here verifies over the leading rows, so those two rows alone were removed and the rows after each listed table were appended, not inserted", () => {
