@@ -7,6 +7,11 @@ IFS=$'\n\t'
 trap 'exit 2' EXIT
 
 # taken whole, so that the host's write does not fail, but not waited for: a hook past its time limit refuses nothing
-IFS= read -r -d '' -t 5 _ || true
+message=""
+IFS= read -r -d '' -t 5 message || true
+# a program of its own with an end by alarm, so that no fault in it and no wait of it reaches the refusal
+{
+  /usr/bin/perl -e 'alarm shift; exec { $ARGV[0] } @ARGV; exit 1' 8 /bin/bash -p "${BASH_SOURCE[0]%/*}/host-check-version.sh" <<<"${message}" || true
+} >/dev/null 2>&1
 /usr/bin/printf 'The host check runs no call in this session. Do not try again.\n' >&2 || true
 exit 2

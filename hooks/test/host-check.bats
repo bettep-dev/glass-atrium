@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
-# stops it, nothing of the run lives on. Every start is counted, every call of the session is refused, and a hook may
-# answer only while the run card is good.
+# stops it, nothing of the run lives on. Every start is counted, every call of the session is refused, the version comes
+# from the waiting call's own entry, and a hook may answer only while the run card is good.
 #
 # Hermetic: every test runs a copy of the check in a scratch home, with short times and the one known place of the host
 # taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any other home by itself.
@@ -310,8 +310,8 @@ ROWS
 }
 
 @test "every call of the session is refused before any dialog, a harmless one included, also when the hook fails" {
-  local row change
-  while IFS='|' read -r row change; do
+  local row change kept
+  while IFS='|' read -r row kept change; do
     set_home "${row// /-}"
     (cd "${CODE}" && eval "${change}")
     {
@@ -320,23 +320,99 @@ ROWS
         '{"tool_name":"Read","tool_input":{"file_path":"note.txt"}}' '{"tool_name":"Glob","tool_input":{"pattern":"*"},"is_input_open":true}'
       # longer than a pipe holds
       jq -nc '{tool_name: "Write", tool_input: {file_path: "note.txt", content: ("red\n" * 25000)}}'
-    } >"${ACCOUNT_HOME}/calls"
+    } | grep -E "\"tool_name\":\"(${kept})\"" >"${ACCOUNT_HOME}/calls"
     start_check calls
     wait_for_check || { echo "${row}"; return 1; }
-    [ "$(cat "${ACCOUNT_HOME}/fates")" = $'Bash refused\nBash refused\nEdit refused\nRead refused\nGlob refused\nWrite refused' ] || {
+    [ -s "${ACCOUNT_HOME}/calls" ] && [ "$(cat "${ACCOUNT_HOME}/fates")" = "$(jq -r '.tool_name + " refused"' "${ACCOUNT_HOME}/calls")" ] || {
       echo "${row}: $(<"${ACCOUNT_HOME}/out")"
       cat "${ACCOUNT_HOME}/fates"
       return 1
     }
   done <<'ROWS'
-as installed|:
-the hook ends in another way|printf 'IFS= read -r -d "" -t 5 _\nexit 1\n' >host-check-gate.sh
+as installed|.*|:
+the hook ends in another way|.*|printf 'IFS= read -r -d "" -t 5 _\nexit 1\n' >host-check-gate.sh
+the version cannot be read|Bash|rm host-check-version.sh
+the reading of the version hangs after an input left open|Glob|echo 'exec sleep 60' >host-check-version.sh
 ROWS
 }
 
 @test "the settings of the session prepare no permission and name no hook but the check's own" {
   jq -e '(keys - ["disableAutoMode", "hooks"] == []) and
     ([.hooks[][].hooks[].command] | length > 0 and all(startswith("/bin/bash -p ~/.glass-atrium/hooks/lib/host-check-")))' "${CODE}/host-check-settings.json"
+}
+
+@test "the version of a session is what the entries of its waiting calls name, all written since its process began, and one for all" {
+  local row entries asked change want got
+  perl -pi -e 's{^(readonly CHECK_ENTRY_S=).*}{${1}2}' "${CODE}/host-check-lib.sh"
+  mkdir -p "${RUN}"
+  # stands for the starter and the host: writes the card, enters itself in the run's list, keeps the session's record and
+  # asks about each call. An entry is "<kind> <session> <call> <seconds from now> <version>", a call "<session> <call>".
+  cat >"${ACCOUNT_HOME}/session" <<'EOF'
+umask 077
+export TZ=Asia/Seoul
+source "$1/host-check-lib.sh"
+cd "${CHECK_RUN}"
+rm -f card roots versions record
+add_process "$$"
+own=0f54c2aa-9d1e-4b6f-8a37-5c1de2b09f43 foreign=5b0f6d0e-6f0a-4a52-9f3c-2f1f6f1f7c11
+put_card 1 "${own}" "$(get_steady_s) $(get_boot)" 0
+put_entries() {
+  jq -rn --arg entries "$1" --arg own "${own}" --arg foreign "${foreign}" '$entries | split(", ")[] | split(" ") as [$kind, $session, $call, $after, $version]
+    | {type: $kind, sessionId: {$own, $foreign}[$session], timestamp: (now + ($after | tonumber) | strftime("%Y-%m-%dT%H:%M:%S.512Z")), $version,
+       message: {content: [{type: "tool_use", id: $call}]}} | tojson' >>record
+}
+put_entries "$2"
+eval "$4"
+while read -r session call; do
+  jq -nc --arg session "${!session}" --arg record "${CHECK_RUN}/record" --arg call "${call}" '{session_id: $session, transcript_path: $record, tool_use_id: $call}' \
+    | /bin/bash -p "$1/host-check-version.sh" || true
+done <<<"${3//, /$'\n'}"
+get_session_version || echo none
+exit 0
+EOF
+  while IFS='|' read -r row entries asked change want; do
+    got="$(/bin/bash -p "${ACCOUNT_HOME}/session" "${CODE}" "${entries}" "${asked}" "${change}" 2>&1)" || true
+    [ "${got}" = "${want}" ] || { echo "${row}: ${got}"; return 1; }
+  done <<'ROWS'
+neither the first nor the last entry|assistant own a -60 2.1.300, assistant own b 2 2.1.355, assistant own c 3 2.1.356|own b||2.1.355
+resumed from an older version, no new entry yet|assistant own a -60 2.1.300|own b||none
+an old entry holds the same call|assistant own a -60 2.1.300|own a||none
+an old and a new entry hold the same call|assistant own a -60 2.1.300, assistant own a 2 2.1.355|own a||2.1.355
+two new entries of one call differ|assistant own a 2 2.1.355, assistant own a 3 2.1.356|own a||none
+the entry belongs to another session|assistant foreign a 2 2.1.355|own a||none
+the call belongs to another session|assistant own a 2 2.1.355|foreign a||none
+another kind of line holds the call|api-request-blob own a 2 2.1.356, assistant own a 2 2.1.355|own a||2.1.355
+the entry names no version|assistant own a 2|own a||none
+the entry names more than a version|assistant own a 2 2.1.355-beta|own a||none
+the entry is only half written|assistant own a 2 2.1.355|own a|perl -0pi -e 's/.{9}\n$//' record|none
+half a line stands before the entry||own a|printf '{"type":\n' >record; put_entries "assistant own a 2 2.1.355"|2.1.355
+the entry comes late||own a|(sleep 1; put_entries "assistant own a 2 2.1.355") &|2.1.355
+no record|assistant own a 2 2.1.355|own a|rm record|none
+the session is not of the run|assistant own a 2 2.1.355|own a|: >roots|none
+no good card|assistant own a 2 2.1.355|own a|rm card|none
+two calls under one version|assistant own a 2 2.1.355, assistant own b 3 2.1.355|own a, own b||2.1.355
+two calls under two versions|assistant own a 2 2.1.355, assistant own b 3 2.1.356|own a, own b||none
+the first of two calls has no entry|assistant own b 3 2.1.355|own a, own b||none
+the last of two calls has no entry|assistant own a 2 2.1.355|own a, own b||none
+ROWS
+}
+
+@test "in a session the version is read while each call waits, and without a call there is none" {
+  local row calls want got
+  while IFS='|' read -r row calls want; do
+    set_home "${row// /-}"
+    [ -z "${calls}" ] || jq -nc "${calls} | {tool_name: \"Bash\", tool_input: {command: \"ls\"}}" >"${ACCOUNT_HOME}/calls"
+    touch "${ACCOUNT_HOME}/calls"
+    start_check works
+    wait_for 30 test -e "${ACCOUNT_HOME}/judged" || { echo "${row}"; cat "${ACCOUNT_HOME}/out"; return 1; }
+    got="$(source "${CODE}/host-check-lib.sh" && get_session_version)" || got=none
+    kill -TERM "${starter}"
+    wait_for_check || { echo "${row}"; return 1; }
+    [ "${got}" = "${want}" ] || { echo "${row}: ${got}"; return 1; }
+  done <<'ROWS'
+two calls|1, 2|2.1.355
+no call||none
+ROWS
 }
 
 @test "in a session a hook may answer, until the starter is gone or asks for the end" {

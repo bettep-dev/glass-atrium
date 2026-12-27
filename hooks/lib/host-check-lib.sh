@@ -16,13 +16,15 @@ readonly CHECK_HOME
 readonly CHECK_FOLDER="${CHECK_HOME}/${ANSWER_SETTINGS_HALVES}/host-check" # the session's folder
 readonly CHECK_RUN="${CHECK_FOLDER}-run"                                   # there only while a run is
 readonly CHECK_CARD="${CHECK_RUN}/card"
-readonly CHECK_STARTS="${CHECK_FOLDER}-starts" # the count, which outlives the runs: "<run number> <day> <host version>" a line
+readonly CHECK_VERSIONS="${CHECK_RUN}/versions" # one line "call" for each call of the session, and its version once read
+readonly CHECK_STARTS="${CHECK_FOLDER}-starts"  # the count, which outlives the runs: "<run number> <day> <host version>" a line
 readonly CHECK_SETTINGS="${CHECK_CODE}/host-check-settings.json"
 readonly CHECK_HOSTS=("${CHECK_HOME}/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude)
 # after the first the starter asks for the end; the second is the watcher's, and leaves its signals room in five minutes
 readonly CHECK_RUN_S=270
 readonly CHECK_LIMIT_S=285
 readonly CHECK_VERSION_S=20 # the host's time to say its version
+readonly CHECK_ENTRY_S=5    # the host's time to write a waiting call into the session's record
 readonly CHECK_DAY_STARTS=1
 readonly CHECK_VERSION_STARTS=3
 readonly CHECK_VERSION_FORM='^[0-9]+[.][0-9]+[.][0-9]+$' # read by bash and awk alike
@@ -163,6 +165,17 @@ is_starter_above() {
 # shellcheck disable=SC2310  # each status is a verdict
 is_card_open() {
   is_time_left "${CHECK_LIMIT_S}" && [[ ! -e "${CHECK_RUN}/asked" ]] && is_starter_above
+}
+
+# get_session_version — the one version under which all calls of the session were made; status 1 when there was no call, when
+# the version of one is not read, or when two differ
+get_session_version() {
+  [[ -f "${CHECK_VERSIONS}" ]] || return 1
+  LC_ALL=C awk -v form="${CHECK_VERSION_FORM}" '
+    $0 == "call" { calls++; next }
+    $0 !~ form || (version != "" && $0 != version) { bad = 1 }
+    { version = $0; versions++ }
+    END { if (bad || !calls || versions != calls) exit 1; print version }' "${CHECK_VERSIONS}"
 }
 
 is_watched() {
