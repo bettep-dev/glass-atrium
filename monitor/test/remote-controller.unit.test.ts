@@ -5,9 +5,12 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import type { NetworkInterfaceInfo } from "node:os";
 
+import type { AccessStepOutcome } from "../src/server/remote/admin-routes.js";
 import { type RemoteListenerHandle, RemoteListenerController, getInterfaceAddress } from "../src/server/remote/controller.js";
 import type { RemoteTls } from "../src/server/remote/listener.js";
 import { type NetworkIdentity, type NetworkReadFailure, NetworkReadError } from "../src/server/remote/network.js";
+import type { RemoteSettings } from "../src/server/remote/settings.js";
+import { type AccessStep, RemoteAccessSwitch } from "../src/server/remote/start.js";
 
 const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "02:1b:2c:0d:4e:5f", interface: "en1" };
 const OFFICE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "a4:5e:60:11:22:33", interface: "en1" };
@@ -384,6 +387,81 @@ describe("turning off while a check is still waiting", () => {
       assert.equal(harness.controller.pendingStage, row.expected);
     });
   }
+});
+
+describe("the Mac page's off and a later turn-on", () => {
+  // config still says on → only the switch's own off keeps the listener closed
+  const CONFIG_ON: RemoteSettings = { enabled: true, port: 16443, trusted: [HOME] };
+
+  interface PageSwitch {
+    readonly access: RemoteAccessSwitch;
+    readonly network: { current: NetworkIdentity };
+    readonly getOpen: () => string[];
+  }
+
+  /** The page's switch, booted closed, over controllers that open as soon as the switch asks. */
+  function buildSwitch(runStep: (step: AccessStep) => Promise<AccessStepOutcome>): PageSwitch {
+    const network = { current: HOME };
+    const harnesses: Harness[] = [];
+    const access = new RemoteAccessSwitch(
+      {
+        boot: async () => null,
+        runStep,
+        readSettings: async () => CONFIG_ON,
+        open: async () => {
+          const harness = buildHarness();
+          harnesses.push(harness);
+          await harness.controller.sync();
+          return harness.controller;
+        },
+        isDeviceOff: async () => false,
+        setDeviceOff: async () => undefined,
+        readIdentity: async () => network.current,
+        readLink: async () => "wifi",
+        readHostName: async () => "studio-mac.local",
+        getAddress: () => "192.168.0.10",
+        readCertificate: async () => null,
+        log: { error: () => undefined },
+        now: () => 0,
+      },
+      CONFIG_ON,
+    );
+    return { access, network, getOpen: () => harnesses.flatMap((harness) => getOpenAddresses(harness.opened)) };
+  }
+
+  // arrange → the confirm value the refused turn-on carries
+  const refusals: { name: string; onStep: AccessStepOutcome; arrange: (page: PageSwitch) => Promise<string | null>; expected: AccessStepOutcome | "confirm_stale" }[] = [
+    { name: "a stale confirm value", onStep: "written", arrange: async () => "a-value-no-read-returned", expected: "confirm_stale" },
+    {
+      name: "a network other than the one shown",
+      onStep: "written",
+      arrange: async ({ access, network }) => {
+        const { confirm } = await access.getConfirmFacts();
+        network.current = OFFICE;
+        return confirm;
+      },
+      expected: "network_changed",
+    },
+    { name: "a write step that refuses", onStep: "config_malformed", arrange: async ({ access }) => (await access.getConfirmFacts()).confirm, expected: "config_malformed" },
+  ];
+  for (const row of refusals) {
+    test(`a turn-on refused for ${row.name} leaves the off in force, so a later trust opens nothing`, async () => {
+      const page = buildSwitch(async (step) => (step.act === "on" ? row.onStep : "written"));
+      await page.access.close();
+      const on = await page.access.turnOn(await row.arrange(page));
+      const trust = await page.access.trust((await page.access.getConfirmFacts()).confirm);
+      assert.deepEqual([on.outcome, trust.outcome, page.getOpen()], [row.expected, "written", []]);
+    });
+  }
+
+  test("an off that comes while the on's step is running keeps the listener closed once that step has written", async () => {
+    const page: PageSwitch = buildSwitch(async () => {
+      await page.access.close();
+      return "written";
+    });
+    const on = await page.access.turnOn((await page.access.getConfirmFacts()).confirm);
+    assert.deepEqual([on.outcome, page.getOpen()], ["written", []]);
+  });
 });
 
 describe("the leaf on disk", () => {
