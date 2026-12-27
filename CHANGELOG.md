@@ -420,6 +420,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Adding or deleting an agent works on an install that is not a git repository.
+  The git stage and the manifest step are skipped there, and the command and its
+  dry run each name both.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
