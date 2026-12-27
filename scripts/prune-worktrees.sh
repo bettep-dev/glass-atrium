@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prune-worktrees.sh — worktree close-out: removes a finished delegation's linked worktree once the
-# four-part safe test and this script's own live-agent guard pass, and stops the orphaned processes
-# still running inside it.
+# four-part safe test and this script's own live-agent guard pass. It signals no process: one running
+# inside, whoever started it, keeps the worktree.
 # Usage: prune-worktrees.sh [--apply] [--deployed <sha>] <worktree>...
 #        prune-worktrees.sh --list-all     (every linked worktree of the cwd's repository; listing only)
 #
@@ -15,33 +15,29 @@
 #   session's worktree, not the main checkout, no other deletion; git's refusal is final for that
 #   close-out."
 #
-# Per worktree, each safe-test part reported pass / fail with its fact:
+# Per worktree, each part reported pass / fail with its fact, in this order:
 #   contained — HEAD is an ancestor of main or of --deployed <sha>; either is enough
 #   clean      — git status lists no change and no untracked path; ignored files do not count
 #   lock       — no live writer lock (hooks/lib/worktree-lock.sh → worktree_lock_is_live)
-#   processes  — no process has its cwd inside
-# and a fifth fact, this script's own guard on the process-stop step — stricter than the exception
-# above, never looser:
-#   agents     — no process inside may have a live owner. Owner = the nearest claude process in its
-#                ancestry (itself included): an agent's Bash call runs as a child of its session's
-#                claude process. Another session's process fails the fact whatever the marker count;
-#                one under the caller's own session fails it while any live-agent marker is live
+# and, only where those three pass, so no process is looked at in a worktree that is kept anyway:
+#   agents     — this script's own guard, stricter than the exception above, never looser: no process
+#                inside may have a live owner. Owner = the nearest claude process in its ancestry (itself
+#                included): an agent's Bash call runs as a child of its session's claude process.
+#                Another session's process fails the fact whatever the marker count; one under the
+#                caller's own session fails it while any live-agent marker is live
 #                (hooks/hook-utils.sh → hook_get_live_child_count) — markers say which agents
-#                are live, never where. A process with no claude ancestor is an orphan.
-# Processes --apply can ever signal, TERM only: an orphan, or a process under the caller's own session
-# while no marker is live. Never this run's own chain, never another session's process.
-# Dry run by default. A live lock or a failed agents fact skips the worktree whole: nothing stopped,
-# nothing removed. Otherwise, under --apply, each process inside gets TERM and a bounded wait, a
-# survivor is reported and never KILLed; then, all five passing, `git worktree remove` without --force —
+#                are live, never where.
+#   processes  — no process has its cwd inside; each one found is named with its pid, program and cwd.
+#                One with no claude ancestor counts like any other: no record says which session started
+#                a process, so a finished agent's leftover looks the same as the owner's own program.
+# Dry run by default. Under --apply, all five passing, `git worktree remove` without --force —
 # ignored build output does not make git refuse, it goes with the directory. A git refusal is
 # reported and final. No branch is deleted.
 #
 # Scope boundary: --list-all refuses --apply, since the exception covers only this session's own
-# worktrees and only the caller can name those. Orphans are found by cwd (hooks/lib/worktree-lock.sh →
-# worktree_get_processes, the same listing agent-tracker.sh's SubagentStop advisory reads), not by
-# lib/ga-daemons.sh → clear_unmanaged_pg_orphan's socket / :5432 lookup, which finds the install's
-# server: a scratch cluster's postmaster runs with its cwd in its data dir, so the cwd test finds one
-# inside the worktree, and it gets TERM (postgres smart shutdown) like any other process here.
+# worktrees and only the caller can name those. Processes are found by cwd (hooks/lib/worktree-lock.sh →
+# worktree_get_processes, the same listing agent-tracker.sh's SubagentStop advisory reads): a scratch
+# cluster's postmaster runs with its cwd in its data dir, so one inside the worktree keeps it too.
 #
 # Exit codes:
 #   0 = run complete (a kept worktree is a reported outcome, not an error)
@@ -70,9 +66,6 @@ source "${LOCK_LIB}" || exit 4
 # shellcheck source-path=SCRIPTDIR source=../hooks/hook-utils.sh
 source "${HOOK_UTILS}" || exit 4
 
-TERM_WAIT_SECS="${GA_PRUNE_WORKTREES_TERM_WAIT_SECS:-10}"
-[[ "${TERM_WAIT_SECS}" =~ ^[0-9]+$ ]] || TERM_WAIT_SECS=10
-readonly TERM_WAIT_SECS
 readonly SEP=$'\x1f'
 
 # Verdict functions answer through globals, not $( ): inside one, a handled rc 1 still trips this trap.
@@ -85,8 +78,6 @@ IS_REFUSED=0
 ANCESTOR_PIDS=" "
 OWN_SESSION_PID=""
 TARGETS=()
-REPORT_STOPPED=()
-REPORT_SURVIVORS=()
 REPORT_REMOVED=()
 REPORT_WOULD=()
 REPORT_KEPT=()
@@ -158,7 +149,7 @@ get_linked_worktrees() {
   done <<<"${listing}"
 }
 
-# The run's own process chain: a process here is listed but never signalled.
+# The run's own process chain: the caller itself, so no live owner is sought for a process here.
 get_ancestor_pids() {
   local pid="$$" ppid
   while [[ "${pid}" =~ ^[0-9]+$ ]] && ((pid > 1)); do
@@ -177,19 +168,6 @@ close_out_worktree() {
   fi
   local wt="${RESOLVED_WT}"
   printf 'worktree: %s\n' "${wt}"
-  # shellcheck disable=SC2310  # the lock verdict is branched on
-  if get_live_lock_holder; then
-    printf '  skipped: live writer lock held by %s\n' "${LOCK_HOLDER}"
-    REPORT_KEPT+=("${wt} — lock: fail (live writer lock held by ${LOCK_HOLDER})")
-    return 0
-  fi
-  # shellcheck disable=SC2310  # the live-agent verdict is branched on
-  if ! check_live_agents "${wt}"; then
-    printf '  skipped: %s\n' "${PART_FACT}"
-    REPORT_KEPT+=("${wt} — agents: fail (${PART_FACT})")
-    return 0
-  fi
-  ((APPLY == 0)) || stop_processes_inside
   judge_worktree "${wt}"
 }
 
@@ -263,71 +241,16 @@ get_live_lock_holder() {
   return 1
 }
 
-# A zombie still answers kill -0 until its parent reaps it, yet it runs nothing.
-is_running() {
-  local stat
-  kill -0 "${1}" 2>/dev/null || return 1
-  stat="$(ps -o stat= -p "${1}" 2>/dev/null)" || return 1
-  stat="${stat//[[:space:]]/}"
-  [[ -n "${stat}" && "${stat}" != Z* ]]
-}
-
-# Signals only the listing check_live_agents just judged (worktree_processes_out), never a fresh one:
-# a process that starts inside after that judgment gets no signal and keeps the worktree in judge_worktree.
-stop_processes_inside() {
-  local entry pid
-  SIGNALLED=()
-  for entry in "${worktree_processes_out[@]+"${worktree_processes_out[@]}"}"; do
-    pid="${entry%%"${SEP}"*}"
-    if [[ "${ANCESTOR_PIDS}" == *" ${pid} "* ]]; then
-      printf '  not stopped: pid=%s (this run is its descendant)\n' "${pid}"
-      continue
-    fi
-    if kill -TERM "${pid}" 2>/dev/null; then
-      SIGNALLED+=("${entry}")
-    fi
-  done
-  ((${#SIGNALLED[@]} > 0)) || return 0
-  wait_for_exit
-  record_stop_outcomes
-}
-
-wait_for_exit() {
-  local deadline=$((SECONDS + TERM_WAIT_SECS)) entry is_alive
-  while ((SECONDS <= deadline)); do
-    is_alive=0
-    for entry in "${SIGNALLED[@]}"; do
-      # shellcheck disable=SC2310  # the liveness verdict is branched on
-      if is_running "${entry%%"${SEP}"*}"; then
-        is_alive=1
-      fi
-    done
-    ((is_alive == 1)) || return 0
-    sleep 0.2
-  done
-}
-
-record_stop_outcomes() {
-  local entry pid cwd cmd
-  for entry in "${SIGNALLED[@]}"; do
-    IFS="${SEP}" read -r pid cwd cmd <<<"${entry}"
-    # shellcheck disable=SC2310  # the liveness verdict is branched on
-    if is_running "${pid}"; then
-      REPORT_SURVIVORS+=("pid=${pid} cmd=${cmd} cwd=${cwd} (still running after TERM; no KILL sent)")
-    else
-      REPORT_STOPPED+=("pid=${pid} cmd=${cmd} cwd=${cwd}")
-    fi
-  done
-}
-
 judge_worktree() {
   local wt="${1}"
   FAILED_PARTS=""
   run_part contained check_contained "${wt}"
   run_part clean check_clean "${wt}"
   run_part lock check_lock
-  run_part agents check_live_agents "${wt}"
-  run_part processes check_processes "${wt}"
+  if [[ -z "${FAILED_PARTS}" ]]; then
+    run_part agents check_live_agents "${wt}"
+    run_part processes check_processes "${wt}"
+  fi
   if [[ -n "${FAILED_PARTS}" ]]; then
     REPORT_KEPT+=("${wt} — ${FAILED_PARTS}")
   elif ((APPLY == 0)); then
@@ -421,7 +344,7 @@ check_live_agents() {
 
 # Sets OWNER_FACT to why the first process inside (worktree_processes_out) may have a live owner; rc 1 = none.
 # Owner = nearest claude ancestor: another session's always counts, the caller's own only while $1 > 0
-# agents are live (markers record no main session). No claude ancestor = orphan. This run's chain is skipped.
+# agents are live (markers record no main session). This run's chain is skipped.
 get_owned_process_inside() {
   local live="${1}" entry pid
   for entry in "${worktree_processes_out[@]+"${worktree_processes_out[@]}"}"; do
@@ -502,13 +425,10 @@ remove_worktree() {
 
 print_report() {
   local line
-  for line in "${REPORT_STOPPED[@]+"${REPORT_STOPPED[@]}"}"; do printf 'stopped: %s\n' "${line}"; done
-  for line in "${REPORT_SURVIVORS[@]+"${REPORT_SURVIVORS[@]}"}"; do printf 'survivor: %s\n' "${line}"; done
   for line in "${REPORT_REMOVED[@]+"${REPORT_REMOVED[@]}"}"; do printf 'removed: %s\n' "${line}"; done
   for line in "${REPORT_WOULD[@]+"${REPORT_WOULD[@]}"}"; do printf 'would remove: %s\n' "${line}"; done
   for line in "${REPORT_KEPT[@]+"${REPORT_KEPT[@]}"}"; do printf 'kept: %s\n' "${line}"; done
-  printf 'removed=%d kept=%d stopped=%d survivors=%d apply=%d\n' "${#REPORT_REMOVED[@]}" \
-    "${#REPORT_KEPT[@]}" "${#REPORT_STOPPED[@]}" "${#REPORT_SURVIVORS[@]}" "${APPLY}"
+  printf 'removed=%d kept=%d apply=%d\n' "${#REPORT_REMOVED[@]}" "${#REPORT_KEPT[@]}" "${APPLY}"
 }
 
 main "$@"

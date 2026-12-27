@@ -16,9 +16,11 @@ setup() {
   export WORKTREE_LOCK_DIR="${PW_TMP}/locks"
   export GA_DATA_ROOT="${PW_TMP}/ga"
   LIVE_DIR="${GA_DATA_ROOT}/data/live-children"
-  export GA_PRUNE_WORKTREES_TERM_WAIT_SECS=2
   unset WORKTREE_LOCK_TTL_SECS
   STARTED_PIDS=()
+  # A shell that waits for input for good, with no child of its own.
+  mkfifo "${PW_TMP}/silent"
+  WAITING_SHELL=(bash -c 'read -r _ <"$1"' _ "${PW_TMP}/silent")
   git init -q -b main "${REPO}"
   printf 'build/\n' >"${REPO}/.gitignore"
   printf 'one\n' >"${REPO}/tracked.txt"
@@ -180,10 +182,16 @@ is_registered() {
   git -C "${REPO}" rev-parse --verify -q refs/heads/feat >/dev/null || { echo "branch deleted"; return 1; }
 }
 
-@test "--apply keeps each worktree that fails a safe-test part and names that part" {
-  local -a rows=(unmerged dirty untracked locked)
-  local row wt
-  for row in "${rows[@]}"; do
+@test "--apply keeps each worktree that fails a safe-test part, names that part and leaves its shell alone" {
+  local -a rows=(
+    'unmerged|contained: fail'
+    'dirty|clean: fail'
+    'untracked|clean: fail'
+    'locked|lock: fail (live writer lock held by agent-live)'
+  )
+  local entry row reason wt
+  for entry in "${rows[@]}"; do
+    IFS='|' read -r row reason <<<"${entry}"
     wt="$(add_worktree "${row}")"
     case "${row}" in
       unmerged) repo_commit "${wt}" "work not in main" ;;
@@ -191,23 +199,14 @@ is_registered() {
       untracked) printf 'new\n' >"${wt}/new.txt" ;;
       locked) hold_lock "${wt}" >/dev/null ;;
     esac
-  done
+    start_detached_inside "${wt}" "${WAITING_SHELL[@]}" || { echo "${row}: not started"; return 1; }
 
-  local -a expect=(
-    'unmerged|contained: fail'
-    'dirty|clean: fail'
-    'untracked|clean: fail'
-    'locked|skipped: live writer lock held by agent-live'
-  )
-  local pair reason
-  for pair in "${expect[@]}"; do
-    row="${pair%%|*}"
-    reason="${pair#*|}"
-    wt="${PW_TMP}/${row}"
     run bash "${PRUNE_SH}" --apply "${wt}"
     [ "${status}" -eq 0 ] || { echo "${row}: exit ${status}: ${output}"; return 1; }
-    [[ "${output}" == *"${reason}"* ]] || { echo "${row}: reason missing: ${output}"; return 1; }
-    [[ "${output}" == *"kept: ${wt}"* ]] || { echo "${row}: not reported kept: ${output}"; return 1; }
+
+    kill -0 "${INSIDE_PID}" || { echo "${row}: shell ended: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — ${reason}"* ]] || { echo "${row}: reason missing: ${output}"; return 1; }
+    [[ "${output}" != *"pid=${INSIDE_PID}"* ]] || { echo "${row}: processes looked at: ${output}"; return 1; }
     [ -d "${wt}" ] || { echo "${row}: removed: ${output}"; return 1; }
   done
 }
@@ -238,95 +237,49 @@ is_registered() {
   kill -0 "${INSIDE_PID}" || { echo "dry run stopped the process"; return 1; }
 }
 
-@test "--apply leaves a process inside a live-locked worktree running" {
-  local wt
-  wt="$(add_worktree feat)"
-  hold_lock "${wt}" >/dev/null
-  start_inside "${wt}" sleep 300
-
-  run bash "${PRUNE_SH}" --apply "${wt}"
-  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
-
-  kill -0 "${INSIDE_PID}" || { echo "process stopped despite the live lock: ${output}"; return 1; }
-  [[ "${output}" == *"skipped: live writer lock"* ]] || { echo "skip not reported: ${output}"; return 1; }
-  [ -d "${wt}" ] || { echo "removed despite the live lock"; return 1; }
-}
-
-@test "--apply stops a process inside with TERM, reports it, then removes the worktree" {
-  local wt
-  wt="$(add_worktree feat)"
-  start_inside "${wt}" sleep 300
-
-  run bash "${PRUNE_SH}" --apply "${wt}"
-  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
-
-  [[ "${output}" == *"stopped: pid=${INSIDE_PID} "*"cwd=${wt}"* ]] || { echo "stop not reported: ${output}"; return 1; }
-  ! kill -0 "${INSIDE_PID}" 2>/dev/null || { echo "process still running"; return 1; }
-  [[ "${output}" == *"removed: ${wt}"* ]] || { echo "not removed: ${output}"; return 1; }
-}
-
-@test "--apply reports a process that survives TERM, sends no KILL, and keeps the worktree" {
-  local wt
-  wt="$(add_worktree feat)"
-  start_inside "${wt}" perl -e '$SIG{TERM} = "IGNORE"; sleep 300'
-
-  run bash "${PRUNE_SH}" --apply "${wt}"
-  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
-
-  [[ "${output}" == *"survivor: pid=${INSIDE_PID} "* ]] || { echo "survivor not reported: ${output}"; return 1; }
-  kill -0 "${INSIDE_PID}" || { echo "the survivor was killed"; return 1; }
-  [[ "${output}" == *"kept: ${wt}"*"processes: fail"* ]] || { echo "not kept on processes: ${output}"; return 1; }
-  [ -d "${wt}" ] || { echo "removed with a survivor inside"; return 1; }
-}
-
-@test "--apply stops nothing and removes nothing while another session or a live agent may own a process inside" {
+@test "--apply ends no shell inside a passing worktree and keeps it, naming the program, whoever started it" {
   local -a rows=(
-    'live agent, process under the caller own session|live|own|kept'
-    'agent marker past its TTL, process under the caller own session|stale|own|removed'
-    'live agent, process under no session|live|none|removed'
-    'agent marker past its TTL, process under another session|stale|other|kept'
-    'live agent, process under another session|live|other|kept'
+    'live agent, shell under the caller own session|live|own|agents: fail (pid='
+    'agent marker past its TTL, shell under the caller own session|stale|own|processes: fail (1 inside: pid='
+    'live agent, shell whose parent is gone|live|none|processes: fail (1 inside: pid='
+    'agent marker past its TTL, shell under another session|stale|other|agents: fail (pid='
+    'live agent, shell under another session|live|other|agents: fail (pid='
   )
-  local row name agent session outcome wt marker n=0
+  local row name agent session part wt marker n=0
   for row in "${rows[@]}"; do
-    IFS='|' read -r name agent session outcome <<<"${row}"
+    IFS='|' read -r name agent session part <<<"${row}"
     n=$((n + 1))
     marker="$(mark_live_agent "agent-${n}")"
     [[ "${agent}" == live ]] || touch -t 202001010000 "${marker}"
     wt="$(add_worktree "row${n}")"
     case "${session}" in
       own)
-        run prune_in_own_session "${wt}" sleep 300
+        run prune_in_own_session "${wt}" "${WAITING_SHELL[@]}"
         [[ -s "${PW_TMP}/child.pid" ]] || { echo "${name}: not started: ${output}"; return 1; }
         INSIDE_PID="$(<"${PW_TMP}/child.pid")"
         STARTED_PIDS+=("${INSIDE_PID}")
         rm -- "${PW_TMP}/child.pid"
         ;;
       other)
-        start_under_session "${wt}" sleep 300 || { echo "${name}: not started"; return 1; }
+        start_under_session "${wt}" "${WAITING_SHELL[@]}" || { echo "${name}: not started"; return 1; }
         run bash "${PRUNE_SH}" --apply "${wt}"
         ;;
       none)
-        start_detached_inside "${wt}" sleep 300 || { echo "${name}: not started"; return 1; }
+        start_detached_inside "${wt}" "${WAITING_SHELL[@]}" || { echo "${name}: not started"; return 1; }
         run bash "${PRUNE_SH}" --apply "${wt}"
         ;;
     esac
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
-    if [[ "${outcome}" == kept ]]; then
-      kill -0 "${INSIDE_PID}" || { echo "${name}: process stopped: ${output}"; return 1; }
-      [[ "${output}" == *"skipped: "*"pid=${INSIDE_PID}"* ]] || { echo "${name}: skip not reported: ${output}"; return 1; }
-      [[ "${output}" == *"kept: ${wt} — agents: fail"* ]] || { echo "${name}: part not named: ${output}"; return 1; }
-      [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
-    else
-      [[ "${output}" == *"stopped: pid=${INSIDE_PID} "* ]] || { echo "${name}: not stopped: ${output}"; return 1; }
-      [[ "${output}" == *"removed: ${wt}"* ]] || { echo "${name}: not removed: ${output}"; return 1; }
-    fi
+    kill -0 "${INSIDE_PID}" || { echo "${name}: shell ended: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — ${part}${INSIDE_PID} "*"cmd=bash cwd=${wt}"* ]] \
+      || { echo "${name}: part or program not named: ${output}"; return 1; }
+    [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
     rm -- "${marker}"
   done
 }
 
-@test "--apply never signals another session's process that starts inside after the ownership check" {
+@test "--apply keeps a worktree when a process starts inside it after the agents check" {
   local wt
   wt="$(add_worktree feat)"
   make_session_launcher
@@ -362,8 +315,8 @@ SHIM
   STARTED_PIDS+=("${INSIDE_PID}" "$(<"${PW_TMP}/session.pid")")
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
 
-  kill -0 "${INSIDE_PID}" || { echo "another session's process was signalled: ${output}"; return 1; }
-  [[ "${output}" == *"kept: ${wt} — agents: fail (pid=${INSIDE_PID} runs under another Claude session"* ]] \
+  kill -0 "${INSIDE_PID}" || { echo "late process ended: ${output}"; return 1; }
+  [[ "${output}" == *"kept: ${wt} — processes: fail (1 inside: pid=${INSIDE_PID} "* ]] \
     || { echo "reason not printed: ${output}"; return 1; }
   [ -d "${wt}" ] || { echo "removed: ${output}"; return 1; }
 }
