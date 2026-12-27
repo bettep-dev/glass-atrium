@@ -182,7 +182,9 @@ export const DEVICE_PARAMS_SCHEMA = {
 /** Every route answers only the page's own script, same-origin by fetch metadata; the loopback Host allowlist runs at the root. */
 export async function registerRemoteAdminRoutes(app: FastifyInstance, deps: RemoteAdminDeps): Promise<void> {
   await app.register(async (scope) => {
+    // in this order → the 403s, then the body check; a hook that answers ends the chain
     scope.addHook("onRequest", refuseUnlessMacPage);
+    scope.addHook("onRequest", refuseBody);
     scope.addHook("onSend", setNoStoreHeader);
     // the page prints a failed act's body → a schema refusal or a throw answers a fixed code, never its message
     scope.setErrorHandler(replyOpaqueError);
@@ -221,13 +223,20 @@ function buildLimitHook(limit: WindowLimit, deps: Pick<RemoteAdminDeps, "now">):
   return buildWindowLimitHook(new WindowLimiter(limit, deps.now ?? Date.now));
 }
 
-// GET included: the root request guard never judges a GET, and a device list is not for a neighbour page or a document's image
-async function refuseUnlessMacPage(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
+/**
+ * onRequest hook: 403 unless the page's own script asks, with this start's page session. It judges the caller alone → a route
+ * that takes no body adds refuseBody after it.
+ * GET included: the root request guard never judges a GET, and a device list is not for a neighbour page or a document's image.
+ */
+export async function refuseUnlessMacPage(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
   if (request.headers["sec-fetch-site"] !== "same-origin") return reply.code(403).send({ error: "not_mac_page" });
   if (request.headers[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return reply.code(403).send({ error: "not_mac_page" });
   if (!hasOwnerSession(request)) return reply.code(403).send({ error: OWNER_SESSION_ERROR });
-  if (hasBody(request)) return reply.code(400).send({ error: "body_not_allowed" });
   return undefined;
+}
+
+export async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
+  return hasBody(request) ? reply.code(400).send({ error: "body_not_allowed" }) : undefined;
 }
 
 async function openRegistration(request: FastifyRequest, reply: FastifyReply, deps: RemoteAdminDeps): Promise<FastifyReply> {
