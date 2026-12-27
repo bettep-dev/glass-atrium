@@ -107,12 +107,24 @@ collect_patterns() {
     log "note: git user.email unset — email pattern skipped"
   fi
   host="$(hostname -s 2>/dev/null || true)" # GA-ABSORB[handled@add_pattern-empty-guard]: empty host skipped there
-  add_pattern "${host}" "w"
+  add_host_pattern "${host}"
   if command -v scutil >/dev/null 2>&1; then
     # GA-ABSORB[handled@add_pattern-empty-guard]: empty LocalHostName skipped there
     local_host="$(scutil --get LocalHostName 2>/dev/null || true)"
-    add_pattern "${local_host}" "w"
+    [[ "${local_host}" == "${host}" ]] || add_host_pattern "${local_host}"
   fi
+}
+
+# A short host name ("mac", "build") is an ordinary word too → a pattern only from this length on.
+readonly HOST_NAME_MIN_CHARS=6
+
+add_host_pattern() {
+  local name="$1"
+  if [[ -n "${name}" && ${#name} -lt ${HOST_NAME_MIN_CHARS} ]]; then
+    log "note: host name of ${#name} chars skipped — under ${HOST_NAME_MIN_CHARS} it also matches ordinary words"
+    return 0
+  fi
+  add_pattern "${name}" "w"
 }
 
 # Public-identifier precision filter
