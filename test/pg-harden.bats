@@ -77,6 +77,62 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${backup}" ]]
 }
 
+# A trust cluster whose user has set both access settings and one unrelated setting; copies of the
+# settings file and pg_hba.conf go to T, for access_files_are_back.
+start_customized_cluster() {
+  start_trust_cluster || return 1
+  q "ALTER SYSTEM SET listen_addresses = '127.0.0.1'"
+  q "ALTER SYSTEM SET unix_socket_permissions = '0770'"
+  q "ALTER SYSTEM SET work_mem = '7MB'"
+  pg_ctl -D "${DATA}" -l "${T}/log" -w -s restart
+  cp "${DATA}/postgresql.auto.conf" "${T}/auto.before"
+  cp "${DATA}/pg_hba.conf" "${T}/hba.before"
+}
+
+access_files_are_back() {
+  diff "${T}/auto.before" "${DATA}/postgresql.auto.conf" && diff "${T}/hba.before" "${DATA}/pg_hba.conf"
+}
+
+# wrap TOOL BODY — a TOOL ahead of the real one on PATH; BODY sees the real one as REAL.
+wrap() {
+  mkdir -p "${T}/wrap"
+  printf '#!/usr/bin/env bash\nREAL=%q\nT=%q\n%s\n' "$(command -v "$1")" "${T}" "$2" >"${T}/wrap/$1"
+  chmod +x "${T}/wrap/$1"
+  PATH="${T}/wrap:${PATH}"
+}
+
+@test "a settings change the server refuses half-way gives the user's own settings and pg_hba.conf back" {
+  start_customized_cluster
+  # -q marks the ALTER SYSTEM call: its first statement goes through, the second does not
+  wrap psql 'if [[ " $* " != *" -q "* ]]; then exec "${REAL}" "$@"; fi
+head -n 1 | "${REAL}" "$@"
+exit 3'
+  run ga_pg_harden
+  [[ "${status}" -eq 1 && "${output}" == *"ALTER SYSTEM failed"* ]] || { echo "${output}"; return 1; }
+  access_files_are_back
+}
+
+@test "a server that does not come back after the restart gets the user's own settings and pg_hba.conf back" {
+  start_customized_cluster
+  # the first restart ends with the server down, the next one is real
+  wrap pg_ctl 'if [[ " $* " != *" restart "* || -e "${T}/restart-failed" ]]; then exec "${REAL}" "$@"; fi
+: >"${T}/restart-failed"
+"${REAL}" -D "$2" -w -s -m fast stop
+exit 1'
+  run ga_pg_harden
+  [[ "${status}" -eq 1 && "${output}" == *"did not come back after the restart"* ]] || { echo "${output}"; return 1; }
+  access_files_are_back
+  [[ "$(q 'SHOW listen_addresses')" == "127.0.0.1" && "$(q 'SHOW unix_socket_permissions')" == "0770" ]]
+}
+
+@test "an access file that cannot be put back is named with the copy to use, and the other one still goes back" {
+  printf 'old\n' >"${T}/copy"
+  printf 'new\n' >"${T}/file"
+  run ga_pg_access_restore "${T}/no-such-dir/file" "${T}/copy" "${T}/file" "${T}/copy"
+  [[ "${output}" == *"${T}/no-such-dir/file NOT restored — copy ${T}/copy over it"* ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${T}/file")" == "old" ]]
+}
+
 @test "a cluster that also holds another program's database is left as it is, with the steps printed" {
   start_trust_cluster
   q 'CREATE DATABASE otherapp'

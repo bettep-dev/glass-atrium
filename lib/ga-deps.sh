@@ -1104,10 +1104,11 @@ ga_pg_harden_guide() {
 # Changes only a cluster that (a) is the brew postgresql@N keg's data dir GA manages, and (b) holds no
 # database but postgres, template0/1 and glass_atrium*: another program's database may rely on TCP or
 # trust, so that cluster gets the guide instead. GA_PG_HARDEN=0 skips it (the guide still prints).
-# A restart that does not come back restores the old pg_hba.conf and settings and fails loudly.
+# postgresql.auto.conf, which ALTER SYSTEM rewrites, is kept the same way: a refused ALTER SYSTEM and a
+# restart that does not come back both put the two files back whole and fail loudly.
 ga_pg_harden() {
   local -x PGCONNECT_TIMEOUT=5
-  local verdict major dir live_dir others hba hba_new backup
+  local verdict major dir live_dir others hba hba_new backup settings settings_backup
   local -a psql_s
   verdict="$(ga_detect_pg_exposure)"
   case "${verdict}" in
@@ -1146,6 +1147,11 @@ ga_pg_harden() {
   fi
   backup="${hba}.ga-backup-$(date +%s)"
   cp -p -- "${hba}" "${backup}" && chmod -- 600 "${backup}" || return 1
+  settings="${dir}/postgresql.auto.conf"
+  settings_backup="${settings}.ga-backup-${backup##*-}"
+  # the server reads a missing file as an empty one
+  [[ -e "${settings}" ]] || (umask 077 && : >"${settings}") || return 1
+  cp -p -- "${settings}" "${settings_backup}" || return 1
   hba_new="${hba}.ga-new"
   if ! (umask 077 && ga_pg_hba_body >"${hba_new}" && mv -f -- "${hba_new}" "${hba}"); then
     if ga_guard_path "${hba_new}"; then rm -f -- "${hba_new:?}"; fi
@@ -1155,21 +1161,15 @@ ga_pg_harden() {
 ALTER SYSTEM SET listen_addresses = '';
 ALTER SYSTEM SET unix_socket_permissions = '0700';
 SQL
-    cp -p -- "${backup}" "${hba}"
-    printf 'ga_pg_harden: ALTER SYSTEM failed — pg_hba.conf restored from %s\n' "${backup}" >&2
+    printf 'ga_pg_harden: ALTER SYSTEM failed\n' >&2
+    ga_pg_access_restore "${hba}" "${backup}" "${settings}" "${settings_backup}"
     return 1
   fi
   # listen_addresses and unix_socket_permissions take effect only at a restart
   if ! ga_pg_restart "${major}" "${dir}" || ! ga_pg_wait_ready; then
-    cp -p -- "${backup}" "${hba}"
-    if ga_guard_path "${dir}"; then rm -f -- "${dir:?}/postgresql.auto.conf.ga-tmp"; fi
-    # drop the two ALTER SYSTEM lines so the next start uses the old settings again
-    if [[ -f "${dir}/postgresql.auto.conf" ]]; then
-      grep -vE '^(listen_addresses|unix_socket_permissions)[[:space:]]*=' -- "${dir}/postgresql.auto.conf" >"${dir}/postgresql.auto.conf.ga-tmp" \
-        && mv -f -- "${dir}/postgresql.auto.conf.ga-tmp" "${dir}/postgresql.auto.conf"
-    fi
+    ga_pg_access_restore "${hba}" "${backup}" "${settings}" "${settings_backup}"
     ga_pg_restart "${major}" "${dir}" >/dev/null 2>&1 || true
-    printf 'ga_pg_harden: the server did not come back after the restart — pg_hba.conf and the settings were restored (backup %s); start it with: brew services restart postgresql@%s\n' "${backup}" "${major}" >&2
+    printf 'ga_pg_harden: the server did not come back after the restart with the new access settings; start it with: brew services restart postgresql@%s\n' "${major}" >&2
     return 1
   fi
   verdict="$(ga_detect_pg_exposure)"
@@ -1177,8 +1177,21 @@ SQL
     printf 'ga_pg_harden: still %s after the restart — check %s by hand\n' "${verdict}" "${hba}" >&2
     return 1
   fi
-  printf 'PostgreSQL restricted to this user: socket only (peer), TCP off, socket mode 0700 (old pg_hba.conf: %s)\n' "${backup}" >&2
+  printf 'PostgreSQL restricted to this user: socket only (peer), TCP off, socket mode 0700 (old files: %s, %s)\n' "${backup}" "${settings_backup}" >&2
   return 0
+}
+
+# ga_pg_access_restore FILE COPY [FILE COPY…] — put each FILE back from its COPY, one line for each; a
+# failed write names the COPY to put back by hand.
+ga_pg_access_restore() {
+  while [[ $# -ge 2 ]]; do
+    if cp -p -- "$2" "$1"; then
+      printf 'ga_pg_harden: %s restored from %s\n' "$1" "$2" >&2
+    else
+      printf 'ga_pg_harden: %s NOT restored — copy %s over it before the server starts again\n' "$1" "$2" >&2
+    fi
+    shift 2
+  done
 }
 
 # ga_pg_restart — restart the brew postgresql@$1 cluster at $2: through brew services when it manages the
