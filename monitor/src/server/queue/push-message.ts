@@ -7,7 +7,7 @@ import { type ECDH, createCipheriv, createECDH, hkdfSync, randomBytes } from "no
 
 import type { WaitingItem, WaitingKind } from "./items.js";
 import type { PushSigner } from "./push-key.js";
-import { type BrowserKeys, PUSH_POINT, type PushTarget } from "./push-subscriptions.js";
+import { type BrowserKeys, PUSH, type PushTarget } from "./push-subscriptions.js";
 
 export const PUSH_MESSAGE = {
   /** A count stops here: one past the largest number a notification shows. */
@@ -99,7 +99,7 @@ export function encryptContent(content: Uint8Array, browser: BrowserKeys, conten
 }
 
 function buildSeed(): MessageSeed {
-  const pair = createECDH(PUSH_POINT.CURVE);
+  const pair = createECDH(PUSH.POINT.CURVE);
   pair.generateKeys();
   return { salt: randomBytes(FORM.SALT_BYTES), pair };
 }

@@ -15,7 +15,7 @@ import { errnoCode, getErrorFacts } from "../errno.js";
 import { readExecFileFailure } from "../exec-failure.js";
 import { logger } from "../logger.js";
 import { TurnLine } from "../turn-line.js";
-import { PUSH_POINT, deleteAllSubscriptions } from "./push-subscriptions.js";
+import { PUSH, deleteAllSubscriptions } from "./push-subscriptions.js";
 
 /** Fixed places → no request, config key or environment variable moves the key; `DIR` is handed in, so no test can reach it unasked. */
 export const PUSH_KEY = {
@@ -125,7 +125,7 @@ async function runOnDisk(work: () => Promise<unknown>): Promise<void> {
 }
 
 async function putKeyFile(file: string): Promise<void> {
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: PUSH_POINT.CURVE });
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: PUSH.POINT.CURVE });
   // exclusive → a file that came up meanwhile, a link included, is neither written over nor through
   const handle = await open(file, "wx", 0o600);
   try {
@@ -188,7 +188,7 @@ function buildSigner(pem: Buffer): PushSigner | null {
   try {
     const privateKey = createPrivateKey(pem);
     const publicKey = createPublicKey(privateKey);
-    if (publicKey.asymmetricKeyDetails?.namedCurve !== PUSH_POINT.CURVE) return null;
+    if (publicKey.asymmetricKeyDetails?.namedCurve !== PUSH.POINT.CURVE) return null;
     const sign = (data: Uint8Array): Buffer => createSignature("sha256", data, { key: privateKey, dsaEncoding: FORM.SIGNATURE });
     // a damaged file can still be read as a key whose halves do not belong together
     const isPair = verify("sha256", PAIR_PROBE, { key: publicKey, dsaEncoding: FORM.SIGNATURE }, sign(PAIR_PROBE));
@@ -201,5 +201,5 @@ function buildSigner(pem: Buffer): PushSigner | null {
 
 function getPointText(publicKey: ReturnType<typeof createPublicKey>): string {
   const { x = "", y = "" } = publicKey.export({ format: "jwk" });
-  return Buffer.concat([Buffer.of(PUSH_POINT.UNCOMPRESSED), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]).toString("base64url");
+  return Buffer.concat([Buffer.of(PUSH.POINT.UNCOMPRESSED), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]).toString("base64url");
 }

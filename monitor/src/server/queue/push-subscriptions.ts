@@ -13,16 +13,14 @@ export const PUSH = {
   BROWSERS_MAX: 10,
   ADDRESS_LENGTH_MAX: 1024,
   KEY_BYTES: { p256dh: 65, auth: 16 },
+  /**
+   * The exact push host each kind of row may name; `null` → none, every address of that kind is refused.
+   * SECURITY: fixed here → never read from a request, a config file or the environment.
+   */
+  HOST: { computer: "fcm.googleapis.com", device: null },
+  /** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
+  POINT: { CURVE: "prime256v1", UNCOMPRESSED: 4 },
 } as const;
-
-/**
- * The exact push host each kind of row may name; `null` → none, every address of that kind is refused.
- * SECURITY: fixed here → never read from a request, a config file or the environment.
- */
-const PUSH_HOST: Readonly<Record<"computer" | "device", string | null>> = { computer: "fcm.googleapis.com", device: null };
-
-/** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
-export const PUSH_POINT = { CURVE: "prime256v1", UNCOMPRESSED: 4 } as const;
 
 type PushDb = Prisma.TransactionClient;
 
@@ -99,7 +97,7 @@ export function getAddressRefusal(address: string, remoteDeviceId: bigint | null
   const url = address.length <= PUSH.ADDRESS_LENGTH_MAX ? URL.parse(address) : null;
   // the parser's own spelling only → no backslash, line break or empty user part, and one row per address whatever its case
   if (url === null || url.href !== address || !isPlainHttps(url)) return "address_invalid";
-  return url.hostname === PUSH_HOST[remoteDeviceId === null ? "computer" : "device"] ? null : "host_refused";
+  return url.hostname === PUSH.HOST[remoteDeviceId === null ? "computer" : "device"] ? null : "host_refused";
 }
 
 function isPlainHttps(url: URL): boolean {
@@ -122,9 +120,9 @@ function getExactBytes(text: string, length: number): Uint8Array<ArrayBuffer> | 
 }
 
 function isCurvePoint(point: Uint8Array): boolean {
-  if (point[0] !== PUSH_POINT.UNCOMPRESSED) return false;
+  if (point[0] !== PUSH.POINT.UNCOMPRESSED) return false;
   try {
-    ECDH.convertKey(point, PUSH_POINT.CURVE);
+    ECDH.convertKey(point, PUSH.POINT.CURVE);
     return true;
   } catch {
     // the platform throws on a point off the curve and offers no other test
@@ -162,17 +160,19 @@ function isSameBrowser(stored: StoredBrowser, keys: BrowserKeys): boolean {
 }
 
 /** A browser to send to: one of this computer, or of a device that is not removed. */
-const TARGET_WHERE = { OR: [{ remoteDeviceId: null }, { remoteDevice: { revokedAt: null } }] } satisfies Prisma.QueuePushSubscriptionWhereInput;
-const TARGET_SELECT = { id: true, remoteDeviceId: true, address: true, p256dh: true, auth: true, lastAnnouncedItemId: true } satisfies Prisma.QueuePushSubscriptionSelect;
+const TARGET = {
+  WHERE: { OR: [{ remoteDeviceId: null }, { remoteDevice: { revokedAt: null } }] },
+  SELECT: { id: true, remoteDeviceId: true, address: true, p256dh: true, auth: true, lastAnnouncedItemId: true },
+} satisfies { WHERE: Prisma.QueuePushSubscriptionWhereInput; SELECT: Prisma.QueuePushSubscriptionSelect };
 
 /** Every browser to send to, oldest first; at most this computer's limit plus one per registered device. */
 export function findSubscriptions(db: PushDb): Promise<PushTarget[]> {
-  return runInStore(() => db.queuePushSubscription.findMany({ where: TARGET_WHERE, orderBy: { id: "asc" }, select: TARGET_SELECT }));
+  return runInStore(() => db.queuePushSubscription.findMany({ where: TARGET.WHERE, orderBy: { id: "asc" }, select: TARGET.SELECT }));
 }
 
 /** One of them, read afresh right before its send; null → turned off or its device removed meanwhile. */
 export function findSubscription(db: PushDb, id: bigint): Promise<PushTarget | null> {
-  return runInStore(() => db.queuePushSubscription.findFirst({ where: { ...TARGET_WHERE, id }, select: TARGET_SELECT }));
+  return runInStore(() => db.queuePushSubscription.findFirst({ where: { ...TARGET.WHERE, id }, select: TARGET.SELECT }));
 }
 
 export async function getSubscriptionOverview(db: PushDb): Promise<PushOverview> {
