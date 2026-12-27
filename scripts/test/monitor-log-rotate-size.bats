@@ -135,3 +135,42 @@ line3"
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
   [ "$(wc -c <"${MR_TMP}/victim.bin" | tr -d ' ')" -eq $((51 * 1024 * 1024)) ] || { echo "symlink target truncated"; return 1; }
 }
+
+# --- nothing the writer or another tool put there is lost --------------------
+
+@test "an archive followed by the live log is the log as written, whichever step a line lands in" {
+  local step home log real
+  for step in cp gzip; do
+    home="${MR_TMP}/${step}" log="${MR_TMP}/${step}/.claude/logs/monitor.out.log"
+    mkdir -p "${home}/.claude/logs" "${home}/bin"
+    { head -c $((51 * 1024 * 1024)) /dev/zero; printf '\nlast line before\n'; } >"${log}"
+    { cat "${log}"; printf 'line during %s\n' "${step}"; } >"${home}/written"
+    # The writer: one line added the moment the step's own work is done.
+    real="$(command -v "${step}")"
+    printf '#!/usr/bin/env bash\n%q "$@" || exit\nprintf "line during %s\\n" >>%q\n' "${real}" "${step}" "${log}" >"${home}/bin/${step}"
+    chmod +x "${home}/bin/${step}"
+
+    run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${home}/bin:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 0 ] || { echo "${step}: exit ${status}: ${output}"; return 1; }
+    { gzip -dc "${log}".*.gz; cat "${log}"; } | cmp - "${home}/written" \
+      || { echo "${step}: a line is lost, doubled or out of order; live log: $(cat "${log}")"; return 1; }
+  done
+}
+
+@test "the prune removes old archives of this script and keeps every other .gz" {
+  local logdir="${MR_TMP}/.claude/logs" data="${MR_TMP}/.glass-atrium/logs"
+  # Both archive kinds come from a real run, so their names are the script's own.
+  head -c $((51 * 1024 * 1024)) /dev/zero >"${logdir}/monitor.out.log"
+  printf 'old wiki loop line\n' >"${MR_TMP}/tmpsink/wiki-daemon-loop.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  ls "${logdir}"/monitor.out.log.*.gz "${data}"/wiki-daemon-loop.log.legacy-tmp.*.gz || return 1
+
+  local -a foreign=("${logdir}/export.gz" "${logdir}/monitor.out.log.saved.gz" "${data}/pg-backup.log.saved.gz")
+  touch "${foreign[@]}"
+  touch -t 202001010000 "${logdir}"/*.gz "${data}"/*.gz
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ "$(ls "${logdir}"/*.gz "${data}"/*.gz)" == "$(printf '%s\n' "${foreign[@]}")" ] \
+    || { echo "left: $(ls "${logdir}"/*.gz "${data}"/*.gz)"; return 1; }
+}

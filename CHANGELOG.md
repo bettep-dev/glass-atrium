@@ -987,6 +987,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
+- A nightly database dump gets its final name only once it is complete, so a
+  failed run takes no place among the 14 kept dumps. The nightly log rotation
+  keeps the lines written while it copies and compresses a log, and deletes only
+  its own old archives, never another `.gz` in the log folder.
 
 ### Fixed
 
