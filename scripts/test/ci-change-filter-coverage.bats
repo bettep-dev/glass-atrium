@@ -144,6 +144,7 @@ monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
 monitor hooks/pricing.json
+monitor hooks/queue-permission-prompt.sh
 monitor autoagent/daemon_cycle_parts/aa_progress.py
 monitor test/fixtures/configd/global-ipv4.txt
 monitor .github/actions/install-playwright-chromium/action.yml
@@ -151,10 +152,11 @@ monitor .github/actions/retry-apt-install/action.yml
 monitor .github/actions/setup-postgres-peer-auth/action.yml'
 
 # `<leg> <folder>` rows — folders that leg's suites read whole (the test/ doctor suites copy the
-# daemon parts, check-migration-contract.bats checks the migration tree, Python suites replay every
-# migration), so a new file there needs no new row.
+# daemon parts, check-migration-contract.bats checks the migration tree, the answer-settings suites read
+# every example, Python suites replay every migration), so a new file there needs no new row.
 LEG_FOLDERS='bash autoagent/daemon_cycle_parts
 bash monitor/prisma/migrations
+bash monitor/test/fixtures/answer-settings
 python monitor/prisma/migrations'
 
 LEGS=(bash python monitor)

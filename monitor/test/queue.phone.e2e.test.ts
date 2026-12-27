@@ -16,7 +16,7 @@ import {
   closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getPermissionPromptFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, PROMPT_ID, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -125,9 +125,10 @@ function getTwoAccountFixture(label = SECOND_ACCOUNT): QueueFixture {
   return { ...rest, items: [{ ...first!, session: { ...first!.session, profileLabel: label } }, ...others] };
 }
 const LONG_SCAN_READY = "2 of 3 lines assign a literal value.";
+const PROMPT_READY = "Answer it in the session's terminal.";
 
-// every sheet kind in one list: the prose report, decision and relay, the relay read's refusal, a one-line and the three-line secret approval
-const getEveryViewFixture = () => getScanApprovalFixture({ ...getProseFixture(), relays: getRelayThreadFixture() });
+// every sheet kind in one list: the prose report, decision and relay, the relay read's refusal, a one-line and the three-line secret approval, a permission prompt
+const getEveryViewFixture = () => getPermissionPromptFixture(getScanApprovalFixture({ ...getProseFixture(), relays: getRelayThreadFixture() }));
 const SHEETS = [
   { name: "a decision", row: "#queue-row-103", ready: "Options" },
   { name: "a report", row: "#queue-row-101", ready: "마이그레이션 순서" },
@@ -135,6 +136,7 @@ const SHEETS = [
   { name: "a refused relay", row: '.queue-row[aria-label^="Refused relay"]', ready: "Refused relay from" },
   { name: "a one-line secret approval", row: `#queue-row-${SCAN_IDS.one}`, ready: "⚠ Literal value" },
   { name: "the three-line secret approval with its 4,000-character line", row: `#queue-row-${SCAN_IDS.long}`, ready: LONG_SCAN_READY },
+  { name: "a permission prompt", row: `#queue-row-${PROMPT_ID}`, ready: PROMPT_READY },
 ];
 
 async function openRowSheet(page: Page, row: string, ready: string): Promise<void> {
@@ -1340,6 +1342,7 @@ describe("the Queue page on a phone", () => {
       { name: "a decision with Resend", getFixture: withResend, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Resend", "Send answer"], hasBox: true },
       { name: "an open report", getFixture: getRestFixture, id: REPORT.id, ready: REPORT.title, labels: ["Read later", "Mark as read", "Send order"], hasBox: true },
       { name: "a secret approval", getFixture: () => getScanApprovalFixture(), id: SCAN_IDS.long, ready: LONG_SCAN_READY, labels: ["Answer later", "Send answer"], hasBox: false },
+      { name: "a permission prompt", getFixture: () => getPermissionPromptFixture(), id: PROMPT_ID, ready: PROMPT_READY, labels: ["Read later", "Mark as read"], hasBox: false },
     ];
     for (const viewport of PHONES) {
       for (const row of ROWS) {
@@ -1852,6 +1855,7 @@ describe("the Queue page on a phone", () => {
       { name: "Orders", open: VIEWS[2]!.open, prose: [] },
       { name: "a decision's sheet", open: (page: Page) => openSheet(page, DECISION.id, DECISION.title), prose: ["15px"] },
       { name: "a secret approval's sheet", open: (page: Page) => openSheet(page, SCAN_IDS.long, LONG_SCAN_READY), prose: ["15px"] },
+      { name: "a permission prompt's sheet", open: (page: Page) => openSheet(page, PROMPT_ID, PROMPT_READY), prose: [] },
     ];
     // a tap target: buttons, disclosures, links outside running prose, list and rail rows; a box or a radio by the row or label that holds it
     const CONTROLS = 'button, summary, select, a[href], [role="button"], [role="option"], [role="menuitem"], label.queue-rail-row';
@@ -1863,7 +1867,7 @@ describe("the Queue page on a phone", () => {
 
     for (const place of PLACES) {
       test(`in ${place.name} every drawn control is at least 44 tall, an icon button 44 wide too`, async () => {
-        harness.fixture = getScanApprovalFixture();
+        harness.fixture = getPermissionPromptFixture(getScanApprovalFixture());
         const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
         await place.open(page);
         const small = await getSmallTargets(page, ".queue-screen");
@@ -1873,7 +1877,7 @@ describe("the Queue page on a phone", () => {
       });
 
       test(`in ${place.name} no drawn text computes under 13 px, and an open item's prose computes 15`, async () => {
-        harness.fixture = getScanApprovalFixture();
+        harness.fixture = getPermissionPromptFixture(getScanApprovalFixture());
         const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
         await place.open(page);
         const sizes = await page.evaluate(() => {

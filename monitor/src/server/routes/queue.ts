@@ -7,26 +7,39 @@ import path from "node:path";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { insertAudit, setAuditRecorded, setAuditTarget } from "../middleware/audit-log.js";
+import { insertAudit, setAuditRecorded, setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
+import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
+import { QueueRequestError } from "../queue/errors.js";
+import { HELD_CALL_LIMIT, type OpenedCall, getCallAgentOrThrow, heldCalls } from "../queue/held-calls.js";
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
-import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
+import { createItem, getClaimViews, getCount, getItemOrThrow, takeDeny, withdrawPromptItems } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
+import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
+import type { TargetDeps } from "../queue/prompt-target.js";
+import { HeldCallWatchService, endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
-import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
+import { deregisterSession, findSessionState, putSessionName, registerSession } from "../queue/registry.js";
+import { findClaudePath } from "../queue/resume-spawn.js";
 import { secretRequests } from "../queue/scan-approvals.js";
 import { buildHostAllowlistHook } from "../queue/request-gate.js";
 import { hasBrowserSignal } from "../request-guards.js";
+import { setNoStoreHeader } from "../response-headers.js";
 import {
+  CALL_DIGEST_HEADER,
   ackBodySchema,
   deregisterBodySchema,
+  heldCallClaimSchema,
+  heldCallHeadersSchema,
   pendingBodySchema,
   pendingCountBodySchema,
   postItemBodySchema,
+  promptEndedBodySchema,
+  promptOpenedBodySchema,
   registerRouteBodySchema,
   relayBodySchema,
   scanApprovalConsumeBodySchema,
@@ -40,6 +53,8 @@ import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest, reg
 /** Title 200 + body 20000 + options 20000 chars at up to 4 UTF-8 bytes each, plus JSON framing. */
 const POST_ROUTE_OPTIONS = { bodyLimit: 192 * 1024 } as const;
 const SESSION_ONLY_ROUTE_OPTIONS = { ...POST_ROUTE_OPTIONS, onRequest: refuseBrowserRequest } as const;
+/** The body is the call's own bytes, nothing around them. */
+const HELD_CALL_ROUTE_OPTIONS = { bodyLimit: HELD_CALL_LIMIT.CALL_BYTES, onRequest: refuseBrowserRequest } as const;
 
 export interface QueueRouteOptions {
   /** Port the Host allowlist and the page-origin leg pin (`127.0.0.1:<port>` · `localhost:<port>` · `[::1]:<port>`). */
@@ -52,6 +67,10 @@ export interface QueueRouteOptions {
   imageDir: string;
   /** The install's secret scanner the relay and post routes run, fixed here so no request can name another. */
   scannerPath: string;
+  /** The `claude` whose session listing the held calls are checked against, fixed here; null → no listing is ever read. */
+  hostProgramPath: string | null;
+  /** For a suite alone, which reads its own source; absent → getAnswerSettings, by its fixed path. */
+  getAnswerSettings?: () => Promise<AnswerSettings>;
 }
 
 /** Defaults resolved at registration time (never import time) → a GA_ROOT set after import still wins. */
@@ -63,6 +82,7 @@ export function resolveQueueRouteOptions(): QueueRouteOptions {
     cliPath: getQueueCliPath(gaRoot),
     imageDir: getQueueImageDir(gaRoot),
     scannerPath: getSecretScannerPath(gaRoot),
+    hostProgramPath: findClaudePath(),
   };
 }
 
@@ -83,6 +103,8 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
   registerScanApprovalRoutes(app);
+  registerPermissionPromptRoutes(app, options);
+  await app.register(heldCallPlugin, options);
   await app.register(sessionUploadPlugin, options);
   await app.register(ownerRoutesPlugin, options);
 }
@@ -105,9 +127,11 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       route: "/api/queue/sessions/deregister",
       schema: deregisterBodySchema,
       input: request.body,
-      work: (body) => {
+      work: async (body) => {
         setAuditTarget(request, { sessionId: body.sessionId });
-        return deregisterSession(body).then((result) => ({ ok: true, ...result }));
+        const result = await deregisterSession(body);
+        if (result.isEnded) await endSessionPrompts(body.sessionId);
+        return { ok: true, ...result };
       },
     }),
   );
@@ -255,6 +279,110 @@ function registerScanApprovalRoutes(app: FastifyInstance): void {
       },
     }),
   );
+}
+
+// The permission-prompt hook's two calls: an unauthenticated claim, for display only; neither decides, allows, denies or answers a prompt
+function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: TargetDeps): void {
+  app.post("/api/queue/permission-prompts", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts",
+      schema: promptOpenedBodySchema,
+      input: request.body,
+      work: async (body) => {
+        const opened = await permissionPrompts.open(body, targetDeps);
+        // the agent opened a prompt in a later turn → its earlier one is over
+        if (opened.replacedId !== null) await withdrawPromptItems({ promptReportId: opened.replacedId });
+        return getPromptReply(request, body.sessionId, opened.id);
+      },
+    }),
+  );
+  app.post("/api/queue/permission-prompts/end", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts/end",
+      schema: promptEndedBodySchema,
+      input: request.body,
+      work: async (body) => getPromptReply(request, body.sessionId, await endAgentPrompt(body.sessionId, body.agentId)),
+    }),
+  );
+}
+
+// The reply and the audit row name the same report; null = the end touched none
+function getPromptReply(request: FastifyRequest, sessionId: string, reportId: string | null): { reportId: string | null } {
+  setAuditTarget(request, { sessionId, reportId });
+  return { reportId };
+}
+
+// The permission hook's three calls for the one it waits on: hand it in, keep asking, take the owner's deny; nothing here makes one.
+// Its own encapsulated plugin → the raw-bytes parser and the no-store mark reach these three alone
+async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+  app.addHook("onSend", setNoStoreHeader);
+  registerHeldCallOpenRoute(app, options);
+  registerHeldCallClaimRoutes(app);
+}
+
+function registerHeldCallOpenRoute(app: FastifyInstance, options: QueueRouteOptions): void {
+  const readSettings = options.getAnswerSettings ?? getAnswerSettings;
+  const watcher = new HeldCallWatchService(options.hostProgramPath);
+  app.addHook("onClose", () => watcher.stop());
+  app.post("/api/queue/held-calls/open", HELD_CALL_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/held-calls/open",
+      schema: heldCallHeadersSchema,
+      input: request.headers,
+      work: async ({ [CALL_DIGEST_HEADER]: digest }) => {
+        const opened = await openHeldCall(request, digest, readSettings);
+        watcher.watch(opened.id);
+        // not awaited → the hook's hold waits for no scan; its card shows no program until then
+        void heldCalls.putProgram(opened.id, options).catch((error: unknown) => request.log.warn({ err: error, callId: opened.id }, "held call's program not searched — its card shows the tool alone"));
+        reply.code(201);
+        return opened;
+      },
+    }),
+  );
+}
+
+function registerHeldCallClaimRoutes(app: FastifyInstance): void {
+  // No look at the session here: a reported end would otherwise end the hold, as its hook could no longer ask
+  app.post("/api/queue/held-calls/ask", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/held-calls/ask",
+      schema: heldCallClaimSchema,
+      input: request.body,
+      work: async ({ id, nonce }) => ({ isHeld: heldCalls.ask(id, nonce), hasAnswer: heldCalls.hasAnswer(id, nonce) }),
+    }),
+  );
+  // Nothing to collect reads alike for an unknown call, a wrong value, a deny already taken and a call never pressed
+  app.post("/api/queue/held-calls/collect", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/held-calls/collect",
+      schema: heldCallClaimSchema,
+      input: request.body,
+      work: async ({ id, nonce }) => takeDeny(id, nonce) ?? { answer: null },
+    }),
+  );
+}
+
+/** Every check before the store's own leaves each held call as it was, whoever's call this claims to be. */
+async function openHeldCall(request: FastifyRequest, digest: string, readSettings: () => Promise<AnswerSettings>): Promise<OpenedCall> {
+  // a body of another type was parsed, so its bytes are gone → empty, which the store's own check refuses
+  const bytes = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
+  const { sessionId } = getCallAgentOrThrow(bytes);
+  setAuditSession(request, sessionId);
+  if ((await readSettings()).level === "off") {
+    throw new QueueRequestError(409, "answering_off", "answering from the Queue page is off, so no call is held");
+  }
+  await assertSessionLive(sessionId);
+  const opened = heldCalls.open(bytes, digest);
+  setAuditTarget(request, { sessionId, callId: opened.id });
+  request.log.info({ callId: opened.id }, "permission call held");
+  return opened;
+}
+
+async function assertSessionLive(sessionId: string): Promise<void> {
+  const state = await findSessionState(sessionId);
+  if (state === null) throw new QueueRequestError(404, "unknown_session", "session not registered");
+  if (state !== "live") throw new QueueRequestError(409, "session_not_live", "the session is not live, so its call is not held");
 }
 
 async function recordRelayRefusal(request: FastifyRequest, outcome: RelayRefusal, refusal: ReturnType<typeof getRefusalResponse>): Promise<void> {

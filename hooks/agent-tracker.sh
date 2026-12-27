@@ -16,17 +16,16 @@ INPUT=$(hook_read_input)
 TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S%z)
 
 # ONE interpreter pass parses the lifecycle fields, applies the agent_type
-# disambiguation, and prints two lines: a TAB-joined
+# disambiguation, and prints a TAB-joined
 # "<event>\t<agent_type>\t<agent_id>\t<stop_hook_active>" log tuple (consumed by
-# emit_error and the live-child marker below) then the core.agent_events envelope handed
-# straight to _pg_dual_write.py's single-row path. Replaces the prior 4x
-# hook_get_field field-extract spawns + a redundant envelope-building wrapper
-# interpreter (5 python3 per fire -> 2). A parse failure loud-fails to stderr and
-# exits nonzero; the `|| exit 0` keeps the hook non-blocking without swallowing the
-# signal. Values cross via os.environ, never shell expansion (SC2016 pattern).
+# emit_error and the live-child marker below), then the marker's body, then, as the last line, the
+# core.agent_events envelope handed straight to _pg_dual_write.py's single-row path: 2 python3 per fire,
+# this pass and that writer. A parse failure loud-fails to stderr and exits nonzero; the `|| exit 0` keeps
+# the hook non-blocking without swallowing the signal. Values cross via os.environ, never shell expansion
+# (SC2016 pattern).
 # shellcheck disable=SC2016
 PARSED=$(TIMESTAMP="${TIMESTAMP}" python3 -I -S -c '
-import json, os, sys
+import json, os, sys, time
 
 try:
     d = json.load(sys.stdin)
@@ -67,28 +66,50 @@ log_type = agent_type.replace("\t", " ").replace("\n", " ")
 log_aid = agent_id.replace("\t", " ").replace("\n", " ")
 log_active = "true" if d.get("stop_hook_active") is True else "false"
 sys.stdout.write(log_event + "\t" + log_type + "\t" + log_aid + "\t" + log_active + "\n")
-# Line 2: the single-row envelope handed straight to the writer below.
+# The live-child marker, one key=value line each: values are cut and hold no control character, so none
+# can add a line. The project is the start directory the event names.
+def get_line(value):
+    text = value if isinstance(value, str) else ""
+    return "".join(ch if ch.isprintable() else " " for ch in text)[:1024]
+
+for key, value in (("type", d.get("agent_type")), ("session", d.get("session_id")), ("project", d.get("cwd")),
+                   ("transcript", d.get("transcript_path")), ("started", str(int(time.time())))):
+    sys.stdout.write(key + "=" + get_line(value) + "\n")
+# Last line: the single-row envelope handed straight to the writer below.
 sys.stdout.write(json.dumps(envelope) + "\n")
 ' <<<"${INPUT}") || exit 0
 
 # Split the parse-pass output with pure parameter expansion (set -e safe, no
-# subprocess): line 1 = the log tuple, line 2 = the PG envelope.
+# subprocess): first line = the log tuple, last line = the PG envelope, between them the marker's body.
 LOG_TUPLE="${PARSED%%$'\n'*}"
-ENVELOPE="${PARSED#*$'\n'}"
+ENVELOPE="${PARSED##*$'\n'}"
+MARKER_BODY="${PARSED#*$'\n'}"
+MARKER_BODY="${MARKER_BODY%$'\n'*}"
 IFS=$'\t' read -r HOOK_EVENT AGENT_TYPE AGENT_ID STOP_ACTIVE <<<"${LOG_TUPLE}"
 
 # --- C1-H/C2-H live-child marker (ADVISORY OBSERVABILITY ONLY) -----------------
-# One empty file per live subagent: created on SubagentStart, removed on SubagentStop.
+# One file per live subagent: created on SubagentStart, removed on SubagentStop.
 # enforce-commit-guard.sh reads the directory to note that a child MAY still be
 # running when the orchestrator commits.
 # HONEST BACKING: this marker does NOT enforce the worktree-isolation rule and must
 # never be described as doing so. SubagentStart's payload carries a cwd
 # (shared-hook-capability-contract.md), but whether it is the child's own worktree is
-# unmeasured, so the marker names no location — it answers "is a child live", never
+# unmeasured, so the marker's `project` is no proof of one — it answers "is a child live", never
 # "is a child live in THIS worktree", and it therefore false-positives on exactly the
 # correctly-isolated configuration the rule encourages. Pure bash by design: the
 # hook's 2-python3-per-fire perf invariant is pinned by agent-tracker.bats.
 marker_key="$(hook_path_safe_key "${AGENT_ID}")"
+
+# Keeps what the marker says past its delete, for a send-back that comes after it (hook_set_live_child_marker),
+# and drops what was kept of agents that ended long ago. Best effort: without it the agent works on as an unknown one.
+keep_live_child_body() {
+  mkdir -p "${ENDED_CHILD_DIR}" 2>/dev/null || return 0
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${ENDED_CHILD_DIR}"; then
+    find "${ENDED_CHILD_DIR:?}" -type f -mmin "+${ENDED_CHILD_KEEP_MIN}" -delete 2>/dev/null
+  fi || true
+  cp -- "${1}" "${ENDED_CHILD_DIR}/" 2>/dev/null || true
+}
 
 # Status 0 once the marker is gone; a refused path or a failed delete counts as kept (DATA-075).
 delete_live_child_marker() {
@@ -166,7 +187,7 @@ if [[ -n "${marker_key}" ]] && ! is_continued_stop; then
   case "${HOOK_EVENT}" in
     SubagentStart)
       # shellcheck disable=SC2310  # the write's status IS the DATA-074 branch
-      if ! hook_set_live_child_marker "${marker_key}"; then
+      if ! hook_set_live_child_marker "${marker_key}" "${MARKER_BODY}"; then
         emit_error "DATA-074" "warn" \
           "live-child marker write failed — the commit-time live-child advisory will under-report" \
           "Check permissions/free space on ${LIVE_CHILD_DIR}" \
@@ -177,6 +198,7 @@ if [[ -n "${marker_key}" ]] && ! is_continued_stop; then
       delete_send_back "${marker_key}"
       ;;
     SubagentStop)
+      [[ ! -s "${LIVE_CHILD_DIR}/${marker_key}" ]] || keep_live_child_body "${LIVE_CHILD_DIR}/${marker_key}"
       # shellcheck disable=SC2310  # the delete's status IS the DATA-075 branch — set -e disable intended
       if [[ -e "${LIVE_CHILD_DIR}/${marker_key}" ]] && ! delete_live_child_marker "${LIVE_CHILD_DIR}/${marker_key}"; then
         emit_error "DATA-075" "warn" \

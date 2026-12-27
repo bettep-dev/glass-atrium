@@ -1,11 +1,12 @@
 // Session text secret check for posts and relays: runs the install's one scanner (scripts/lib/secret-scan.sh) with no shell, no argument, a
 // constant environment and the text on stdin only; its exit contract is read fail-closed, so only a clean exit passes.
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { logger } from "../logger.js";
 import { TurnLine } from "../turn-line.js";
+import { killChildGroup } from "./child-group.js";
 
 export const SCAN = {
   // under the queue client's own limit per request (scripts/lib/queue-ops.sh → QUEUE_OPS_MAX_TIME_S, test-bound) → the sender gets the refusal, not its own timeout
@@ -106,7 +107,7 @@ function runScanner(scannerPath: string, text: string, timeoutMs: number): Promi
     let isTimedOut = false;
     const timer = setTimeout(() => {
       isTimedOut = true;
-      killGroup(child);
+      killChildGroup(child, "secret scanner group already gone at its timeout");
     }, timeoutMs);
     // a spawn failure may end in both events → the first one stands, a promise ignores a second resolve
     const settle = (end: Pick<ScannerRun, "code" | "signal" | "error">) => {
@@ -131,14 +132,4 @@ function logFailure(route: ScanSource["route"], run: ScannerRun, time: { elapsed
   if (error !== undefined) logger.warn({ route, err: error }, `secret scanner failed to start — ${refused}`);
   else if (isTimedOut) logger.warn({ route, code, signal, isTimedOut, ...time }, `secret scanner timed out — ${refused}`);
   else logger.warn({ route, code, signal }, `secret scanner ended outside its exit contract — ${refused}`);
-}
-
-// detached → the scanner leads its own group, so its grep or sleep children die with it
-function killGroup(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  try {
-    process.kill(-child.pid, "SIGKILL");
-  } catch (error) {
-    logger.debug({ err: error, pid: child.pid }, "secret scanner group already gone at its timeout");
-  }
 }

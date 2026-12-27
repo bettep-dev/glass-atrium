@@ -440,6 +440,7 @@ jobs:
               # scripts/test/check-migration-contract.bats reads every migration (the pairing
               # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
               - 'monitor/prisma/migrations/**'
+              - 'monitor/test/fixtures/answer-settings/**'
               # Daemon modules test/ doctor suites load or copy into a sandbox; `autoagent/**` is the
               # python filter. The parts folder whole (the suites copy it whole), the rest exact paths, so
               # other autoagent changes skip this leg. Pinned by scripts/test/ci-change-filter-coverage.bats.
@@ -553,6 +554,7 @@ jobs:
               - 'hooks/lib/style-ref-consts.sh'
               - 'hooks/lib/styleref-roster.sh'
               - 'hooks/pricing.json'
+              - 'hooks/queue-permission-prompt.sh'
               - 'autoagent/daemon_cycle_parts/aa_progress.py'
               # configd records shared with test/remote-access-cli.bats, read by
               # monitor/test/remote-network.unit.test.ts. Pinned by

@@ -399,6 +399,9 @@ const NON_AUDITED_MUTATIONS: ReadonlySet<string> = new Set([
   "/api/queue/pending/count",
   // the relay recipients read: a POST only to carry the session id in a body, it writes no row
   "/api/queue/peers",
+  // the permission hook's polls while it waits: the hold they keep alive has its own row at the start and at the end
+  "/api/queue/held-calls/ask",
+  "/api/queue/held-calls/collect",
   // an upload decides nothing on an item; the send or reply that claims it is audited
   "/api/queue/owner/images",
 ]);
