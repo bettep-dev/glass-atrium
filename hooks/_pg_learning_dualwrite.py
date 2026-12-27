@@ -690,7 +690,7 @@ def put_learning_pattern_status(
 # Param-name 3-layer mapping (with documented rename):
 #   file value (POSIX float)  → PG column           → python kwarg
 #   --                          name                  name (PK; varchar(64))
-#   `time.time()` → datetime    last_processed_ts     last_processed_ts
+#   epoch → zoned datetime      last_processed_ts     last_processed_ts
 #   --                          lag_seconds           lag_seconds (nullable)
 #
 # Single-row pattern keyed on the name PK, which also backs the UPSERT conflict.
@@ -712,12 +712,17 @@ def update_aggregator_state(
     """UPSERT single-row state for the named aggregator.
 
     Returns elapsed_ms. Never raises on PG errors. Raises ValueError on input
-    validation only.
+    validation only, a last_processed_ts without a zone included.
     """
     if not name or not isinstance(name, str):
         raise ValueError("name must be non-empty str")
     if len(name) > 64:
         raise ValueError("name exceeds varchar(64): %d chars" % len(name))
+    # the server reads a time without a zone in its own zone → another instant than the caller's
+    if not isinstance(last_processed_ts, datetime) or last_processed_ts.utcoffset() is None:
+        raise ValueError(
+            "last_processed_ts must be a datetime with a zone, got %r" % (last_processed_ts,)
+        )
     if lag_seconds is not None and not isinstance(lag_seconds, int):
         raise ValueError("lag_seconds must be int or None, got %r" % (lag_seconds,))
 
