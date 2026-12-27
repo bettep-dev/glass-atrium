@@ -175,7 +175,7 @@ setup() {
   git -C "${GA}" show "${BASE}:${f}" >"${orig}"
   widen_tools "${orig}" >"${widened}"
   # The fixture must genuinely differ, or the row demonstrates nothing.
-  ! cmp -s "${orig}" "${widened}"
+  ! cmp -s "${orig}" "${widened}" || return 1
   [[ "$(identity_of_file "${orig}")" != "$(identity_of_file "${widened}")" ]]
 }
 

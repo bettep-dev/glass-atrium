@@ -971,6 +971,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- The self-improvement apply lands a proposal when the agents folder, or a folder
+  above it, is a symbolic link. A target whose real path is outside the agents
+  folder is refused, whatever link leads to it.
 
 ### Fixed
 

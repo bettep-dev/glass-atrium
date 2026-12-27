@@ -1731,9 +1731,9 @@ MOCK
     echo "ID=${_update_job_id}"
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ID=777"* ]]                              # adopted the pre-created row id
-  ! grep -q "INSERT INTO core.update_job" "${WORK}/psql.log" # adopted, never re-INSERTed
-  grep -q "heartbeat_at = now()" "${WORK}/psql.log"          # heartbeated the adopted row
+  [[ "$output" == *"ID=777"* ]]                                          # adopted the pre-created row id
+  ! grep -q "INSERT INTO core.update_job" "${WORK}/psql.log" || return 1 # adopted, never re-INSERTed
+  grep -q "heartbeat_at = now()" "${WORK}/psql.log"                      # heartbeated the adopted row
 }
 
 @test "P3: ATRIUM_UPDATE_DB=off (and interactive mode) performs ZERO psql calls" {
