@@ -16,6 +16,7 @@
 # no-op (each enumerated source is already gone). Dir moves are MERGE-per-entry
 # (a blind dir-to-dir `mv` NESTS on BSD when the target exists). `.apply-lock` is
 # REGENERABLE (Trashed, never moved). Nothing is `rm`'d — removals go to ~/.Trash.
+# A source whose target differs is not moved: both stay, and the run ends with EXIT_LEFTOVERS.
 #
 # Test seams (fixture-root dry-run mode — bats never touches real dirs or launchd):
 #   GA_MIGRATE_SRC_ROOT   legacy root   (default ${HOME}/.claude)
@@ -91,8 +92,14 @@ source "${SCRIPT_DIR}/../lib/ga-tier-a-subpaths.sh" || {
 QUIESCED=0
 RESUMED=0
 
+# Sources left in place because their target differs.
+LEFTOVERS=0
+readonly EXIT_LEFTOVERS=3
+
+# The write runs in a childless subshell and its status is ignored → an interrupted write never
+# decides the exit.
 log() {
-  printf '[migrate-ga-data] %s\n' "$*" >&2
+  (printf '[migrate-ga-data] %s\n' "$*") >&2 || true
 }
 
 usage() {
@@ -102,6 +109,8 @@ Usage: migrate-claude-to-ga-data.sh [--dry-run] [--help]
 One-time idempotent Tier-A relocation of ~/.claude runtime state to ~/.glass-atrium.
   --dry-run   Preview every planned action without mutating anything or touching launchd.
   --help      Show this help.
+
+Exit: 0 done · 1 error · 2 unknown argument · 3 done with leftovers (a source and its target differ, so both stay)
 EOF
 }
 
@@ -139,12 +148,30 @@ trash() {
   fi
 }
 
+# is_same_entry SRC DST — DST already holds what SRC holds: two regular files with the same bytes, or two
+# symlinks with the same target. Every other pair, one that cannot be read included, counts as different.
+is_same_entry() {
+  local link
+  if [[ -L "$1" && -L "$2" ]]; then
+    link="$(readlink -- "$1")" && [[ "${link}" == "$(readlink -- "$2")" ]]
+    return
+  fi
+  [[ -f "$1" && -f "$2" && ! -L "$1" && ! -L "$2" ]] && cmp -s -- "$1" "$2"
+}
+
+# keep_both SRC DST — leave a differing pair as it is and count it for the final status.
+keep_both() {
+  LEFTOVERS=$((LEFTOVERS + 1))
+  log "both stay, they differ: $1 and $2"
+}
+
 # merge_move SRC DST — relocate SRC into DST idempotently.
 #   dir  → mkdir DST, then move each ENTRY per-item (a blind `mv` NESTS on BSD when
 #          DST already exists); regenerable entries are Trashed; the emptied SRC dir
 #          is rmdir'd (only when empty — a retained Tier-C nested child keeps it).
-#   file → move when DST is absent; a DST that already exists means SRC is a stale
+#   file → move when DST is absent; a DST with the same content means SRC is a stale
 #          duplicate from a prior partial run → Trash it.
+#   DST differs (a directory against a non-directory included) → keep_both.
 #   absent SRC → clean no-op (idempotent re-run).
 merge_move() {
   local src="$1" dst="$2"
@@ -154,6 +181,10 @@ merge_move() {
   [[ "${src}" -ef "${dst}" ]] && return 0
 
   if [[ -d "${src}" && ! -L "${src}" ]]; then
+    if [[ (-e "${dst}" || -L "${dst}") && ! -d "${dst}" ]]; then
+      keep_both "${src}" "${dst}"
+      return 0
+    fi
     _do mkdir -p -- "${dst}"
     local entry base
     # find -print0 iterates immediate children incl. dotfiles without a shopt-state
@@ -174,13 +205,15 @@ merge_move() {
   fi
 
   # file / symlink
-  if [[ -e "${dst}" || -L "${dst}" ]]; then
-    log "target exists — source is a stale duplicate: ${src}"
-    trash "${src}"
-  else
+  if [[ ! -e "${dst}" && ! -L "${dst}" ]]; then
     _do mkdir -p -- "$(dirname -- "${dst}")"
     _do mv -- "${src}" "${dst}"
     log "moved: ${src} -> ${dst}"
+  elif is_same_entry "${src}" "${dst}"; then
+    log "target holds the same content — source is a stale duplicate: ${src}"
+    trash "${src}"
+  else
+    keep_both "${src}" "${dst}"
   fi
 }
 
@@ -309,6 +342,10 @@ main() {
     resume
   fi
 
+  if [[ "${LEFTOVERS}" -gt 0 ]]; then
+    log "done with leftovers: ${LEFTOVERS} of the entries under ${SRC_ROOT} differ from their target, so both stay (each pair is named above). For each pair, move the copy you do not want to the Trash, then run this again."
+    exit "${EXIT_LEFTOVERS}"
+  fi
   log "done"
 }
 
