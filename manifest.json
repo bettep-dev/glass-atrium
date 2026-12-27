@@ -1895,7 +1895,7 @@
     "hooks/lib/pricing_loader.py": "119210eb6dfdf2196a7b117b6b86fcd6733492134a06136647cd1ae45fcaa2e3",
     "hooks/lib/process_listing.py": "80ad768d38a62eb77946572d1d7fc6178a9e6a80027583e2ab60a8d2dec82f56",
     "hooks/lib/project-env-drop.sh": "0cc09290dc6b274c3e1f8f3dabb2c6ef999403d43da2beb171d2cb9177ad2458",
-    "hooks/lib/project-settings-guard.sh": "85c0f710b89150a3680e967b8176d6b041505e5e2a2ec0d37e028f8227d41153",
+    "hooks/lib/project-settings-guard.sh": "42fd45f46a1894a84a60d816d50a5ab404e404f231d0ff8f250573dc7f9c51e7",
     "hooks/lib/reply_language.py": "f291471a0a4718c0782058ed69bb4f7940655f6458bea503632574bccdccf9d7",
     "hooks/lib/review-flag-reasons.sh": "8a1ffe4edb09746cde36cb7f120e496b8f49d6e57d1b68f812603ab4fae5d1a1",
     "hooks/lib/scan-approval.sh": "196c1972c711e67529d698f0bdd48da8965385ff0ef7d8f477e39386ef8020e1",

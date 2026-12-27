@@ -185,7 +185,7 @@ project_guard_is_user_dir() {
 # rest as kind other.
 project_guard_read_files() {
   [[ -f "${1}/.claude/settings.json" || -f "${1}/.claude/settings.local.json" ]] || return 0
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "${1}" ${2:+"${2}"} 2>/dev/null
+  _project_guard_run_reader "${1}" ${2:+"${2}"}
 }
 
 # project_guard_read DIR — project_guard_read_files, with nothing for the user's own settings dir.
@@ -212,7 +212,12 @@ project_guard_findings() {
 # project_guard_count_foreign_permission_hooks FILE — how many hooks the settings file FILE, a project's or the
 # user's, binds to PermissionRequest that are not this install's own. Non-zero and no count when it cannot be read.
 project_guard_count_foreign_permission_hooks() {
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "$1" permission-hooks 2>/dev/null
+  _project_guard_run_reader "$1" permission-hooks
+}
+
+# _project_guard_run_reader ARG... — PROJECT_GUARD_PY over its arguments, with the interpreter's own status.
+_project_guard_run_reader() {
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "$@" 2>/dev/null
 }
 
 # project_guard_is_kept NAME — true when NAME is on PROJECT_GUARD_KEPT_ENV, by name or by prefix.
