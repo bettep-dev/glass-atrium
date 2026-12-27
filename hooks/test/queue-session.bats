@@ -746,7 +746,10 @@ assert_reply_rows() {
   start_stub
   set_reply 201 "{\"note\":\"more\",\"nonce\":\"${CALL_NONCE}\",\"id\":\"${CALL_ID}\"}"
   printf '{ "tool_input" :\r\n\t{"command":"echo \\u0061 \\/ caf\303\251 \360\237\224\222 1.20e5"},\n "tool_input_end":1.0}\n\n' >"${event}"
-  run_lib queue_open_held_call "${ATRIUM_MONITOR_PORT}" "${CALL_DIGEST}" <"${event}"
+  # the permission hook's own shell and word splitting
+  # shellcheck disable=SC2016  # the inner script expands its own arguments
+  run --separate-stderr /bin/bash -c 'IFS=$'"'"'\n\t'"'"'; source "$1"; queue_open_held_call "$2" "$3"' \
+    _ "${GA}/scripts/lib/queue-session.sh" "${ATRIUM_MONITOR_PORT}" "${CALL_DIGEST}" <"${event}"
   assert_judged open 0 "${CALL_CLAIM}" || return 1
   sent="$(jq -r '[.method, .path, .headers["content-type"], .headers["x-glass-atrium-call-digest"]] | join(" ")' "${BATS_TEST_TMPDIR}/requests.log")"
   [[ "${sent}" == "POST /api/queue/held-calls/open application/octet-stream ${CALL_DIGEST}" ]] || {

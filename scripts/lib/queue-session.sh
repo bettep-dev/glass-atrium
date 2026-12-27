@@ -281,11 +281,13 @@ queue_collect_held_call() {
 
 # <port> <question> <content type> [curl option…], the body on stdin → the reply's body, with queue_post's statuses
 queue_post_held_call() {
-  local +x reply
+  local +x reply port="$1" question="$2"
   # a request to an empty port goes to port 80
-  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] || return 2
+  [[ "${port}" =~ ^[1-9][0-9]{0,4}$ ]] || return 2
+  # never "${@:3}": bash 3.2 makes one word of it where the caller's IFS holds no space
+  shift 2
   # shellcheck disable=SC2310  # no reply → this function's own failure, never an errexit
-  reply="$(queue_send_to "$1" POST "${QUEUE_HELD_CALL_ROUTE}/$2" - "${QUEUE_MAX_TIME_S}" "${@:3}")" || return 1
+  reply="$(queue_send_to "${port}" POST "${QUEUE_HELD_CALL_ROUTE}/${question}" - "${QUEUE_MAX_TIME_S}" "$@")" || return 1
   queue_get_posted_body "${reply}"
 }
 
