@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# permission-unlock.sh — the hook side's challenge for one held call: what the owner's unlock has to sign. It builds
-# only, and never decides a permission.
+# permission-unlock.sh — the hook side's check of the owner's unlock for one held call: it builds the challenge that the
+# unlock has to sign, and says whether a browser's answer is valid. It never decides a permission.
 #
-# The rule, followed alike by every builder (examples: monitor/test/fixtures/unlock-challenges.json).
+# The rule of the challenge, followed alike by every builder (examples: monitor/test/fixtures/unlock-challenges.json).
 # Challenge: SHA-256 over these nine fields in this order, with no byte before, between or after them.
 #   tag      glass-atrium/permission-unlock/1, purpose and version
 #   answer   allow
@@ -18,7 +18,8 @@
 # message: exactly one JSON object; its four values as a JSON parser reads them, letter case, spaces and composition kept.
 # No challenge: a value that is missing (agent_id apart), empty or no string, or a call, digest or random in another form.
 #
-# System programs by absolute path with an empty environment. Bash 3.2+ (macOS stock).
+# System programs by absolute path with an empty environment. Values pass through pipes alone: a temporary file, a
+# here-string's included, could be exchanged by any program of the account. Bash 3.2+ (macOS stock).
 
 # An inherited _PERMISSION_UNLOCK_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
 unset -v _PERMISSION_UNLOCK_LOADED 2>/dev/null || true
@@ -30,6 +31,11 @@ readonly _PERMISSION_UNLOCK_LOADED=1
 
 readonly UNLOCK_CALL_ID='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 readonly UNLOCK_HEX='^[0-9a-f]{64}$'
+# an approval page's address: a name new at each opening, 16 random bytes in lowercase hex, below the site the keys belong to
+readonly UNLOCK_ADDRESS='^http://[0-9a-f]{32}\.(queue-answer\.localhost):[1-9][0-9]{0,4}$'
+readonly UNLOCK_ANSWER='^([A-Za-z0-9_-]+) ([A-Za-z0-9_-]+) ([A-Za-z0-9_-]+) ([A-Za-z0-9_-]+)$'
+# the authenticator's marks "user present" and "user verified"
+readonly UNLOCK_MARKS=5
 
 # [call, digest, random], then the message → the nine fields. Each error has a text: some jq versions take one without
 # as no result and end with status 0.
@@ -46,6 +52,91 @@ if length == 2 then . else error("not one message") end
   ]
 | map("\(utf8bytelength):\(.),")
 | add'
+
+# the browser's statement → what it says of kind, challenge, page, a frame of another site, a site around it
+readonly UNLOCK_STATEMENT_JQ='
+if length == 1 then .[0] else error("not one statement") end
+| [.type, .challenge, .origin, (if has("crossOrigin") then .crossOrigin else false end), has("topOrigin")]'
+
+# is_unlock_valid <call id> <digest> <random> <address> <keys> <answer> — whether the browser's answer is the owner's
+# unlock for exactly the held call whose message is on standard input: status 0, any other when not. Prints nothing.
+#   address  of the approval page the hook made for this opening
+#   keys     ANSWER_SETTINGS_KEYS of permission-answer.sh; one that is still pending counts for nothing
+#   answer   "<key id> <authenticator data> <statement> <signature>" as the browser gave them, each base64url without padding
+# The caller's to hold: one try per challenge, dropped before this check (a signature has a second valid form), and its age.
+is_unlock_valid() (
+  # a hook's own ERR trap may end in exit 0, and inherited here it would turn a refusal into "valid"
+  trap - ERR
+  shopt -u nocasematch
+  LC_ALL=C
+  [[ "$4" =~ ${UNLOCK_ADDRESS} ]] || exit 1
+  site="${BASH_REMATCH[1]}"
+  [[ "$6" =~ ${UNLOCK_ANSWER} ]] || exit 1
+  id="${BASH_REMATCH[1]}" authenticator_data="${BASH_REMATCH[2]}" statement="${BASH_REMATCH[3]}" signature="${BASH_REMATCH[4]}"
+  challenge="$(get_unlock_challenge "$1" "$2" "$3")" || exit 1
+  public_key="$(get_unlock_key "${id}" "$5")" || exit 1
+  # shellcheck disable=SC2310  # each status is a verdict
+  is_unlock_statement "${statement}" "${challenge}" "$4" \
+    && is_unlock_authenticator_data "${authenticator_data}" "${site}" \
+    && is_unlock_signature "${signature}" "${public_key}" "${authenticator_data}" "${statement}"
+)
+
+# get_unlock_key <key id> <keys> — the active key of that id; status 1 when there is none
+get_unlock_key() (
+  mark=$'\n'"active $1 "
+  keys=$'\n'"$2"
+  [[ "${keys}" == *"${mark}"* ]] || exit 1
+  key="${keys#*"${mark}"}"
+  printf '%s\n' "${key%%$'\n'*}"
+)
+
+# is_unlock_statement <statement> <challenge> <address> — signed as an unlock, for this challenge, on the page at this
+# address, which stands in no frame
+is_unlock_statement() (
+  set -o pipefail
+  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
+  found="$(get_unlock_bytes "$1" | /usr/bin/env -i HOME=/var/empty /usr/bin/jq -sce "${UNLOCK_STATEMENT_JQ}" 2>/dev/null)" || exit 1
+  [[ "${found}" == "[\"webauthn.get\",\"$2\",\"$3\",false,false]" ]]
+)
+
+# is_unlock_authenticator_data <authenticator data> <site> — made for this site, the owner present and verified
+is_unlock_authenticator_data() (
+  set -o pipefail
+  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
+  hex="$(get_unlock_bytes "$1" | /usr/bin/env -i /usr/bin/od -An -v -tx1 2>/dev/null)" || exit 1
+  hex="${hex//[[:space:]]/}"
+  site_digest="$(printf '%s' "$2" | /usr/bin/env -i /usr/bin/openssl dgst -sha256 2>/dev/null)" || exit 1
+  # 32 bytes of the site's digest, 1 of marks, 4 of a counter; more only with an extension, which the approval page never asks for
+  [[ "${#hex}" -eq 74 && "${hex:0:64}" == "${site_digest##* }" ]] || exit 1
+  (((16#${hex:64:2} & UNLOCK_MARKS) == UNLOCK_MARKS))
+)
+
+# is_unlock_signature <signature> <public key> <authenticator data> <statement> — this key's over the two, by openssl,
+# which takes no key whose point is not on the curve. Plain pipes on descriptors 3 and 4: in POSIX mode bash 3.2 has no
+# process substitution.
+is_unlock_signature() (
+  set -o pipefail
+  openssl=(/usr/bin/env -i /usr/bin/openssl)
+  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
+  found="$({
+    printf '%s\n' "-----BEGIN PUBLIC KEY-----" "${2:0:64}" "${2:64}" "-----END PUBLIC KEY-----" | {
+      get_unlock_bytes "$1" | {
+        { get_unlock_bytes "$3" && get_unlock_bytes "$4" | "${openssl[@]}" dgst -sha256 -binary; } \
+          | "${openssl[@]}" dgst -sha256 -verify /dev/fd/3 -signature /dev/fd/4
+      } 4<&0
+    } 3<&0
+  } 2>/dev/null)" || exit 1
+  [[ "${found}" == "Verified OK" ]]
+)
+
+# get_unlock_bytes <base64url without padding> — the bytes it spells
+get_unlock_bytes() (
+  set -o pipefail
+  text="${1//-/+}"
+  text="${text//_//}"
+  while ((${#text} % 4)); do text+="="; done
+  printf '%s' "${text}" | /usr/bin/env -i /usr/bin/openssl base64 -d -A 2>/dev/null
+)
 
 # get_unlock_challenge <call id> <digest> <random> — the challenge for the message on standard input, spelled as a
 # browser states it: base64url without padding. Status 1, and nothing printed, when there is none.
