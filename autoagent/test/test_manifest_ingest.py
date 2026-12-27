@@ -451,7 +451,6 @@ class _IngestCase(unittest.TestCase):
         self.ledger = _TrialLedger()
         self.database = _Database(self.table, self.ledger)
         self.events: list[dict[str, object]] = []
-        self.is_event_write_failing = False
         # After the seal, each over a seam it covers or a read only the sealed _pg_connect reaches.
         for name, value in (
             ("HAS_PG_LOOP_WRITE", True),
@@ -474,8 +473,6 @@ class _IngestCase(unittest.TestCase):
         self.addCleanup(ledger_names.stop)
 
     def _record_event(self, **args: object) -> int:
-        if self.is_event_write_failing:
-            raise ConnectionError("server closed the connection unexpectedly")
         self.events.append(args)
         return 0
 
@@ -650,6 +647,19 @@ class TestManifestRotation(_IngestCase):
         self.assertEqual([p.name for p in self.log_root.iterdir()], [dc.MANIFEST.LOG_NAME])
         self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
         self.assertIn("WARN: manifest ingest skipped", self.stderr)
+
+    def test_a_cycle_without_the_pg_write_layer_leaves_a_pending_spool_in_place(self) -> None:
+        self._append(self.live_log, _get_line())
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        self._append(self.live_log, _get_line("next-cycle"))
+
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
+            ingest = self._ingest(_CYCLE_2)
+
+        self.assertEqual(self._get_spools(), [spool])
+        self.assertTrue(self.live_log.exists(), "the live log was renamed past a pending spool")
+        self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
 
     def test_a_held_lock_skips_the_ingest_and_unlinks_nothing(self) -> None:
         self._append(self.live_log, _get_line())
@@ -1837,6 +1847,15 @@ class TestStoredOtherHashRows(_IngestCase):
 
 
 class TestManifestCloseRecord(_IngestCase):
+    def _set_real_event_writer(self, db_path: Path) -> None:
+        """The shipped close-row writer over a stand-in store, which has no table until created."""
+        writer = self.enterContext(stub.load_helper(db_path))
+        self.enterContext(
+            mock.patch.object(
+                dc.pg_access, "_pg_write_loop_event", writer.write_autoagent_loop_event
+            )
+        )
+
     def test_a_closed_spool_records_lines_read_and_lines_without_a_row_and_no_rule_line_change(
         self,
     ) -> None:
@@ -1867,15 +1886,18 @@ class TestManifestCloseRecord(_IngestCase):
         self._ingest(_CYCLE_1)
         (spool,) = self._get_spools()
         self._append(self.live_log, _get_line("next-cycle"))
+        self._set_real_event_writer(self.base_root / "loop-events.sqlite")
 
-        self.is_event_write_failing = True
         ingest = self._ingest(_CYCLE_2)
 
         self.assertEqual(self._get_spools(), [spool], "a spool was unlinked without its close row")
         self.assertTrue(self.live_log.exists(), "the live log was renamed past a pending spool")
         self.assertEqual(ingest.closed, [])
         self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
-        self.assertIn(f"spool {spool.name} kept", self.stderr)
+        self.assertRegex(
+            self.stderr,
+            rf"spool {re.escape(spool.name)} kept, .* — OperationalError: .*autoagent_loop_events",
+        )
 
     def test_the_cycle_after_an_unstored_close_row_stores_it_once_and_removes_the_spool(
         self,
@@ -1883,16 +1905,18 @@ class TestManifestCloseRecord(_IngestCase):
         self._append(self.live_log, _get_line() * 2)
         self._ingest(_CYCLE_1)
         (spool,) = self._get_spools()
-        self.is_event_write_failing = True
+        store = self.base_root / "loop-events.sqlite"
+        self._set_real_event_writer(store)
         self._ingest(_CYCLE_2)
-        self.is_event_write_failing = False
+        stub.create_loop_events_table(store)
 
         self._ingest(_CYCLE_3)
 
         self.assertFalse(spool.exists(), "the kept spool was not closed")
+        columns = ("subject", "lines_read", "lines_without_row")
         self.assertEqual(
-            [(event["subject"], event["lines_read"], event["lines_without_row"]) for event in self.events],
-            [(spool.name, 2, 0)],
+            stub.read_loop_events(store, columns),
+            [dict(zip(columns, (spool.name, "2", "0"), strict=True))],
         )
         self.assertEqual(self.table.count(spool.name), 2)
 

@@ -2,11 +2,10 @@
 of a spool that is read to its end, the binding of unstored deliveries to the open A/A or to a
 trial, and the read of the state a binding needs.
 
-daemon_cycle.py imports the names it calls from here. The loop-event helper
-is read through `loop_emit`, and the manifest write through `pg_access`, by attribute at call
-time, so a test's patch of `daemon_cycle.loop_emit.X` or `daemon_cycle.pg_access.X` reaches this
-part; the open A/A comes from aa_state.py, which reads the latest start on `aa_ledger`. The
-functions here call each other by this module's bindings.
+daemon_cycle.py imports the names it calls from here. The manifest write and the close row's
+write are read through `pg_access`, by attribute at call time, so a test's patch of
+`daemon_cycle.pg_access.X` reaches this part; the open A/A comes from aa_state.py, which reads the
+latest start on `aa_ledger`. The functions here call each other by this module's bindings.
 Nothing here reads a daemon_cycle global. daemon_cycle.py imports this module after pg_access,
 for the reason pg_access.py gives. Taking the lock, and the command that calls the ingest, stay
 in daemon_cycle.py.
@@ -17,7 +16,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daemon_cycle_parts import loop_emit, pg_access
+from daemon_cycle_parts import pg_access
 from daemon_cycle_parts.aa_records import AaStateUnreadable
 from daemon_cycle_parts.aa_state import _read_open_aa_start
 from daemon_cycle_parts.canary_files import CANARY
@@ -121,25 +120,18 @@ def _close_manifest_spool(
 
 
 def _write_spool_close(close: ManifestSpoolClose, *, event_ts: str) -> None:
-    is_stored = loop_emit._invoke_pg_helper(
-        {
-            "op": "write_autoagent_loop_event",
-            "args": {
-                "event_ts": event_ts,
-                "agent": "daemon-cycle",
-                "eval_result": MANIFEST_SPOOL_CLOSED_EVAL_RESULT,
-                # Read as rule-line changes by the monitor → spool counts stay off.
-                "changes_added": 0,
-                "changes_removed": 0,
-                "rice": None,
-                "subject": close.spool,
-                "lines_read": close.lines_read,
-                "lines_without_row": _get_lines_without_row(close),
-            },
-        }
+    # Not through loop_emit: its True says only that the call completed; this writer raises.
+    pg_access._pg_write_loop_event(
+        event_ts=event_ts,
+        agent="daemon-cycle",
+        eval_result=MANIFEST_SPOOL_CLOSED_EVAL_RESULT,
+        # Read as rule-line changes by the monitor → spool counts stay off.
+        changes_added=0,
+        changes_removed=0,
+        subject=close.spool,
+        lines_read=close.lines_read,
+        lines_without_row=_get_lines_without_row(close),
     )
-    if not is_stored:
-        raise RuntimeError("its close row was not stored")
 
 
 def bind_manifest_deliveries(
