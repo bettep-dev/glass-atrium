@@ -2453,7 +2453,7 @@
     "monitor/src/server/queue/name-rule.ts": "27f9eb6224e74c14bbce8aa3d8294b9bb4ad14898b2f053b292302b1b5249181",
     "monitor/src/server/queue/owner-items.ts": "2bc0cf9174b6249adfb1882cd58b13441ace4557da330803d02315e9a8eb284d",
     "monitor/src/server/queue/owner-sessions.ts": "7f0fdfba632637f812673e96fb2f73d4518171ea2f56bb7f5b8e8da82eb8c875",
-    "monitor/src/server/queue/owner-views.ts": "a350cbb482f76e055d32f20e9ed5633cd945b4c90de8e2d3362f003c5133d904",
+    "monitor/src/server/queue/owner-views.ts": "2bec25e4196dd19616eef4a3ca535f29f9e2fdd0c7b1b1caeb6b7e6b95b6d6ca",
     "monitor/src/server/queue/permission-prompts.ts": "3d3c1722cd8b5575b433bff04dde336536fc77dc64065cc300e29114228df256",
     "monitor/src/server/queue/post-scan.ts": "f3bee3eb6416e4ce498f7b483907b7a78d7da3a6c191051e064005872f0dcb7f",
     "monitor/src/server/queue/presses.ts": "6a05b10d58612f78b0fc864d8c6a0056c3952a74a506fe968baa461e737a37b9",
