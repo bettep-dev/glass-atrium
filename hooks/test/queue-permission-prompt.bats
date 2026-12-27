@@ -845,8 +845,14 @@ ROWS
 }
 
 @test "a call as large as the monitor holds may be held, and one byte more may not" {
-  local limit spare name word event="${BATS_TEST_TMPDIR}/event"
+  local limit spare name word letters event="${BATS_TEST_TMPDIR}/event"
   start_answering
+  # one this system has: a shell warns of another on its error output
+  letters="$(locale -a | grep -iE '^(en_US|C)\.utf-?8$' | tail -n 1)"
+  [[ -n "${letters}" ]] || {
+    echo "no locale whose letters are longer than a byte"
+    return 1
+  }
   limit="$(sed -n 's/^  CALL_BYTES: \([0-9* ]*\),$/\1/p' "${GA}/monitor/src/server/queue/held-calls.ts")"
   [[ -n "${limit}" ]] || {
     echo "the monitor's limit was not found"
@@ -857,7 +863,7 @@ ROWS
   while IFS='|' read -r name word; do
     # two bytes a letter: counted as letters, twice the limit would pass
     SPARE="${spare}" perl -pe 'my $n = $ENV{SPARE}; my $x = ("\xc3\xa9" x int($n / 2)) . ("x" x ($n % 2)); s/\@\@/$x/' "${event}.short" >"${event}"
-    run --separate-stderr env LC_ALL=en_US.UTF-8 /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    run --separate-stderr env LC_ALL="${letters}" /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
     assert_silent "${name}" || return 1
     assert_verdict "${name} of $(wc -c <"${event}") bytes" "${word}" || return 1
     [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
