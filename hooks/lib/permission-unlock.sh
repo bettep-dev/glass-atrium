@@ -20,6 +20,7 @@
 #
 # System programs by absolute path with an empty environment. Values pass through pipes alone: a temporary file, a
 # here-string's included, could be exchanged by any program of the account. Bash 3.2+ (macOS stock).
+# Each function can be called by itself: it runs in a subshell of its own, which starts with reset_unlock_shell.
 
 # An inherited _PERMISSION_UNLOCK_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
 unset -v _PERMISSION_UNLOCK_LOADED 2>/dev/null || true
@@ -58,22 +59,36 @@ readonly UNLOCK_STATEMENT_JQ='
 if length == 1 then .[0] else error("not one statement") end
 | [.type, .challenge, .origin, (if has("crossOrigin") then .crossOrigin else false end), has("topOrigin")]'
 
+# reset_unlock_shell — frees a function's own subshell from what the caller set
+reset_unlock_shell() {
+  # a hook's own ERR trap may end in exit 0, and inherited it would turn a refusal into "valid"
+  trap - ERR
+  set -o pipefail
+  shopt -u nocasematch
+  LC_ALL=C
+}
+
 # is_unlock_valid <call id> <digest> <random> <address> <keys> <answer> — whether the browser's answer is the owner's
 # unlock for exactly the held call whose message is on standard input: status 0, any other when not. Prints nothing.
+#   digest   compared with the message, as the tool input enters the challenge through it alone
 #   address  of the approval page the hook made for this opening
 #   keys     ANSWER_SETTINGS_KEYS of permission-answer.sh; one that is still pending counts for nothing
 #   answer   "<key id> <authenticator data> <statement> <signature>" as the browser gave them, each base64url without padding
-# The caller's to hold: one try per challenge, dropped before this check (a signature has a second valid form), and its age.
+# The caller's to hold:
+#   - one try per challenge, dropped before this check (a signature has a second valid form), and its age
+#   - no allow for a message that gives a name twice: here the last value counts
 is_unlock_valid() (
-  # a hook's own ERR trap may end in exit 0, and inherited here it would turn a refusal into "valid"
-  trap - ERR
-  shopt -u nocasematch
-  LC_ALL=C
+  reset_unlock_shell
   [[ "$4" =~ ${UNLOCK_ADDRESS} ]] || exit 1
   site="${BASH_REMATCH[1]}"
   [[ "$6" =~ ${UNLOCK_ANSWER} ]] || exit 1
   id="${BASH_REMATCH[1]}" authenticator_data="${BASH_REMATCH[2]}" statement="${BASH_REMATCH[3]}" signature="${BASH_REMATCH[4]}"
-  challenge="$(get_unlock_challenge "$1" "$2" "$3")" || exit 1
+  # the dot keeps line breaks at the end of the message, which a command substitution drops
+  { message="$(/usr/bin/env -i /bin/cat && echo .)"; } 2>/dev/null || exit 1
+  message="${message%.}"
+  found="$(printf '%s' "${message}" | /usr/bin/env -i /usr/bin/openssl dgst -sha256 2>/dev/null)" || exit 1
+  [[ "${found##* }" == "$2" ]] || exit 1
+  challenge="$(printf '%s' "${message}" | get_unlock_challenge "$1" "$2" "$3")" || exit 1
   public_key="$(get_unlock_key "${id}" "$5")" || exit 1
   is_unlock_statement "${statement}" "${challenge}" "$4" \
     && is_unlock_authenticator_data "${authenticator_data}" "${site}" \
@@ -82,6 +97,7 @@ is_unlock_valid() (
 
 # get_unlock_key <key id> <keys> — the active key of that id; status 1 when there is none
 get_unlock_key() (
+  reset_unlock_shell
   mark=$'\n'"active $1 "
   keys=$'\n'"$2"
   [[ "${keys}" == *"${mark}"* ]] || exit 1
@@ -92,14 +108,14 @@ get_unlock_key() (
 # is_unlock_statement <statement> <challenge> <address> — signed as an unlock, for this challenge, on the page at this
 # address, which stands in no frame
 is_unlock_statement() (
-  set -o pipefail
+  reset_unlock_shell
   found="$(get_unlock_bytes "$1" | /usr/bin/env -i HOME=/var/empty /usr/bin/jq -sce "${UNLOCK_STATEMENT_JQ}" 2>/dev/null)" || exit 1
   [[ "${found}" == "[\"webauthn.get\",\"$2\",\"$3\",false,false]" ]]
 )
 
 # is_unlock_authenticator_data <authenticator data> <site> — made for this site, the owner present and verified
 is_unlock_authenticator_data() (
-  set -o pipefail
+  reset_unlock_shell
   hex="$(get_unlock_bytes "$1" | /usr/bin/env -i /usr/bin/od -An -v -tx1 2>/dev/null)" || exit 1
   hex="${hex//[[:space:]]/}"
   site_digest="$(printf '%s' "$2" | /usr/bin/env -i /usr/bin/openssl dgst -sha256 2>/dev/null)" || exit 1
@@ -112,7 +128,7 @@ is_unlock_authenticator_data() (
 # which takes no key whose point is not on the curve. Plain pipes on descriptors 3 and 4: in POSIX mode bash 3.2 has no
 # process substitution.
 is_unlock_signature() (
-  set -o pipefail
+  reset_unlock_shell
   openssl=(/usr/bin/env -i /usr/bin/openssl)
   found="$({
     printf '%s\n' "-----BEGIN PUBLIC KEY-----" "${2:0:64}" "${2:64}" "-----END PUBLIC KEY-----" | {
@@ -127,7 +143,7 @@ is_unlock_signature() (
 
 # get_unlock_bytes <base64url without padding> — the bytes it spells
 get_unlock_bytes() (
-  set -o pipefail
+  reset_unlock_shell
   text="${1//-/+}"
   text="${text//_//}"
   while ((${#text} % 4)); do text+="="; done
@@ -136,9 +152,9 @@ get_unlock_bytes() (
 
 # get_unlock_challenge <call id> <digest> <random> — the challenge for the message on standard input, spelled as a
 # browser states it: base64url without padding. Status 1, and nothing printed, when there is none.
-# A name the message gives twice counts with its last value here: whether such a call may be allowed is the caller's to judge.
+# The digest is taken as given and not compared with the message.
 get_unlock_challenge() (
-  set -o pipefail
+  reset_unlock_shell
   openssl=(/usr/bin/env -i /usr/bin/openssl)
   challenge="$(build_unlock_fields "$@" | "${openssl[@]}" dgst -sha256 -binary 2>/dev/null | "${openssl[@]}" base64 -A 2>/dev/null)" || exit 1
   challenge="${challenge//+/-}"
@@ -148,10 +164,9 @@ get_unlock_challenge() (
 
 # build_unlock_fields <call id> <digest> <random> — the text the challenge is taken over, in the same way
 build_unlock_fields() (
-  shopt -u nocasematch
-  LC_ALL=C
+  reset_unlock_shell
   [[ "$1" =~ ${UNLOCK_CALL_ID} && "$2" =~ ${UNLOCK_HEX} && "$3" =~ ${UNLOCK_HEX} ]] || exit 1
   # HOME: a folder without a jq start-up file; unset, jq asks the account database for the real one
-  { printf '["%s","%s","%s"]\n' "$1" "$2" "$3" && /bin/cat; } \
+  { printf '["%s","%s","%s"]\n' "$1" "$2" "$3" && /usr/bin/env -i /bin/cat; } \
     | /usr/bin/env -i HOME=/var/empty /usr/bin/jq -sej "${UNLOCK_FIELDS_JQ}" 2>/dev/null || exit 1
 )
