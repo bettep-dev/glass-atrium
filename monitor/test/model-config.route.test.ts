@@ -420,10 +420,10 @@ describe("the agents folder follows the install the server's environment names",
   const MOVED_AGENT = "glass-atrium-zz-moved";
   const FOLDER_VARIABLES = ["MODEL_CONFIG_AGENTS_DIR", "ATRIUM_ROOT", "GA_ROOT"] as const;
   const rows = [
-    { name: "ATRIUM_ROOT alone", variable: "ATRIUM_ROOT", getValue: (root: string) => root },
-    { name: "GA_ROOT alone", variable: "GA_ROOT", getValue: (root: string) => root },
-    { name: "MODEL_CONFIG_AGENTS_DIR, the folder itself, over an install root", variable: "MODEL_CONFIG_AGENTS_DIR", getValue: (root: string) => path.join(root, "agents") },
-  ] as const;
+    { name: "ATRIUM_ROOT alone", getEnv: (root: string) => ({ ATRIUM_ROOT: root }) },
+    { name: "GA_ROOT alone", getEnv: (root: string) => ({ GA_ROOT: root }) },
+    { name: "MODEL_CONFIG_AGENTS_DIR, the folder itself, over an install root", getEnv: (root: string) => ({ ATRIUM_ROOT: dir.fixture, MODEL_CONFIG_AGENTS_DIR: path.join(root, "agents") }) },
+  ];
   for (const row of rows) {
     test(row.name, async (t) => {
       const saved = FOLDER_VARIABLES.map((variable) => [variable, process.env[variable]] as const);
@@ -433,13 +433,11 @@ describe("the agents folder follows the install the server's environment names",
           else process.env[variable] = value;
         }
       });
-      const root = path.join(dir.fixture, `install-of-${row.variable}`);
+      const root = path.join(dir.fixture, "other-install");
       mkdirSync(path.join(root, "agents"), { recursive: true });
       writeFileSync(path.join(root, "agents", `${MOVED_AGENT}.md`), agentMarkdown(MOVED_AGENT), "utf8");
       for (const variable of FOLDER_VARIABLES) delete process.env[variable];
-      // another install root stays named beside the folder variable → the folder variable must win over it
-      if (row.variable === "MODEL_CONFIG_AGENTS_DIR") process.env.ATRIUM_ROOT = dir.fixture;
-      process.env[row.variable] = row.getValue(root);
+      Object.assign(process.env, row.getEnv(root));
 
       const res = await app.inject({ method: "GET", url: "/api/model-config" });
       assert.strictEqual(res.statusCode, 200, res.body);
@@ -688,8 +686,6 @@ test("PUT: caps, knobs and the daemon model write daemon-config.json and their r
 
   await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
 });
-
-// two saves at once
 
 // many times one save's run time → a second save that is not kept waiting has answered by then
 const SECOND_SAVE_HOLD_MS = 1_000;
