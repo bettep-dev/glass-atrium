@@ -2495,7 +2495,7 @@
     "monitor/src/server/routes/health.ts": "a2697014b743d5c1ea1e9b8c751ce9d0aa7c75ebc17247acf55863a18cc26eb8",
     "monitor/src/server/routes/improvement.ts": "aac16627afdd32fb4fe00f4ae514e1d0ab6cd199bc45344402ce0a4e5ffd420b",
     "monitor/src/server/routes/index.ts": "75bc1fd9d5b23852d41617013948cf47cde126826dcc9d8a37928b66d36c04c3",
-    "monitor/src/server/routes/model-config.ts": "229d6ce15263fdd3c860b6966df0d2a9effd20220a8b60945e81e44d68e46dce",
+    "monitor/src/server/routes/model-config.ts": "c39d8cddaf61e2672d09a02bcfe6b53055a68429e7852d54317e314820268919",
     "monitor/src/server/routes/outcomes.ts": "a931b156d921a866d9914e4327ece35930fda992ff523f5ab2a541812e750e6c",
     "monitor/src/server/routes/queue-owner.ts": "babdcaa6be353179f4902ba28606652691bad7ef716b2e721f3f2e9ce69ea20a",
     "monitor/src/server/routes/queue-request.ts": "7ed498e37c0dbe8628ebd39f8a784c3a848d354b5265ba5aea2a62295c0ea5bb",
