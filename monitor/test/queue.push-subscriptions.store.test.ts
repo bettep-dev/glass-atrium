@@ -1,0 +1,332 @@
+// Browser push subscriptions against the migrated test database: one row per address and per device, the limit of this
+// computer's browsers, the last announced item, and which rows a read and a delete reach.
+// Cases run in a transaction that never commits; only the two races commit rows, and delete them.
+// Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.push-subscriptions.store.test.ts
+
+import test, { type TestContext, after, describe } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+
+import "dotenv/config";
+
+import { Prisma } from "../src/generated/prisma/client.js";
+import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import {
+  PUSH,
+  type PushTransactions,
+  deleteAllSubscriptions,
+  deleteBrowserSubscription,
+  deleteDeviceSubscription,
+  deleteSubscription,
+  findSubscriptions,
+  getSubscriptionOverview,
+  putSubscription,
+  setLastAnnouncedItem,
+} from "../src/server/queue/push-subscriptions.js";
+import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+
+type Tx = Prisma.TransactionClient;
+
+/** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
+class Rollback extends Error {}
+
+after(async () => {
+  await disconnectPrisma();
+});
+
+function runRolledBack(work: (tx: Tx) => Promise<unknown>): Promise<void> {
+  return assert.rejects(
+    getPrisma().$transaction(async (tx) => {
+      await work(tx);
+      throw new Rollback();
+    }),
+    Rollback,
+  );
+}
+
+/** A subscribe opens its own transaction → here it runs inside the case's. */
+function within(tx: Tx): PushTransactions {
+  return { $transaction: (work) => work(tx) };
+}
+
+async function putOrFail(tx: Tx, seed: number): Promise<bigint> {
+  const stored = await putSubscription(within(tx), buildPushInput(seed));
+  if (stored.outcome !== "stored") throw new Error(`browser ${seed} was not stored: ${stored.outcome}`);
+  return stored.id;
+}
+
+async function createDevice(tx: Tx, seed: number): Promise<bigint> {
+  const tokenHash = Uint8Array.from(createHash("sha256").update(`device ${seed} ${randomUUID()}`).digest());
+  return (await tx.remoteDevice.create({ data: { label: `phone ${seed}`, tokenHash } })).id;
+}
+
+function buildRow(seed: number, remoteDeviceId: bigint | null = null): Prisma.QueuePushSubscriptionUncheckedCreateInput {
+  const keys = buildBrowserKeys(seed);
+  return {
+    remoteDeviceId,
+    address: buildPushAddress(seed),
+    p256dh: Uint8Array.from(Buffer.from(keys.p256dh, "base64url")),
+    auth: Uint8Array.from(Buffer.from(keys.auth, "base64url")),
+    lastAnnouncedItemId: 0n,
+  };
+}
+
+/** A registered device with its subscription. */
+async function createDeviceRow(tx: Tx, seed: number): Promise<{ id: bigint; deviceId: bigint }> {
+  const deviceId = await createDevice(tx, seed);
+  return { id: (await tx.queuePushSubscription.create({ data: buildRow(seed, deviceId) })).id, deviceId };
+}
+
+async function createReport(tx: Tx, sessionId: string): Promise<bigint> {
+  const item = await tx.queueItem.create({ data: { kind: "report", sessionId, title: "Nightly backup finished", body: "Every table was dumped." } });
+  return item.id;
+}
+
+async function createSession(tx: Tx): Promise<string> {
+  const session = await tx.queueSession.create({
+    data: {
+      sessionId: randomUUID(),
+      isConfigDirSet: true,
+      configDir: "/Users/owner/.claude-work",
+      profileLabel: ".claude-work",
+      cwd: "/Users/owner/Desktop/git/project",
+      worktreeRoot: "/Users/owner/Desktop/git/project",
+      pid: 41_207,
+      processStartTime: "Mon Nov  9 08:01:12 2026",
+      socketPath: "/private/tmp/cc-socks/41207.sock",
+      permissionHint: "default",
+      state: "live",
+      lastSeenAt: new Date("2026-11-09T08:10:00.250Z"),
+    },
+  });
+  return session.sessionId;
+}
+
+async function getStoredIds(tx: Tx): Promise<bigint[]> {
+  return (await tx.queuePushSubscription.findMany({ orderBy: { id: "asc" }, select: { id: true } })).map((row) => row.id);
+}
+
+describe("monitor.queue_push_subscriptions guards", () => {
+  const uniqueRows: readonly { name: string; index: string; build: (deviceId: bigint) => Prisma.QueuePushSubscriptionUncheckedCreateInput }[] = [
+    { name: "a second row with one address", index: "queue_push_subscriptions_address_key", build: () => ({ ...buildRow(2), address: buildPushAddress(1) }) },
+    { name: "a second row for one device", index: "queue_push_subscriptions_remote_device_id_key", build: (deviceId) => buildRow(2, deviceId) },
+  ];
+  for (const row of uniqueRows) {
+    test(`${row.name} is rejected`, async () => {
+      await assert.rejects(
+        getPrisma().$transaction(async (tx) => {
+          const { deviceId } = await createDeviceRow(tx, 1);
+          await tx.queuePushSubscription.create({ data: row.build(deviceId) });
+          throw new Rollback();
+        }),
+        (error) => {
+          assert.ok(error instanceof Prisma.PrismaClientKnownRequestError, "expected a Prisma request error");
+          assert.equal(error.code, "P2002");
+          assert.match(JSON.stringify(error.meta), new RegExp(row.index));
+          return true;
+        },
+      );
+    });
+  }
+
+  const sizes: readonly { name: string; change: Partial<Prisma.QueuePushSubscriptionUncheckedCreateInput>; refusal: RegExp | null }[] = [
+    { name: "an address at the store's own limit", change: { address: "a".repeat(PUSH.ADDRESS_LENGTH_MAX) }, refusal: null },
+    { name: "an address past the store's own limit", change: { address: "a".repeat(PUSH.ADDRESS_LENGTH_MAX + 1) }, refusal: /too long/ },
+    { name: "a browser key one byte short", change: { p256dh: new Uint8Array(PUSH.KEY_BYTES.p256dh - 1) }, refusal: /queue_push_subscriptions_keys_check/ },
+    { name: "a shared secret one byte long", change: { auth: new Uint8Array(PUSH.KEY_BYTES.auth + 1) }, refusal: /queue_push_subscriptions_keys_check/ },
+  ];
+  for (const row of sizes) {
+    test(`${row.name} is ${row.refusal === null ? "accepted" : "rejected"}`, async () => {
+      const work = getPrisma().$transaction(async (tx) => {
+        await tx.queuePushSubscription.create({ data: { ...buildRow(1), ...row.change } });
+        throw new Rollback();
+      });
+      await assert.rejects(work, row.refusal ?? Rollback);
+    });
+  }
+
+  test("a deleted device takes its subscription with it and leaves this computer's", async () => {
+    await runRolledBack(async (tx) => {
+      const own = await putOrFail(tx, 1);
+      const { deviceId } = await createDeviceRow(tx, 2);
+      await tx.remoteDevice.delete({ where: { id: deviceId } });
+      assert.deepEqual(await getStoredIds(tx), [own]);
+    });
+  });
+});
+
+describe("subscribing a browser of this computer", () => {
+  test("a new browser starts at the newest item of that moment, before every later one", async () => {
+    await runRolledBack(async (tx) => {
+      const sessionId = await createSession(tx);
+      const earlier = await createReport(tx, sessionId);
+      await putOrFail(tx, 1);
+      const later = await createReport(tx, sessionId);
+      const [target] = await findSubscriptions(tx);
+      assert.ok(target !== undefined, "the browser was not stored");
+      // other suites commit items meanwhile → a range, not one number
+      assert.ok(target.lastAnnouncedItemId >= earlier && target.lastAnnouncedItemId < later);
+    });
+  });
+
+  test("the sender reads back the address and the key bytes the browser reported", async () => {
+    await runRolledBack(async (tx) => {
+      const id = await putOrFail(tx, 1);
+      const [target] = await findSubscriptions(tx);
+      assert.ok(target !== undefined, "the browser was not stored");
+      const { address, keys } = buildPushInput(1);
+      assert.deepEqual(
+        { id: target.id, deviceId: target.remoteDeviceId, address: target.address, p256dh: Buffer.from(target.p256dh).toString("base64url"), auth: Buffer.from(target.auth).toString("base64url") },
+        { id, deviceId: null, address, ...keys },
+      );
+    });
+  });
+
+  test("a repeat keeps the row and its last announced item", async () => {
+    await runRolledBack(async (tx) => {
+      const id = await putOrFail(tx, 1);
+      const [before] = await findSubscriptions(tx);
+      const announced = (before?.lastAnnouncedItemId ?? 0n) + 5n;
+      await setLastAnnouncedItem(tx, id, announced);
+      assert.equal(await putOrFail(tx, 1), id);
+      assert.deepEqual((await findSubscriptions(tx)).map((row) => [row.id, row.lastAnnouncedItemId]), [[id, announced]]);
+    });
+  });
+
+  test("a stored address with other keys is refused and changes nothing", async () => {
+    await runRolledBack(async (tx) => {
+      await putOrFail(tx, 1);
+      const before = await findSubscriptions(tx);
+      const keys = { own: buildBrowserKeys(1), other: buildBrowserKeys(2) };
+      for (const changed of [{ ...keys.own, auth: keys.other.auth }, { ...keys.own, p256dh: keys.other.p256dh }]) {
+        assert.deepEqual(await putSubscription(within(tx), { address: buildPushAddress(1), keys: changed }), { outcome: "address_conflict" });
+      }
+      assert.deepEqual(await findSubscriptions(tx), before);
+    });
+  });
+
+  test("an address stored for a device is refused, even with the same keys, and stays the device's", async () => {
+    await runRolledBack(async (tx) => {
+      const { deviceId } = await createDeviceRow(tx, 1);
+      assert.deepEqual(await putSubscription(within(tx), buildPushInput(1)), { outcome: "address_conflict" });
+      assert.deepEqual((await findSubscriptions(tx)).map((row) => row.remoteDeviceId), [deviceId]);
+    });
+  });
+
+  test("a full list refuses one more browser, keeps every stored one and still takes a repeat; a device is not counted", async () => {
+    await runRolledBack(async (tx) => {
+      await createDeviceRow(tx, 200);
+      for (let seed = 1; seed <= PUSH.BROWSERS_MAX; seed += 1) await putOrFail(tx, seed);
+      const full = await getStoredIds(tx);
+      assert.deepEqual(await putSubscription(within(tx), buildPushInput(PUSH.BROWSERS_MAX + 1)), { outcome: "list_full" });
+      await putOrFail(tx, 1);
+      assert.deepEqual(await getStoredIds(tx), full);
+    });
+  });
+
+  test("two subscribes of one address at once store one row", async (t) => {
+    deleteRowsAfter(t);
+    const [first, second] = await Promise.all([1, 1].map((seed) => putSubscription(getPrisma(), buildPushInput(seed))));
+    assert.equal(first?.outcome, "stored");
+    assert.deepEqual(second, first);
+  });
+
+  test("two browsers at once at the last free place store one of them", async (t) => {
+    deleteRowsAfter(t);
+    for (let seed = 1; seed < PUSH.BROWSERS_MAX; seed += 1) await putSubscription(getPrisma(), buildPushInput(seed));
+    const raced = await Promise.all([101, 102].map((seed) => putSubscription(getPrisma(), buildPushInput(seed))));
+    assert.deepEqual(raced.map((result) => result.outcome).sort(), ["list_full", "stored"]);
+  });
+});
+
+function deleteRowsAfter(t: TestContext): void {
+  t.after(async () => {
+    await deleteAllSubscriptions(getPrisma());
+  });
+}
+
+describe("the last announced item", () => {
+  test("moves forward only, and for its own browser alone", async () => {
+    await runRolledBack(async (tx) => {
+      const [first, second] = [await putOrFail(tx, 1), await putOrFail(tx, 2)];
+      const [start] = await findSubscriptions(tx);
+      const base = start?.lastAnnouncedItemId ?? 0n;
+      await setLastAnnouncedItem(tx, second, base + 9n);
+      await setLastAnnouncedItem(tx, first, base + 5n);
+      await setLastAnnouncedItem(tx, first, base + 3n);
+      assert.deepEqual((await findSubscriptions(tx)).map((row) => [row.id, row.lastAnnouncedItemId]), [
+        [first, base + 5n],
+        [second, base + 9n],
+      ]);
+    });
+  });
+});
+
+describe("reading the subscriptions", () => {
+  test("the sender gets no row of a removed device", async () => {
+    await runRolledBack(async (tx) => {
+      const own = await putOrFail(tx, 1);
+      const kept = await createDeviceRow(tx, 2);
+      const removed = await createDeviceRow(tx, 3);
+      await tx.remoteDevice.update({ where: { id: removed.deviceId }, data: { revokedAt: new Date() } });
+      assert.deepEqual((await findSubscriptions(tx)).map((row) => row.id), [own, kept.id]);
+    });
+  });
+
+  test("the overview counts every browser and names this computer's by digest alone, never a device's", async () => {
+    await runRolledBack(async (tx) => {
+      await putOrFail(tx, 1);
+      await putOrFail(tx, 2);
+      await createDeviceRow(tx, 3);
+      assert.deepEqual(await getSubscriptionOverview(tx), {
+        count: { all: 3, device: 1 },
+        digests: [1, 2].map((seed) => createHash("sha256").update(buildPushAddress(seed)).digest("hex")),
+      });
+    });
+  });
+});
+
+describe("deleting subscriptions", () => {
+  /** Two browsers of this computer and two devices. */
+  async function createFour(tx: Tx) {
+    const browser = { first: await putOrFail(tx, 1), second: await putOrFail(tx, 2) };
+    const device = { first: await createDeviceRow(tx, 3), second: await createDeviceRow(tx, 4) };
+    return { browser, device };
+  }
+
+  test("one by its number: that row alone, and a second time none", async () => {
+    await runRolledBack(async (tx) => {
+      const { browser, device } = await createFour(tx);
+      assert.deepEqual([await deleteSubscription(tx, browser.first), await deleteSubscription(tx, browser.first)], [true, false]);
+      assert.deepEqual(await getStoredIds(tx), [browser.second, device.first.id, device.second.id]);
+    });
+  });
+
+  test("one by its address: a browser of this computer goes, a device's address deletes nothing", async () => {
+    await runRolledBack(async (tx) => {
+      const { browser, device } = await createFour(tx);
+      assert.equal(await deleteBrowserSubscription(tx, buildPushAddress(3)), null);
+      assert.equal(await deleteBrowserSubscription(tx, buildPushAddress(2)), browser.second);
+      assert.deepEqual(await getStoredIds(tx), [browser.first, device.first.id, device.second.id]);
+    });
+  });
+
+  test("a device's: its own row alone, whether or not the device is removed yet", async () => {
+    await runRolledBack(async (tx) => {
+      const { browser, device } = await createFour(tx);
+      await tx.remoteDevice.update({ where: { id: device.first.deviceId }, data: { revokedAt: new Date() } });
+      assert.deepEqual([await deleteDeviceSubscription(tx, device.first.deviceId), await deleteDeviceSubscription(tx, device.first.deviceId)], [true, false]);
+      assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second, device.second.id]);
+    });
+  });
+
+  test("all: every row goes and is counted, the devices stay registered", async () => {
+    await runRolledBack(async (tx) => {
+      const { device } = await createFour(tx);
+      assert.deepEqual(await deleteAllSubscriptions(tx), { all: 4, device: 2 });
+      assert.deepEqual(await getStoredIds(tx), []);
+      const deviceIds = [device.first.deviceId, device.second.deviceId];
+      assert.equal(await tx.remoteDevice.count({ where: { id: { in: deviceIds }, revokedAt: null } }), deviceIds.length);
+    });
+  });
+});

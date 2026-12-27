@@ -1,0 +1,127 @@
+// Browser push subscriptions without a database: which address and which browser keys a row may hold, and what a failed
+// database call may say.
+// Runner: npx tsx --test test/queue.push-subscriptions.unit.test.ts
+
+import test, { describe } from "node:test";
+import assert from "node:assert/strict";
+import { inspect } from "node:util";
+
+import type { PrismaClient } from "../src/generated/prisma/client.js";
+import {
+  PUSH,
+  deleteAllSubscriptions,
+  deleteBrowserSubscription,
+  deleteDeviceSubscription,
+  deleteSubscription,
+  findSubscriptions,
+  getAddressRefusal,
+  getSubscriptionOverview,
+  putSubscription,
+  setLastAnnouncedItem,
+} from "../src/server/queue/push-subscriptions.js";
+import { COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+
+/** A client whose every call fails with `error` → a function that answers all the same never reached the database. */
+function buildFailingDb(error: Error): PrismaClient {
+  const fail = () => Promise.reject(error);
+  const model = new Proxy({}, { get: () => fail });
+  // the store reaches a client through its models, its raw queries and $transaction alone; each of them fails here
+  return new Proxy({}, { get: (_, name) => (String(name).startsWith("$") ? fail : model) }) as PrismaClient;
+}
+
+function buildAddressOfLength(length: number): string {
+  const start = buildPushAddress(1);
+  return start + "a".repeat(length - start.length);
+}
+
+describe("the address a row may hold", () => {
+  const own = buildPushAddress(1);
+  const path = new URL(own).pathname;
+  const rows: readonly { name: string; address: string; refusal: "address_invalid" | "host_refused" | null }[] = [
+    { name: "the ruled host", address: own, refusal: null },
+    { name: "the longest address", address: buildAddressOfLength(PUSH.ADDRESS_LENGTH_MAX), refusal: null },
+    { name: "one character past the longest", address: buildAddressOfLength(PUSH.ADDRESS_LENGTH_MAX + 1), refusal: "address_invalid" },
+    { name: "a host that ends in the ruled one", address: buildPushAddress(1, `x${COMPUTER_PUSH_HOST}`), refusal: "host_refused" },
+    { name: "a name below the ruled host", address: buildPushAddress(1, `x.${COMPUTER_PUSH_HOST}`), refusal: "host_refused" },
+    { name: "a host that starts with the ruled one", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}.example`), refusal: "host_refused" },
+    { name: "the ruled host with a trailing dot", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}.`), refusal: "host_refused" },
+    { name: "an IP literal", address: buildPushAddress(1, "127.0.0.1"), refusal: "host_refused" },
+    { name: "the ruled host as a user part", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}@example.org`), refusal: "address_invalid" },
+    { name: "a user part before the ruled host", address: buildPushAddress(1, `user@${COMPUTER_PUSH_HOST}`), refusal: "address_invalid" },
+    { name: "an empty user part", address: buildPushAddress(1, `@${COMPUTER_PUSH_HOST}`), refusal: "address_invalid" },
+    { name: "a backslash before a user part", address: `https://${COMPUTER_PUSH_HOST}\\@example.org${path}`, refusal: "address_invalid" },
+    { name: "another port", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}:8443`), refusal: "address_invalid" },
+    { name: "plain http", address: own.replace("https:", "http:"), refusal: "address_invalid" },
+    { name: "no scheme", address: own.replace("https:", ""), refusal: "address_invalid" },
+    { name: "a fragment", address: `${own}#part`, refusal: "address_invalid" },
+    { name: "an empty fragment", address: `${own}#`, refusal: "address_invalid" },
+    { name: "a line break inside", address: own.replace("/send/", "/se\nnd/"), refusal: "address_invalid" },
+    { name: "a space after it", address: `${own} `, refusal: "address_invalid" },
+    { name: "a second spelling of the ruled host", address: own.replace("fcm.g", "FCM.G"), refusal: "address_invalid" },
+    { name: "no text", address: "", refusal: "address_invalid" },
+  ];
+  for (const row of rows) {
+    test(`${row.name} → ${row.refusal ?? "allowed"}`, () => {
+      assert.equal(getAddressRefusal(row.address, null), row.refusal);
+    });
+  }
+
+  test("a registered device's row takes no host: this computer's is not on its list", () => {
+    assert.equal(getAddressRefusal(own, 4n), "host_refused");
+  });
+});
+
+describe("a refused subscribe", () => {
+  const untouched = buildFailingDb(new Error("the database was reached"));
+  const good = buildBrowserKeys(1);
+  const point = Buffer.from(good.p256dh, "base64url");
+  const rows: readonly { name: string; address?: string; keys?: Partial<typeof good>; outcome: string }[] = [
+    { name: "another host", address: buildPushAddress(1, "push.example.org"), outcome: "host_refused" },
+    { name: "a malformed address", address: "fcm", outcome: "address_invalid" },
+    { name: "a point off the curve", keys: { p256dh: Buffer.concat([point.subarray(0, 64), Buffer.of(point[64]! ^ 1)]).toString("base64url") }, outcome: "keys_invalid" },
+    { name: "a compressed point", keys: { p256dh: Buffer.concat([Buffer.of(2), point.subarray(1, 33)]).toString("base64url") }, outcome: "keys_invalid" },
+    { name: "the point's hybrid form", keys: { p256dh: Buffer.concat([Buffer.of(6 + (point[64]! & 1)), point.subarray(1)]).toString("base64url") }, outcome: "keys_invalid" },
+    { name: "a shared secret one byte short", keys: { auth: Buffer.alloc(15, 1).toString("base64url") }, outcome: "keys_invalid" },
+    { name: "a shared secret one byte long", keys: { auth: Buffer.alloc(17, 1).toString("base64url") }, outcome: "keys_invalid" },
+    { name: "a key with a character outside its alphabet", keys: { auth: `${good.auth}!` }, outcome: "keys_invalid" },
+    { name: "a padded key", keys: { auth: `${good.auth}==` }, outcome: "keys_invalid" },
+    { name: "an empty key", keys: { p256dh: "" }, outcome: "keys_invalid" },
+  ];
+  for (const row of rows) {
+    test(`${row.name} → ${row.outcome}, without a database call`, async () => {
+      const input = { address: row.address ?? buildPushAddress(1), keys: { ...good, ...row.keys } };
+      assert.deepEqual(await putSubscription(untouched, input), { outcome: row.outcome });
+    });
+  }
+});
+
+describe("a failed database call", () => {
+  const input = buildPushInput(3);
+  const secrets = [input.address, input.keys.p256dh, input.keys.auth, Buffer.from(input.keys.auth, "base64url").toString("hex")];
+  const cause = Object.assign(new Error(`Key (address)=(${secrets.join(", ")}) already exists.`), {
+    name: "PrismaClientKnownRequestError",
+    code: "P2002",
+    meta: { driverAdapterError: { cause: { originalCode: "23505", originalMessage: secrets.join(" ") } } },
+  });
+  const db = buildFailingDb(cause);
+  const calls: Readonly<Record<string, () => Promise<unknown>>> = {
+    putSubscription: () => putSubscription(db, input),
+    findSubscriptions: () => findSubscriptions(db),
+    getSubscriptionOverview: () => getSubscriptionOverview(db),
+    setLastAnnouncedItem: () => setLastAnnouncedItem(db, 7n, 12n),
+    deleteSubscription: () => deleteSubscription(db, 7n),
+    deleteBrowserSubscription: () => deleteBrowserSubscription(db, input.address),
+    deleteAllSubscriptions: () => deleteAllSubscriptions(db),
+    deleteDeviceSubscription: () => deleteDeviceSubscription(db, 4n),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    test(`${name} fails with the error's class and code, never the address or a key`, async () => {
+      await assert.rejects(call(), (error) => {
+        const shown = inspect(error, { depth: null, showHidden: true });
+        assert.match(shown, /PrismaClientKnownRequestError P2002/);
+        for (const secret of secrets) assert.ok(!shown.includes(secret), "the error quotes the row");
+        return true;
+      });
+    });
+  }
+});
