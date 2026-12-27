@@ -252,7 +252,8 @@ is_sensitive_target() {
 
 # 3b. Harness controls. The settings files decide which hooks run, so a write to one is blocked for
 #     every caller, subagents included: ~/.claude/settings.json, settings.local.json, a project's
-#     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir.
+#     .claude/settings*.json, and the project-tools trust file, the approval-lookup port pin and the integrity verdict
+#     dir (is_trust_place).
 #     The answer settings (is_answer_settings) and the live harness code (is_harness_code) are blocked for every
 #     caller too. The rule trees and the scripts outside scripts/lib/ (is_delegated_tree) stay editable by a
 #     subagent but not by a direct orchestrator write.
@@ -281,9 +282,21 @@ is_harness_settings() {
       *) : ;;
     esac
   fi
-  [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]] && return 0
-  [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
-  [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
+  is_trust_place "${1}"
+}
+# The project-tools trust file, the approval-lookup port pin and the integrity verdict dir: where this hook's data root
+# has them, and below every home of HARNESS_HOMES, because a project's settings can move HOME and the data root while
+# the reader of the integrity dir asks the account database. Args: $1=lowercased path.
+is_trust_place() {
+  local place home
+  for place in "${HOOK_PROJECT_TOOLS_TRUST}" "${HOOK_MONITOR_PORT_PIN}" "${HOOK_INTEGRITY_DIR}"; do
+    [[ "${1}/" == "$(lowercase "${place}")"/* ]] && return 0
+    place="$(lowercase "${place#"${HOOK_DATA_DIR}/"}")"
+    for home in "${HARNESS_HOMES[@]}"; do
+      [[ "${1}/" == "${home}/.glass-atrium/data/${place}"/* ]] && return 0
+    done
+  done
+  return 1
 }
 # The waiting line's folder (hooks/lib/line-store.sh → _GA_LINE_DIR_NAME), known by its name under any data root: the
 # wait command of a script may read another root than this hook. Args: $1=lowercased path.
@@ -342,8 +355,8 @@ for harness_path in "${NORM_PATH}" "${PHYSICAL_PATH}" "${WRITTEN_PHYSICAL}"; do
     HARNESS_PATHS+=("${harness_path#/system/volumes/data}")
   fi
 done
-# The account's own home counts beside HOME: a project's settings can move HOME, and the reader of the answer settings
-# asks the account database.
+# The account's own home counts beside HOME: a project's settings can move HOME, and the readers of the answer settings
+# and of the integrity dir ask the account database.
 # shellcheck disable=SC2310  # a failed or missing lookup leaves HOME alone
 if ! ACCOUNT_HOME="$(project_guard_get_account_home 2>/dev/null)"; then ACCOUNT_HOME="${HOME}"; fi
 HARNESS_HOMES=()

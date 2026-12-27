@@ -564,6 +564,25 @@ assert_closed_to_every_caller() {
   done
 }
 
+@test "a moved HOME or data root opens no trust file under the account's own home, nor under the HOME it names" {
+  setup_work
+  local account_home data_root home path
+  account_home="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+  export HOME="${WORK}/moved-home"
+  mkdir -p "${HOME}"
+  [[ "${account_home}" == /?* && "${account_home}" != "${HOME}" ]] || { echo "no second home to judge"; return 1; }
+  for data_root in "" "${WORK}/moved-data"; do
+    if [[ -n "${data_root}" ]]; then export GA_DATA_ROOT="${data_root}"; else unset -v GA_DATA_ROOT; fi
+    for home in "${account_home}" "${HOME}"; do
+      for path in integrity/last-verdict integrity/not-there-yet Integrity/sub/x monitor-port.pin trusted-project-tools; do
+        assert_closed_to_every_caller "data root '${data_root}': ${path}" "${home}/.glass-atrium/data/${path}" || return 1
+      done
+      write_as_subagent_capturing "${home}/.glass-atrium/data/integrity-notes.md"
+      [[ "${status}" -eq 0 ]] || { echo "a name that only starts like the folder: exit ${status}: ${output}"; return 1; }
+    done
+  done
+}
+
 @test "a repository copy of the harness and names that only start like a closed one stay writable for every caller" {
   setup_work
   local rows=(
