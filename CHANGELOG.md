@@ -960,6 +960,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A session that writes its id in upper case is the same session to the queue:
   it can send, its refusals count toward one hourly limit, and its transcript is
   found.
+- The self-improvement apply lands a proposal when the agents folder, or a folder
+  above it, is a symbolic link. A target whose real path is outside the agents
+  folder is refused, whatever link leads to it.
 
 ### Fixed
 
