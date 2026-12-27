@@ -6,7 +6,8 @@
 #       → emits RESULT: PASS|FAIL on stdout, exit 0/1
 #   (3) --post-commit <file>: legacy-compat alias
 # Exit codes (autoagents-eval.sh-scoped; daemon-apply.sh owns a different 4/5/6):
-#   0 = PASS or nothing to eval · 1 = FAIL (eval verdict, preflight, or claude run)
+#   0 = PASS or nothing to eval · 1 = FAIL (eval verdict, no verdict in the answer's first line,
+#   preflight, or claude run)
 #   4 = claude binary not found · 5 = git status failed on the default-mode scan
 #   6 = shared path guard (scripts/lib/path-guard.sh) missing — nothing is scanned
 #
@@ -92,6 +93,24 @@ diagnose_failure() {
   (shopt -s nocasematch && [[ "${issues_text}" == *frontmatter* || "${issues_text}" == *yaml* ]]) && echo "DIAG-FIX: YAML → Fix structure"
   [ "$delta_class" = "major_rewrite" ] && recommendation="ROLLBACK"
   echo "RECOMMENDATION: ${recommendation}"
+}
+
+# Verdict of an eval answer, from its first line alone: PASS, FAIL, or unreadable when that line states neither.
+get_verdict() (
+  shopt -s nocasematch
+  first_line="${1%%$'\n'*}"
+  if [[ "${first_line}" =~ ^RESULT:[[:space:]]*PASS[[:space:]]*$ ]]; then
+    echo "PASS"
+  elif [[ "${first_line}" =~ ^RESULT:[[:space:]]*FAIL[[:space:]]*$ ]]; then
+    echo "FAIL"
+  else
+    echo "unreadable"
+  fi
+)
+
+# First 15 issue lines of an eval answer; sed alone, since a grep without a match would end the run before its report.
+get_issues() {
+  printf '%s\n' "${1}" | sed -n '/^ISSUES:/,$p' | sed -e 1d -e '/^SUMMARY:/d' -e '/^FILES_CHECKED:/d' -e '/^RESULT:/d' | sed -n '1,15p'
 }
 
 POST_COMMIT_MODE=0
@@ -238,25 +257,28 @@ if [ "$POST_COMMIT_MODE" -eq 1 ]; then
     log "post-commit FAIL (claude execution failed)"
     exit 1
   fi
-  ISSUES_LINES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:\|^$' | head -10 || true) # GA-ABSORB[handled@empty-ISSUES_LINES-PASS-branch]: on PASS grep -v filters everything → exit 1; the -z test on the next line is the real signal
-  if (shopt -s nocasematch && [[ "${EVAL_RESULT}" == *"RESULT: PASS"* ]]) || [ -z "$ISSUES_LINES" ]; then
+  VERDICT="$(get_verdict "${EVAL_RESULT}")"
+  if [[ "${VERDICT}" == "PASS" ]]; then
     echo "RESULT: PASS"
     SUMMARY=$(echo "$EVAL_RESULT" | sed -n 's/^SUMMARY:[[:space:]]*//p' | sed -n '1p')
     [ -n "$SUMMARY" ] && echo "SUMMARY: $SUMMARY"
     log "post-commit PASS"
     exit 0
   else
-    # sed -n '1,Np', not head: it reads to EOF, so the writer never takes SIGPIPE and errexit never aborts the report
-    ISSUES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:' | sed -n '1,15p')
+    ISSUES="$(get_issues "${EVAL_RESULT}")"
     DIAGNOSIS=$(diagnose_failure "$FILE_LIST" "$ISSUES")
     echo "RESULT: FAIL"
+    if [[ "${VERDICT}" == "unreadable" ]]; then
+      echo "REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL"
+    fi
+    # sed -n '1,Np', not head: it reads to EOF, so the writer never takes SIGPIPE and errexit never aborts the report
     echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | sed -n '1,20p'
     if [ -n "$DIAGNOSIS" ]; then
       echo ""
       echo "DIAGNOSIS:"
       echo "$DIAGNOSIS"
     fi
-    log "post-commit FAIL — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
+    log "post-commit FAIL (first line: ${VERDICT}) — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
     exit 1
   fi
 fi
@@ -268,17 +290,16 @@ if [[ "${EVAL_RESULT}" == *EVAL_ERROR* ]]; then
   exit 1
 fi
 
-# PASS when "RESULT: PASS" or ISSUES is effectively empty
-ISSUES_LINES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:\|^$' | head -10 || true) # GA-ABSORB[handled@empty-ISSUES_LINES-PASS-branch]: on PASS grep -v filters everything → exit 1; the -z test on the next line is the real signal
-if (shopt -s nocasematch && [[ "${EVAL_RESULT}" == *"RESULT: PASS"* ]]) || [ -z "$ISSUES_LINES" ]; then
+VERDICT="$(get_verdict "${EVAL_RESULT}")"
+if [[ "${VERDICT}" == "PASS" ]]; then
   # pass → no commit (user manual-commit policy)
   log "PASS — awaiting commit (manual policy)"
   exit 0
 
 else
   # fail → diagnose + log, await approval
-  ISSUES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:' | sed -n '1,15p')
+  ISSUES="$(get_issues "${EVAL_RESULT}")"
   DIAGNOSIS=$(diagnose_failure "$FILE_LIST" "$ISSUES")
-  log "FAIL — awaiting approval — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
+  log "FAIL — awaiting approval (first line: ${VERDICT}) — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
   exit 1
 fi

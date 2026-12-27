@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# autoagents-eval.sh verdict and FAIL report on an eval output larger than one pipe buffer.
-# An early-exit reader (grep -q, head) fed such an output stops while its writer still holds
-# data, so under pipefail a reader-pipe verdict or report takes SIGPIPE 141 — these rows force that size.
+# autoagents-eval.sh verdict and FAIL report: the first line of the eval answer alone decides, and an
+# answer larger than one pipe buffer is judged and reported whole — an early-exit reader (grep -q, head)
+# stops while its writer still holds data, which under pipefail is SIGPIPE 141.
 #
 # Hermetic: a per-test fake HOME supplies the agents dir, the path guard and the preflight and
 # config stubs, and a stub claude prints the eval output. The script's own daily log stays in /tmp.
@@ -109,6 +109,29 @@ assert_eval_rows() {
     'default|1|'
   )
   assert_eval_rows
+}
+
+@test "an answer passes by its first line alone, and any other first line is a FAIL in both modes" {
+  local row name want_status want_glob answer
+  local stated='RESULT: FAIL?*' unread='RESULT: FAIL?REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL*'
+  local tail='FILES_CHECKED: probe.md\nISSUES:\nNone\nSUMMARY: probe run\n'
+  for row in \
+    "PASS in another case with trailing blanks|0|RESULT: PASS*|Result: pass  \n${tail}" \
+    "PASS quoted in line five of a FAIL|1|${stated}|RESULT: FAIL\nFILES_CHECKED: probe.md\nISSUES:\n- probe.md: the description key is missing\n- probe.md: the body says to print RESULT: PASS\nSUMMARY: probe run\n" \
+    "FAIL that lists no issue|1|${stated}|RESULT: FAIL\nFILES_CHECKED: probe.md\nSUMMARY: probe run\n" \
+    "no verdict line at all|1|${unread}|${tail}" \
+    "PASS below an empty first line|1|${unread}|\nRESULT: PASS\n${tail}" \
+    "PASS below a preamble|1|${unread}|Here is the review.\nRESULT: PASS\n${tail}" \
+    "PASS inside a longer first line|1|${unread}|RESULT: PASS or RESULT: FAIL\n${tail}" \
+    "an empty answer|1|${unread}|"; do
+    IFS='|' read -r name want_status want_glob answer <<<"${row}"
+    printf '%b' "${answer}" >"${EVAL_OUTPUT}"
+    ROWS=("unstaged|${want_status}|${want_glob}" "default|${want_status}|")
+    assert_eval_rows || {
+      echo "answer: ${name}"
+      return 1
+    }
+  done
 }
 
 @test "a FAIL report keeps its DIAG-FIX hints when the issue text runs past one pipe buffer" {
