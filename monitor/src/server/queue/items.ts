@@ -158,6 +158,11 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
   });
 }
 
+/** The host's listing showed the wait of an open item whose report a restart lost → only its confirmed time moves, its calls stay as stored. */
+export async function putPromptItemConfirmed(promptReportId: string, confirmedAt: Date): Promise<void> {
+  await getPrisma().queueItem.updateMany({ where: { promptReportId, status: "open" }, data: { promptConfirmedAt: confirmedAt } });
+}
+
 /**
  * The prompts are over → their items leave the owner's list; nothing is allowed or denied.
  * An item the owner marked as read stays as it is.

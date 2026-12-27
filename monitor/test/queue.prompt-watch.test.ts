@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import "dotenv/config";
 
@@ -21,6 +22,8 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
+import { takeDeny } from "../src/server/queue/items.js";
+import { putPress } from "../src/server/queue/owner-items.js";
 import { PROMPT_LIMIT, type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { getSweepDeps, startQueueScheduler } from "../src/server/queue/scheduler.js";
@@ -45,6 +48,7 @@ const file = { listing: path.join(fixtureRoot, "listing.json"), calls: path.join
 const trackedSessionIds: string[] = [];
 const children: ChildProcess[] = [];
 const providers: HostStateProvider[] = [];
+const heldIds: string[] = [];
 let livePid: { pid: number; startTime: string };
 let app: FastifyInstance;
 
@@ -64,6 +68,7 @@ before(async () => {
 
 afterEach(async () => {
   for (const provider of providers.splice(0)) await provider.stop();
+  for (const id of heldIds.splice(0)) heldCalls.close(id, "lapse");
   for (const sessionId of trackedSessionIds) permissionPrompts.deleteSession(sessionId);
 });
 
@@ -112,6 +117,14 @@ function runAt<T>(ageMs: number, work: () => T): T {
 async function report(sessionId: string, options: { agent?: PromptAgent | null; ageMs?: number } & Partial<Pick<PromptReportInput, "promptId" | "tool" | "target" | "unheldReason">> = {}): Promise<string> {
   const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm", unheldReason } = options;
   return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target, unheldReason }, TARGET_DEPS))).id;
+}
+
+function hold(sessionId: string, agentId: string | null = null): OpenedCall {
+  const event = { session_id: sessionId, ...(agentId === null ? {} : { agent_id: agentId }), cwd: fixtureRoot, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } };
+  const bytes = Buffer.from(JSON.stringify(event));
+  const opened = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
+  heldIds.push(opened.id);
+  return opened;
 }
 
 type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
@@ -504,20 +517,6 @@ describe("a wait that ended", () => {
 });
 
 describe("a held call", () => {
-  const heldIds: string[] = [];
-
-  afterEach(() => {
-    for (const id of heldIds.splice(0)) heldCalls.close(id, "lapse");
-  });
-
-  function hold(sessionId: string, agentId: string | null = null): OpenedCall {
-    const event = { session_id: sessionId, ...(agentId === null ? {} : { agent_id: agentId }), cwd: fixtureRoot, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } };
-    const bytes = Buffer.from(JSON.stringify(event));
-    const opened = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
-    heldIds.push(opened.id);
-    return opened;
-  }
-
   for (const agentId of [null, SUBAGENT.id]) {
     test(`${agentId === null ? "of the main agent" : "inside an agent"} is kept while the listing shows its session at a prompt and closed by the listing once a later one shows it at work, in its own profile`, async () => {
       const sessionId = await seedSession({ configDir: "/Users/dev/.claude-held" });
@@ -674,6 +673,61 @@ describe("after a monitor restart", () => {
     assert.deepEqual([kept?.id, kept?.promptCalls], [before?.id, before?.promptCalls]);
     assert.deepEqual((kept?.promptCalls as Array<{ unheldReason?: string }>).map((call) => call.unheldReason), ["foreign_hook"]);
     assert.ok((kept?.promptConfirmedAt ?? 0) > (before?.promptConfirmedAt ?? 0), "the confirmed time did not move");
+  });
+
+  describe("an open item keeps what became of the owner's deny when that is written between a pass's read of the item and its own write:", () => {
+    const deny = async (held: OpenedCall): Promise<void> => {
+      const digest = heldCalls.find(held.id)?.digest ?? assert.fail("the call is not held");
+      assert.equal(await putPress({ id: held.id, digest, answer: "deny" }, { door: "local", deviceId: null }), "sent");
+    };
+    const findPresses = async (sessionId: string): Promise<unknown[]> => {
+      const [item] = await findItems(sessionId);
+      return (item?.promptCalls as Array<{ press?: { callId: string; state: string } }>).map(({ press }) => [press?.callId, press?.state]);
+    };
+    // the store hands the deny over without waiting for the item's own write
+    const collect = async (held: OpenedCall, sessionId: string): Promise<void> => {
+      assert.ok(takeDeny(held.id, held.nonce), "there was no deny to collect");
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        if (isDeepStrictEqual(await findPresses(sessionId), [[held.id, "taken"]])) return;
+        await delay(20);
+      }
+      assert.fail("the collected deny never reached the item");
+    };
+
+    const rows: Array<{ name: string; beforePass: typeof collect; duringPass: typeof collect; state: string }> = [
+      { name: "a deny just sent", beforePass: async () => undefined, duringPass: deny, state: "sent" },
+      { name: "an earlier deny its hook just collected", beforePass: deny, duringPass: collect, state: "taken" },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        const sessionId = await raiseLost(null);
+        const held = hold(sessionId);
+        await row.beforePass(held, sessionId);
+        const [before] = await findItems(sessionId);
+        const { queueItem } = getPrisma();
+        const readItems = queueItem.findMany;
+        let isRead = false;
+        queueItem.findMany = (async (args: Parameters<typeof readItems>[0]) => {
+          const items = await readItems.call(queueItem, args);
+          // a sweep reads items for other reasons too → only the read that takes this item's calls counts
+          if (!isRead && items.some((item) => item.promptCalls !== undefined && item.promptReportId === before?.promptReportId)) {
+            isRead = true;
+            await row.duringPass(held, sessionId);
+          }
+          return items;
+        }) as unknown as typeof readItems;
+        t.after(() => {
+          queueItem.findMany = readItems;
+        });
+
+        await runPass([sessionId], { rows: [waiting(sessionId)], isStart: true });
+
+        const [after] = await findItems(sessionId);
+        assert.ok(isRead, "the pass's read was never intercepted");
+        assert.ok((after?.promptConfirmedAt ?? 0) > (before?.promptConfirmedAt ?? 0), "the pass did not write to the item");
+        assert.deepEqual(await findPresses(sessionId), [[held.id, row.state]]);
+      });
+    }
   });
 
   test("an open item of a kind the listing was never measured to show stays while the session is at rest", async () => {
