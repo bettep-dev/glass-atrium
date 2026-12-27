@@ -491,9 +491,8 @@ describe("closes", () => {
   test("the request that opens a hold and the end of one try one audit row each, and the polls of its hook none", async (t) => {
     const tried = getTriedAuditRows(t);
     const app = await createRouteApp(t);
-    const bytes = buildEvent();
-    const held = heldCalls.open(bytes, sha256(bytes));
-    const poll = async (route: string) => (await app.inject({ method: "POST", url: `/api/queue/held-calls/${route}`, headers: { host: MONITOR_HOST }, payload: { ...held } })).json();
+    const held = open(heldCalls, buildEvent());
+    const poll = async (route: string) => (await app.inject({ method: "POST", url: `/api/queue/held-calls/${route}`, headers: { host: MONITOR_HOST }, payload: held })).json();
 
     const replies = [await poll("ask"), await poll("ask"), await poll("collect")];
     await app.inject({ method: "POST", url: "/api/queue/held-calls/open", headers: { host: MONITOR_HOST } });
