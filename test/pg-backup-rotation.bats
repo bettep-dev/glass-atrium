@@ -154,6 +154,63 @@ run_backup() {
   }
 }
 
+# --- a dump counts only once it is complete ----------------------------------
+
+# stub_failing_pg_dump <command> — a pg_dump that opens its -f target, then runs <command> as its last act.
+stub_failing_pg_dump() {
+  cat >"${FAKE_BIN}/pg_dump" <<STUB
+#!/usr/bin/env bash
+while [[ "\$1" != "-f" ]]; do shift; done
+exec 3>"\$2"
+$1
+STUB
+}
+
+# The names the rotation counts, plus a keep-forever one.
+list_dumps() {
+  (cd -- "${BACKUP_DIR}" && ls -- *.dump)
+}
+
+@test "a dump that does not finish never takes a dump name, so no older dump loses its slot" {
+  local row name command before after
+  # Killing the parent is the one row no failure path of the script gets to clean up after.
+  local -a rows=(
+    'fails half way|printf HALF >&3; exit 1'
+    'ends well but empty|exit 0'
+    'its script is killed half way|printf HALF >&3; kill -KILL "${PPID}"'
+  )
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(list_dumps)"
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" command="${row#*|}"
+    stub_failing_pg_dump "${command}"
+    run_backup
+    [[ "${status}" -ne 0 ]] || {
+      echo "${name}: the run reported success: ${output}"
+      return 1
+    }
+    after="$(list_dumps)"
+    [[ "${after}" == "${before}" ]] || {
+      echo "${name}: dumps before: ${before} — after: ${after}; out=${output}"
+      return 1
+    }
+  done
+}
+
+@test "a dump that fails half way leaves nothing behind in the backup dir" {
+  seed_nightly 1
+  stub_failing_pg_dump 'printf HALF >&3; exit 1'
+  run_backup
+  [[ "${status}" -ne 0 ]] || {
+    echo "the run reported success: ${output}"
+    return 1
+  }
+  [[ "$(ls -A "${BACKUP_DIR}")" == "glass_atrium-20260101-000000.dump" ]] || {
+    echo "left behind: $(ls -A "${BACKUP_DIR}")"
+    return 1
+  }
+}
+
 # --- the ADR-6 resolver decides where the dump lands ------------------
 #
 # NO LIVE PATH LITERAL: test/db-backup-path-consistency.bats greps every tracked
