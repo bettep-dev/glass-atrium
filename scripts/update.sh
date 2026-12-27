@@ -2381,10 +2381,11 @@ update_merge_agent_editable_regions() {
 # Roster dispatch — the merge claim's second iteration site
 # ---------------------------------------------------------------------------
 #
-# The agent merge iterates a directory GLOB, and no declared roster row lives under
-# that directory, so the claim reaches them and no loop does. This stage is their
-# iteration source, walking the SAME declaration the claim predicate reads: a path
-# added there is claimed and dispatched by one edit rather than by two agreeing.
+# The agent merge keeps only the agents/ rows of the merge-claimed list, and no
+# declared roster row lives there, so the claim reaches them and that loop does not.
+# This stage is their iteration source, walking the SAME declaration the claim
+# predicate reads: a path added there is claimed and dispatched by one edit rather
+# than by two agreeing.
 
 # Per-shape validity of a landed roster artifact — asked of the module that owns
 # the shape rather than restated as a second set of patterns here, so the check and
