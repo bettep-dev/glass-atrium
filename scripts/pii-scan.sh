@@ -265,8 +265,9 @@ scan_text_list() {
   [[ -s "${TEXT_LIST}" ]] || return 0 # GA-ABSORB[benign]: no text file to read is zero hits, not a failure
   if [[ "${mode}" == "tracked" ]]; then
     # --literal-pathspecs: a path holding glob characters names exactly that file
+    # --no-color: the callers parse the output, and color.ui=always puts codes around path, number and match
     # GA-ABSORB[benign]: git grep exits 1 on no-match (xargs then 123) - zero hits is data
-    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep -a -n --null "$@" -- <"${TEXT_LIST}" || true
+    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep --no-color -a -n --null "$@" -- <"${TEXT_LIST}" || true
   else
     # GA-ABSORB[benign]: grep exit 1 = no match (xargs then 123) - zero hits is data
     LC_ALL=C xargs -0 grep -a -H -n --null "$@" -- <"${TEXT_LIST}" || true
