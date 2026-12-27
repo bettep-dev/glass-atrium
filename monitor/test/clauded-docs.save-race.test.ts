@@ -1,9 +1,9 @@
 // Saves and deletes of one document sent at the same time: the row and its body file always agree.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/clauded-docs.save-race.test.ts
 
-import test, { after, before, describe } from "node:test";
+import test, { after, before, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { join } from "node:path";
 import "dotenv/config";
 
 import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
@@ -21,6 +22,7 @@ import { deleteTempDirectory } from "./lib/remove-dir.js";
 const HTML_ROOT_PREFIX = "clauded-docs-save-race-html-";
 const SUITE_MARKER = `save-race-${randomUUID()}`;
 const SAVES_AT_ONCE = 8;
+const FOLDER_MODE = { open: 0o700, noWrite: 0o500, noAccess: 0o000 };
 
 type BuildBody = (salt: string) => Record<string, string>;
 
@@ -125,6 +127,31 @@ describe("PUT /api/clauded-docs/:id: of saves sent at once one wins and its body
       const onDisk = await readFile(winner.html_path, "utf8");
       assert.ok(onDisk.includes(`${title}-save-${winners[0]}`), "the file holds the winner's body");
       assert.strictEqual(sha256Hex(onDisk), winner.content_hash, "the file matches the hash its row records");
+    });
+  }
+});
+
+describe("PUT /api/clauded-docs/:id: a save that fails on the way is answered 503 and the next save of the document goes through", () => {
+  const dropConnection = () => Promise.reject(new Error("Connection terminated unexpectedly"));
+  const rows: { name: string; arrange: (t: TestContext) => void; error: string }[] = [
+    { name: "its row cannot be read", arrange: (t) => t.mock.method(pg.Pool.prototype, "query", dropConnection, { times: 1 }), error: "database_unavailable" },
+    { name: "no free name can be looked up for its new body file", arrange: () => chmodSync(htmlSuiteRoot, FOLDER_MODE.noAccess), error: "filesystem_unavailable" },
+    { name: "its new body file cannot be written", arrange: () => chmodSync(htmlSuiteRoot, FOLDER_MODE.noWrite), error: "filesystem_unavailable" },
+  ];
+  for (const [rowIndex, row] of rows.entries()) {
+    // a save left without an answer never settles → the limit is what fails the test
+    test(row.name, { timeout: 10_000 }, async (t) => {
+      const title = `${SUITE_MARKER}-failed-${rowIndex}`;
+      const doc = await createDoc(title, html(`${title}-first`));
+      t.after(() => chmodSync(htmlSuiteRoot, FOLDER_MODE.open));
+
+      row.arrange(t);
+      const failed = await putBody(doc, markdown(`${title}-failed`));
+      chmodSync(htmlSuiteRoot, FOLDER_MODE.open);
+      const next = await putBody(doc, markdown(`${title}-next`));
+
+      assert.deepStrictEqual([failed.statusCode, failed.json().error], [503, row.error], failed.body);
+      assert.strictEqual(next.statusCode, 200, next.body);
     });
   }
 });

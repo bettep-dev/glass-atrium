@@ -1999,7 +1999,7 @@ interface PickedSlugPaths {
  * Resolve a non-colliding slug + compute the body path. Probes FS rather than
  * DB because path collisions are the real constraint (DB-side uniqueness is
  * already checked on content_hash). Returns null on validation/IO error
- * with the reply envelope populated.
+ * with the reply sent.
  *
  * `kind` (DocFormatToken, 5 values) selects the path computer:
  *   - html               → computeHtmlPath (.html)
@@ -2031,7 +2031,7 @@ async function pickAvailableSlug(
     try {
       conflict = await pathExists(bodyPath);
     } catch (error) {
-      failWithFs(request, reply, "/api/clauded-docs (POST)", error);
+      reply.send(failWithFs(request, reply, "/api/clauded-docs (POST)", error));
       return null;
     }
     if (!conflict) return { slug, bodyPath };
@@ -2055,7 +2055,7 @@ const SLUG_WRITE_RACE_MAX_TRIES = 8;
  * pickAvailableSlug's existence probe alone is a check-then-act: two
  * concurrent requests with the same title both saw the path free and the
  * second rename silently replaced the first file, leaving two rows on one
- * body. Returns null with the reply populated on failure.
+ * body. Returns null with the reply sent on failure.
  */
 async function writeNewBodyFile(
   request: FastifyRequest,
@@ -2074,7 +2074,7 @@ async function writeNewBodyFile(
       return picked;
     } catch (error) {
       if (isTargetExistsError(error)) continue;
-      failWithFs(request, reply, route, error);
+      reply.send(failWithFs(request, reply, route, error));
       return null;
     }
   }
@@ -2083,7 +2083,7 @@ async function writeNewBodyFile(
   return null;
 }
 
-/** PUT existing-row fetch. null = reply already populated (404 / 503). */
+/** PUT existing-row fetch. null = reply already sent (404 / 503). */
 async function fetchExistingRow(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -2094,7 +2094,7 @@ async function fetchExistingRow(
   try {
     existing = await findDocRowById(prisma, id);
   } catch (error) {
-    failWithDb(request, reply, "/api/clauded-docs/:id (PUT)", error);
+    reply.send(failWithDb(request, reply, "/api/clauded-docs/:id (PUT)", error));
     return null;
   }
   if (existing === undefined) {
