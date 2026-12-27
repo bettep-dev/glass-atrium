@@ -31,7 +31,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/Homebrew/install/<commit>/install.sh | shasum -a 256
 # The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
 # bump the default deliberately); both the native installer and the npm fallback install
-# that exact version. The plugin marketplace is a GitHub repository added by `claude plugin`.
+# that exact version. The native installer's address names no version, so its script is pinned by
+# sha256 alone: ga_claude_install runs the download only when its digest is GA_CLAUDE_INSTALL_SHA256.
+# When the vendor changes the script, installs take the npm fallback until the new script is read
+# and its digest recorded here:
+#   curl -fsSL https://claude.ai/install.sh | shasum -a 256
+# The plugin marketplace is a GitHub repository added by `claude plugin`.
 #
 # The sources are plain assignments, so a value inherited from the environment is overwritten
 # here, and readonly, so nothing sourced or run in this shell later moves them. The subshell
@@ -45,7 +50,8 @@ if (unset -v GA_HOMEBREW_INSTALL_URL) 2>/dev/null; then
 fi
 if (unset -v GA_CLAUDE_INSTALL_URL) 2>/dev/null; then
   GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
-  readonly GA_CLAUDE_INSTALL_URL
+  GA_CLAUDE_INSTALL_SHA256="2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44"
+  readonly GA_CLAUDE_INSTALL_URL GA_CLAUDE_INSTALL_SHA256
 fi
 GA_CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
 : "${GA_CLAUDE_CLI_VERSION:=2.1.332}"
@@ -251,7 +257,7 @@ ga_label_homebrew_install() {
     "${GA_HOMEBREW_INSTALL_URL}"
 }
 ga_label_claude_cli_install() {
-  printf 'claude CLI %s (native installer from %s; npm fallback %s@%s)\n' \
+  printf 'claude CLI %s (native installer from %s, run only when its sha256 is the one recorded; npm fallback %s@%s)\n' \
     "${GA_CLAUDE_CLI_VERSION}" "${GA_CLAUDE_INSTALL_URL}" "${GA_CLAUDE_NPM_PACKAGE}" "${GA_CLAUDE_CLI_VERSION}"
 }
 
@@ -1199,29 +1205,45 @@ ga_detect_claude_cli() {
   fi
 }
 
-# ga_claude_install — install the claude CLI in-process: PRIMARY the official native installer
-# (curl | sh → ~/.local/bin/claude), FALLBACK the global npm package on failure. IN-PROCESS: a
-# `curl | sh` pipe CANNOT survive the word-split argv runner, so it lives here as a real pipeline
-# (same token pattern as ga_pg_ensure_role). Native = the official method
-# (GA_CLAUDE_INSTALL_URL); `npm i -g` is the documented fallback. Both install the pinned
-# GA_CLAUDE_CLI_VERSION (the native installer takes the version as its first argument). Under
-# run_step (set +e) so a failed PRIMARY is captured, not a set -e abort.
+# ga_claude_native_install <version> — download the official native installer to a file and run it
+# (→ ~/.local/bin/claude) only when the file has the recorded sha256 (GA_CLAUDE_INSTALL_SHA256). A
+# failed fetch, another script under the same address and a machine with no sha256 tool each print one
+# line and return non-zero with nothing run; otherwise the installer's own status.
+ga_claude_native_install() {
+  local version="$1" script digest rc=1
+  script="$(mktemp)" || return 1
+  if ! curl -fsSL -o "${script}" "${GA_CLAUDE_INSTALL_URL}"; then
+    printf 'claude CLI installer download failed: %s\n' "${GA_CLAUDE_INSTALL_URL}" >&2
+  elif ! digest="$(ga_sha256_stdin <"${script}")"; then
+    printf 'claude CLI installer not run: no shasum or sha256sum here to check it against its recorded sha256\n' >&2
+  elif [[ "${digest}" != "${GA_CLAUDE_INSTALL_SHA256}" ]]; then
+    printf 'claude CLI installer not run: the download from %s has sha256 %s, not the recorded %s\n' \
+      "${GA_CLAUDE_INSTALL_URL}" "${digest}" "${GA_CLAUDE_INSTALL_SHA256}" >&2
+  else
+    # /dev/null: the program the installer starts would otherwise take over the step's terminal
+    rc=0
+    /bin/bash "${script}" "${version}" </dev/null || rc=$?
+  fi
+  if ga_guard_path "${script}"; then rm -f -- "${script:?}"; fi
+  return "${rc}"
+}
+
+# ga_claude_install — install the claude CLI in-process (the same token pattern as
+# ga_pg_ensure_role): PRIMARY the checked native installer, FALLBACK the global npm package when
+# that did not install. Both install the pinned GA_CLAUDE_CLI_VERSION.
 ga_claude_install() {
   local version="${GA_CLAUDE_CLI_VERSION}"
-  # PRIMARY — official native installer. A real pipeline (not a word-split argv), so it
-  # MUST run inside this function, never as an emitted command string. pipefail makes a
-  # curl failure (empty stdin to sh) surface as a non-zero pipe status → fallback fires.
   ga_fetch_note "the claude CLI ${version} installer" "${GA_CLAUDE_INSTALL_URL}"
-  if curl -fsSL "${GA_CLAUDE_INSTALL_URL}" | sh -s -- "${version}"; then
+  if ga_claude_native_install "${version}"; then
     return 0
   fi
-  # FALLBACK — global npm package (node@24's npm is on PATH by this point in preflight).
+  # node@24's npm is on PATH by this point in preflight
   ga_fetch_note "${GA_CLAUDE_NPM_PACKAGE}@${version}" "the npm registry (npm i -g)"
   npm i -g "${GA_CLAUDE_NPM_PACKAGE}@${version}"
 }
 
 # ga_cmd_claude_cli_install — emit the one-word function token ga_claude_install for in-process
-# run_step (worker above; a curl|sh pipe cannot be a word-split single-line argv).
+# run_step (worker above; a check between download and run cannot be a word-split single-line argv).
 ga_cmd_claude_cli_install() {
   printf 'ga_claude_install\n'
 }
