@@ -977,6 +977,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A session that writes its id in upper case is the same session to the queue:
   it can send, its refusals count toward one hourly limit, and its transcript is
   found.
+- The release workflow judges all pages of the tagged commit's CI results
+  together: the newest run of the required check has to be green, and a page it
+  cannot read stops the release.
 
 ### Fixed
 
@@ -1039,9 +1042,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
   disagrees, instead of n/a.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
+- The monitor runs the saves and deletes of one document one at a time: of two
+  saves sent at once one is kept whole and the other answers 409, and a delete
+  beside a save leaves no body file behind.
+- A document save whose row cannot be read, or whose new body file cannot be
+  written, answers 503 at once, and the next save of that document goes through.
 
 ### Security
 
+- `scripts/pii-scan.sh` prints only the path and line number of each hit in a
+  file, credential or machine pattern, in the tracked tree as in a directory. It
+  reads file names and lines as bytes, whatever the locale. It uses this machine's
+  host name as a pattern only from six characters on; a shorter one is skipped
+  with a note.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
