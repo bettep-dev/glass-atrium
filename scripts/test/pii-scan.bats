@@ -171,20 +171,20 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"app.conf:2"$'\n'* ]] || { echo "${output}"; return 1; }
 }
 
-@test "credential: beside a machine pattern on the same line, both hits print path:line only, in both modes and under color.ui=always" {
+@test "credential: beside a machine pattern on the same line, both hits print path:line only, in both modes and under forced git or grep colour" {
   command -v git >/dev/null 2>&1 || skip "git not found"
-  local repo="${WORK}/both-repo" row color target number
+  local repo="${WORK}/both-repo" row git_color grep_color target number
   mkdir -p "${repo}/src"
   git -C "${repo}" init -q
   printf 'log_root = "%s/logs" # %s rotate-monthly\n' "${HOME}" "$(fake_sk_token)" >"${repo}/src/app.conf"
   printf 'owner: %s # %s rotate-monthly\n' "${USER}" "$(fake_sk_token)" >>"${repo}/src/app.conf"
   git -C "${repo}" add src/app.conf
   install_scanner_copy "${repo}"
-  # row = color.ui | scan argument
-  for row in "auto|--worktree-only" "always|--worktree-only" "auto|${repo}/src"; do
-    IFS='|' read -r color target <<<"${row}"
-    git -C "${repo}" config color.ui "${color}"
-    run bash "${repo}/scripts/pii-scan.sh" "${target}"
+  # row = color.ui | --color in GREP_OPTIONS (the Mac's grep reads it, GNU grep from 3.6 on does not) | scan argument
+  for row in "auto|auto|--worktree-only" "always|always|--worktree-only" "auto|auto|${repo}/src" "auto|always|${repo}/src"; do
+    IFS='|' read -r git_color grep_color target <<<"${row}"
+    git -C "${repo}" config color.ui "${git_color}"
+    GREP_OPTIONS="--color=${grep_color}" run bash "${repo}/scripts/pii-scan.sh" "${target}"
     [[ "${output}" != *"$(fake_body 32 Q)"* && "${output}" != *"rotate-monthly"* ]] \
       || { echo "${row}: text of the hit line was printed"; return 1; }
     for number in 1 2; do
