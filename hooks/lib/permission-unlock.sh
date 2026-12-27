@@ -83,6 +83,8 @@ is_unlock_valid() (
   site="${BASH_REMATCH[1]}"
   [[ "$6" =~ ${UNLOCK_ANSWER} ]] || exit 1
   id="${BASH_REMATCH[1]}" authenticator_data="${BASH_REMATCH[2]}" statement="${BASH_REMATCH[3]}" signature="${BASH_REMATCH[4]}"
+  # +x: a variable of this name in the environment passes its export mark on, and every program would be given the held call
+  local +x message
   # the dot keeps line breaks at the end of the message, which a command substitution drops
   { message="$(/usr/bin/env -i /bin/cat && echo .)"; } 2>/dev/null || exit 1
   message="${message%.}"

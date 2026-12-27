@@ -344,6 +344,25 @@ create_planted() {
   done
 }
 
+# No system starts a program with 2 MiB in one variable of its environment, so a program that is given the message there
+# fails, and the check with it.
+@test "a variable of the environment named like the check's own for the message brings the held call into no program's environment" {
+  local MESSAGE name call random encoded challenge digest message=planted public other_public signature
+  local state id address type origin frame after site marks counter
+  public="$(create_key owner)"
+  other_public="$(create_key other)"
+  set_unlock
+  jq -c '.tool_input.command = "x" * 2097152' "${MESSAGE}" >"${BATS_TEST_TMPDIR}/large"
+  MESSAGE="${BATS_TEST_TMPDIR}/large"
+  digest="$(/usr/bin/openssl dgst -sha256 <"${MESSAGE}")"
+  digest="${digest##* }"
+  challenge="$(get_unlock_challenge "${call}" "${digest}" "${random}" <"${MESSAGE}")"
+  sign_unlock
+  assert_verdict "the variable not exported" valid || return 1
+  export message
+  assert_verdict "the variable exported" valid
+}
+
 # <row name> <taken | refused> <function> <argument>... → fails naming the row when a hook that calls it by itself sees
 # otherwise, or when a refusal prints anything. The hook's traps end in exit 0, and it ignores letter case.
 assert_direct_call() {
