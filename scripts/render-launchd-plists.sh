@@ -249,7 +249,8 @@ render_job() {
 
   case "${job}" in
     monitor)
-      args_xml="$(arg_xml "${E_NODE}" "${E_MONITOR}/dist/server/main.js")"
+      # SIGUSR1 opens Node's debugger, and any process of the account can send it → signal switched off
+      args_xml="$(arg_xml "${E_NODE}" --disable-sigusr1 "${E_MONITOR}/dist/server/main.js")"
       # TZ/PGTZ=UTC pin the server clock; [meta].timezone applies to schedules
       env_xml="$(
         env_kv HOME "${E_HOME}"

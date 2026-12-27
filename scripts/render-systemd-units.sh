@@ -198,7 +198,7 @@ render_job() {
   workdir="${RENDER_HOME}"
   case "${job}" in
     monitor)
-      exec_start="$(exec_line "${NODE_BIN}" "${MONITOR_DIR}/dist/server/main.js")"
+      exec_start="$(exec_line "${NODE_BIN}" --disable-sigusr1 "${MONITOR_DIR}/dist/server/main.js")"
       env="$(env_lines "HOME=${RENDER_HOME}" "NODE_ENV=production" "PATH=${PATH_VALUE}" "PGTZ=UTC" "TZ=UTC")"
       workdir="${MONITOR_DIR}"
       out_log="${LOG_ROOT}/monitor.out.log"

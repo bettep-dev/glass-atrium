@@ -94,6 +94,18 @@ run_render() {
   grep -qF '<string>Asia/Seoul</string>' "${OUT}/com.glass-atrium.autoagent-cycle.plist"
 }
 
+@test "the monitor's plist starts Node with its debugger signal switched off" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  local start
+  start="$(awk '/<key>ProgramArguments<\/key>/ { on = 1 }
+    on && /<\/array>/ { exit }
+    on && sub(/^[[:space:]]*<string>/, "") { sub(/<\/string>$/, ""); printf " %s", $0 }' \
+    "${OUT}/com.glass-atrium.monitor.plist")"
+  # Node reads an option only in front of the file it runs
+  [[ "${start}" == *"/node --disable-sigusr1 "*"/dist/server/main.js" ]] || { echo "start:${start}"; return 1; }
+}
+
 @test "the renderer writes exactly the active roster's plists" {
   # load_launchd_jobs FATALs on any LAUNCHD_JOBS label the renderer did not write
   run_render
