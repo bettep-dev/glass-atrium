@@ -265,6 +265,7 @@ EVAL_RESULT=$(OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none CLAUDE_CODE_ENA
   "$EVAL_PROMPT" 2>/dev/null | sed '/^{$/,/^}$/d' || echo "EVAL_ERROR") # GA-ABSORB[handled@EVAL_ERROR-sentinel-branch]: a failed run yields the sentinel that the branch below turns into RESULT: FAIL
 
 log "eval result: $(echo "$EVAL_RESULT" | sed -n '1,5p')"
+VERDICT="$(get_verdict "${EVAL_RESULT}")"
 
 # ── 3. post-commit mode: emit eval result on stdout then exit ─
 if [ "$POST_COMMIT_MODE" -eq 1 ]; then
@@ -274,7 +275,6 @@ if [ "$POST_COMMIT_MODE" -eq 1 ]; then
     log "post-commit FAIL (claude execution failed)"
     exit 1
   fi
-  VERDICT="$(get_verdict "${EVAL_RESULT}")"
   if [[ "${VERDICT}" == "PASS" ]]; then
     echo "RESULT: PASS"
     SUMMARY=$(echo "$EVAL_RESULT" | sed -n 's/^SUMMARY:[[:space:]]*//p' | sed -n '1p')
@@ -307,7 +307,6 @@ if [[ "${EVAL_RESULT}" == *EVAL_ERROR* ]]; then
   exit 1
 fi
 
-VERDICT="$(get_verdict "${EVAL_RESULT}")"
 if [[ "${VERDICT}" == "PASS" ]]; then
   # pass → no commit (user manual-commit policy)
   log "PASS — awaiting commit (manual policy)"
