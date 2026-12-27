@@ -72,13 +72,15 @@ teardown() {
   if ga_guard_path "${SANDBOX:-}"; then rm -rf -- "${SANDBOX:?}"; fi
 }
 
-# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates).
+# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates), each file
+# time equal to its name's stamp, as a real dump's is.
 seed_nightly_in() {
   local dir="$1" n="$2" i day
   mkdir -p -- "${dir}"
   for ((i = 1; i <= n; i++)); do
     day="$(printf '202601%02d' "${i}")"
     printf 'SEED\n' >"${dir}/glass_atrium-${day}-000000.dump"
+    touch -t "${day}0000" "${dir}/glass_atrium-${day}-000000.dump"
   done
 }
 
@@ -87,9 +89,12 @@ seed_nightly() {
   seed_nightly_in "${BACKUP_DIR}" "$1"
 }
 
-# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming).
+# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming), stamped between the two oldest
+# nightly seeds: a rotation that counted it and went by age would move it out.
+PREUNINSTALL_NAME="glass_atrium-pre-uninstall-20260101-120000.dump"
 seed_preuninstall() {
-  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump"
+  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/${PREUNINSTALL_NAME}"
+  touch -t 202601011200 "${BACKUP_DIR}/${PREUNINSTALL_NAME}"
 }
 
 # Count dated nightly dumps present (excludes the pre-uninstall dump, which
@@ -143,7 +148,7 @@ run_backup() {
     echo "script exit ${status}: ${output}"
     return 1
   }
-  [[ -f "${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump" ]] || {
+  [[ -f "${BACKUP_DIR}/${PREUNINSTALL_NAME}" ]] || {
     echo "pre-uninstall dump was rotated to trash (keep-forever violated)"
     return 1
   }
