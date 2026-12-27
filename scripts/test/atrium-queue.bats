@@ -525,6 +525,33 @@ post_attachments() {
   }
 }
 
+@test "a curl that knows no --url-query uploads an attachment whose name holds query characters, and the name arrives whole" {
+  use_attachment_roots
+  start_stub
+  local name='R&D sessionId=x 50%25+é #1?.png' got
+  mv "${BATS_TEST_TMPDIR}/bin/curl" "${BATS_TEST_TMPDIR}/bin/any-curl"
+  cat >"${BATS_TEST_TMPDIR}/bin/curl" <<SHIM
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\${arg}" == --url-query ]]; then
+    echo 'curl: option --url-query: is unknown' >&2
+    exit 2
+  fi
+done
+exec "${BATS_TEST_TMPDIR}/bin/any-curl" "\$@"
+SHIM
+  chmod 755 "${BATS_TEST_TMPDIR}/bin/curl"
+  write_png "${WORK}/${name}"
+  set_nth_reply 1 201 '{"id":"3c0d7e1a-5b2f-4c6d-8e9a-0b1c2d3e4f5a"}'
+  set_nth_reply 2 201 '{"id":17}'
+  post_attachments "[\"${WORK}/${name}\"]"
+  got="$(get_uploads | jq -c '.[1]')"
+  [[ "${status}" -eq 0 && "${got}" == "$(jq -nc --arg n "${name}" --arg s "${SESSION_ID}" '{name: [$n], sessionId: [$s]}')" ]] || {
+    echo "status=${status} query=${got} ${output}${stderr}"
+    return 1
+  }
+}
+
 @test "an attachment whose secret scan could not run is uploaded once more with the same bytes, and the post follows" {
   local sent
   use_attachment_roots
