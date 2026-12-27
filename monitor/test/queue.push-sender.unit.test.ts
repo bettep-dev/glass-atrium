@@ -13,7 +13,7 @@ import type { PushAnswer } from "../src/server/queue/push-call.js";
 import type { PushKeyState, PushSigner } from "../src/server/queue/push-key.js";
 import type { PushMessage } from "../src/server/queue/push-message.js";
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
-import type { PushTarget } from "../src/server/queue/push-subscriptions.js";
+import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 
@@ -275,14 +275,12 @@ describe("what the push service answers", () => {
     { name: "nothing, the network being away", answer: { status: null, reason: "ENOTFOUND" } },
   ];
   for (const { name, answer } of passing) {
-    test(`${name} → tried again with pauses that grow to an hour, with the counts of that moment, until it is taken`, async () => {
+    test(`${name} → tried again after a minute, then after pauses that double up to an hour, with the counts of that moment, until it is taken`, async () => {
       const world = new World(1);
       world.answer = () => answer;
       world.add("approval", 41);
       await world.pass(6 * HOUR_MS);
-      const gaps = world.getGaps();
-      assert.ok(gaps.every((gap, index) => gap >= (gaps[index - 1] ?? MINUTE_MS)), `the pauses shrink: ${gaps}`);
-      assert.equal(gaps.at(-1), HOUR_MS);
+      assert.deepEqual(world.getGaps().slice(0, 8).map((gap) => gap / MINUTE_MS), [1, 2, 4, 8, 16, 32, 60, 60]);
       assert.deepEqual([world.getAnnounced(1), world.sender.getTrouble(1n)], [0, "retrying"]);
 
       world.answer = () => ACCEPTED;
@@ -342,6 +340,27 @@ describe("what the push service answers", () => {
     assert.deepEqual([world.getAnnounced(1), world.getAnnounced(2)], [0, 41]);
     assert.equal(world.calls.filter((call) => call.browser === 2).length, 1);
   });
+});
+
+describe("a database that fails once during a send stops no browser", () => {
+  const rows = [
+    { name: "at the second look before the call → the item goes with a later pass", failing: "findSubscription", callCount: 1 },
+    { name: "at the new number after an accepted call → the item goes once more, and the number moves then", failing: "setLastAnnouncedItem", callCount: 2 },
+  ] as const;
+  for (const { name, failing, callCount } of rows) {
+    test(name, async (t) => {
+      t.mock.method(logger, "warn", () => undefined);
+      const world = new World(1);
+      const store = { ...world.deps.store };
+      const { mock } = t.mock.method(store, failing);
+      mock.mockImplementationOnce(() => Promise.reject(new PushStoreError(new Error("down"))));
+      world.sender = new PushSender({ ...world.deps, store });
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls.length, world.getAnnounced(1), world.sender.getTrouble(1n)], [callCount, 41, null]);
+      assert.equal(mock.callCount(), 2, "the failing call was not made once and repeated once");
+    });
+  }
 });
 
 describe("what never leads to a call", () => {
