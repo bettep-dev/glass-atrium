@@ -1048,6 +1048,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   beside a save leaves no body file behind.
 - A document save whose row cannot be read, or whose new body file cannot be
   written, answers 503 at once, and the next save of that document goes through.
+- `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
+  target differ, names each pair and ends with exit status 3. On macOS it stops
+  every Glass Atrium launchd job before it moves anything.
+  `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
+  first commit.
 
 ### Security
 
