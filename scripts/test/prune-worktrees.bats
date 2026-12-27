@@ -7,6 +7,8 @@ PRUNE_SH="${BATS_TEST_DIRNAME}/../prune-worktrees.sh"
 LOCK_LIB="${BATS_TEST_DIRNAME}/../../hooks/lib/worktree-lock.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=../../hooks/test/lib/machine-stand-in.bash
+source "${BATS_TEST_DIRNAME}/../../hooks/test/lib/machine-stand-in.bash"
 
 setup() {
   PW_TMP="$(mktemp -d)"
@@ -319,6 +321,32 @@ SHIM
   [[ "${output}" == *"kept: ${wt} — processes: fail (1 inside: pid=${INSIDE_PID} "* ]] \
     || { echo "reason not printed: ${output}"; return 1; }
   [ -d "${wt}" ] || { echo "removed: ${output}"; return 1; }
+}
+
+@test "an agent marker counts as live only when it is newer than the last boot" {
+  local -a rows=(
+    'last boot before the marker|3|1 live agent(s) recorded'
+    'last boot after the marker|1|no live agent recorded'
+    'last boot unreadable|unread|1 live agent(s) recorded'
+  )
+  local row name hours fact wt marker
+  wt="$(add_worktree feat)"
+  marker="$(mark_live_agent agent-1)"
+  touch -t "$(date -v -2H +%Y%m%d%H%M 2>/dev/null || date -d '2 hours ago' +%Y%m%d%H%M)" "${marker}"
+  stand_in_tree
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name hours fact <<<"${row}"
+    if [[ "${hours}" == unread ]]; then
+      rm -- "${STAND_IN}/sysctl"
+    else
+      stand_in_macos "$(($(date +%s) - hours * 3600))"
+    fi
+
+    run bash "${STAND_IN_TREE}/scripts/prune-worktrees.sh" "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [[ "${output}" == *"agents: pass (${fact}"* ]] || { echo "${name}: count wrong: ${output}"; return 1; }
+  done
 }
 
 @test "--apply keeps a passing worktree while the live-agent records cannot be read" {

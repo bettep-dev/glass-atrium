@@ -24,9 +24,9 @@
 #                inside may have a live owner. Owner = the nearest claude process in its ancestry (itself
 #                included): an agent's Bash call runs as a child of its session's claude process.
 #                Another session's process fails the fact whatever the marker count; one under the
-#                caller's own session fails it while any live-agent marker is live
-#                (hooks/hook-utils.sh → hook_get_live_child_count) — markers say which agents
-#                are live, never where.
+#                caller's own session fails it while any live-agent marker is live, one from before the
+#                last boot not counting (hooks/hook-utils.sh → hook_get_live_child_count) — markers say
+#                which agents are live, never where.
 #   processes  — no process has its cwd inside; each one found is named with its pid, program and cwd.
 #                One with no claude ancestor counts like any other: no record says which session started
 #                a process, so a finished agent's leftover looks the same as the owner's own program.
@@ -43,7 +43,8 @@
 #   0 = run complete (a kept worktree is a reported outcome, not an error)
 #   2 = usage error
 #   3 = an argument was refused (path guard, not a linked worktree root, the main checkout)
-#   4 = a shared library (scripts/lib/path-guard.sh, hooks/lib/worktree-lock.sh, hooks/hook-utils.sh) missing
+#   4 = a shared library (scripts/lib/path-guard.sh, hooks/lib/worktree-lock.sh, hooks/hook-utils.sh,
+#       hooks/lib/machine-state.sh) missing
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -53,7 +54,8 @@ readonly SELF_DIR
 readonly PATH_GUARD="${SELF_DIR}/lib/path-guard.sh"
 readonly LOCK_LIB="${SELF_DIR}/../hooks/lib/worktree-lock.sh"
 readonly HOOK_UTILS="${SELF_DIR}/../hooks/hook-utils.sh"
-for lib in "${PATH_GUARD}" "${LOCK_LIB}" "${HOOK_UTILS}"; do
+readonly MACHINE_LIB="${SELF_DIR}/../hooks/lib/machine-state.sh"
+for lib in "${PATH_GUARD}" "${LOCK_LIB}" "${HOOK_UTILS}" "${MACHINE_LIB}"; do
   if [[ ! -r "${lib}" ]]; then
     printf 'prune-worktrees: FATAL: cannot source the shared library %s\n' "${lib}" >&2
     exit 4
@@ -65,6 +67,8 @@ source "${PATH_GUARD}" || exit 4
 source "${LOCK_LIB}" || exit 4
 # shellcheck source-path=SCRIPTDIR source=../hooks/hook-utils.sh
 source "${HOOK_UTILS}" || exit 4
+# shellcheck source-path=SCRIPTDIR source=../hooks/lib/machine-state.sh
+source "${MACHINE_LIB}" || exit 4
 
 readonly SEP=$'\x1f'
 
@@ -319,9 +323,11 @@ check_lock() {
 }
 
 check_live_agents() {
-  local live
+  local boot live
+  # shellcheck disable=SC2310  # no last boot → the marker's age alone decides
+  boot="$(machine_get_boot)" || boot=""
   # shellcheck disable=SC2310  # an unreadable record store is the failing fact
-  if ! live="$(hook_get_live_child_count)"; then
+  if ! live="$(hook_get_live_child_count "${boot}")"; then
     PART_FACT="cannot read the live-agent records in ${LIVE_CHILD_DIR}"
     return 1
   fi
