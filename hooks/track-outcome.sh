@@ -466,18 +466,15 @@ def _get_role_and_content(entry):
     return entry.get('role') or entry.get('type') or '', entry.get('content')
 
 
-def _is_message_to_agent(entry):
-    # A message of the parent, the user or another agent, or a notice that woke the agent.
+def _is_turn_start(entry):
+    # A message that started a turn: of the parent, the user or another agent, or a notice that woke the agent.
     # - not one, though a user entry: a tool result, a compaction summary, the host's own isMeta text
     # - isMeta with an origin: a message the host framed for its sender
     # - the record type decides, not the role: the host keeps a second copy of a prompt under another type
-    # - queued_command attachment: a message sent while the agent works, unless it is a notice
+    # - a message sent while the agent works is an attachment inside the running turn → no stop precedes it,
+    #   so a bound there would leave the calls and files before it in no row
     if not isinstance(entry, dict):
         return False
-    if entry.get('type') == 'attachment':
-        note = entry.get('attachment')
-        return isinstance(note, dict) and note.get('type') == 'queued_command' \
-            and note.get('commandMode') != 'task-notification'
     role, content = _get_role_and_content(entry)
     if role != 'user' or entry.get('type', role) != role \
             or not content or entry.get('isCompactSummary') \
@@ -488,11 +485,11 @@ def _is_message_to_agent(entry):
 
 
 def _get_turn_items(items):
-    # The entries of the turn that just ended: all after the newest message to the agent, or all of
-    # them when none is seen. The one bound of every per-stop collector → no older turn's block,
+    # The entries of the turn that just ended: all after the newest message that started a turn, or all
+    # of them when none is seen. The one bound of every per-stop collector → no older turn's block,
     # tool calls, files or effort enter this stop's row.
     for i in range(len(items or ()) - 1, -1, -1):
-        if _is_message_to_agent(items[i]):
+        if _is_turn_start(items[i]):
             return items[i + 1:]
     return items
 
@@ -508,19 +505,22 @@ def _read_subagent_turn_once(tpath):
     return _TURN_CACHE[tpath]
 
 
-def _get_inline_turn_items(payload_d):
-    # The turn's entries from the payload's inline messages, None when it carries none.
-    return _get_turn_items(next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
-                                 if isinstance(payload_d.get(k), list) and payload_d.get(k)), None))
+def _get_inline_items(payload_d):
+    # The payload's inline messages, None when it carries none.
+    return next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
+                 if isinstance(payload_d.get(k), list) and payload_d.get(k)), None)
 
 
-def _get_current_turn_items(payload_d):
-    # The turn's entries from the payload's inline messages, else from the own transcript.
-    inline_items = _get_inline_turn_items(payload_d)
+def _get_run_and_turn_items(payload_d):
+    # (every entry of the agent, those of the turn that just ended), from the payload's inline
+    # messages, else from the own transcript.
+    inline_items = _get_inline_items(payload_d)
     if inline_items is not None:
-        return inline_items
+        return inline_items, _get_turn_items(inline_items)
     tpath = _resolve_subagent_transcript(payload_d)
-    return (_read_subagent_turn_once(tpath)[0] if tpath else None) or []
+    if not tpath:
+        return [], []
+    return _read_subagent_transcript_once(tpath)[0] or [], _read_subagent_turn_once(tpath)[0] or []
 
 
 def _assistant_text(entry):
@@ -854,10 +854,12 @@ _pred_transcript = _transcript_readable(_resolve_subagent_transcript(d))
 _pred_summary = not _is_stub_summary(summary)
 real_agent = '1' if (_pred_recovered or _pred_transcript or _pred_summary) else '0'
 
-# Current-turn tool_use count — feeds the Tier-3 conversation-only skip.
-def count_tool_use_current_turn(d):
+run_items, turn_items = _get_run_and_turn_items(d)
+
+
+def count_tool_use(items):
     count = 0
-    for it in _get_current_turn_items(d):
+    for it in items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -868,17 +870,20 @@ def count_tool_use_current_turn(d):
             count += sum(1 for c in content if isinstance(c, dict) and c.get('type') == 'tool_use')
     return count
 
-tool_use_count = count_tool_use_current_turn(d)
+# Current-turn tool_use count — feeds the Tier-3 conversation-only skip.
+tool_use_count = count_tool_use(turn_items)
 diag(f"tool_use_count={tool_use_count}")
+# An older turn made tool calls → the agent's cumulative counter does not measure this turn alone.
+has_older_tool_use = '1' if count_tool_use(run_items) > tool_use_count else '0'
 
 # completion-synthesized input: on a [COMPLETION]-absent + tool_use≥1 turn, synthesize from
 # the transcript. synth_files = current-turn Write/Edit targets (deduped, max 10); presence
 # of writes → done_with_concerns, else analysis-only → needs_context.
-def collect_write_targets_current_turn(d):
+def collect_write_targets_current_turn(items):
     write_tools = {'Write', 'Edit', 'MultiEdit'}
     paths = []
     seen = set()
-    for it in _get_current_turn_items(d):
+    for it in items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -903,7 +908,7 @@ def collect_write_targets_current_turn(d):
                     return paths
     return paths
 
-synth_files = collect_write_targets_current_turn(d)
+synth_files = collect_write_targets_current_turn(turn_items)
 synth_has_writes = '1' if synth_files else '0'
 diag(f"synth_has_writes={synth_has_writes} synth_file_count={len(synth_files)}")
 
@@ -998,9 +1003,9 @@ def detect_terminal_structuredoutput(d):
     if parse_tier != 3:
         return '0', ''
     # Inline payload messages cannot change between reads → evaluate once, no retry.
-    inline_items = _get_inline_turn_items(d)
+    inline_items = _get_inline_items(d)
     if inline_items is not None:
-        verdict, _race, block = _classify_terminal_so(inline_items)
+        verdict, _race, block = _classify_terminal_so(_get_turn_items(inline_items))
         return verdict, block
     tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):
@@ -1433,6 +1438,7 @@ for _wp in _write_paths:
 out('c_confidence_observed', completion.get('confidence_observed', ''))
 out('parse_tier', str(parse_tier))
 out('tool_use_count', str(tool_use_count))
+out('has_older_tool_use', has_older_tool_use)
 out('synth_has_writes', synth_has_writes)
 out('synth_files', ', '.join(synth_files))
 out('terminal_so', terminal_so)
@@ -1670,6 +1676,7 @@ esac
 case "${TOOL_USE_COUNT}" in
   '' | *[!0-9]*) TOOL_USE_COUNT=0 ;;
 esac
+HAS_OLDER_TOOL_USE=$(extract_field has_older_tool_use)
 # size_est_declared: the PARENT's `[SIZE-EST] … tool_uses~=N` claim, read off the delegation prompt by
 # the python leg. Empty on every legitimate no-declaration shape (main-session turn · ultracode, which
 # declares the token in the workflow script rather than the prompt · analysis-mode `reads~=` form).
@@ -1919,14 +1926,16 @@ get_tool_use_actual() {
 }
 
 # detect_budget_truncation — PRIMARY hard-kill discriminator for the completion-synthesized branch.
-# A [COMPLETION]-absent, tool_use≥1 turn whose cumulative per-agent_id tool_use counter sits at/over
-# SUBAGENT_TOOL_BUDGET is a budget/turn HARD-KILL (killed at its cap mid-work), NOT a "forgot the
-# [COMPLETION] block". Returns 0=budget-truncation, 1=fail-open (not a budget kill / signal
+# A [COMPLETION]-absent, tool_use≥1 turn whose tool_use count sits at/over SUBAGENT_TOOL_BUDGET is a
+# budget/turn HARD-KILL (killed at its cap mid-work), NOT a "forgot the [COMPLETION] block". The count is
+# the per-agent_id counter; no stop resets that counter, so once an older turn made calls the turn's own
+# transcript count stands in for it. Returns 0=budget-truncation, 1=fail-open (not a budget kill / signal
 # absent/unreadable / advisory disabled) — NEVER errors, so the caller keeps completion-synthesized.
 detect_budget_truncation() {
   local count
   count="$(get_tool_use_actual)"
   [[ -z "${count}" ]] && return 1
+  [[ "${HAS_OLDER_TOOL_USE}" == "1" ]] && count="${TOOL_USE_COUNT}"
   # Budget threshold — same default (40) + env var as advisory-subagent-budget.sh. A non-integer or
   # zero override degrades to the default; force base-10 so a leading-zero value is not mis-read as
   # octal (the advisory-subagent-budget.sh precedent for the counter/budget arithmetic).

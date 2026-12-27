@@ -255,9 +255,9 @@ TURN_BLOCK=$'[COMPLETION]\nresult: done\ntask_type: cleanup\nmetric_pass: true\n
 # old, new (an Edit of old.sh at effort high, of new.sh at effort xhigh) · block (a complete completion block) ·
 # text (a closing message with no block) · structured (a consumed StructuredOutput call holding a block) · torn (a
 # last line cut mid-write). A message of the parent or the user: prompt · parts (its text as content parts) · mate
-# (from a teammate) · peer (host-framed, from another agent) · midturn (queued while the agent works). The host's
-# own entries: woken (a notice that starts a turn) · notice (one inside a turn) · feedback · compact · blob (its
-# second copy of a prompt, under another record type)
+# (from a teammate) · peer (host-framed, from another agent) · midturn (sent while the agent works, which the host
+# folds into the running turn after a tool result). The host's own entries: woken (a notice that starts a turn) ·
+# notice (one inside a turn) · feedback · compact · blob (its second copy of a prompt, under another record type)
 write_turn_entries() {
   local token
   for token in "$@"; do
@@ -301,15 +301,15 @@ get_turn_row() {
     (.effort // "null"), (.has_mixed_effort | tostring)] | join(",")' "${envelope}"
 }
 
-@test "a stop's row holds only its own turn: the newest message to the agent ends what an older turn can lend it" {
-  local row name tokens expect got entries
+# Each row: name | entries | the row the stop left | the agent's tool-call counter, which no turn resets (budget 2)
+@test "a stop's row holds only its own turn: the newest message that started a turn ends what an older turn can lend it" {
+  local row name tokens expect counter got entries
   local own="completion-synthesized,done_with_concerns,/repo/new.sh,xhigh,false" kept="hook-input,done"
   local rows=(
     "older block, then a prompt|prompt old block prompt new text|${own}"
     "older block, then a prompt in content parts|prompt old block parts new text|${own}"
     "older block, then a teammate's message|mate old block mate new text|${own}"
     "older block, then a message the host framed|prompt old block peer new text|${own}"
-    "older block, then a message queued mid-turn|prompt old block midturn new text|${own}"
     "older block, then a turn the host's notice started|prompt old block woken new text|${own}"
     "older block, then a turn with no tool call and no block|prompt old block prompt text|none"
     "older StructuredOutput, then a turn with no tool call|prompt old structured prompt text|none"
@@ -317,17 +317,23 @@ get_turn_row() {
     "two older turns|prompt block prompt old block prompt new text|${own}"
     "own block after an older turn|prompt old prompt new block|${kept},,xhigh,false"
     "own block, then hook feedback|prompt new block feedback text|${kept},,xhigh,false"
+    "own block, then a message queued mid-turn|prompt block new midturn text|${kept},,xhigh,false"
+    "own edits around a message queued mid-turn|prompt old midturn new text|${own%%/*}/repo/old.sh, /repo/new.sh,xhigh,true"
+    "own edit, then a message queued mid-turn|prompt old midturn text|${own%%/*}/repo/old.sh,high,false"
     "own block, then a compaction|prompt new block compact text|${kept},,xhigh,false"
     "own block, then a notice inside the turn|prompt new block notice text|${kept},,xhigh,false"
     "own block, then the host's second copy of the prompt|prompt new block blob text|${kept},,xhigh,false"
     "own block, then a tool call and its result|prompt new block new text|${kept},,xhigh,false"
+    "older turn, then a turn below the budget|prompt old old text prompt new text|${own}|3"
+    "older turn, then a turn at the budget|prompt old text prompt new new text|budget-truncation,${own#*,}|3"
   )
   for row in "${rows[@]}"; do
-    IFS='|' read -r name tokens expect <<<"${row}"
+    IFS='|' read -r name tokens expect counter <<<"${row}"
     IFS=' ' read -r -a entries <<<"${tokens}"
     open_stop_sandbox "${name//[^a-zA-Z]/-}"
     write_turn_entries "${entries[@]}" >"${OS_PROJECT}/S1/subagents/agent-${TURN_AGENT}.jsonl"
-    stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1
+    [[ -z "${counter}" ]] || printf '%s\n' "${counter}" >"${SANDBOX}/counters/${TURN_AGENT}"
+    SUBAGENT_TOOL_BUDGET_OFF="" SUBAGENT_TOOL_BUDGET=2 stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1
     got="$(get_turn_row)"
     [[ "${got}" == "${expect}" ]] || {
       echo "${name}: ${got}, want ${expect}"
