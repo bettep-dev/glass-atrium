@@ -2467,7 +2467,7 @@
     "monitor/src/server/queue/scheduler.ts": "d21c497f2420985c96fda9cf62f2f0fed63e758c22246b6989bd3afba4bd2ca2",
     "monitor/src/server/queue/schemas.ts": "aebcb1368bf6ceaab9e0c653b7b7cca96d5c3bf44d8a619a52e59fc286f2cc50",
     "monitor/src/server/queue/sweep.ts": "1a3d778949c2edca201b997a7b23bae841140d4fcf6d824860241de3128c7c8f",
-    "monitor/src/server/remote/admin-routes.ts": "9793318893d0935c4d98ddd8cfb0d7e1fd38f8e36b183aca9ffb0e9a012e17c6",
+    "monitor/src/server/remote/admin-routes.ts": "8c74fbe34742ce20e48f61f9e8411da1b0bc57d73885b4178efc1e97cd5c55c6",
     "monitor/src/server/remote/cli-routes.ts": "feba8cddd79ba7c2c95db3ba7c65fe1cf48ec7ca2f3c30463fb793ddffdc6872",
     "monitor/src/server/remote/connections.ts": "0d9d845ad26f559a68c57d1e8fc67609014485250739007d3fea13b8cdece65a",
     "monitor/src/server/remote/controller.ts": "232b793528b314c2b0a3e329b4d48a0a0d19b0f8d79180762bdc474c7372251b",
