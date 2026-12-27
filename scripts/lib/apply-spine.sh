@@ -278,22 +278,26 @@ spine_find_uncovered_paths() {
 }
 
 # Emit (one relative path per line, deduped) the release files the two merges read:
-# every merge-claimed manifest row plus every declared roster path, each only when the
-# release tree holds it. ONE list for the integrity check and the agent merge, so a
-# file the check never saw is never merged. A roster path is listed even without a
-# manifest row, because the roster dispatch reads it regardless. Loud-fails (rc 1) on
-# an unreadable manifest. Args: $1 = new-release tree root · $2 = new-release manifest.json.
+# every merge-claimed manifest row, plus every declared roster path the release tree
+# holds, because the roster dispatch reads that one with or without a row. A row whose
+# file the tree lacks is emitted all the same: the integrity check then refuses the
+# release, where leaving it out would keep the old file under the new version. ONE list
+# for that check and the agent merge, so a file the check never saw is never merged.
+# Loud-fails (rc 1) on an unreadable manifest.
+# Args: $1 = new-release tree root · $2 = new-release manifest.json.
 spine_find_merge_claimed_files() {
-  local new_dir="$1" manifest="$2" roster rows path
+  local new_dir="$1" manifest="$2" roster held="" rows path
   spine_require_tools jq || return 1
   roster="$(spine_get_roster_paths)"
+  while IFS= read -r path; do
+    if [[ -e "${new_dir}/${path}" ]]; then held+="${path}"$'\n'; fi
+  done <<<"${roster}"
   # Captured before the loop: a jq failure fails the scan instead of shortening the list.
-  rows="$(jq -r --arg roster "${roster}" '(.files // []) + ($roster | split("\n")) | unique[]' \
+  rows="$(jq -r --arg held "${held}" '(.files // []) + ($held | split("\n")) | unique[]' \
     -- "${manifest}")" || return 1
   while IFS= read -r path; do
     # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
     spine_is_merge_claimed_path "${path}" || continue
-    [[ -e "${new_dir}/${path}" ]] || continue
     printf '%s\n' "${path}"
   done <<<"${rows}"
 }

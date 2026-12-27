@@ -3977,7 +3977,7 @@ get_written_digest() {
   find "${INSTALL}" "${STATE}" -type f -exec cksum {} + | LC_ALL=C sort
 }
 
-@test "a merge-claimed release file off its manifest hash refuses the run before anything is written" {
+@test "a merge-claimed release file missing or off its manifest hash refuses the run before anything is written" {
   # name | what is done to the release after its manifest was written | path | the byte-swap has work
   local rows=(
     "control: a byte-swapped file off its hash|damage|scripts/tool.sh|1"
@@ -3989,6 +3989,9 @@ get_written_digest() {
     "a roster file the install lacks off its hash|damage|hooks/inject-scope-rules.sh|1"
     "a roster file off its hash in a release that swaps no file|damage|scoped/scope-dev.md|0"
     "a roster file the manifest does not list|unlist|hooks/lib/styleref-roster.sh|1"
+    "a listed release-only agent the release tree lacks|drop|agents/dev-new.md|1"
+    "a listed roster file the release tree lacks in a release that swaps no file|drop|agent-registry.json|0"
+    "an installed agent's body that is a link to nothing|dangle|agents/dev-a.md|1"
   )
   local top="${WORK}" row name change rel has_swap before i=0
   # Per-row sandbox in locals: teardown keeps the whole test's WORK.
@@ -4004,6 +4007,8 @@ get_written_digest() {
       damage) printf '\n' >>"${NEWSRC}/${rel}" ;;
       unhash) jq --arg p "${rel}" 'del(.hashes[$p])' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
       unlist) jq --arg p "${rel}" 'del(.hashes[$p]) | .files -= [$p]' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
+      drop) mv -- "${NEWSRC}/${rel}" "${WORK}/dropped" ;;
+      dangle) mv -- "${NEWSRC}/${rel}" "${WORK}/dropped" && ln -s -- "${WORK}/absent" "${NEWSRC}/${rel}" ;;
     esac
     before="$(get_written_digest)"
 
@@ -4027,18 +4032,6 @@ get_written_digest() {
   while IFS= read -r rel; do
     grep -q 'vendor-new' "${INSTALL}/${rel}" || { echo "${rel} did not take the release"; echo "$output"; return 1; }
   done < <(roster_quartet_manifest_rows; printf '%s\n' 'agents/dev-new.md' 'scripts/tool.sh')
-}
-
-@test "a merge-claimed row whose file the release tree lacks is passed over, and the rest applies" {
-  seed_merge_claimed_release
-  mv -- "${NEWSRC}/agents/dev-a.md" "${NEWSRC}/agent-registry.json" "${STATE}/"
-
-  run_update
-
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ "$(cat "${INSTALL}/agents/dev-a.md")" = "${GOAL_LOCAL}" ] || { echo "$output"; return 1; }
-  grep -q 'vendor-old' "${INSTALL}/agent-registry.json" || { echo "$output"; return 1; }
-  grep -q 'vendor-new' "${INSTALL}/scoped/scope-dev.md" || { echo "$output"; return 1; }
 }
 
 # Containment precondition: a files[] entry or modes key resolving outside the install
