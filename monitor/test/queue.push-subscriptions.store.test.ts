@@ -6,11 +6,15 @@
 import test, { type TestContext, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import "dotenv/config";
 
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { createPushKey } from "../src/server/queue/push-key.js";
 import {
   PUSH,
   type PushTransactions,
@@ -24,8 +28,11 @@ import {
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
 import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 type Tx = Prisma.TransactionClient;
+
+const TEMP_PREFIX = "push-key-";
 
 /** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
 class Rollback extends Error {}
@@ -327,6 +334,21 @@ describe("deleting subscriptions", () => {
       assert.deepEqual(await getStoredIds(tx), []);
       const deviceIds = [device.first.deviceId, device.second.deviceId];
       assert.equal(await tx.remoteDevice.count({ where: { id: { in: deviceIds }, revokedAt: null } }), deviceIds.length);
+    });
+  });
+
+  test("a new key pair: every row goes, a device's too; a creation that finds the key leaves the rows stored since", async (t) => {
+    const box = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
+    t.after(() => deleteTempDirectory(box, TEMP_PREFIX));
+    const createKey = (tx: Tx) => createPushKey(tx, path.join(box, "web-push"), () => Promise.resolve());
+    await runRolledBack(async (tx) => {
+      await createFour(tx);
+      const made = await createKey(tx);
+      assert.equal(made.state, "ready");
+      assert.deepEqual(await getStoredIds(tx), []);
+      const later = await putOrFail(tx, 1);
+      assert.deepEqual(await createKey(tx), made);
+      assert.deepEqual(await getStoredIds(tx), [later]);
     });
   });
 });
