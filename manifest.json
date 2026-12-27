@@ -2834,7 +2834,7 @@
     "scripts/test/glass-atrium-update-e2e.bats": "7dee5f116d863153a077eccc93e1c3c04f5a42f9ff24e17e91110eccc5f3e97f",
     "scripts/test/glass-atrium-update-idempotency.bats": "bd62020f08431f5d1487dcf29959d49d7b4360b2ba4b07ca038de9e507fce86a",
     "scripts/test/glass-atrium-update.bats": "fc6b5fccc7906cb35c9aa5b02eb6f73256c97ce441249f0f7ae133413dcf3148",
-    "scripts/test/init-test-repos.bats": "92e0a73c9716c895ee07beb94098088b8122332548e3f18df29956600dbbed62",
+    "scripts/test/init-test-repos.bats": "a371f2335bd99b103c8879f7c3ab59042a8b78a1677ce0979b961b8ec8a3b82f",
     "scripts/test/machine-state.bats": "15468855ec93100a6a1ea1324fef8b98138c823b1bc82a7b3b3b19a9fc9edb5a",
     "scripts/test/manifest-check-clean.bats": "b3b36dd96ce236b8af14bf6109108e52e42c1105b654e1aeceb44e538c05a2ad",
     "scripts/test/manifest-drift-exclusion.bats": "767c41868a3cb03edf4ceca8df178943181485cee70c2239bc6bd24dd27b7870",
