@@ -13,6 +13,7 @@ import { probeBrowserLaunch } from "./clauded-docs/browser-pool.js";
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { PushSender, getPushSenderDeps } from "./queue/push-sender.js";
 import { clearRefusedNames } from "./queue/registry.js";
 import { type QueueScheduler, getSweepDeps, startQueueScheduler } from "./queue/scheduler.js";
 import { DeviceConnections } from "./remote/connections.js";
@@ -43,6 +44,8 @@ if (!isLoopbackHost(HOST)) {
   process.exit(1);
 }
 let queueScheduler: QueueScheduler | null = null;
+// a clock of its own → a slow push service never holds up the queue sweep
+const pushSender = new PushSender(getPushSenderDeps());
 // one owner → the remote gate tracks device sockets here and a cut-off closes them
 const deviceConnections = new DeviceConnections();
 // one owner → the Mac's loopback page opens the code the remote code POST consumes
@@ -68,7 +71,7 @@ async function main(): Promise<void> {
   });
   attachShutdown(app, {
     stopQueue: async () => {
-      await queueScheduler?.stop();
+      await Promise.all([queueScheduler?.stop(), pushSender.stop()]);
     },
     stopRemote: () => remoteAccess.stop(),
     disconnect: () => disconnectPrisma(),
@@ -114,8 +117,10 @@ async function main(): Promise<void> {
   queueScheduler = startQueueScheduler(getSweepDeps());
 
   // after the loopback listener → a remote failure never takes the Mac's own page down
+  const remoteBoot = remoteAccess.boot();
+  void pushSender.start(remoteBoot);
   try {
-    await remoteAccess.boot();
+    await remoteBoot;
   } catch (error) {
     app.log.error({ err: error }, "remote access start failed — remote listener stays closed");
   }

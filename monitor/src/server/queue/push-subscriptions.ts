@@ -1,6 +1,6 @@
 // Browser push subscriptions: which address and keys a row may hold, the limit of this computer's browsers, and the last
 // queue item announced to each.
-// SECURITY: a push address and a browser's two keys are secrets → only findSubscriptions returns them, for the sender alone;
+// SECURITY: a push address and a browser's two keys are secrets → only findSubscriptions and findSubscription return them, for the sender alone;
 // a refusal is a fixed code, and a database error leaves this file as its class and code.
 
 import { ECDH, createHash } from "node:crypto";
@@ -160,15 +160,18 @@ function isSameBrowser(stored: StoredBrowser, keys: BrowserKeys): boolean {
   return stored.remoteDeviceId === null && Buffer.compare(stored.p256dh, keys.p256dh) === 0 && Buffer.compare(stored.auth, keys.auth) === 0;
 }
 
-/** Every browser to send to, oldest first, a removed device's left out; at most this computer's limit plus one per registered device. */
+/** A browser to send to: one of this computer, or of a device that is not removed. */
+const TARGET_WHERE = { OR: [{ remoteDeviceId: null }, { remoteDevice: { revokedAt: null } }] } satisfies Prisma.QueuePushSubscriptionWhereInput;
+const TARGET_SELECT = { id: true, remoteDeviceId: true, address: true, p256dh: true, auth: true, lastAnnouncedItemId: true } satisfies Prisma.QueuePushSubscriptionSelect;
+
+/** Every browser to send to, oldest first; at most this computer's limit plus one per registered device. */
 export function findSubscriptions(db: PushDb): Promise<PushTarget[]> {
-  return runInStore(() =>
-    db.queuePushSubscription.findMany({
-      where: { OR: [{ remoteDeviceId: null }, { remoteDevice: { revokedAt: null } }] },
-      orderBy: { id: "asc" },
-      select: { id: true, remoteDeviceId: true, address: true, p256dh: true, auth: true, lastAnnouncedItemId: true },
-    }),
-  );
+  return runInStore(() => db.queuePushSubscription.findMany({ where: TARGET_WHERE, orderBy: { id: "asc" }, select: TARGET_SELECT }));
+}
+
+/** One of them, read afresh right before its send; null → turned off or its device removed meanwhile. */
+export function findSubscription(db: PushDb, id: bigint): Promise<PushTarget | null> {
+  return runInStore(() => db.queuePushSubscription.findFirst({ where: { ...TARGET_WHERE, id }, select: TARGET_SELECT }));
 }
 
 export async function getSubscriptionOverview(db: PushDb): Promise<PushOverview> {

@@ -1,0 +1,479 @@
+// The sender of the browser notifications on a hand-moved clock: what is announced and when, what a push service's answer
+// changes, and what never leads to a call. Database, key file and push service are stand-ins in memory.
+// Runner: npx tsx --test test/queue.push-sender.unit.test.ts
+
+import test, { describe } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
+
+import { logger } from "../src/server/logger.js";
+import { WAITING_KINDS, type WaitingItem, type WaitingKind, toWaitingItems } from "../src/server/queue/items.js";
+import type { PushAnswer } from "../src/server/queue/push-call.js";
+import type { PushKeyState, PushSigner } from "../src/server/queue/push-key.js";
+import type { PushMessage } from "../src/server/queue/push-message.js";
+import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
+import type { PushTarget } from "../src/server/queue/push-subscriptions.js";
+import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { buildBrowserKeys, buildPushAddress, openPushBody } from "./lib/push-fixtures.js";
+
+const START = Date.parse("2026-12-27T09:30:15.250Z");
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const ACCEPTED: PushAnswer = { status: 201, retryAfterMs: 0 };
+
+const signer: PushSigner = { publicKey: buildBrowserKeys(200).p256dh, sign: () => Buffer.alloc(64, 1) };
+
+interface Call {
+  readonly at: number;
+  readonly browser: number;
+  readonly message: PushMessage;
+}
+
+function buildTarget(browser: number, change: Partial<PushTarget> = {}): PushTarget {
+  const keys = buildBrowserKeys(browser);
+  return {
+    id: BigInt(browser),
+    remoteDeviceId: null,
+    address: buildPushAddress(browser),
+    p256dh: Uint8Array.from(Buffer.from(keys.p256dh, "base64url")),
+    auth: Uint8Array.from(Buffer.from(keys.auth, "base64url")),
+    lastAnnouncedItemId: 0n,
+    ...change,
+  };
+}
+
+/** The queue, its subscribed browsers and the push service in memory; `answer` is the service's word for each call. */
+class World {
+  clock = START;
+  waiting: WaitingItem[] = [];
+  key: PushKeyState<PushSigner> = { state: "ready", key: signer };
+  answer: (browser: number) => PushAnswer | Promise<PushAnswer> = () => ACCEPTED;
+  itemReads = 0;
+  keyReads = 0;
+  readonly rows = new Map<bigint, PushTarget>();
+  readonly calls: Call[] = [];
+
+  readonly deps: PushSenderDeps = {
+    now: () => this.clock,
+    store: {
+      findSubscriptions: async () => [...this.rows.values()],
+      findSubscription: async (id) => this.rows.get(id) ?? null,
+      setLastAnnouncedItem: async (id, itemId) => {
+        const row = this.rows.get(id);
+        if (row !== undefined && row.lastAnnouncedItemId < itemId) this.rows.set(id, { ...row, lastAnnouncedItemId: itemId });
+      },
+      deleteSubscription: async (id) => this.rows.delete(id),
+    },
+    findWaitingItems: async () => {
+      this.itemReads += 1;
+      return [...this.waiting].sort((a, b) => Number(a.id - b.id));
+    },
+    getSigner: async () => {
+      this.keyReads += 1;
+      return this.key;
+    },
+    call: async ({ address, body }) => {
+      const browser = Number([...this.rows.values()].find((row) => row.address === address)?.id);
+      this.calls.push({ at: this.clock, browser, message: JSON.parse(openPushBody(body, browser).content) as PushMessage });
+      return this.answer(browser);
+    },
+  };
+
+  sender = new PushSender(this.deps);
+
+  constructor(...browsers: number[]) {
+    for (const browser of browsers) this.rows.set(BigInt(browser), buildTarget(browser));
+  }
+
+  add(kind: WaitingKind, ...ids: number[]): void {
+    this.waiting.push(...ids.map((id) => ({ id: BigInt(id), kind })));
+  }
+
+  close(id: number): void {
+    this.waiting = this.waiting.filter((item) => item.id !== BigInt(id));
+  }
+
+  /** A pass now and one per tick until `ms` have gone by. */
+  async pass(ms = 0): Promise<void> {
+    await this.sender.runPass();
+    for (const end = this.clock + ms; this.clock < end; ) {
+      this.clock += PUSH_PACE.TICK_MS;
+      await this.sender.runPass();
+    }
+  }
+
+  getGaps(): number[] {
+    return this.calls.slice(1).map((call, index) => call.at - (this.calls[index]?.at ?? 0));
+  }
+
+  getAnnounced(browser: number): number {
+    return Number(this.rows.get(BigInt(browser))?.lastAnnouncedItemId);
+  }
+}
+
+describe("what waits for the owner", () => {
+  const row = { id: 41n, kind: "decision", isApprovalClass: false, secretRequestId: null, promptReportId: null } as const;
+  const rows = [
+    { name: "an approval", row: { ...row, isApprovalClass: true }, kind: "approval" },
+    { name: "a permission prompt", row: { ...row, kind: "report", promptReportId: randomUUID() }, kind: "prompt" },
+    { name: "a decision", row, kind: "decision" },
+    { name: "a report", row: { ...row, kind: "report" }, kind: "report" },
+  ] as const;
+  for (const { name, row: stored, kind } of rows) {
+    test(`${name} is of the kind ${kind}`, () => {
+      assert.deepEqual(toWaitingItems([stored]), [{ id: 41n, kind }]);
+    });
+  }
+
+  test("a secret approval counts as an approval while its request is linked, and not at all before and after", (t) => {
+    const text = "export const dbHost = 1;";
+    const secretRequestId = secretRequests.create({
+      sessionId: randomUUID(),
+      agent: { id: "a1b2c3", type: "glass-atrium-dev-node" },
+      path: "/Users/dev/projects/shop/src/config/database.ts",
+      rule: "SEC-013",
+      lines: [{ text, hash: getLineHash(text) }],
+    });
+    t.after(() => secretRequests.delete(secretRequestId));
+    const read = () => toWaitingItems([{ ...row, isApprovalClass: true, secretRequestId }]);
+    const before = read();
+    secretRequests.link(secretRequestId);
+    const linked = read();
+    secretRequests.delete(secretRequestId);
+    assert.deepEqual([before, linked, read()], [[], [{ id: 41n, kind: "approval" }], []]);
+  });
+});
+
+describe("what is announced", () => {
+  for (const kind of WAITING_KINDS) {
+    test(`one ${kind} is announced once, not again while it stays open or is brought up to date under its number`, async () => {
+      const world = new World(1);
+      world.add(kind, 41);
+      await world.pass(2 * HOUR_MS);
+      assert.deepEqual(world.calls.map(({ message }) => [message.newCount, message.item]), [[1, { id: 41, kind }]]);
+      assert.equal(world.getAnnounced(1), 41);
+    });
+  }
+
+  test("an item waits out a slow insert before it is announced, and then goes at once", async () => {
+    const world = new World(1);
+    world.add("decision", 41);
+    await world.pass(PUSH_PACE.SETTLE_MS - PUSH_PACE.TICK_MS);
+    assert.deepEqual(world.calls, []);
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.equal(world.calls.length, 1);
+  });
+
+  test("a lower number that is committed after a higher one is still announced", async () => {
+    const world = new World(1);
+    world.add("report", 42);
+    await world.pass(PUSH_PACE.SETTLE_MS - PUSH_PACE.TICK_MS);
+    world.add("approval", 41);
+    await world.pass(HOUR_MS);
+    assert.deepEqual(world.calls.map(({ message }) => [message.newCount, message.waiting.approval]), [[2, 1]]);
+    assert.equal(world.getAnnounced(1), 42);
+  });
+
+  test("an item answered before the send drops out", async () => {
+    const world = new World(1);
+    world.add("approval", 41);
+    await world.pass(PUSH_PACE.TICK_MS);
+    world.close(41);
+    await world.pass(HOUR_MS);
+    assert.deepEqual(world.calls, []);
+  });
+
+  test("every message counts all items that wait at that moment, those not announced yet included", async () => {
+    const world = new World(1);
+    world.add("decision", 41);
+    await world.pass(PUSH_PACE.TICK_MS);
+    world.add("report", 42, 43);
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.deepEqual(world.calls.map(({ message }) => message), [{ newCount: 1, item: { id: 41, kind: "decision" }, waiting: { approval: 0, prompt: 0, decision: 1, report: 2 } }]);
+  });
+
+  test("a restart announces nothing twice and loses nothing that came just before it", async () => {
+    const world = new World(1);
+    world.add("approval", 41);
+    await world.pass(MINUTE_MS);
+    world.add("approval", 42);
+    await world.pass(PUSH_PACE.TICK_MS);
+    world.sender = new PushSender(world.deps);
+    await world.pass(HOUR_MS);
+    assert.deepEqual(world.calls.map(({ message }) => message.item?.id), [41, 42]);
+  });
+});
+
+describe("how often", () => {
+  test("a steady stream leads to at most one attempt a minute, and to every item in the end", async () => {
+    const world = new World(1);
+    for (let id = 1; id <= 60; id += 1) {
+      world.add(id % 7 === 0 ? "approval" : "decision", id);
+      await world.pass(PUSH_PACE.TICK_MS);
+    }
+    await world.pass(2 * MINUTE_MS);
+    assert.ok(world.getGaps().length >= 3 && world.getGaps().every((gap) => gap >= MINUTE_MS), `gaps: ${world.getGaps()}`);
+    assert.equal(world.getAnnounced(1), 60);
+  });
+
+  test("new reports alone wait ten minutes from the last one; an approval among them goes within the minute", async () => {
+    const world = new World(1);
+    let id = 0;
+    const addReports = async (count: number): Promise<void> => {
+      for (let made = 0; made < count; made += 1) {
+        world.add("report", (id += 1));
+        await world.pass(PUSH_PACE.TICK_MS);
+      }
+    };
+    await addReports(180);
+    assert.deepEqual(world.getGaps(), [10 * MINUTE_MS]);
+    const before = world.calls.length;
+    world.add("approval", (id += 1));
+    const askedAt = world.clock;
+    await addReports(24);
+    const sent = world.calls[before];
+    assert.ok(sent !== undefined && sent.at - askedAt <= MINUTE_MS, "the approval was not announced within the minute");
+    assert.equal(sent.message.waiting.approval, 1);
+  });
+
+  test("a device's rows share one clock, this computer's browsers have one each", () => {
+    const keys = [buildTarget(1), buildTarget(2), buildTarget(3, { remoteDeviceId: 1n }), buildTarget(4, { remoteDeviceId: 1n })].map(getPaceKey);
+    assert.deepEqual([new Set(keys).size, keys[2] === keys[3]], [3, true]);
+  });
+});
+
+describe("the test the owner asks for", () => {
+  test("goes with nothing new in it, announces no item and keeps the minute", async () => {
+    const world = new World(1);
+    world.sender.requestTest(1n);
+    await world.pass();
+    world.add("decision", 41);
+    world.sender.requestTest(1n);
+    await world.pass(MINUTE_MS - PUSH_PACE.TICK_MS);
+    assert.deepEqual(world.calls.map(({ message }) => message.newCount), [0]);
+    assert.equal(world.getAnnounced(1), 0);
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.deepEqual(world.calls.map(({ message }) => message.newCount), [0, 1]);
+  });
+
+  test("asked for while the browsers are being read, it is kept", async () => {
+    const world = new World();
+    const { findSubscriptions } = world.deps.store;
+    const store = {
+      ...world.deps.store,
+      findSubscriptions: async () => {
+        const found = await findSubscriptions();
+        if (!world.rows.has(1n)) {
+          world.rows.set(1n, buildTarget(1));
+          world.sender.requestTest(1n);
+        }
+        return found;
+      },
+    };
+    world.sender = new PushSender({ ...world.deps, store });
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.equal(world.calls.length, 1);
+  });
+});
+
+describe("what the push service answers", () => {
+  const passing: readonly { name: string; answer: PushAnswer }[] = [
+    ...[408, 429, 500, 503].map((status) => ({ name: String(status), answer: { status, retryAfterMs: 0 } })),
+    { name: "nothing within the limit", answer: { status: null, reason: "timeout" } },
+    { name: "nothing, the network being away", answer: { status: null, reason: "ENOTFOUND" } },
+  ];
+  for (const { name, answer } of passing) {
+    test(`${name} → tried again with pauses that grow to an hour, with the counts of that moment, until it is taken`, async () => {
+      const world = new World(1);
+      world.answer = () => answer;
+      world.add("approval", 41);
+      await world.pass(6 * HOUR_MS);
+      const gaps = world.getGaps();
+      assert.ok(gaps.every((gap, index) => gap >= (gaps[index - 1] ?? MINUTE_MS)), `the pauses shrink: ${gaps}`);
+      assert.equal(gaps.at(-1), HOUR_MS);
+      assert.deepEqual([world.getAnnounced(1), world.sender.getTrouble(1n)], [0, "retrying"]);
+
+      world.answer = () => ACCEPTED;
+      world.add("approval", 42);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls.at(-1)?.message.waiting.approval, world.getAnnounced(1), world.sender.getTrouble(1n)], [2, 42, null]);
+    });
+  }
+
+  test("the service's own wait holds, against a test the owner asks for too; the monitor's own pause does not", async () => {
+    const world = new World(1);
+    world.answer = () => ({ status: 429, retryAfterMs: 30 * MINUTE_MS });
+    world.add("approval", 41);
+    await world.pass(MINUTE_MS);
+    world.sender.requestTest(1n);
+    await world.pass(28 * MINUTE_MS);
+    assert.equal(world.calls.length, 1);
+    world.answer = () => ({ status: 503, retryAfterMs: 0 });
+    await world.pass(5 * MINUTE_MS);
+    const before = world.calls.length;
+    world.sender.requestTest(1n);
+    await world.pass(MINUTE_MS);
+    assert.equal(world.calls.length, before + 1);
+  });
+
+  for (const status of [404, 410]) {
+    test(`${status} → the subscription is deleted and gets nothing more`, async () => {
+      const world = new World(1, 2);
+      world.answer = (browser) => (browser === 1 ? { status, retryAfterMs: 0 } : ACCEPTED);
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([[...world.rows.keys()], world.calls.filter((call) => call.browser === 1).length], [[2n], 1]);
+    });
+  }
+
+  for (const status of [400, 401, 403, 413, 307]) {
+    test(`${status} → nothing more is sent to that browser until its owner asks`, async () => {
+      const world = new World(1);
+      world.answer = () => ({ status, retryAfterMs: 0 });
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      world.add("approval", 42);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls.length, world.getAnnounced(1), world.sender.getTrouble(1n)], [1, 0, "stopped"]);
+      world.answer = () => ACCEPTED;
+      world.sender.requestTest(1n);
+      await world.pass(PUSH_PACE.TICK_MS);
+      assert.deepEqual([world.calls.length, world.getAnnounced(1), world.sender.getTrouble(1n)], [2, 42, null]);
+    });
+  }
+
+  test("one browser's failure leaves the other its own number", async () => {
+    const world = new World(1, 2);
+    world.answer = (browser) => (browser === 1 ? { status: 503, retryAfterMs: 0 } : ACCEPTED);
+    world.add("decision", 41);
+    await world.pass(MINUTE_MS);
+    assert.deepEqual([world.getAnnounced(1), world.getAnnounced(2)], [0, 41]);
+    assert.equal(world.calls.filter((call) => call.browser === 2).length, 1);
+  });
+});
+
+describe("what never leads to a call", () => {
+  test("no subscribed browser: neither the queue nor the key is read", async () => {
+    const world = new World();
+    world.add("approval", 41);
+    await world.pass(HOUR_MS);
+    assert.deepEqual([world.itemReads, world.keyReads, world.calls], [0, 0, []]);
+  });
+
+  const altered: readonly { name: string; change: Partial<PushTarget> }[] = [
+    { name: "a row whose host was altered in the database", change: { address: buildPushAddress(1, "push.example.org") } },
+    { name: "a row whose address was turned to plain http", change: { address: buildPushAddress(1).replace("https:", "http:") } },
+    { name: "a row of a registered device, whose door names no host", change: { remoteDeviceId: 4n } },
+    { name: "a row whose key is no point of the curve", change: { p256dh: new Uint8Array(65).fill(4) } },
+  ];
+  for (const { name, change } of altered) {
+    test(name, async () => {
+      const world = new World(1);
+      world.rows.set(1n, buildTarget(1, change));
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls, world.sender.getTrouble(1n)], [[], "stopped"]);
+    });
+  }
+
+  test("a browser turned off between the reading and the sending", async () => {
+    const world = new World(1);
+    world.add("approval", 41);
+    await world.pass(PUSH_PACE.TICK_MS);
+    world.sender = new PushSender({ ...world.deps, store: { ...world.deps.store, findSubscription: async () => null } });
+    await world.pass(HOUR_MS);
+    assert.deepEqual(world.calls, []);
+  });
+
+  const unusable: readonly PushKeyState<PushSigner>[] = [{ state: "absent" }, { state: "refused", reason: "file_mode" }];
+  for (const key of unusable) {
+    test(`a key file that is ${key.state}: one log line, not one per pass; once it is good again the item is announced`, async (t) => {
+      const warn = t.mock.method(logger, "warn", () => undefined);
+      const world = new World(1);
+      world.key = key;
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls, warn.mock.callCount()], [[], 1]);
+      world.key = { state: "ready", key: signer };
+      await world.pass(PUSH_PACE.TICK_MS);
+      assert.equal(world.calls.length, 1);
+    });
+  }
+
+  test("a queue that cannot be read; the next pass that can announces the item", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const world = new World(1);
+    world.add("approval", 41);
+    let isDown = true;
+    const findWaitingItems = () => (isDown ? Promise.reject(new Error("down")) : world.deps.findWaitingItems());
+    world.sender = new PushSender({ ...world.deps, findWaitingItems });
+    await world.pass(MINUTE_MS);
+    assert.deepEqual(world.calls, []);
+    isDown = false;
+    await world.pass(MINUTE_MS);
+    assert.equal(world.calls.length, 1);
+  });
+});
+
+describe("the clock", () => {
+  test("starts once the work before it has ended, even in an error, and not before", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const world = new World(1);
+    const boot = defer();
+    const starting = world.sender.start(boot.promise);
+    t.mock.timers.tick(MINUTE_MS);
+    // a pass begun by now has read the queue once the pending callbacks have run
+    await setImmediate();
+    assert.equal(world.itemReads, 0);
+    boot.reject(new Error("no listener"));
+    await starting;
+    await world.sender.runPass();
+    assert.equal(world.itemReads, 1);
+    t.mock.timers.tick(PUSH_PACE.TICK_MS);
+    await world.sender.runPass();
+    assert.equal(world.itemReads, 2);
+    await world.sender.stop();
+  });
+
+  test("a stop ends the call under way, and no pass follows, one that was about to start included", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const world = new World(1);
+    const inFlight = defer();
+    const call: PushSenderDeps["call"] = (_, stop) => {
+      inFlight.resolve();
+      return new Promise((resolve) => stop.addEventListener("abort", () => resolve({ status: null, reason: "ABORT_ERR" })));
+    };
+    world.sender = new PushSender({ ...world.deps, call });
+    world.sender.requestTest(1n);
+    await world.sender.start(Promise.resolve());
+    await inFlight.promise;
+    await world.sender.stop();
+    const reads = world.itemReads;
+    await world.sender.start(Promise.resolve());
+    t.mock.timers.tick(HOUR_MS);
+    assert.equal(world.itemReads, reads);
+  });
+
+  test("a slow service gets no second call: a tick meanwhile joins the pass under way", async () => {
+    const world = new World(1);
+    const slow = defer();
+    world.answer = async () => {
+      await slow.promise;
+      return ACCEPTED;
+    };
+    world.sender.requestTest(1n);
+    const first = world.sender.runPass();
+    const second = world.sender.runPass();
+    slow.resolve();
+    await Promise.all([first, second]);
+    assert.equal(world.calls.length, 1);
+  });
+});
+
+function defer(): { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } {
+  let settle: { resolve: () => void; reject: (error: Error) => void } | undefined;
+  const promise = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
+  if (settle === undefined) throw new Error("the promise's executor did not run");
+  return { promise, ...settle };
+}

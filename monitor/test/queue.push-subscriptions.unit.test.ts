@@ -13,6 +13,7 @@ import {
   deleteBrowserSubscription,
   deleteDeviceSubscription,
   deleteSubscription,
+  findSubscription,
   findSubscriptions,
   getAddressRefusal,
   getSubscriptionOverview,
@@ -107,6 +108,7 @@ describe("a failed database call", () => {
   const calls: Readonly<Record<string, () => Promise<unknown>>> = {
     putSubscription: () => putSubscription(db, input),
     findSubscriptions: () => findSubscriptions(db),
+    findSubscription: () => findSubscription(db, 7n),
     getSubscriptionOverview: () => getSubscriptionOverview(db),
     setLastAnnouncedItem: () => setLastAnnouncedItem(db, 7n, 12n),
     deleteSubscription: () => deleteSubscription(db, 7n),

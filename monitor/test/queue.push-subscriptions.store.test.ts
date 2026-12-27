@@ -1,5 +1,5 @@
 // Browser push subscriptions against the migrated test database: one row per address and per device, the limit of this
-// computer's browsers, the last announced item, and which rows a read and a delete reach.
+// computer's browsers, the last announced item, which rows a read and a delete reach, and the sender on the stored rows.
 // Cases run in a transaction that never commits; only the two races commit rows, and delete them.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.push-subscriptions.store.test.ts
 
@@ -14,7 +14,11 @@ import "dotenv/config";
 
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { getCount, findWaitingItems } from "../src/server/queue/items.js";
+import type { PushAnswer } from "../src/server/queue/push-call.js";
 import { createPushKey } from "../src/server/queue/push-key.js";
+import type { PushMessage } from "../src/server/queue/push-message.js";
+import { PUSH_PACE, PushSender, getPushSenderDeps } from "../src/server/queue/push-sender.js";
 import {
   PUSH,
   type PushTransactions,
@@ -22,12 +26,13 @@ import {
   deleteBrowserSubscription,
   deleteDeviceSubscription,
   deleteSubscription,
+  findSubscription,
   findSubscriptions,
   getSubscriptionOverview,
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
-import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+import { buildBrowserKeys, buildPushAddress, buildPushInput, openPushBody } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 type Tx = Prisma.TransactionClient;
@@ -41,12 +46,12 @@ after(async () => {
   await disconnectPrisma();
 });
 
-function runRolledBack(work: (tx: Tx) => Promise<unknown>): Promise<void> {
+function runRolledBack(work: (tx: Tx) => Promise<unknown>, options: { isolationLevel?: Prisma.TransactionIsolationLevel } = {}): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(async (tx) => {
       await work(tx);
       throw new Rollback();
-    }),
+    }, options),
     Rollback,
   );
 }
@@ -89,7 +94,7 @@ async function createReport(tx: Tx, sessionId: string): Promise<bigint> {
   return item.id;
 }
 
-async function createSession(tx: Tx): Promise<string> {
+async function createSession(tx: Tx, isProbe = false): Promise<string> {
   const session = await tx.queueSession.create({
     data: {
       sessionId: randomUUID(),
@@ -103,6 +108,7 @@ async function createSession(tx: Tx): Promise<string> {
       socketPath: "/private/tmp/cc-socks/41207.sock",
       permissionHint: "default",
       state: "live",
+      isProbe,
       lastSeenAt: new Date("2026-11-09T08:10:00.250Z"),
     },
   });
@@ -277,6 +283,8 @@ describe("reading the subscriptions", () => {
       const removed = await createDeviceRow(tx, 3);
       await tx.remoteDevice.update({ where: { id: removed.deviceId }, data: { revokedAt: new Date() } });
       assert.deepEqual((await findSubscriptions(tx)).map((row) => row.id), [own, kept.id]);
+      const again = await Promise.all([own, kept.id, removed.id].map((id) => findSubscription(tx, id)));
+      assert.deepEqual(again.map((row) => row?.id ?? null), [own, kept.id, null]);
     });
   });
 
@@ -351,4 +359,75 @@ describe("deleting subscriptions", () => {
       assert.deepEqual(await getStoredIds(tx), [later]);
     });
   });
+});
+
+describe("the sender on the stored rows", () => {
+  // one snapshot → what other suites commit meanwhile shows in neither of two reads compared
+  const SNAPSHOT = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead };
+  const QUESTION = { kind: "decision", options: ["R1", "R2"].map((code) => ({ code, label: `Way ${code}`, pros: "", cons: "" })), recommendedCode: "R1" } as const;
+
+  /** One open item of each kind, and beside them what never waits for the owner. */
+  async function createItems(tx: Tx): Promise<bigint[]> {
+    const [sessionId, probeId] = [await createSession(tx), await createSession(tx, true)];
+    const shared = { sessionId, title: "Release the fix?", body: "The suite is green." };
+    const waiting = [
+      { ...shared, ...QUESTION, isApprovalClass: true },
+      { ...shared, kind: "report", promptReportId: randomUUID(), promptCalls: [] },
+      { ...shared, ...QUESTION },
+      { ...shared, kind: "report" },
+    ] as const;
+    const ids: bigint[] = [];
+    for (const data of waiting) ids.push((await tx.queueItem.create({ data })).id);
+    await tx.queueItem.create({ data: { ...shared, kind: "report", status: "seen" } });
+    await tx.queueItem.create({ data: { ...shared, kind: "report", sessionId: probeId } });
+    return ids;
+  }
+
+  test("what is counted as waiting equals the badge's own number, kind by kind", async () => {
+    await runRolledBack(async (tx) => {
+      const before = { badge: (await getCount(tx)).awaiting, items: await findWaitingItems(tx) };
+      const ids = await createItems(tx);
+      const added = (await findWaitingItems(tx)).slice(before.items.length);
+      assert.deepEqual(added, ids.map((id, index) => ({ id, kind: (["approval", "prompt", "decision", "report"] as const)[index] })));
+      assert.equal((await getCount(tx)).awaiting - before.badge, added.length);
+    }, SNAPSHOT);
+  });
+
+  test("a secret approval whose request the store does not hold is not counted as waiting", async () => {
+    await runRolledBack(async (tx) => {
+      const before = await findWaitingItems(tx);
+      const data = { sessionId: await createSession(tx), title: "Approve one write?", body: "Fixed text.", ...QUESTION, isApprovalClass: true, secretRequestId: randomUUID() } as const;
+      await tx.queueItem.create({ data });
+      assert.deepEqual(await findWaitingItems(tx), before);
+    }, SNAPSHOT);
+  });
+
+  const answers: readonly { name: string; answer: PushAnswer; isKept: boolean }[] = [
+    { name: "an accepted message stores the newest item it announced", answer: { status: 201, retryAfterMs: 0 }, isKept: true },
+    { name: "a browser its service no longer knows loses its row", answer: { status: 410, retryAfterMs: 0 }, isKept: false },
+  ];
+  for (const { name, answer, isKept } of answers) {
+    test(name, async () => {
+      await runRolledBack(async (tx) => {
+        const browser = await putOrFail(tx, 1);
+        const ids = await createItems(tx);
+        let clock = Date.parse("2026-12-27T09:30:15.250Z");
+        const messages: PushMessage[] = [];
+        const sender = new PushSender({
+          ...getPushSenderDeps(() => tx),
+          now: () => clock,
+          getSigner: async () => ({ state: "ready", key: { publicKey: buildBrowserKeys(9).p256dh, sign: () => Buffer.alloc(64, 1) } }),
+          call: async ({ body }) => {
+            messages.push(JSON.parse(openPushBody(body, 1).content));
+            return answer;
+          },
+        });
+        await sender.runPass();
+        clock += PUSH_PACE.SETTLE_MS;
+        await sender.runPass();
+        assert.deepEqual(messages.map((message) => message.newCount), [ids.length]);
+        assert.deepEqual((await findSubscriptions(tx)).map((row) => [row.id, row.lastAnnouncedItemId]), isKept ? [[browser, ids.at(-1)]] : []);
+      }, SNAPSHOT);
+    });
+  }
 });
