@@ -1216,9 +1216,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
 - The check that warns when a command has left a credential in a secrets file
-  finds the file by a quoted, a `~/` or a relative path too: it looks in the
-  folder of the call and in the folders the command enters with `cd`. A path
-  held in a variable stays outside it (`hooks/detect-secret-file-write.sh`).
+  finds the file by a quoted, a `~/` or a relative path too, also as the target
+  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
+  in the folders the command enters with `cd`. A path held in a variable stays
+  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 
