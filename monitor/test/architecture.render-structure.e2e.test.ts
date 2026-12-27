@@ -429,6 +429,23 @@ describe("healthy live fixture", () => {
 		}, { status: 404, body: '{"message":"Route not found"}' });
 	});
 
+	test("a Retry of a map that never loaded keeps the failure on screen while it reads", async () => {
+		await withDiagramsHeld(ctx, async () => {
+			const { page } = ctx;
+			const failure = page.getByText("Couldn't load the system map");
+			await failure.first().waitFor({ timeout: 10_000 });
+			await page.route("**/api/architecture/diagrams", () => new Promise(() => {}));
+			const nextRead = page.waitForRequest("**/api/architecture/diagrams");
+
+			await page.getByRole("button", { name: "Retry", exact: true }).last().click();
+			await nextRead;
+			// two frames → the render the press started is painted
+			await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+			assert.ok((await failure.count()) > 0, "the failure is still told");
+		}, { status: 500, body: '{"error":"diagrams read failed"}' });
+	});
+
 	test("Refresh keeps the rendered map on screen until the new answer lands", async () => {
 		const { page, selectors } = ctx;
 		await page.evaluate((canvas) => {
