@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand-in for the coding host in the suites of the host check: a program in the pseudo-terminal that shows what it was
 started with, keeps every key it gets, and leaves processes behind the way a real host can. The file "mode" beside it
-chooses how it behaves: idle, stubborn, quits, trust, sign-in."""
+chooses how it behaves: idle, stubborn, quits, trust, sign-in, asks. Asked for its version it says what the file "version" holds."""
 import json, os, signal, subprocess, sys, termios, time, tty
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -39,21 +39,38 @@ if sys.argv[1:] == ["orphan"]:
     ignore_signals()
     stay()
 
+profile = os.environ.get("CLAUDE_CONFIG_DIR", "")
+if sys.argv[1:] == ["--version"]:
+    with open(f"{HERE}/asked", "w") as f:
+        f.write(profile)
+    said = open(f"{HERE}/version").read()
+    if not said:
+        # longer than any test waits, and over by itself: no test knows this process
+        time.sleep(60)
+    print(said, end="")
+    sys.exit()
+
 mode = open(f"{HERE}/mode").read().strip()
 # a key that came before this program is kept, not flushed
 tty.setraw(0, termios.TCSANOW)
 add_pids(os.getppid(), os.getpid())
-if mode == "stubborn":
+if mode in ("stubborn", "asks"):
     ignore_signals()
+if mode == "stubborn":
     start_helper("helper")
 os.write(1, SCREENS.get(mode, "> ").encode())
 open_files = [fd for fd in range(3, 10) if os.path.exists(f"/dev/fd/{fd}")]
 with open(f"{HERE}/started.new", "w") as f:
-    json.dump({"args": sys.argv[1:], "size": list(os.get_terminal_size()), "names": sorted(os.environ), "folder": os.getcwd(),
-               "open": open_files}, f)
+    json.dump({"args": sys.argv[1:], "size": list(os.get_terminal_size()), "names": sorted(os.environ), "profile": profile,
+               "folder": os.getcwd(), "open": open_files}, f)
 os.rename(f"{HERE}/started.new", f"{HERE}/started")
 if mode == "quits":
     sys.exit()
+# the way a hook of the session asks: a program below the host, once for each call
+while mode == "asks":
+    answer = subprocess.run(["/bin/bash", "-p", f"{HERE}/ask"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+    with open(f"{HERE}/answers", "ab") as f:
+        f.write(answer)
 while True:
     try:
         keys = os.read(0, 99)

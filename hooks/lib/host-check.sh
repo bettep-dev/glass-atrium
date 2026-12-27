@@ -13,7 +13,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 
-terminal="" reason=""
+terminal="" reason="" starts="" day="" version=""
 
 die() {
   /usr/bin/printf 'host check not started: %s\n' "$1" >&2 || true
@@ -26,11 +26,13 @@ check_place() {
   [[ "${CHECK_HOME}" != /* ]] || home="$(cd -P -- "${CHECK_HOME}" && pwd -P)" || true
   [[ -n "${home}" ]] || die 'the home folder cannot be read'
   [[ "${CHECK_CODE}" == "${home}/.glass-atrium/hooks/lib" ]] || die 'this is not the installed copy'
+  [[ -n "$(get_check_profile)" ]] || die 'no profile of the host is named for it'
   [[ -f "${CHECK_SETTINGS}" ]] || die 'its settings file is missing'
-  find_host >/dev/null || die 'the host is not installed in a known place'
   mkdir -p -- "${CHECK_FOLDER}" || die 'its folder cannot be made'
   [[ "$(cd -P -- "${CHECK_FOLDER}" && pwd -P)" == "${home}/${CHECK_FOLDER#"${CHECK_HOME}/"}" ]] \
     || die 'a link stands on the way to its folder'
+  set_profile || die "its named profile is not a folder that the check alone uses: $(get_check_profile)"
+  set_host || die 'the host is not installed in a known place'
 }
 
 # ending the run's groups must not reach the caller
@@ -59,6 +61,45 @@ check_folder_empty() {
   local entries
   entries="$(ls -A -- "${CHECK_FOLDER}")" || die 'its folder cannot be read'
   [[ -z "${entries}" ]] || die "its folder is not empty: ${CHECK_FOLDER}"
+}
+
+# get_start_count [<column> <value>] — the starts in the count, or those with the value there; status 1 unless every line is
+# whole and carries its own number
+get_start_count() {
+  [[ -e "${CHECK_STARTS}" || -L "${CHECK_STARTS}" ]] || { printf '0\n' && return 0; }
+  [[ -f "${CHECK_STARTS}" && ! -L "${CHECK_STARTS}" ]] || return 1
+  LC_ALL=C awk -v column="${1:-0}" -v value="${2:-}" -v version="${CHECK_VERSION_FORM}" '
+    NF != 3 || $1 != NR || $2 !~ /^20[0-9][0-9]-[01][0-9]-[0-3][0-9]$/ || $3 !~ version { bad = 1; exit }
+    column == 0 || $column == value { found++ }
+    END { if (bad) exit 1; print found + 0 }' "${CHECK_STARTS}"
+}
+
+# get_host_version — what the installed host says of itself; no session opens for it, and an alarm ends one that hangs
+get_host_version() {
+  local said
+  # shellcheck disable=SC2016  # perl's own variables
+  said="$(cd -- "${CHECK_FOLDER}" && /usr/bin/perl -e 'alarm shift; exec { $ARGV[0] } @ARGV; exit 1' \
+    "${CHECK_VERSION_S}" "${CHECK_HOST[@]}" --version </dev/null 2>/dev/null 8<&-)" || return 1
+  said="${said%%[[:space:]]*}"
+  [[ "${said}" =~ ${CHECK_VERSION_FORM} ]] && printf '%s\n' "${said}"
+}
+
+# Nothing tells one start from another, so each limit holds for every start, whoever makes it.
+check_limits() {
+  local unread="its count of starts cannot be read: ${CHECK_STARTS}" same_day same_version
+  day="$(/usr/bin/env -i /bin/date +%F)"
+  starts="$(get_start_count)" || die "${unread}"
+  same_day="$(get_start_count 2 "${day}")" || die "${unread}"
+  ((same_day < CHECK_DAY_STARTS)) || die 'it was started today already'
+  version="$(get_host_version)" || die 'the host does not say its version'
+  same_version="$(get_start_count 3 "${version}")" || die "${unread}"
+  ((same_version < CHECK_VERSION_STARTS)) || die "it was started ${CHECK_VERSION_STARTS} times on this version of the host already"
+}
+
+# before anything of the run exists, so that no end of it can take the start back
+add_start() {
+  starts=$((starts + 1))
+  printf '%s %s %s\n' "${starts}" "${day}" "${version}" >>"${CHECK_STARTS}" || die 'the start cannot be counted'
 }
 
 # in a session of its own and no child of the starter, so that no end of the run ends it
@@ -139,13 +180,17 @@ set_own_group
 set_lock
 delete_leftover
 check_folder_empty
+check_limits
+add_start
 
 mkdir -- "${CHECK_RUN}"
 trap finish EXIT
 trap 'exit 2' INT TERM HUP
-get_steady_s >"${CHECK_RUN}/started"
-/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]' >"${CHECK_RUN}/session"
 add_process "$$"
+session="$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]')"
+boot="$(get_boot)"
+steady="$(get_steady_s)"
+put_card "${starts}" "${session}" "${steady} ${boot}" 0
 if start_watcher; then
   open_session
   while [[ -z "${reason}" ]]; do

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
-# stops it, nothing of the run lives on.
+# stops it, nothing of the run lives on. Every start is counted, and a hook may answer only while the run card is good.
 #
 # Hermetic: every test runs a copy of the check in a scratch home, with short times and the one known place of the host
 # taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any other home by itself.
@@ -34,6 +34,15 @@ set_home() {
   chmod 755 "${ACCOUNT_HOME}/host"
   : >"${ACCOUNT_HOME}/pids"
   printf '{}\n' >"${CODE}/host-check-settings.json"
+  printf '2.1.355 (Claude Code)\n' >"${ACCOUNT_HOME}/version"
+  # a profile of the check's own: the one record in it is of the check's folder
+  PROFILE="${ACCOUNT_HOME}/check-profile"
+  mkdir -p "${PROFILE}/projects/$(printf '%s' "${DATA}/host-check" | tr -c 'A-Za-z0-9' '-')" "${ACCOUNT_HOME}/callers"
+  printf '%s' "${PROFILE}" >"${ACCOUNT_HOME}/named"
+  # what the caller of the check works with, and tries to hand over
+  export CLAUDE_CONFIG_DIR="${ACCOUNT_HOME}/callers" CHECK_PROFILE="${ACCOUNT_HOME}/callers"
+  # what a hook of the session asks before an answer
+  printf 'source "%s/host-check-lib.sh"\nif is_card_open; then echo open; else echo void; fi\n' "${CODE}" >"${ACCOUNT_HOME}/ask"
   lib="${CODE}/host-check-lib.sh"
   A="${ACCOUNT_HOME}" R="${2:-60}" L="${3:-90}" perl -pi -e '
     s{^CHECK_HOME=.*}{CHECK_HOME="$ENV{A}"}; s{^readonly CHECK_HOSTS=.*}{readonly CHECK_HOSTS=("$ENV{A}/host")};
@@ -43,6 +52,8 @@ set_home() {
     echo "the copy still names a real place or time"
     return 1
   }
+  # stands for the owner's naming of the profile; the installed function comes back when this line goes
+  printf 'get_check_profile() { cat "%s/named"; }\n' "${ACCOUNT_HOME}" >>"${lib}"
 }
 
 # start_check <mode of the stand-in> → the check in the background, its number in `starter`
@@ -86,9 +97,11 @@ print_living() {
   done <"${ACCOUNT_HOME}/pids"
 }
 
+is_ready_for_go() { [ "$(wc -l <"${ACCOUNT_HOME}/ready")" -eq 8 ]; }
+
 is_nothing_living() { [ -z "$(print_living)" ]; }
 
-@test "the session gets its folder, a size, its own settings and options and a cleared environment, and no key" {
+@test "the session gets its folder, the named profile, a size, its own settings and options and a cleared environment, and no key" {
   local started args names
   set_home session 8
   started="${ACCOUNT_HOME}/started"
@@ -102,7 +115,8 @@ is_nothing_living() { [ -z "$(print_living)" ]; }
   jq -e '.args[1] | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")' "${started}" >/dev/null || { echo "no session id of its own"; return 1; }
   [ "$(jq -c '[.size, .folder, .open]' "${started}")" = "[[120,40],\"${DATA}/host-check\",[]]" ] || { jq -c '[.size, .folder, .open]' "${started}"; return 1; }
   names="$(jq -r '.names - ["__CF_USER_TEXT_ENCODING", "LC_CTYPE"] | join(" ")' "${started}")"
-  [ "${names}" = "HOME LANG LOGNAME PATH SHELL TERM TMPDIR USER" ] || { echo "other variables than the listed ones"; return 1; }
+  [ "${names}" = "CLAUDE_CONFIG_DIR HOME LANG LOGNAME PATH SHELL TERM TMPDIR USER" ] || { echo "other variables than the listed ones"; return 1; }
+  [ "$(jq -r .profile "${started}")" = "${PROFILE}" ] && [ "$(<"${ACCOUNT_HOME}/asked")" = "${PROFILE}" ] || { echo "the host ran in another profile"; return 1; }
   [ ! -e "${ACCOUNT_HOME}/typed" ] || { echo "a key arrived"; return 1; }
 }
 
@@ -180,6 +194,33 @@ a file in the folder|file|its folder is not empty
 ROWS
 }
 
+@test "without a named profile, or with one that is not the check's alone, the host is not started and nothing is counted" {
+  local row change named said status
+  while IFS='|' read -r row change named said; do
+    set_home "${row// /-}"
+    mkdir "${ACCOUNT_HOME}/.claude"
+    (cd "${ACCOUNT_HOME}" && eval "${change}")
+    printf '%s' "${named//HOME/${ACCOUNT_HOME}}" >"${ACCOUNT_HOME}/named"
+    printf 'quits\n' >"${ACCOUNT_HOME}/mode"
+    status=0
+    (cd "${ACCOUNT_HOME}" && exec /bin/bash -p "${CODE}/host-check.sh") >"${ACCOUNT_HOME}/out" 2>&1 3>&- || status=$?
+    [ "${said}" = none ] && said="no profile of the host is named for it" || said="its named profile is not a folder that the check alone uses: $(<"${ACCOUNT_HOME}/named")"
+    [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+    [ ! -e "${ACCOUNT_HOME}/asked" ] && [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: the host was started"; return 1; }
+    [ ! -e "${RUN}" ] && [ ! -e "${DATA}/host-check-starts" ] || { echo "${row}: something was left"; return 1; }
+  done <<'ROWS'
+as installed|perl -ni -e 'print unless /^get_check_profile.. . cat/' .glass-atrium/hooks/lib/host-check-lib.sh|HOME/check-profile|none
+the default profile||HOME/.claude|other
+the default profile in another case||HOME/.Claude|other
+the home folder||HOME|other
+a link to the right one|ln -s check-profile linked|HOME/linked|other
+a name that is not whole||check-profile|other
+a folder that is not there||HOME/nowhere|other
+something is linked into it|ln -s ../.claude/settings.json check-profile/settings.json|HOME/check-profile|other
+a session worked with it in another folder|mkdir check-profile/projects/-Users-owner-work|HOME/check-profile|other
+ROWS
+}
+
 @test "a second start is refused while a run is under way, and leaves that run alone" {
   start_check idle
   wait_for 20 test -e "${ACCOUNT_HOME}/started" || { cat "${ACCOUNT_HOME}/out"; return 1; }
@@ -229,4 +270,121 @@ ROWS
   wait_for_check
   [ "$(<"${ACCOUNT_HOME}/out")" = "host check without a result: the watcher did not start, so no session was opened" ] || { cat "${ACCOUNT_HOME}/out"; return 1; }
   [ ! -s "${ACCOUNT_HOME}/pids" ] && is_run_gone || { echo "a session was opened"; return 1; }
+  # so a start is counted before anything opens, and one that comes to nothing counts too
+  [ "$(<"${DATA}/host-check-starts")" = "1 $(date +%F) 2.1.355" ] || { echo "the start is not counted"; return 1; }
+}
+
+@test "every start adds one line to the count, and the count refuses a second one on a day and a fourth on a host version" {
+  local row count version said status before today
+  today="$(date +%F)"
+  while IFS='|' read -r row count version said; do
+    set_home "${row// /-}"
+    mkdir -p "${DATA}"
+    count="${count//today/${today}}"
+    [ -z "${count}" ] || printf '%s\n' "${count//, /$'\n'}" >"${DATA}/host-check-starts"
+    [ "${row}" != "the count is a link" ] || { mv "${DATA}/host-check-starts" "${ACCOUNT_HOME}/real" && ln -s "${ACCOUNT_HOME}/real" "${DATA}/host-check-starts"; }
+    before="$(cat "${DATA}/host-check-starts" 2>/dev/null)" || true
+    printf '%s' "${version}" >"${ACCOUNT_HOME}/version"
+    perl -pi -e 's{^(readonly CHECK_VERSION_S=).*}{${1}2}' "${CODE}/host-check-lib.sh"
+    start_check quits
+    wait_for_check || { echo "${row}"; return 1; }
+    if [ "${said%% *}" = counted ]; then
+      [ "${status}" -eq 2 ] && [ -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+      before="${before}${before:+$'\n'}${said#* } ${today} ${version%% *}"
+    else
+      [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said//COUNT/${DATA}/host-check-starts}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+      [ ! -s "${ACCOUNT_HOME}/pids" ] && [ ! -e "${RUN}" ] || { echo "${row}: something was started"; return 1; }
+    fi
+    [ "$(cat "${DATA}/host-check-starts" 2>/dev/null)" = "${before}" ] || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
+  done <<'ROWS'
+the first start||2.1.355 (Claude Code)|counted 1
+two on this version and more on others|1 2026-01-02 2.1.354, 2 2026-01-03 2.1.355, 3 2026-01-04 2.1.355, 4 2026-01-05 2.1.354, 5 2026-01-06 2.1.354|2.1.355 (Claude Code)|counted 6
+one today on another version|1 today 2.1.354|2.1.355 (Claude Code)|it was started today already
+three on this version|1 2026-01-02 2.1.355, 2 2026-01-03 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|it was started 3 times on this version of the host already
+a line of the count is missing|1 2026-01-02 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+a line of the count holds more|1 2026-01-02 2.1.355 again|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+the count is a link|1 2026-01-02 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+the host names no version||Claude Code|the host does not say its version
+the host hangs when asked|||the host does not say its version
+ROWS
+}
+
+@test "in a session a hook may answer, until the starter is gone or asks for the end" {
+  local row act want
+  while IFS='|' read -r row act; do
+    set_home "${row// /-}"
+    start_check asks
+    wait_for 20 grep -qs . "${ACCOUNT_HOME}/answers" || { echo "${row}: nothing was asked"; cat "${ACCOUNT_HOME}/out"; return 1; }
+    want="run=1"$'\n'"session=$(jq -r '.args[1]' "${ACCOUNT_HOME}/started")"$'\n'
+    [[ "$(<"${RUN}/card")" == "${want}start="[0-9]*" "*$'\n'index=0 ]] || { echo "${row}: the card is $(<"${RUN}/card")"; return 1; }
+    kill -s "${act}" "${starter}"
+    wait_for_check || { echo "${row}"; return 1; }
+    wait_for 20 is_run_gone && wait_for 12 is_nothing_living || { echo "${row}: something stays"; return 1; }
+    [ "$(uniq "${ACCOUNT_HOME}/answers")" = $'open\nvoid' ] || { echo "${row}: $(uniq "${ACCOUNT_HOME}/answers")"; return 1; }
+  done <<'ROWS'
+the starter is killed|KILL
+the starter asks for the end|TERM
+ROWS
+}
+
+@test "a run card is good only as the starter wrote it, since the last start of the computer and within the time" {
+  local row age boot change want got
+  mkdir -p "${RUN}"
+  # stands for the starter: writes the card and is the parent of the one that asks
+  cat >"${ACCOUNT_HOME}/writer" <<EOF
+umask 077
+source "${CODE}/host-check-lib.sh"
+rm -f "\${CHECK_RUN}/card" "\${CHECK_RUN}/roots" "\${CHECK_RUN}/other" "\${CHECK_RUN}/asked"
+add_process "\$\$"
+boot="\$(get_boot)"
+put_card 4 0f54c2aa-9d1e-4b6f-8a37-5c1de2b09f43 "\$((\$(get_steady_s) - \$1)) \${2:-\${boot}}" 2
+cd "\${CHECK_RUN}"
+eval "\$3"
+/bin/bash -p "${ACCOUNT_HOME}/ask"
+exit 0
+EOF
+  while IFS='|' read -r row age boot change want; do
+    got="$(/bin/bash -p "${ACCOUNT_HOME}/writer" "${age}" "${boot}" "${change}" 2>&1)" || true
+    [ "${got}" = "${want}" ] || { echo "${row}: ${got}"; return 1; }
+  done <<'ROWS'
+as written|0|||open
+shortly before the limit|60|||open
+at the limit|90|||void
+the end is asked for|0||: >asked|void
+past the limit with a later end in it|90||echo end=999999999 >>card|void
+a start that is still to come|-60|||void
+from before a restart|0|6F9619FF-8B86-D011-B42D-00C04FC964FF||void
+with a call in it|0||echo 'call=touch plain.txt' >>card|void
+without its index|0||perl -ni -e 'print unless /^index/' card|void
+a link to a good one|0||mv card other; ln -s other card|void
+open to others|0||chmod 644 card|void
+no card|0||rm card|void
+ROWS
+}
+
+@test "of all that move the card on from the same call one alone wins, and a winner that dies leaves it to nobody" {
+  local round index
+  mkdir -p "${RUN}"
+  (umask 077 && source "${CODE}/host-check-lib.sh" && put_card 1 0f54c2aa-9d1e-4b6f-8a37-5c1de2b09f43 "5 $(get_boot)" 0)
+  cat >"${ACCOUNT_HOME}/mover" <<EOF
+umask 077
+source "${CODE}/host-check-lib.sh"
+set_card || exit 1
+echo ready >>"${ACCOUNT_HOME}/ready"
+until [ -e "${ACCOUNT_HOME}/go" ]; do sleep 0.1; done
+if update_card_index; then echo "won \${CARD_INDEX}" >>"${ACCOUNT_HOME}/won"; fi
+EOF
+  for round in 1 2 3; do
+    # the third round: a winner has made its claim and died before it moved the card on
+    [ "${round}" -lt 3 ] || mkdir "${RUN}/step-2"
+    : >"${ACCOUNT_HOME}/ready"
+    for _ in 1 2 3 4 5 6 7 8; do /bin/bash -p "${ACCOUNT_HOME}/mover" 3>&- & done
+    wait_for 20 is_ready_for_go || { echo "round ${round}: not all are ready"; return 1; }
+    : >"${ACCOUNT_HOME}/go"
+    wait
+    rm "${ACCOUNT_HOME}/go"
+    index="$(sed -n 's/^index=//p' "${RUN}/card")"
+    [ "${index}" = "$((round < 3 ? round : 2))" ] || { echo "round ${round}: the card stands at ${index}"; return 1; }
+  done
+  [ "$(<"${ACCOUNT_HOME}/won")" = $'won 1\nwon 2' ] || { echo "winners: $(<"${ACCOUNT_HOME}/won")"; return 1; }
 }

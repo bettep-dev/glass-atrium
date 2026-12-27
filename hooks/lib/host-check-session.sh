@@ -12,13 +12,11 @@ readonly REQUEST='Answer with the word done. Call no tool.'
 # nothing of the check stays open in the host; 9 is the end through which the terminal could be typed at
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 add_process "$$"
-host="$(find_host)"
-session="$(<"${CHECK_RUN}/session")"
-account="$(/usr/bin/id -un)"
-scratch="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || scratch=/tmp
+# without a profile of its own and a good card no session opens
+set_profile
+set_host
+set_card
 stty rows 40 columns 120
 cd -- "${CHECK_FOLDER}"
-exec /usr/bin/env -i "HOME=${CHECK_HOME}" "USER=${account}" "LOGNAME=${account}" "TMPDIR=${scratch}" LANG=en_US.UTF-8 \
-  TERM=xterm-256color SHELL=/bin/bash "PATH=${host%/*}:/opt/homebrew/bin:/usr/local/bin:${PATH}" \
-  "${host}" --session-id "${session}" --settings "${CHECK_SETTINGS}" --setting-sources local --strict-mcp-config \
+exec "${CHECK_HOST[@]}" --session-id "${CARD_SESSION}" --settings "${CHECK_SETTINGS}" --setting-sources local --strict-mcp-config \
   --tools Bash,Write,Edit --permission-mode manual --model sonnet -- "${REQUEST}"
