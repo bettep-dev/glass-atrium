@@ -4,7 +4,7 @@
 import fastifyCookie from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { MUTATION_METHODS, STATIC_WILDCARD, getPageOriginSignal, isApiRequest } from "../request-guards.js";
+import { MUTATION_METHODS, getClaimingRoute, getPageOriginSignal, isApiRequest } from "../request-guards.js";
 import { type AuditChangeCarrier, type AuditTarget, deriveResultCode, extractTargetId } from "../middleware/audit-log.js";
 import { FRAME_DENY_HEADERS } from "../response-headers.js";
 import type { DeviceConnections } from "./connections.js";
@@ -166,7 +166,7 @@ async function admitDevice(
   const { deps, limiters, device, presented } = input;
   const routePath = request.routeOptions.url;
   // an /api/ path no route claims falls through to the static wildcard → never a page file, refused like an unknown route
-  const isUnclaimedApi = routePath === STATIC_WILDCARD && isApiRequest(request);
+  const isUnclaimedApi = getClaimingRoute(request) === null && isApiRequest(request);
   const routeClass = routePath === undefined || isUnclaimedApi ? null : deps.getRouteClass(request.method, routePath);
   if (routeClass !== "page" && routeClass !== "remote-device") {
     const event = { actor: getRemoteActor(device, getSourceAddress(request)), actionKind: "remote.route_denied", result: "blocked" } as const;
@@ -246,10 +246,9 @@ export function recordEvent(
   });
 }
 
-// the static wildcard names no path → the asked path, so a refused /api read shows what it tried
+// no route claims the request → the asked path, so a refused /api read shows what it tried
 function getRequestedRoute(request: FastifyRequest): string {
-  const matched = request.routeOptions.url;
-  const route = matched === undefined || matched === STATIC_WILDCARD ? (request.url.split("?")[0] ?? "") : matched;
+  const route = getClaimingRoute(request) ?? request.url.split("?")[0] ?? "";
   return route.slice(0, ROUTE_MAX_LENGTH);
 }
 

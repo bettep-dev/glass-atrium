@@ -50,8 +50,8 @@ export const BODY_LIMIT_BYTES = 1024 * 1024;
 // fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
 export const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 export const API_PREFIX = "/api/";
-/** The page files' one route (app.ts → registerSurface) → a GET or HEAD no other route claims lands here, an /api/ one included. */
-export const STATIC_WILDCARD = "/*";
+// the page files' one route (app.ts → registerSurface) → a GET or HEAD no other route claims lands here, an /api/ one included
+const STATIC_WILDCARD = "/*";
 const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
 const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
 
@@ -213,13 +213,19 @@ export function isApiRequest(request: FastifyRequest): boolean {
 }
 
 function getMatchedPath(request: FastifyRequest): string {
-  const route = request.routeOptions.url;
-  if (route !== undefined && route !== STATIC_WILDCARD) {
+  const route = getClaimingRoute(request);
+  if (route !== null) {
     return route;
   }
   // the router's own shape: "*" holds the decoded rest under a wildcard; absent on a not-found "/", null on an address it rejects
   const rest = (request.params as { "*"?: string } | null)?.["*"];
   return rest === undefined ? request.url : `/${rest}`;
+}
+
+/** The matched route that names the request's path → null where no route matched, or only the static wildcard. */
+export function getClaimingRoute(request: FastifyRequest): string | null {
+  const route = request.routeOptions.url;
+  return route === undefined || route === STATIC_WILDCARD ? null : route;
 }
 
 /**
