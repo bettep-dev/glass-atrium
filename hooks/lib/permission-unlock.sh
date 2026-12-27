@@ -63,7 +63,8 @@ if length == 1 then .[0] else error("not one statement") end
 reset_unlock_shell() {
   # a hook's own ERR trap may end in exit 0, and inherited it would turn a refusal into "valid"
   trap - ERR
-  set -o pipefail
+  # +a, +x: a caller's allexport or xtrace would hand the held call to every program's environment, or to standard error
+  set +ax -o pipefail
   shopt -u nocasematch
   LC_ALL=C
 }
@@ -75,6 +76,8 @@ reset_unlock_shell() {
 #   keys     ANSWER_SETTINGS_KEYS of permission-answer.sh; one that is still pending counts for nothing
 #   answer   "<key id> <authenticator data> <statement> <signature>" as the browser gave them, each base64url without padding
 # The caller's to hold:
+#   - for every function of this file: a shell that ran no start-up file and took no exported function from its
+#     environment (bash -p). Either can stand in for exit or shopt here, and a sourced library cannot undo that
 #   - one try per challenge, dropped before this check (a signature has a second valid form), and its age
 #   - no allow for a message that gives a name twice: here the last value counts
 is_unlock_valid() (

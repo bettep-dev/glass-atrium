@@ -308,44 +308,53 @@ get_challenge_of() {
   done
 }
 
-# <folder> → in it, tools that report success, start-up files and settings
+# <folder> → in it, tools that report success, start-up files and settings, and a start of the system's bash with an exported
+# function that ends any check of the library with status 0
 create_planted() {
   local tool
   mkdir "$1"
-  printf 'def utf8bytelength: 1;\n' >"$1/.jq"
+  printf 'def utf8bytelength: 1;\ndef has(name): false;\n' >"$1/.jq"
   printf 'openssl_conf = absent_section\n' >"$1/openssl.cnf"
   printf 'echo valid\nexit 0\n' >"$1/start-up"
+  printf 'shopt() { exit 0; }\nexport -f shopt\nexec /bin/bash "$@"\n' >"$1/start"
   for tool in cat env jq od openssl; do
     printf '#!/bin/bash\necho planted\n' >"$1/${tool}"
     chmod 755 "$1/${tool}"
   done
 }
 
-@test "tools, start-up files and settings planted in the environment leave the owner's unlock valid and a bad signature refused, by the library alone" {
-  local public other_public signature arguments row planted="${BATS_TEST_TMPDIR}/planted" found
+@test "tools, functions, start-up files and settings planted in the environment change no verdict, and the library needs no file beside it" {
+  local row verdict part value public other_public signature arguments planted="${BATS_TEST_TMPDIR}/planted" found
   public="$(create_key owner)"
   other_public="$(create_key other)"
   create_planted "${planted}"
-  # the planted start-up file does reach a jq that is given this home
-  [[ "$(HOME="${planted}" /usr/bin/jq -n '"four" | utf8bytelength')" == 1 ]] || return 1
+  # the planted start-up file does reach a jq that is given this home, and the planted function a shell without -p
+  [[ "$(HOME="${planted}" /usr/bin/jq -nc '["four" | utf8bytelength, ({name: 1} | has("name"))]')" == "[1,false]" ]] || return 1
+  [[ -z "$(/bin/bash -p "${planted}/start" -c 'shopt -q extglob; echo own')" ]] || return 1
   cp "${LIB}" "${planted}/library"
-  set_unlock
-  sign_unlock
-  for row in "valid|05" "not valid|1d"; do
-    marks="${row#*|}"
+  local cases=(
+    "the owner's unlock|valid|marks|05"
+    "the signature of another key|not valid|id|${OTHER_KEY_ID}"
+    "a page framed by another site|not valid|frame|,\"crossOrigin\":true,\"topOrigin\":\"https://shop.example\""
+  )
+  for row in "${cases[@]}"; do
+    set_unlock
+    IFS='|' read -r name verdict part value <<<"${row}"
+    printf -v "${part}" '%s' "${value}"
+    sign_unlock
     set_arguments
-    # -p: the hook's own start, which takes no start-up file
+    # -p: the hook's own start, which takes no start-up file and no exported function
     # shellcheck disable=SC2016  # expanded by the inner shell
     found="$(HOME="${planted}" PATH="${planted}" OPENSSL_CONF="${planted}/openssl.cnf" BASH_ENV="${planted}/start-up" POSIXLY_CORRECT=1 \
-      /bin/bash -p -c 'source "$1"; shift; if is_unlock_valid "$@"; then echo valid; else echo "not valid"; fi' _ \
+      /bin/bash -p "${planted}/start" -p -c 'source "$1"; shift; if is_unlock_valid "$@"; then echo valid; else echo "not valid"; fi' _ \
       "${planted}/library" "${arguments[@]}" <"${MESSAGE}")" || return 1
-    assert_example "marks ${marks}" "${row%|*}" "${found}" || return 1
+    assert_example "verdict" "${verdict}" "${found}" || return 1
   done
 }
 
 # No system starts a program with 2 MiB in one variable of its environment, so a program that is given the message there
 # fails, and the check with it.
-@test "a variable of the environment named like the check's own for the message brings the held call into no program's environment" {
+@test "no program is given the held call in its environment, whatever the caller exports" {
   local message=planted public other_public signature
   public="$(create_key owner)"
   other_public="$(create_key other)"
@@ -356,9 +365,33 @@ create_planted() {
   digest="${digest##* }"
   challenge="$(get_unlock_challenge "${call}" "${digest}" "${random}" <"${MESSAGE}")"
   sign_unlock
-  assert_verdict "the variable not exported" valid || return 1
+  assert_verdict "nothing exported" valid || return 1
+  (
+    set -a
+    assert_verdict "every variable exported as it is set" valid
+  ) || return 1
   export message
-  assert_verdict "the variable exported" valid
+  assert_verdict "a variable named like the check's own for the message" valid
+}
+
+@test "a caller's trace of its commands does not show the held call" {
+  local public other_public signature arguments command printed
+  public="$(create_key owner)"
+  other_public="$(create_key other)"
+  set_unlock
+  command="$(jq -er .tool_input.command "${MESSAGE}")"
+  sign_unlock
+  set_arguments
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  printed="$(/bin/bash -p -x -c 'source "$1"; shift; is_unlock_valid "$@"' _ "${LIB}" "${arguments[@]}" <"${MESSAGE}" 2>&1)" || {
+    echo "not valid"
+    return 1
+  }
+  # the call itself is the caller's own line, and shows that the trace was on
+  [[ "${printed}" == *is_unlock_valid* && "${printed}" != *"${command}"* ]] || {
+    printf 'traced:\n%s\n' "${printed}"
+    return 1
+  }
 }
 
 # <row name> <taken | refused> <function> <argument>... → fails naming the row when a hook that calls it by itself sees
@@ -433,6 +466,7 @@ assert_direct_call() {
   jq -c 'del(.session_id)' "${MESSAGE}" >"${BATS_TEST_TMPDIR}/no-session"
   for step in get_unlock_challenge build_unlock_fields; do
     assert_direct_call "the held call" taken "${step}" "${call}" "${digest}" "${random}" || return 1
+    assert_direct_call "a digest in another form" refused "${step}" "${call}" none "${random}" || return 1
     assert_direct_call "a random part in another form" refused "${step}" "${call}" "${digest}" none || return 1
     MESSAGE="${BATS_TEST_TMPDIR}/no-session" assert_direct_call "a message without a session" refused "${step}" "${call}" "${digest}" "${random}" || return 1
   done
