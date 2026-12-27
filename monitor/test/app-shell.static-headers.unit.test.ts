@@ -4,7 +4,7 @@
 
 import test, { type TestContext, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -59,6 +59,15 @@ describe("the notification worker's file", () => {
       { statusCode: 200, policy: WORKER_POLICY, sniffing: "nosniff", cache: "no-cache", frames: "DENY", reach: undefined },
     );
     assert.match(String(headers["content-type"]), /^(text|application)\/javascript/);
+  });
+
+  test("is the shipped file, whole, at the address its headers are kept for", async (t) => {
+    const app = Fastify({ logger: false });
+    t.after(() => app.close());
+    await registerStaticFiles(app);
+    const { statusCode, headers, body } = await app.inject({ method: "GET", url: WORKER_URL });
+    assert.deepEqual([statusCode, headers["content-security-policy"]], [200, WORKER_POLICY]);
+    assert.equal(body, await readFile(path.join(import.meta.dirname, "../public", PUSH_WORKER.FILE), "utf8"));
   });
 
   test("keeps that policy when a registered device loads it from the remote listener", async (t) => {
