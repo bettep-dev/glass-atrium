@@ -968,6 +968,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A session that writes its id in upper case is the same session to the queue:
   it can send, its refusals count toward one hourly limit, and its transcript is
   found.
+- The release workflow judges all pages of the tagged commit's CI results
+  together: the newest run of the required check has to be green, and a page it
+  cannot read stops the release.
 
 ### Fixed
 
