@@ -83,7 +83,7 @@ interface BackgroundEvent {
  * The browser's own log, growing as it handles push events and displays notifications.
  * getNotifications() cannot stand in for it: a read soon after the display makes the browser forget that notification for good.
  */
-async function getBackgroundLog(cdp: CDPSession): Promise<BackgroundEvent[]> {
+async function createBackgroundLog(cdp: CDPSession): Promise<BackgroundEvent[]> {
   const log: BackgroundEvent[] = [];
   cdp.on("BackgroundService.backgroundServiceEventReceived", ({ backgroundServiceEvent }) => void log.push(backgroundServiceEvent));
   for (const service of ["notifications", "pushMessaging"] as const) {
@@ -126,7 +126,7 @@ describe("the notification worker in a browser", () => {
     test(`${name} shows the fixed words`, async () => {
       const page = await openQueue();
       const cdp = await context.newCDPSession(page);
-      const log = await getBackgroundLog(cdp);
+      const log = await createBackgroundLog(cdp);
       const registered = new Promise<string>((resolve) => {
         cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => { if (registrations[0]) resolve(registrations[0].registrationId); });
       });
