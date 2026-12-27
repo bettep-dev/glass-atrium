@@ -290,6 +290,7 @@ capture_install_baseline() {
   else
     log "  warn : baseline capture failed (manifest=${MANIFEST}) — next update will re-derive its base"
   fi
+  set_digest_record release-files
 
   # T24 — ALSO seed the base-content STORE: the hash-only baseline above proves a file CHANGED but cannot
   # reconstruct the base region TEXT a 3-way merge needs. Seeding lets the NEXT update do a REAL diff3

@@ -1692,7 +1692,8 @@ run_doctor() {
 
   # 30. harness integrity — the tamper detector beside §6 (missing bindings) and §8 (file content):
   #     surplus agent/hook files, the manifest vs the applied-release record (consumer install only:
-  #     a source tree's manifest names the NEXT release), and altered or surplus Atrium bindings.
+  #     a source tree's manifest names the NEXT release), the digest records (the account's own install only), and
+  #     altered or surplus Atrium bindings.
   #     Registration kind A, never FAIL — detection, not a gate. Also records the whole verdict
   #     (§8 drift + these findings + every binding kind, or `unread`) for the session-start line
   #     (hooks/inject-session-context.sh).
@@ -2698,7 +2699,7 @@ _doctor_report_python_env() {
   printf '%d\n' "${found}"
 }
 
-# §30 body: logs the surplus-file, manifest-anchor and altered/surplus-binding
+# §30 body: logs the surplus-file, manifest-anchor, digest-record and altered/surplus-binding
 # findings (stdout = their count, the doctor's harness-integrity warning term) and records the whole
 # verdict for the session-start line. The recorded binding term comes from get_hook_binding_drift all,
 # the term get_integrity_drift records, so the doctor and the update preflight record one number for
@@ -2711,6 +2712,8 @@ _doctor_report_integrity() {
     # shellcheck disable=SC2311,SC2312
     other=$((other + $(get_manifest_anchor_drift)))
   fi
+  # shellcheck disable=SC2311,SC2312
+  other=$((other + $(get_digest_drift)))
   # shellcheck disable=SC2311,SC2312
   binding_extra="$(get_hook_binding_drift extra)"
   found=$((other + binding_extra))
@@ -3029,6 +3032,119 @@ get_manifest_anchor_drift() {
   printf '1\n'
 }
 
+# Digest records: what the install is compared with beside manifest.json, one sha256 line per kind, in the folder both
+# guards close to agents. The step that made a state records it, a reader never does:
+#   release-files   manifest.json itself · an install, an update
+# Only the account's own install has them. Any other root (a source tree, a test root) records none and is not compared.
+
+# The account's home folder as the account database names it, never from HOME, which a project's settings can move; empty
+# when the database names none.
+_get_account_home() {
+  local home
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../hooks/lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/../hooks/lib/project-settings-guard.sh" || return 0
+  home="$(project_guard_get_account_home)"
+  # bash answers / for an account the database does not hold
+  [[ "${home}" != /?* ]] || printf '%s\n' "${home}"
+}
+
+# The records' folder on stdout; empty when the account has no home folder on record, `none` when this root is not the
+# account's install. In-band, because bash 3.2 runs an inherited ERR trap for a non-zero substitution.
+_get_digest_dir() {
+  local home
+  # shellcheck disable=SC2311
+  home="$(_get_account_home)"
+  if [[ -z "${home}" ]]; then
+    return 0
+  elif [[ "${GA_ROOT}" -ef "${home}/.glass-atrium" ]]; then
+    printf '%s\n' "${home}/.glass-atrium/data/integrity"
+  else
+    printf 'none\n'
+  fi
+}
+
+# Record kind $1 as the install stands now, replacing an equal record too: its age says since when the state holds.
+# Never fails its caller, because a record that was not written reads as a difference.
+set_digest_record() {
+  local dir digest
+  # shellcheck disable=SC2311
+  dir="$(_get_digest_dir)"
+  [[ "${dir}" != none ]] || return 0
+  # shellcheck disable=SC2311
+  digest="$(_get_current_digest "$1")"
+  # shellcheck disable=SC2310
+  if [[ -n "${dir}" && -n "${digest}" ]] && _put_integrity_file "${dir}/$1.sha256" "${digest}"; then return 0; fi
+  # shellcheck disable=SC2311,SC2312
+  log "  warn : digest of $(_get_digest_label "$1") not recorded — 'glass-atrium doctor' reports it as a difference"
+}
+
+# How many kinds differ from their record. A record that is missing, unreadable or no digest differs, and so does a
+# state that cannot be read; no home folder on record is one difference. Logs each; stdout = the count.
+get_digest_drift() {
+  local dir kind recorded count=0
+  # shellcheck disable=SC2311
+  dir="$(_get_digest_dir)"
+  if [[ "${dir}" == none ]]; then
+    log "  note : digests not compared — ${GA_ROOT} is not the install in this account's home folder"
+  elif [[ -z "${dir}" ]]; then
+    log "  warn : digest DRIFT — the account database names no home folder, so no recorded digest can be read"
+    count=1
+  else
+    for kind in release-files; do
+      # shellcheck disable=SC2311
+      recorded="$(_get_recorded_digest "${dir}/${kind}.sha256")"
+      # shellcheck disable=SC2311,SC2312
+      [[ -z "${recorded}" || "${recorded}" != "$(_get_current_digest "${kind}")" ]] || continue
+      _log_digest_drift "${kind}" "${recorded}"
+      count=$((count + 1))
+    done
+  fi
+  printf '%d\n' "${count}"
+}
+
+# $1 = kind · $2 = its record, empty when there is none to compare with.
+_log_digest_drift() {
+  local label remedy
+  # shellcheck disable=SC2311
+  label="$(_get_digest_label "$1")"
+  case "$1" in
+    *) remedy="'glass-atrium update'" ;;
+  esac
+  if [[ -z "$2" ]]; then
+    log "  warn : digest DRIFT — no readable record of ${label}; ${remedy} writes one"
+  else
+    log "  warn : digest DRIFT — ${label} differs from its record; ${remedy} restores it"
+  fi
+}
+
+_get_digest_label() {
+  case "$1" in
+    *) printf '%s\n' "the release's file list (manifest.json)" ;;
+  esac
+}
+
+# The digest in record $1; empty when the file is missing, unreadable or holds anything else.
+_get_recorded_digest() {
+  local recorded=""
+  [[ ! -f "$1" ]] || IFS= read -r recorded 2>/dev/null <"$1" || recorded=""
+  [[ ! "${recorded}" =~ ^[0-9a-f]{64}$ ]] || printf '%s\n' "${recorded}"
+}
+
+# The digest of kind $1 as the install stands now; empty when it cannot be taken.
+_get_current_digest() {
+  local -a sha=()
+  case "$1" in
+    release-files)
+      # shellcheck disable=SC2310,SC2311,SC2312
+      IFS=$' \t' read -ra sha <<<"$(_resolve_sha256_cmd)" || true
+      # shellcheck disable=SC2310
+      [[ "${#sha[@]}" -eq 0 || ! -r "${MANIFEST}" ]] || _sha_hex "${sha[@]}" -- "${MANIFEST}" 2>/dev/null || true
+      ;;
+    *) ;;
+  esac
+}
+
 # Atrium hook bindings in SETTINGS_JSON vs EXPECTED_HOOK_BINDINGS + EXPECTED_HOOK_BINDING_OPTIONS. options = a
 # declared option key whose live value differs (both modes: run_doctor §6 never reads options). altered = an expected hook bound
 # under a matcher the table does not list for it; surplus = an Atrium hook the table does not bind
@@ -3152,7 +3268,7 @@ _get_missing_binding_count() {
 }
 
 # Whole harness integrity verdict — the update preflight's report: install files, surplus files, the
-# manifest anchor and every binding kind. Detection only: logs findings, records the verdict for the
+# manifest anchor, the digest records and every binding kind. Detection only: logs findings, records the verdict for the
 # session-start line, stdout = the finding count, rc 0. A comparison that cannot run counts as one.
 get_integrity_drift() {
   local part total
@@ -3171,34 +3287,39 @@ get_integrity_drift() {
     part=1
   }
   # shellcheck disable=SC2311,SC2312
-  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_hook_binding_drift all)))
+  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_digest_drift) + $(get_hook_binding_drift all)))
   set_integrity_verdict "${total}"
   printf '%d\n' "${total}"
 }
 
 # Record the latest integrity verdict for hooks/inject-session-context.sh: one line
-# `epoch<TAB>count<TAB>GA_ROOT<TAB>SETTINGS_JSON` at INTEGRITY_VERDICT, replaced atomically (the temp
-# file sits beside it so the rename never crosses a filesystem). A sandbox target or a non-default
+# `epoch<TAB>count<TAB>GA_ROOT<TAB>SETTINGS_JSON` at INTEGRITY_VERDICT. A sandbox target or a non-default
 # install root (a source tree, a test root) writing to the default data root skips, so only the live
 # install ever records the live verdict. A write miss is a note.
 set_integrity_verdict() {
-  local tmp="" now dir="${INTEGRITY_VERDICT%/*}"
+  local now
   # shellcheck disable=SC2310,SC2312
   if [[ "${GA_DATA_ROOT}" == "${HOME}/.glass-atrium" ]] \
     && [[ "${GA_ROOT}" != "${HOME}/.glass-atrium" || "$(is_sandbox_target)" == "yes" ]]; then
     return 0
   fi
   now="$(date +%s)"
-  # owner-only by design (600): the line names the install root and the settings path
-  if mkdir -p -- "${dir}" 2>/dev/null && tmp="$(mktemp "${dir}/.last-verdict.XXXXXX" 2>/dev/null)" \
-    && printf '%s\t%s\t%s\t%s\n' "${now}" "$1" "${GA_ROOT}" "${SETTINGS_JSON}" >"${tmp}" \
-    && chmod 600 "${tmp}" && mv -f -- "${tmp}" "${INTEGRITY_VERDICT}"; then
+  # shellcheck disable=SC2310
+  _put_integrity_file "${INTEGRITY_VERDICT}" "${now}"$'\t'"$1"$'\t'"${GA_ROOT}"$'\t'"${SETTINGS_JSON}" \
+    || log "  note : integrity verdict not recorded (${INTEGRITY_VERDICT} unwritable) — the session-start line will read it as not yet checked"
+}
+
+# File $1 = the line $2, replaced atomically: the temp file sits beside it, so the rename never crosses a filesystem.
+# Owner-only by design (600): the verdict names the install root and the settings path. rc 1 when it cannot be written.
+_put_integrity_file() {
+  local tmp="" dir="${1%/*}"
+  if mkdir -p -- "${dir}" 2>/dev/null && tmp="$(mktemp "${dir}/.${1##*/}.XXXXXX" 2>/dev/null)" \
+    && printf '%s\n' "$2" >"${tmp}" && chmod 600 "${tmp}" && mv -f -- "${tmp}" "$1"; then
     return 0
   fi
-  log "  note : integrity verdict not recorded (${INTEGRITY_VERDICT} unwritable) — the session-start line will read it as not yet checked"
   # shellcheck disable=SC2310
   if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
-  return 0
+  return 1
 }
 
 # launchd deploy-drift comparison — run_doctor §11 helper. For each com.glass-atrium.* job whose plist

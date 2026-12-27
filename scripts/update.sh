@@ -2814,11 +2814,21 @@ update_persist_root_manifest() {
   tmp="${dst}.ga-update.$$"
   if cp -p -- "${src}" "${tmp}" && mv -f -- "${tmp}" "${dst}"; then
     update_log "root manifest persisted (install-parity): ${dst}"
+    update_set_digest_record "${root}" release-files
   else
     update_delete_files "${tmp}" || true # GA-ABSORB[handled@the WARN below]: the removal failure is reported with the persist failure
     update_log "WARN: could not persist the release manifest to ${dst} — root scope stays stale until the next update"
   fi
   return 0
+}
+
+# Record one digest of install root $1 (lib/ga-doctor.sh → set_digest_record), kind $2. Never fails the update: without
+# its record the kind reads as a difference in the integrity report.
+update_set_digest_record() {
+  [[ -f "$1/lib/ga-core.sh" ]] || return 0
+  # shellcheck disable=SC2310
+  update_run_ga_lib "$1" set_digest_record "$2" \
+    || update_log "WARN: digest record '$2' not written — 'glass-atrium doctor' reports it as a difference"
 }
 
 # Persist + refresh, then surface orphan mirrors as a --dry-run ADVISORY only
@@ -3848,7 +3858,9 @@ update_run_ga_lib() (
   fi
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
   declare -F "${2}" >/dev/null || exit 1
-  "${@:2}"
+  # no slice: bash 3.2 makes one word of it under this script's IFS
+  shift
+  "$@"
 )
 
 # Owner-only PostgreSQL logins for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
