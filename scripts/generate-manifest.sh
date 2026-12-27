@@ -210,10 +210,12 @@ readonly -a SCOPE_PATHS=(
 # The catch-rate corpus dir is dropped by its trailing slash, so the runner sharing its
 # name (autoagent/reviewer-catch-rate.sh) and its suite still ship.
 readonly EXCLUDE_RE='(^|/)monitor/test/|\.test\.[jt]s$|(^|/)archive/|(^|/)publish-release\.sh$|(^|/)autoagent/reviewer-catch-rate/'
-# The answer-settings examples ship although they lie in monitor/test/; every other exclusion holds
-# among them. The shipped suites of the reader the permission hook trusts (hooks/test/permission-answer.bats,
-# test/queue-answer-cli.bats) read them.
-readonly SHIPPED_EXAMPLES='monitor/test/fixtures/answer-settings/'
+# Shared examples that ship although they lie in monitor/test/; every other exclusion holds among them. Each states a
+# rule that the monitor and the hook side follow alike, for shipped suites to read:
+#   answer-settings/        hooks/test/permission-answer.bats, test/queue-answer-cli.bats
+#   held-call-digests.json  the digest rule of monitor/src/server/queue/held-calls.ts
+#   unlock-challenges.json  hooks/test/permission-unlock.bats
+readonly SHIPPED_EXAMPLES='^monitor/test/fixtures/(answer-settings/|(held-call-digests|unlock-challenges)\.json$)'
 
 command -v jq >/dev/null 2>&1 || {
   echo "generate-manifest: jq required" >&2
@@ -278,16 +280,18 @@ mode_of() {
   fi
 }
 
-# NUL-delimited paths on stdin → the ones EXCLUDE_RE keeps, one per line; a path under SHIPPED_EXAMPLES is
-# matched without that folder's name, which lifts the monitor/test/ exclusion alone. A kept
+# NUL-delimited paths on stdin → the ones EXCLUDE_RE keeps, one per line; a path is matched without the part
+# SHIPPED_EXAMPLES names, which lifts the monitor/test/ exclusion alone. A kept
 # path the line pipeline (tab, newline), JSON (non-UTF-8 byte), a consumer's by-name
 # shasum (backslash → `\`-prefixed digest) or a reader assuming git never emits a
 # raw control byte cannot carry is refused by name (exit 8); an excluded one is
 # dropped whatever its bytes.
 nul_paths_to_lines() {
-  local path
+  local path judged
   while IFS= read -r -d '' path; do
-    if [[ "${path#"${SHIPPED_EXAMPLES}"}" =~ ${EXCLUDE_RE} ]]; then continue; fi
+    judged="${path}"
+    if [[ "${path}" =~ ${SHIPPED_EXAMPLES} ]]; then judged="${path#"${BASH_REMATCH[0]}"}"; fi
+    if [[ "${judged}" =~ ${EXCLUDE_RE} ]]; then continue; fi
     # shellcheck disable=SC2310  # a false rc is the refusal below, not an error to abort on
     if ! is_carriable "${path}"; then
       printf 'generate-manifest: tracked manifest path carries a backslash, control byte or non-UTF-8 byte (unsupported): %q\n' \
