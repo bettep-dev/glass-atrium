@@ -443,7 +443,7 @@ for arg in "\$@"; do
   fi
 done
 # a call that reads no input leaves its caller's unread
-if [[ -z "\${LONG_CALL_FAIL_AT:-}" || "\$1" == -*n* ]]; then exec "${real}" "\$@"; fi
+if [[ -z "\${LONG_CALL_FAIL_AT:-}" || "\$1" == -*n* && " \$* " != *" /dev/stdin "* ]]; then exec "${real}" "\$@"; fi
 input="\$(mktemp "${BATS_TEST_TMPDIR}/input.XXXXXX")"
 cat >"\${input}"
 if ((\$(wc -c <"\${input}") >= 131072)); then
