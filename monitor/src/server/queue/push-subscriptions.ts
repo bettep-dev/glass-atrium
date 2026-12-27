@@ -21,7 +21,8 @@ export const PUSH = {
  */
 const PUSH_HOST: Readonly<Record<"computer" | "device", string | null>> = { computer: "fcm.googleapis.com", device: null };
 
-const UNCOMPRESSED_POINT = 4;
+/** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
+export const PUSH_POINT = { CURVE: "prime256v1", UNCOMPRESSED: 4 } as const;
 
 type PushDb = Prisma.TransactionClient;
 
@@ -43,7 +44,7 @@ export type PushStoring =
   | { readonly outcome: "stored"; readonly id: bigint }
   | { readonly outcome: AddressRefusal | "keys_invalid" | "address_conflict" | "list_full" };
 
-interface BrowserKeys {
+export interface BrowserKeys {
   readonly p256dh: Uint8Array<ArrayBuffer>;
   readonly auth: Uint8Array<ArrayBuffer>;
 }
@@ -121,9 +122,9 @@ function getExactBytes(text: string, length: number): Uint8Array<ArrayBuffer> | 
 }
 
 function isCurvePoint(point: Uint8Array): boolean {
-  if (point[0] !== UNCOMPRESSED_POINT) return false;
+  if (point[0] !== PUSH_POINT.UNCOMPRESSED) return false;
   try {
-    ECDH.convertKey(point, "prime256v1");
+    ECDH.convertKey(point, PUSH_POINT.CURVE);
     return true;
   } catch {
     // the platform throws on a point off the curve and offers no other test

@@ -14,7 +14,8 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { errnoCode, getErrorFacts } from "../errno.js";
 import { readExecFileFailure } from "../exec-failure.js";
 import { logger } from "../logger.js";
-import { deleteAllSubscriptions } from "./push-subscriptions.js";
+import { TurnLine } from "../turn-line.js";
+import { PUSH_POINT, deleteAllSubscriptions } from "./push-subscriptions.js";
 
 /** Fixed places → no request, config key or environment variable moves the key; `DIR` is handed in, so no test can reach it unasked. */
 export const PUSH_KEY = {
@@ -24,7 +25,7 @@ export const PUSH_KEY = {
   BACKUP_STATE_FILE: "backup-state",
 } as const;
 
-const FORM = { CURVE: "prime256v1", SIGNATURE: "ieee-p1363", UNCOMPRESSED_POINT: 4, FILE_BYTES_MAX: 1024 } as const;
+const FORM = { SIGNATURE: "ieee-p1363", FILE_BYTES_MAX: 1024 } as const;
 // no link is followed; a pipe opens at once instead of waiting for a writer
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const RIGHTS_OF_OTHERS = 0o077;
@@ -103,13 +104,16 @@ function runTool(file: string, args: readonly string[]): Promise<unknown> {
   return promisify(execFile)(file, [...args], { env: TIME_MACHINE.ENV, timeout: TIME_MACHINE.TIMEOUT_MS });
 }
 
-let lastTurn: Promise<unknown> = Promise.resolve();
+// one at a time → a second creation finds the first one's file, and no read meets half a key
+const keyLine = new TurnLine(1);
 
-/** One at a time → a second creation finds the first one's file, and no read meets half a key. */
-function runInTurn<R>(work: () => Promise<R>): Promise<R> {
-  const turn = lastTurn.then(work);
-  lastTurn = turn.catch(() => undefined);
-  return turn;
+async function runInTurn<R>(work: () => Promise<R>): Promise<R> {
+  const giveBack = await keyLine.take();
+  try {
+    return await work();
+  } finally {
+    giveBack();
+  }
 }
 
 async function runOnDisk(work: () => Promise<unknown>): Promise<void> {
@@ -121,7 +125,7 @@ async function runOnDisk(work: () => Promise<unknown>): Promise<void> {
 }
 
 async function putKeyFile(file: string): Promise<void> {
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: FORM.CURVE });
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: PUSH_POINT.CURVE });
   // exclusive → a file that came up meanwhile, a link included, is neither written over nor through
   const handle = await open(file, "wx", 0o600);
   try {
@@ -184,7 +188,7 @@ function buildSigner(pem: Buffer): PushSigner | null {
   try {
     const privateKey = createPrivateKey(pem);
     const publicKey = createPublicKey(privateKey);
-    if (publicKey.asymmetricKeyDetails?.namedCurve !== FORM.CURVE) return null;
+    if (publicKey.asymmetricKeyDetails?.namedCurve !== PUSH_POINT.CURVE) return null;
     const sign = (data: Uint8Array): Buffer => createSignature("sha256", data, { key: privateKey, dsaEncoding: FORM.SIGNATURE });
     // a damaged file can still be read as a key whose halves do not belong together
     const isPair = verify("sha256", PAIR_PROBE, { key: publicKey, dsaEncoding: FORM.SIGNATURE }, sign(PAIR_PROBE));
@@ -197,5 +201,5 @@ function buildSigner(pem: Buffer): PushSigner | null {
 
 function getPointText(publicKey: ReturnType<typeof createPublicKey>): string {
   const { x = "", y = "" } = publicKey.export({ format: "jwk" });
-  return Buffer.concat([Buffer.of(FORM.UNCOMPRESSED_POINT), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]).toString("base64url");
+  return Buffer.concat([Buffer.of(PUSH_POINT.UNCOMPRESSED), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]).toString("base64url");
 }

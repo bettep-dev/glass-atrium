@@ -7,7 +7,7 @@ import { type ECDH, createCipheriv, createECDH, hkdfSync, randomBytes } from "no
 
 import type { WaitingItem, WaitingKind } from "./items.js";
 import type { PushSigner } from "./push-key.js";
-import type { PushTarget } from "./push-subscriptions.js";
+import { type BrowserKeys, PUSH_POINT, type PushTarget } from "./push-subscriptions.js";
 
 export const PUSH_MESSAGE = {
   /** A count stops here: one past the largest number a notification shows. */
@@ -19,7 +19,7 @@ export const PUSH_MESSAGE = {
 } as const;
 
 const TOKEN = { LIFE_S: 3_600, CONTACT: "https://github.com/bettep-dev/glass-atrium" } as const;
-const FORM = { CURVE: "prime256v1", SALT_BYTES: 16, RECORD_BYTES: 4_096, LAST_RECORD: 2 } as const;
+const FORM = { SALT_BYTES: 16, RECORD_BYTES: 4_096, LAST_RECORD: 2 } as const;
 
 /** What the worker reads. `newCount` 0 → the test the owner asked for; `item` only when exactly one item is new. */
 export interface PushMessage {
@@ -34,8 +34,6 @@ export interface PushRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Buffer;
 }
-
-type BrowserKeys = Pick<PushTarget, "p256dh" | "auth">;
 
 /** What no two messages share. */
 interface MessageSeed {
@@ -63,7 +61,7 @@ function getShownCount(items: readonly WaitingItem[]): number {
 }
 
 /** @throws when the browser's key is no point of the curve; the error quotes neither key nor address */
-export function buildPushRequest(target: BrowserKeys & Pick<PushTarget, "address">, message: PushMessage, signer: PushSigner, nowMs: number): PushRequest {
+export function buildPushRequest(target: Pick<PushTarget, "address" | keyof BrowserKeys>, message: PushMessage, signer: PushSigner, nowMs: number): PushRequest {
   const body = encryptContent(Buffer.from(JSON.stringify(message)), target, PUSH_MESSAGE.CONTENT_BYTES);
   const headers = {
     ...PUSH_MESSAGE.HEADERS,
@@ -101,7 +99,7 @@ export function encryptContent(content: Uint8Array, browser: BrowserKeys, conten
 }
 
 function buildSeed(): MessageSeed {
-  const pair = createECDH(FORM.CURVE);
+  const pair = createECDH(PUSH_POINT.CURVE);
   pair.generateKeys();
   return { salt: randomBytes(FORM.SALT_BYTES), pair };
 }
