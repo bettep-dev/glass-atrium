@@ -119,7 +119,8 @@ assert_eval_rows() {
 
 @test "an answer passes by its first line alone, and any other first line is a FAIL in both modes" {
   local row name want_status want_glob answer
-  local stated='RESULT: FAIL?*' unread='RESULT: FAIL?REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL*'
+  # [!R]: a stated FAIL carries no REASON line
+  local stated='RESULT: FAIL?[!R]*' unread='RESULT: FAIL?REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL*'
   local tail='FILES_CHECKED: probe.md\nISSUES:\nNone\nSUMMARY: probe run\n'
   for row in \
     "PASS in another case with trailing blanks|0|RESULT: PASS*|Result: pass  \n${tail}" \
