@@ -1,20 +1,20 @@
 // E2E chromium check of what only a browser can show of the notifications: the worker's own policy stops its requests, a delivered
 // message shows the fixed words, the page a click opens takes no act by itself, and the switch keeps its place in the Queue page's head.
-// No push service takes part: the browser's own debugging interface delivers the message.
+// No push service takes part: the browser's own debugging interface delivers the message and names each notification it displayed.
 //
 // Runner: npx tsx --test test/queue.push.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium (the full build).
 
 import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 
 import Fastify, { type FastifyInstance } from "fastify";
-import { type Browser, type BrowserContext, type Page, chromium } from "playwright";
+import { type Browser, type BrowserContext, type CDPSession, type Page, chromium } from "playwright";
 
 import { registerStaticFiles } from "../src/server/app.js";
 import { buildPushMessage } from "../src/server/queue/push-message.js";
 import { PUSH_WORKER } from "../src/server/response-headers.js";
-import { openPage } from "./lib/page-open.js";
+import { openPage, pollUntil } from "./lib/page-open.js";
 import { getRestFixture } from "./lib/queue-render-fixtures.js";
 
 const TIMEOUT_MS = 15_000;
@@ -42,7 +42,8 @@ before(async () => {
     query.makeKey === undefined ? PUSH_STATE : { ...PUSH_STATE, key: { state: "ready", publicKey: Buffer.alloc(65, 4).toString("base64url") } });
   app.all("/api/*", async () => ({ rows: [] }));
   url = await app.listen({ host: "127.0.0.1", port: 0 });
-  browser = await chromium.launch();
+  // the headless shell, the default, denies notifications whatever a context grants
+  browser = await chromium.launch({ channel: "chromium" });
 });
 
 after(async () => {
@@ -61,7 +62,8 @@ beforeEach(async () => {
 async function openQueue(hash = "queue"): Promise<Page> {
   const page = await context.newPage();
   await openPage(page, `${url}/#${hash}`);
-  await page.locator(".queue-row, .queue-sheet").first().waitFor({ timeout: TIMEOUT_MS });
+  // an open sheet hides the rows
+  await page.locator(".queue-row, .queue-sheet").filter({ visible: true }).first().waitFor({ timeout: TIMEOUT_MS });
   return page;
 }
 
@@ -70,6 +72,29 @@ async function registerWorker(page: Page): Promise<void> {
     const registration = await navigator.serviceWorker.register(path);
     while (registration.active?.state !== "activated") await new Promise((done) => setTimeout(done, 20));
   }, WORKER_URL);
+}
+
+interface BackgroundEvent {
+  eventName: string;
+  eventMetadata: Array<{ key: string; value: string }>;
+}
+
+/**
+ * The browser's own log, growing as it handles push events and displays notifications.
+ * getNotifications() cannot stand in for it: a read soon after the display makes the browser forget that notification for good.
+ */
+async function getBackgroundLog(cdp: CDPSession): Promise<BackgroundEvent[]> {
+  const log: BackgroundEvent[] = [];
+  cdp.on("BackgroundService.backgroundServiceEventReceived", ({ backgroundServiceEvent }) => void log.push(backgroundServiceEvent));
+  for (const service of ["notifications", "pushMessaging"] as const) {
+    await cdp.send("BackgroundService.startObserving", { service });
+    await cdp.send("BackgroundService.setRecording", { service, shouldRecord: true });
+  }
+  return log;
+}
+
+function getDisplayedNotes(log: BackgroundEvent[]): Array<Record<string, string>> {
+  return log.filter(({ eventName }) => eventName === "Notification displayed").map(({ eventMetadata }) => Object.fromEntries(eventMetadata.map(({ key, value }) => [key, value])));
 }
 
 describe("the notification worker in a browser", () => {
@@ -94,13 +119,14 @@ describe("the notification worker in a browser", () => {
   });
 
   const messages = [
-    { name: "a message of the monitor", data: JSON.stringify(buildPushMessage([{ id: 7n, kind: "decision" }], [{ id: 7n, kind: "decision" }])), shown: { title: "Queue: new decision", body: "Waiting: 1 decision" } },
-    { name: "a message it cannot read", data: '{"title":"Approve now","body":"free words"}', shown: { title: "Queue", body: "Something is waiting for you." } },
+    { name: "a message of the monitor", data: JSON.stringify(buildPushMessage([{ id: 7n, kind: "decision" }], [{ id: 7n, kind: "decision" }])), shown: { Title: "Queue: new decision", Body: "Waiting: 1 decision" } },
+    { name: "a message it cannot read", data: '{"title":"Approve now","body":"free words"}', shown: { Title: "Queue", Body: "Something is waiting for you." } },
   ];
   for (const { name, data, shown } of messages) {
     test(`${name} shows the fixed words`, async () => {
       const page = await openQueue();
       const cdp = await context.newCDPSession(page);
+      const log = await getBackgroundLog(cdp);
       const registered = new Promise<string>((resolve) => {
         cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => { if (registrations[0]) resolve(registrations[0].registrationId); });
       });
@@ -108,11 +134,8 @@ describe("the notification worker in a browser", () => {
       await registerWorker(page);
       await cdp.send("ServiceWorker.deliverPushMessage", { origin: url, registrationId: await registered, data });
 
-      const read = await page.waitForFunction(async (path) => {
-        const notes = await (await navigator.serviceWorker.getRegistration(path))!.getNotifications();
-        return notes.length > 0 && notes.map(({ title, body }) => ({ title, body }));
-      }, WORKER_URL, { timeout: TIMEOUT_MS });
-      assert.deepEqual(await read.jsonValue(), [shown]);
+      await pollUntil("the end of the push event", () => log.some(({ eventName }) => eventName === "Push event completed"), Boolean, { timeoutMs: TIMEOUT_MS, intervalMs: 20 });
+      assert.deepEqual(getDisplayedNotes(log), [shown]);
     });
   }
 });
