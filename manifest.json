@@ -1992,7 +1992,7 @@
     "hooks/test/data-root-seam-gaps.bats": "a60475ec25faca25d1025c1791ffd547afc45a1f677d1b3d230ae7fa87cbd8bf",
     "hooks/test/data-root-seam-t3b.bats": "d4ba9bada32b310cc63dd68e6d1f54de27a65a5f45f7543048713e429a34dcfd",
     "hooks/test/data-root-seam.bats": "6028f875a417f1d94d9bb26e14d4d11004771764b56a506c4ad9f72ee9eb7470",
-    "hooks/test/detect-secret-file-write.bats": "91c550939013852e9cba62976157bd5c23649219717b2b85462923fa8958567f",
+    "hooks/test/detect-secret-file-write.bats": "8b0611f7d46d65cd030556f1155e50349bed713e0f7765f57656d3c65c333797",
     "hooks/test/doc-status-vocabulary-pin.bats": "8376b6f83a1c55225ffd95c95361f4e99ee7f229fe9098758d0e7206b725db51",
     "hooks/test/emit-discipline-doc-consistency.bats": "1b9301a211d9e2c54c0f22fa90e6774c5b733e2c4f52d201746ec9da2e151b21",
     "hooks/test/enforce-commit-guard-live-child-advisory.bats": "27b4db93434b8023af6a88affde1ada46007c04db803f582a37f66b868e37ea1",
