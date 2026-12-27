@@ -3,7 +3,7 @@
 # built from the tagged tree. Runs the real `run:` bodies of the workflow steps that carry that
 # policy against a sandbox repo holding a copy of the generator: gate-doctor fails on drift, and
 # the release's build job regenerates the manifest carrying forward the last published asset, then
-# verifies it.
+# verifies it. A release needs the newest run of CI's required check on the tagged commit green.
 # The release rows also hold the asset set together: what the build stages and drafts, what the
 # attestation job signs and what gets published are the same three files, install.sh among them, and
 # the READMEs point the one-line install at that asset. Only the attestation job may sign.
@@ -80,7 +80,8 @@ make_manifest_lag() {
 
 # gh stub: `api .../releases/tags/<tag>` answers GH_API_MODE (count:<n> | 404 | error);
 # `release download` copies GH_ASSET to --output, or the staged assets to --dir; `release view`
-# finds a release when GH_RELEASE_EXISTS is 1. Records every call in GH_LOG.
+# finds a release when GH_RELEASE_EXISTS is 1; `api .../check-runs` serves the pages in GH_PAGES.
+# Records every call in GH_LOG.
 write_gh_stub() {
   cat >"${WORK}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -92,6 +93,21 @@ case "$1 $2" in
       404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
       *) echo "gh: error connecting to api.github.com" >&2; exit 1 ;;
     esac
+    ;;
+  "api repos/owner/repo/commits/${GITHUB_SHA:?}/check-runs")
+    pages=("${GH_PAGES:?}/1.json") filter=.
+    while (($#)); do
+      case "$1" in
+        --paginate) pages=("${GH_PAGES}"/*.json) ;;
+        --jq) filter="$2" ;;
+      esac
+      shift
+    done
+    # gh filters and prints each page as it arrives, so a later failure leaves the earlier output
+    for page in "${pages[@]}"; do
+      [[ -s "${page}" ]] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+      jq -r "${filter}" "${page}"
+    done
     ;;
   "release download")
     while (($#)); do
@@ -109,6 +125,24 @@ STUB
   chmod +x "${WORK}/bin/gh"
   export GH_LOG="${WORK}/gh.log"
   : >"${GH_LOG}"
+}
+
+# Write page <n> of the tagged commit's check runs: 29 of other checks, a red one started last among
+# them, and with <run> = `<id>@<time>=<conclusion>` one of check <name>. No conclusion: still running.
+# <run> `unreadable`: a page GitHub fails to serve.
+write_check_run_page() {
+  local page="${GH_PAGES}/$1.json"
+  if [[ "$3" == unreadable ]]; then : >"${page}"; return; fi
+  jq -n --arg check "$2" --arg run "$3" '
+    def check_run($id; $name; $time; $conclusion): {id: $id, name: $name,
+      status: (if $conclusion then "completed" else "in_progress" end),
+      conclusion: $conclusion, started_at: "2026-12-27T\($time)Z"};
+    [range(1; 29) | check_run(58211460000 + .; "test: bats (\(.))"; "13:40:07"; "success")]
+    + [check_run(58211469999; "test: monitor"; "23:10:52"; "failure")]
+    + [$run | capture("^(?<id>[0-9]+)@(?<time>[0-9:]+)=(?<conclusion>[a-z_]*)$")
+        | check_run(.id | tonumber; $check; .time; if .conclusion == "" then null else .conclusion end)]
+    | {check_runs: .}
+  ' >"${page}"
 }
 
 # A tagged release whose published asset recorded rules/beta.md at a hash the committed copy
@@ -198,6 +232,37 @@ get_uploaded_assets() {
   [[ "${status}" -eq 3 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"::error title=manifest check unavailable::"* ]] || return 1
   [[ "${output}" != *"manifest.json not current"* ]] || return 1
+}
+
+@test "release: the newest run of CI's required check decides, whichever page of check runs holds it" {
+  local check row name first second want text
+  check="$(awk '/^  ci-pass:$/ { on = 1 } on && sub(/^    name: /, "") { print; exit }' "${CI_YML}")"
+  [[ -n "${check}" ]] || { echo "ci.yml: no name for job ci-pass"; return 1; }
+  write_gh_stub
+  printf '#!/usr/bin/env bash\n' >"${WORK}/bin/sleep"
+  chmod +x "${WORK}/bin/sleep"
+  export GH_PAGES="${WORK}/pages"
+  mkdir -- "${GH_PAGES}"
+  # <condition>|<run on page 1>|<run on page 2>|<exit>|<text>
+  local -a table=(
+    "green on the second page||58211461071@14:02:11=success|0|ok: ${check} concluded success"
+    "red on the second page||58211461071@14:02:11=failure|1|concluded 'failure' (not success)"
+    "red on the second page, an older green on the first|58211461070@14:02:11=success|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
+    "green on the first page, an older red on the second|58211461071@15:20:43=success|58211461070@14:02:11=failure|0|ok: ${check} concluded success"
+    # one more digit in the later id
+    "a green and a later red of one start time|99999999999@14:02:11=success|100000000000@14:02:11=failure|1|concluded 'failure' (not success)"
+    "still running on the second page, an older green on the first|58211461070@14:02:11=success|58211461071@15:20:43=|1|within the poll window"
+    "no run of the check on either page|||1|within the poll window"
+    "green on the first page, the second one unreadable|58211461071@14:02:11=success|unreadable|1|HTTP 502"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name first second want text <<<"${row}"
+    write_check_run_page 1 "${check}" "${first}"
+    write_check_run_page 2 "${check}" "${second}"
+    run_step "${RELEASE_YML}" require-ci-green
+    [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
+  done
 }
 
 @test "release: the last release's asset is carried forward and the regenerated manifest verifies" {
