@@ -971,6 +971,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- The nightly self-improvement cycle keeps a rotated spawn log until the record
+  of its close is stored and closes it on the next run otherwise, puts its
+  signing key in place only when the whole key is written, and counts the weeks
+  of the `done_with_concerns` watch in UTC, whatever zone the database uses.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
