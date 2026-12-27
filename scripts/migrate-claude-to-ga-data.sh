@@ -48,18 +48,12 @@ readonly SANDBOX
 # DRY_RUN — preview every action, mutate nothing (parsed in main).
 DRY_RUN=0
 
-# launchd/tmux lifecycle targets. SoT = lib/ga-env.sh (LAUNCHD_LABEL_PREFIX +
-# LAUNCHD_RETIRED_JOBS + GA_DAEMON_SESSIONS + the writer subset of LAUNCHD_JOBS); duplicated
+# launchd/tmux lifecycle targets. SoT = lib/ga-env.sh: LAUNCHD_JOBS is read from it at run time
+# (set_quiesce_jobs); LAUNCHD_LABEL_PREFIX, LAUNCHD_RETIRED_JOBS and GA_DAEMON_SESSIONS are duplicated
 # here because the migration op is a standalone one-time script that does not source the ga-core libs.
 readonly LAUNCHD_LABEL_PREFIX="com.glass-atrium"
-# Named writers to quiesce + resume (plan Rollout Sequence): every active job that WRITES a Tier-A store.
-QUIESCE_LAUNCHD_JOBS=(
-  monitor
-  monitor-log-rotate
-  pg-backup
-  autoagent-cycle
-)
-readonly QUIESCE_LAUNCHD_JOBS
+# Active jobs to quiesce + resume.
+QUIESCE_LAUNCHD_JOBS=()
 # Retired labels — quiesce boots out any still loaded (an install the cycle's retirement stage has not
 # cleaned yet keeps writing until then); resume never restarts one, as its script is gone.
 LAUNCHD_RETIRED_JOBS=(
@@ -217,6 +211,27 @@ merge_move() {
   fi
 }
 
+# get_active_jobs — print LAUNCHD_JOBS of lib/ga-env.sh, one job per line. Read in a child shell:
+# ga_init_env declares names readonly that this script holds readonly too.
+get_active_jobs() {
+  # shellcheck disable=SC2016  # the child shell expands its own positional args
+  bash -c 'set -u
+    source "$1/lib/ga-env.sh" >&2 && ga_init_env "$1" >&2 && printf "%s\n" "${LAUNCHD_JOBS[@]}"' _ "${SCRIPT_DIR%/*}"
+}
+
+# set_quiesce_jobs — fill QUIESCE_LAUNCHD_JOBS, or end the run: a move beside a running writer loses data.
+set_quiesce_jobs() {
+  local jobs job
+  jobs="$(get_active_jobs)" || jobs=""
+  if [[ -z "${jobs}" ]]; then
+    log "FATAL: cannot read the background job list from ${SCRIPT_DIR%/*}/lib/ga-env.sh — no job was stopped and nothing was moved"
+    exit 1
+  fi
+  while IFS= read -r job; do
+    QUIESCE_LAUNCHD_JOBS+=("${job}")
+  done <<<"${jobs}"
+}
+
 # quiesce — STOP every named writer before touching a Tier-A path. launchctl bootout
 # each writer job and retired label, then tmux kill-session each detached daemon (they survive bootout).
 # Best-effort: an absent job/session is a no-op. Sets QUIESCED so the EXIT trap resumes.
@@ -333,6 +348,7 @@ main() {
   if [[ "${SANDBOX}" -eq 1 ]]; then
     log "sandbox mode — host launchd/tmux lifecycle skipped (fixture roots)"
   else
+    set_quiesce_jobs
     quiesce
   fi
 

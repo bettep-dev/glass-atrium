@@ -239,8 +239,8 @@ get_roster() {
 }
 
 # Run the op without GA_MIGRATE_SRC_ROOT (host lifecycle on) against recording launchctl/tmux stubs.
-# Every retired label has a deployed plist and every retired session is present, so resume and
-# quiesce both see the residue a not-yet-cleaned install holds.
+# Every active and retired label has a deployed plist and every retired session is present, so resume
+# and quiesce both see the residue a not-yet-cleaned install holds.
 run_migrate_host_lifecycle() {
   local bin="${SANDBOX}/bin" agents="${SANDBOX}/Library/LaunchAgents" job
   REC="${SANDBOX}/rec"
@@ -249,22 +249,23 @@ run_migrate_host_lifecycle() {
   printf '#!/bin/bash\nprintf "launchctl %%s\\n" "$*" >>"%s"\n' "${REC}" >"${bin}/launchctl"
   printf '#!/bin/bash\nprintf "tmux %%s\\n" "$*" >>"%s"\n' "${REC}" >"${bin}/tmux"
   chmod +x "${bin}/launchctl" "${bin}/tmux"
+  ACTIVE="$(get_roster LAUNCHD_JOBS)" || { echo "lib/ga-env.sh defines no LAUNCHD_JOBS"; return 1; }
   RETIRED="$(get_roster LAUNCHD_RETIRED_JOBS)" || { echo "lib/ga-env.sh defines no LAUNCHD_RETIRED_JOBS"; return 1; }
   SESSIONS="$(get_roster GA_DAEMON_SESSIONS)" || { echo "lib/ga-env.sh defines no GA_DAEMON_SESSIONS"; return 1; }
-  for job in ${RETIRED} monitor; do
+  for job in ${ACTIVE} ${RETIRED}; do
     printf 'plist\n' >"${agents}/com.glass-atrium.${job}.plist"
   done
   run env -u GA_MIGRATE_SRC_ROOT GA_MIGRATE_DEST_ROOT="${DST}" GA_MIGRATE_TRASH_DIR="${TRASH}" \
     HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium" PATH="${bin}:${PATH}" "${SCRIPT}"
 }
 
-@test "migrate: quiesce boots out every retired label and kills every retired session" {
+@test "migrate: quiesce boots out every active and retired label and kills every retired session" {
   run_migrate_host_lifecycle
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   local job sess
-  for job in ${RETIRED}; do
+  for job in ${ACTIVE} ${RETIRED}; do
     grep -qxF "launchctl bootout gui/${UID}/com.glass-atrium.${job}" "${REC}" \
-      || { echo "retired ${job} not booted out"; cat "${REC}"; return 1; }
+      || { echo "${job} not booted out"; cat "${REC}"; return 1; }
   done
   for sess in ${SESSIONS}; do
     grep -qxF "tmux kill-session -t ${sess}" "${REC}" \
@@ -272,16 +273,32 @@ run_migrate_host_lifecycle() {
   done
 }
 
-@test "migrate: resume restarts an active writer but never a retired label whose plist is deployed" {
+@test "migrate: resume restarts every active job but never a retired label whose plist is deployed" {
   run_migrate_host_lifecycle
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  grep -qxF "launchctl bootstrap gui/${UID} ${SANDBOX}/Library/LaunchAgents/com.glass-atrium.monitor.plist" "${REC}" \
-    || { echo "active writer monitor not resumed"; cat "${REC}"; return 1; }
   local job
+  for job in ${ACTIVE}; do
+    grep -qxF "launchctl bootstrap gui/${UID} ${SANDBOX}/Library/LaunchAgents/com.glass-atrium.${job}.plist" "${REC}" \
+      || { echo "active ${job} not resumed"; cat "${REC}"; return 1; }
+  done
   for job in ${RETIRED}; do
     ! grep -qE "^launchctl (bootstrap|kickstart) .*com\.glass-atrium\.${job}(\.plist)?$" "${REC}" \
       || { echo "retired ${job} restarted"; cat "${REC}"; return 1; }
   done
+}
+
+@test "migrate: moves and stops nothing when the job list cannot be read" {
+  mkdir -p "${SANDBOX}/ga/scripts" "${SANDBOX}/ga/lib" "${SRC}/data"
+  cp -p "${SCRIPT}" "${SANDBOX}/ga/scripts/"
+  cp -p "${GA}/lib/ga-tier-a-subpaths.sh" "${SANDBOX}/ga/lib/"
+  printf '{}\n' >"${SRC}/data/wiki-dedup-verified-hashes.json"
+  SCRIPT="${SANDBOX}/ga/scripts/migrate-claude-to-ga-data.sh"
+
+  run_migrate_host_lifecycle
+  [[ "${status}" -eq 1 ]] || { echo "status=${status} output=${output}"; return 1; }
+  [[ "${output}" == *"cannot read the background job list"* ]] || { echo "no reason given: ${output}"; return 1; }
+  [[ ! -s "${REC}" ]] || { echo "a job or session was touched:"; cat "${REC}"; return 1; }
+  [[ -f "${SRC}/data/wiki-dedup-verified-hashes.json" ]] || { echo "the source was moved"; return 1; }
 }
 
 # --- ga-doctor.sh D6 data_sep_leftover_scan (sourced, stub log) ----------------
