@@ -442,6 +442,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A queue session that returns before the monitor's next settlement pass is
   offered its missed answer too. It used to wait for a later pass, and an answer
   missed three times was not offered to it again.
+- The monitor never starts a queue session under its old id once another session
+  replaced it. An answer that session never took waits on the Queue page, where
+  `Send to another session` hands it on.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
