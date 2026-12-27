@@ -42,9 +42,7 @@ def test_when_agent_added_then_frontmatter_carries_no_model_line(
     (tmp_path / "agents").mkdir()
     paths = StorePaths.for_root(tmp_path)
     paths.registry.write_text(json.dumps({"agents": {}}), encoding="utf-8")
-    # subprocess-backed derived-chain steps: no git / manifest / symlink farm here
-    monkeypatch.setattr(add_mod, "git_add", lambda *_a, **_k: None)
-    monkeypatch.setattr(add_mod, "regenerate_manifest", lambda *_a, **_k: None)
+    # the farm swap: no launcher here
     monkeypatch.setattr(add_mod, "swap_symlinks", lambda *_a, **_k: None)
 
     run_add(

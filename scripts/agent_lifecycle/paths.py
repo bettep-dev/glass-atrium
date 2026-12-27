@@ -90,6 +90,16 @@ class StorePaths:
         return cls(ga_root=(ga_root or default_ga_root()).resolve())
 
     @property
+    def has_work_tree(self) -> bool:
+        """True when the install root itself is a git work tree (a release install is not).
+
+        Reads the root's own `.git`: git's answer also covers a root below someone else's
+        repository, where a stage would land in that repository and `git ls-files` would list
+        only its files into the manifest.
+        """
+        return (self.ga_root / ".git").exists()
+
+    @property
     def registry(self) -> Path:
         return self.ga_root / "agent-registry.json"
 
