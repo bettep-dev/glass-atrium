@@ -2769,7 +2769,7 @@
     "scripts/lib/wiki-envelope.sh": "3fc0e8941b830323fbebbd263232fcaacc0fb7b5ec1e4bf54601aaa67a290f30",
     "scripts/llm-preflight.sh": "5564fd407f57c758f1cc3287d05e7214a088577f5e62d70b22562189afae8bce",
     "scripts/machine-state.sh": "4ea1620ff0cf2ded98a95ec78b65a4190c043cc5857e4e6f5afbc2e5dc0e3ea7",
-    "scripts/migrate-claude-to-ga-data.sh": "fc3c7b2b6fffb063fe6bc5768df10431ed18f6763e60bc657cb025157d318c40",
+    "scripts/migrate-claude-to-ga-data.sh": "39e0e1a9b0f5c8b2654651946006ca8b5fa6c670d40cc8846842ba0be98c5cb6",
     "scripts/monitor-log-rotate.sh": "021c119770bfe67311daaf9b3595b4440dc5376cb44a9175e1e472fb5e09c593",
     "scripts/naming-ratchet-baseline.txt": "55fa59f7f793be3a76670c17d67ec99286a4429d7cd828ef32f511314bbe8f96",
     "scripts/naming-ratchet.sh": "27679dea477b8f92cba9195d0bce8854b7b225751b97513ad977415ff4a73d79",
