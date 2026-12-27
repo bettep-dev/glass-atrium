@@ -572,8 +572,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refused says so and why. Esc, the close button or a press beside the drawer
   used to close it, and the refusal was shown nowhere.
 - The close button of the agent drawer and of the Queue page's dialogs is dimmed
-  and announced as unavailable while the act they asked for runs. It used to
-  look live although a press did nothing.
+  and announced as unavailable while the act they asked for runs.
 - Retry on an Agents card whose first read failed keeps the failure on screen
   until the new answer is in, where the card fell back to its loading look.
 - On Task results, a read that failed for one time window or filter no longer
@@ -620,11 +619,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   it and takes you where you were headed; one that ends with a failed or skipped
   write closes it and keeps you on the screen, with the result shown.
 - `Keep editing` in the question that comes up when you leave a page from the
-  phone's menu puts the keyboard focus back on the menu button. It used to land
-  nowhere on the page.
+  phone's menu puts the keyboard focus back on the menu button.
 - An unsaved edit on Models & budgets stays in its field when the monitor's time
   zone reaches the page, as it can on a slow first load or after the monitor
-  restarts in another zone. The page used to be drawn anew, without the edit.
+  restarts in another zone.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.
