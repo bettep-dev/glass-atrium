@@ -407,8 +407,8 @@ def _read_transcript_items(tpath):
     # (a partial JSON line the flusher has not finished appending).
     # Bounded read: the newest OUTCOME_TRANSCRIPT_READ_CAP_BYTES (default CAP_BYTES in
     # lib/transcript_tail.py) plus record 0, the delegation prompt → the parsed list does not
-    # grow with the transcript. Past the cap, the whole-run collectors see only that window —
-    # the cap diag line names the stored figures they feed.
+    # grow with the transcript. Past the cap, a turn longer than that window is seen in part —
+    # the cap diag line names the stored figures it feeds.
     import os as _os
     if transcript_tail is None:
         return None, False
@@ -459,17 +459,70 @@ def _read_subagent_transcript_once(tpath):
     return parsed
 
 
+def _get_role_and_content(entry):
+    msg_obj = entry.get('message')
+    if isinstance(msg_obj, dict):
+        return msg_obj.get('role') or entry.get('type') or '', msg_obj.get('content')
+    return entry.get('role') or entry.get('type') or '', entry.get('content')
+
+
+def _is_message_to_agent(entry):
+    # A message of the parent, the user or another agent, or a notice that woke the agent.
+    # - not one, though a user entry: a tool result, a compaction summary, the host's own isMeta text
+    # - isMeta with an origin: a message the host framed for its sender
+    # - the record type decides, not the role: the host keeps a second copy of a prompt under another type
+    # - queued_command attachment: a message sent while the agent works, unless it is a notice
+    if not isinstance(entry, dict):
+        return False
+    if entry.get('type') == 'attachment':
+        note = entry.get('attachment')
+        return isinstance(note, dict) and note.get('type') == 'queued_command' \
+            and note.get('commandMode') != 'task-notification'
+    role, content = _get_role_and_content(entry)
+    if role != 'user' or entry.get('type', role) != role \
+            or not content or entry.get('isCompactSummary') \
+            or (entry.get('isMeta') and not entry.get('origin')):
+        return False
+    return not isinstance(content, list) or not any(
+        isinstance(c, dict) and c.get('type') == 'tool_result' for c in content)
+
+
+def _get_turn_items(items):
+    # The entries of the turn that just ended: all after the newest message to the agent, or all of
+    # them when none is seen. The one bound of every per-stop collector → no older turn's block,
+    # tool calls, files or effort enter this stop's row.
+    for i in range(len(items or ()) - 1, -1, -1):
+        if _is_message_to_agent(items[i]):
+            return items[i + 1:]
+    return items
+
+
+_TURN_CACHE = {}
+
+
+def _read_subagent_turn_once(tpath):
+    # Memoized (turn items, tail_partial) over the shared parse.
+    if tpath not in _TURN_CACHE:
+        items, tail_partial = _read_subagent_transcript_once(tpath)
+        _TURN_CACHE[tpath] = _get_turn_items(items), tail_partial
+    return _TURN_CACHE[tpath]
+
+
+def _get_current_turn_items(payload_d):
+    # The turn's entries from the payload's inline messages, else from the own transcript.
+    inline = next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
+                   if isinstance(payload_d.get(k), list) and payload_d.get(k)), None)
+    if inline:
+        return _get_turn_items(inline)
+    tpath = _resolve_subagent_transcript(payload_d)
+    return (_read_subagent_turn_once(tpath)[0] if tpath else None) or []
+
+
 def _assistant_text(entry):
     # The text of one transcript entry when an assistant wrote it, else ''.
     if not isinstance(entry, dict):
         return ''
-    msg_obj = entry.get('message')
-    if isinstance(msg_obj, dict):
-        role = msg_obj.get('role') or entry.get('type') or ''
-        content = msg_obj.get('content')
-    else:
-        role = entry.get('role') or entry.get('type') or ''
-        content = entry.get('content')
+    role, content = _get_role_and_content(entry)
     if role != 'assistant':
         return ''
     if isinstance(content, str):
@@ -483,7 +536,7 @@ def _assistant_text(entry):
 
 
 def _last_assistant_text_from_transcript(transcript_path):
-    # Reconstruct the terminal assistant message text from a transcript jsonl.
+    # Reconstruct the terminal assistant message text of the current turn from a transcript jsonl.
     # Each assistant text/tool_use lands in its own entry, so the terminal
     # [COMPLETION] block lives in the last assistant *text* entry. Prefer the last
     # assistant text carrying a [COMPLETION] marker; else the last assistant text
@@ -492,7 +545,7 @@ def _last_assistant_text_from_transcript(transcript_path):
     if not isinstance(transcript_path, str) or not transcript_path \
             or not _os.path.isfile(transcript_path):
         return ''
-    _parsed, _ = _read_subagent_transcript_once(transcript_path)
+    _parsed, _ = _read_subagent_turn_once(transcript_path)
     if _parsed is None:  # OS error → fail-open, caller keeps its input
         return ''
 
@@ -796,45 +849,10 @@ _pred_transcript = _transcript_readable(_resolve_subagent_transcript(d))
 _pred_summary = not _is_stub_summary(summary)
 real_agent = '1' if (_pred_recovered or _pred_transcript or _pred_summary) else '0'
 
-# Current-turn item window scanned by the two collectors below. A subagent's OWN
-# transcript is its whole single run AND its tool_result entries appear as role=user,
-# so an "after the last non-meta user message" window would land past the final
-# tool_result and either undercount tool_use to 0 or drop earlier Write/Edit targets —
-# scan the whole run instead. The inline-messages path keeps the original current-turn
-# window (after the last non-meta user message).
-def _current_turn_window(items, from_transcript):
-    if from_transcript:
-        return items
-    last_user_idx = -1
-    for i, it in enumerate(items):
-        if isinstance(it, dict) and (it.get('role') or it.get('type')) == 'user' and not it.get('isMeta'):
-            last_user_idx = i
-    return items[last_user_idx + 1:] if last_user_idx >= 0 else items
-
-
 # Current-turn tool_use count — feeds the Tier-3 conversation-only skip.
-# Count content.type=='tool_use' after the last non-meta user message (inline → transcript fallback).
 def count_tool_use_current_turn(d):
-    import os as _os
-    items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                  if isinstance(d.get(k), list) and d.get(k)), [])
-    # No inline messages → read the SUBAGENT's OWN transcript (agent-<id>.jsonl) and flag
-    # from_transcript so _current_turn_window scans the whole run (see there for why an
-    # after-last-user window would undercount a subagent transcript).
-    from_transcript = False
-    if not items:
-        tpath = _resolve_subagent_transcript(d)
-        if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
-            from_transcript = True
-            cached, _ = _read_subagent_transcript_once(tpath)
-            if cached is None:  # OS error → same 0 as the old per-open except
-                return 0
-            items = cached
-    if not items:
-        return 0
-    window = _current_turn_window(items, from_transcript)
     count = 0
-    for it in window:
+    for it in _get_current_turn_items(d):
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -852,28 +870,10 @@ diag(f"tool_use_count={tool_use_count}")
 # the transcript. synth_files = current-turn Write/Edit targets (deduped, max 10); presence
 # of writes → done_with_concerns, else analysis-only → needs_context.
 def collect_write_targets_current_turn(d):
-    import os as _os
-    items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                  if isinstance(d.get(k), list) and d.get(k)), [])
-    # No inline messages → read the subagent's OWN transcript and flag from_transcript so
-    # _current_turn_window scans the whole run (see there — an after-last-user window would
-    # drop earlier Write/Edit targets on a subagent transcript).
-    from_transcript = False
-    if not items:
-        tpath = _resolve_subagent_transcript(d)
-        if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
-            from_transcript = True
-            cached, _ = _read_subagent_transcript_once(tpath)
-            if cached is None:  # OS error → same [] as the old per-open except
-                return []
-            items = cached
-    if not items:
-        return []
-    window = _current_turn_window(items, from_transcript)
     write_tools = {'Write', 'Edit', 'MultiEdit'}
     paths = []
     seen = set()
-    for it in window:
+    for it in _get_current_turn_items(d):
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -910,8 +910,8 @@ diag(f"synth_has_writes={synth_has_writes} synth_file_count={len(synth_files)}")
 # Stop/PreCompact/SessionStart never pay the scan, and a parsed block always wins.
 # _read_transcript_items (the shared JSONL reader) is defined once near the top,
 # alongside _read_subagent_transcript_once (the memoized wrapper the collectors share).
-def _classify_terminal_so(items, from_transcript, tail_partial=False):
-    # Classify the terminal StructuredOutput pairing on ONE transcript snapshot.
+def _classify_terminal_so(turn_items, tail_partial=False):
+    # Classify the terminal StructuredOutput pairing on the turn of ONE transcript snapshot.
     # Returns (verdict, race, block): verdict is '1' (terminal SO paired with a NON-error
     # tool_result) else '0'. race is True only when a '0' could be a transcript-flush
     # artifact worth a re-read — an ORPHAN terminal SO (paired result not yet flushed)
@@ -920,14 +920,13 @@ def _classify_terminal_so(items, from_transcript, tail_partial=False):
     # block is the terminal SO's completion_block string (captured on THIS snapshot,
     # '' when no terminal SO / absent) so the caller consumes the settled snapshot's
     # block — never a stale memo re-scan when a retry settles on a fresh read.
-    if not items:
+    if not turn_items:
         return '0', tail_partial, ''
-    window = _current_turn_window(items, from_transcript)
-    # Terminal = the run's LAST tool_use. "Later superseding assistant action" means a
+    # Terminal = the turn's LAST tool_use. "Later superseding assistant action" means a
     # SUBSEQUENT tool_use — trailing plain assistant text does NOT supersede the emit.
     last_tool_use = None
     results_by_id = {}
-    for it in window:
+    for it in turn_items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -997,7 +996,7 @@ def detect_terminal_structuredoutput(d):
     inline_items = next((d[k] for k in ('messages', 'transcript', 'conversation')
                          if isinstance(d.get(k), list) and d.get(k)), [])
     if inline_items:
-        verdict, _race, block = _classify_terminal_so(inline_items, from_transcript=False)
+        verdict, _race, block = _classify_terminal_so(_get_turn_items(inline_items))
         return verdict, block
     tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):
@@ -1014,17 +1013,17 @@ def detect_terminal_structuredoutput(d):
         if _attempt == 0:
             # First attempt reuses the shared up-front parse (no extra open()) —
             # in the common (settled) case this is the ONLY read this path costs.
-            items, tail_partial = _read_subagent_transcript_once(tpath)
+            turn_items, tail_partial = _read_subagent_turn_once(tpath)
         else:
             # Flush-race retry: the file may still be flushing → re-read FRESH,
             # BYPASSING the memo cache, so a late-appended tool_result becomes
             # visible. A cached parse here would defeat the retry the schema-mode
             # RACE test pins (paired result flushed inside the re-read window).
             items, tail_partial = _read_transcript_items(tpath)
-        if items is None:  # OS error → keep the old synthesis path
+            turn_items = _get_turn_items(items)
+        if turn_items is None:  # OS error → keep the old synthesis path
             return '0', ''
-        verdict, race, block = _classify_terminal_so(
-            items, from_transcript=True, tail_partial=tail_partial)
+        verdict, race, block = _classify_terminal_so(turn_items, tail_partial)
         if verdict == '1' or not race:
             return verdict, block
         if _attempt < _SO_REREAD_RETRIES:
@@ -1264,7 +1263,8 @@ out('style_ref_verified', _compute_style_ref_verified(completion, d))
 # Effective effort tier from the row's OWN transcript (_resolve_subagent_transcript — never the
 # parent). Assistant records only, since no other record type carries the harness tier; a
 # non-token value counts as absent. Returns (tier, 'true'|'false' mixed flag), ('', '') when
-# no assistant record carries a tier. Forward file order, so the last seen is the last written.
+# no assistant record of the turn carries a tier. Forward file order, so the last seen is the last
+# written.
 _EFFORT_TOKEN_RE = re.compile(r'[a-z]{1,16}')
 
 
@@ -1272,7 +1272,7 @@ def _compute_effort(payload_d):
     tpath = _resolve_subagent_transcript(payload_d)
     if not tpath:
         return '', ''
-    items, _ = _read_subagent_transcript_once(tpath)
+    items, _ = _read_subagent_turn_once(tpath)
     last_tier = ''
     tiers = set()
     for rec in items or ():

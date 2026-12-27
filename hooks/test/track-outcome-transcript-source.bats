@@ -21,6 +21,9 @@
 # file's own — reaches only a throwaway socket-only cluster carrying the real migration chain
 # (lib/ephemeral-pg.bash); the live database is never contacted. A UNIQUE per-run agent name
 # scopes the count assertion + the teardown DELETE.
+#
+# The turn table needs no database: lib/open-stop.bash points the hook at a socket that cannot exist,
+# and each row is read back from the hook's spool.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 # _pg_seal.get_connection: the bounded connect retry this file's row reads and writes share
@@ -32,6 +35,8 @@ PG_HELPER_SRC="${HOOKS_DIR}/_pg_outcome_dualwrite.py"
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/ephemeral-pg.bash
 source "${BATS_TEST_DIRNAME}/lib/ephemeral-pg.bash"
+# shellcheck source-path=SCRIPTDIR source=lib/open-stop.bash
+source "${BATS_TEST_DIRNAME}/lib/open-stop.bash"
 
 # One cluster per file; PGHOST/PGPORT route every host-less "dbname=glass_atrium" connection to it.
 setup_file() {
@@ -62,7 +67,10 @@ setup() {
   [[ -f "${PG_HELPER_SRC}" ]] || skip "_pg_outcome_dualwrite.py not found: ${PG_HELPER_SRC}"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v jq >/dev/null 2>&1 || skip "jq required"
+}
 
+# The database, the sandbox and the names of the test that reads its row back from core.outcomes
+set_pg_sandbox() {
   # psycopg site-packages dir (HOME-dependent user install) — pin it for the sandboxed hook.
   PSYCOPG_PP="$(python3 -c 'import psycopg,os;print(os.path.dirname(os.path.dirname(psycopg.__file__)))' 2>/dev/null || true)"
   [[ -n "${PSYCOPG_PP}" ]] || skip "psycopg module not importable"
@@ -205,6 +213,7 @@ run_hook() {
 }
 
 @test "SubagentStop without last_assistant_message: transcript-source parse writes EXACTLY ONE core.outcomes row" {
+  set_pg_sandbox
   write_transcript
   write_payload
 
@@ -237,4 +246,92 @@ run_hook() {
   [ "${output}" = "bug-fix" ]
   run fetch_col attribution_source
   [ "${output}" = "hook-input" ]
+}
+
+TURN_AGENT="aturn1f2e3d4c5b6a7980"
+TURN_BLOCK=$'[COMPLETION]\nresult: done\ntask_type: cleanup\nmetric_pass: true\nconfidence: high\nsummary: tidied the first script\n[/COMPLETION]'
+
+# <token>... → one transcript entry per token, oldest first, as the host writes them. What an agent did:
+# old, new (an Edit of old.sh at effort high, of new.sh at effort xhigh) · block (a complete completion block) ·
+# text (a closing message with no block) · structured (a consumed StructuredOutput call holding a block) · torn (a
+# last line cut mid-write). A message of the parent or the user: prompt · parts (its text as content parts) · mate
+# (from a teammate) · peer (host-framed, from another agent) · midturn (queued while the agent works). The host's
+# own entries: woken (a notice that starts a turn) · notice (one inside a turn) · feedback · compact · blob (its
+# second copy of a prompt, under another record type)
+write_turn_entries() {
+  local token
+  for token in "$@"; do
+    case "${token}" in
+      old) write_agent_call toolu_old Edit '{"file_path": "/repo/old.sh"}' '{}' | jq -c '.effort = "high"' ;;
+      new) write_agent_call toolu_new Edit '{"file_path": "/repo/new.sh"}' '{}' | jq -c '.effort = "xhigh"' ;;
+      block) write_agent_text "${TURN_BLOCK}" ;;
+      text) write_agent_text "${NO_BLOCK_MESSAGE}" ;;
+      structured) write_agent_call toolu_so StructuredOutput "$(jq -nc --arg b "${TURN_BLOCK}" '{completion_block: $b}')" '{}' ;;
+      torn) printf '{"type": "assis' ;;
+      prompt) write_user_entry "Also cover the second script" '{}' ;;
+      parts) write_user_entry "Also cover the second script" '{}' | jq -c '.message.content |= [{type: "text", text: .}]' ;;
+      mate) write_user_entry '<teammate-message teammate_id="team-lead">Also cover the second script</teammate-message>' '{}' ;;
+      peer) write_user_entry "Another Claude session sent a message" '{"isMeta": true, "origin": {"kind": "peer"}}' ;;
+      midturn) jq -nc '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt",
+        origin: {kind: "peer"}, prompt: "Also cover the second script"}}' ;;
+      woken) write_user_entry "<task-notification>done</task-notification>" '{"origin": {"kind": "task-notification"}}' ;;
+      notice) write_agent_notice b1 '<status>completed</status>' ;;
+      feedback) write_user_entry "Stop hook feedback: finish the work" '{"isMeta": true}' ;;
+      compact) write_user_entry "This session is being continued from a previous conversation" '{"isCompactSummary": true}' ;;
+      blob) write_user_entry "Also cover the second script" '{"type": "api-request-blob"}' ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# <text> <further keys as JSON> → a user entry
+write_user_entry() {
+  jq -nc --arg t "$1" --argjson k "$2" '{type: "user", message: {role: "user", content: $t}} + $k'
+}
+
+# → the row the stop left, "<attribution>|<result>|<files>|<effort>|<mixed effort>", or none
+get_turn_row() {
+  local envelope
+  envelope="$(find "${SANDBOX}/spool" -type f 2>/dev/null | sort | head -n 1 || true)"
+  if [[ -z "${envelope}" ]]; then
+    printf 'none'
+    return 0
+  fi
+  jq -r '.outcome | [.attribution_source, .result, .files_modified,
+    (.effort // "null"), (.has_mixed_effort | tostring)] | join("|")' "${envelope}"
+}
+
+@test "a stop's row holds only its own turn: the newest message to the agent ends what an older turn can lend it" {
+  local row name tokens expect got entries
+  local own="completion-synthesized,done_with_concerns,/repo/new.sh,xhigh,false" kept="hook-input,done"
+  local rows=(
+    "older block, then a prompt|prompt old block prompt new text|${own}"
+    "older block, then a prompt in content parts|prompt old block parts new text|${own}"
+    "older block, then a teammate's message|mate old block mate new text|${own}"
+    "older block, then a message the host framed|prompt old block peer new text|${own}"
+    "older block, then a message queued mid-turn|prompt old block midturn new text|${own}"
+    "older block, then a turn the host's notice started|prompt old block woken new text|${own}"
+    "older block, then a turn with no tool call and no block|prompt old block prompt text|none"
+    "older StructuredOutput, then a turn with no tool call|prompt old structured prompt text|none"
+    "older StructuredOutput, the last line still being written|prompt old structured prompt torn|none"
+    "two older turns|prompt block prompt old block prompt new text|${own}"
+    "own block after an older turn|prompt old prompt new block|${kept},,xhigh,false"
+    "own block, then hook feedback|prompt new block feedback text|${kept},,xhigh,false"
+    "own block, then a compaction|prompt new block compact text|${kept},,xhigh,false"
+    "own block, then a notice inside the turn|prompt new block notice text|${kept},,xhigh,false"
+    "own block, then the host's second copy of the prompt|prompt new block blob text|${kept},,xhigh,false"
+    "own block, then a tool call and its result|prompt new block new text|${kept},,xhigh,false"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name tokens expect <<<"${row}"
+    IFS=' ' read -r -a entries <<<"${tokens}"
+    open_stop_sandbox "${name//[^a-zA-Z]/-}"
+    write_turn_entries "${entries[@]}" >"${OS_PROJECT}/S1/subagents/agent-${TURN_AGENT}.jsonl"
+    stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1
+    got="$(get_turn_row)"
+    [[ "${got//|/,}" == "${expect}" ]] || {
+      echo "${name}: ${got//|/,}, want ${expect}"
+      return 1
+    }
+  done
 }
