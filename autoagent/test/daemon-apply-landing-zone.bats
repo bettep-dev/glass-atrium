@@ -652,13 +652,6 @@ applied_log_path() {
 # containment → the row's target against the agents folder, both resolved
 # ---------------------------------------------------------------------------
 
-CONTAINMENT_DIFF='--- a/probe.md
-+++ b/probe.md
-@@ -5,2 +5,3 @@
- editable goal line one
-+inserted editable line
- editable goal line two'
-
 # build_containment_tree — the agents folder ${WORK}/real/agents, also reached through a linked
 # parent (linked/agents) and through a link to the folder itself (agents-link). The same probe.md
 # stands in a folder whose name extends the agents folder's and in one elsewhere, which a link
@@ -677,12 +670,18 @@ build_containment_tree() {
   snapshot_pristine "${WORK}/real/agents/probe.md"
 }
 
-# run_containment_row AGENTS TARGET — apply CONTAINMENT_DIFF to TARGET with AGENTS as the agents
+# run_containment_row AGENTS TARGET — apply an in-region insert to TARGET with AGENTS as the agents
 # folder (both relative to WORK), into an applied log of its own.
 run_containment_row() {
+  local diff='--- a/probe.md
++++ b/probe.md
+@@ -5,2 +5,3 @@
+ editable goal line one
++inserted editable line
+ editable goal line two'
   AGENTS="${WORK}/$1"
   REPORTS="$(mktemp -d "${WORK}/reports.XXXXXX")"
-  write_proposal_row "${WORK}/$2" "probe-containment" "${CONTAINMENT_DIFF}"
+  write_proposal_row "${WORK}/$2" "probe-containment" "${diff}"
   run_apply
 }
 

@@ -1700,7 +1700,6 @@ assert_approval_tier() {
 }
 
 # verify_target_in_agents — sanity check: target_file MUST live under AGENTS_DIR.
-# Both sides are ga_realpath results — a link on one side alone would never match.
 verify_target_in_agents() {
     local target_real
     target_real="$(ga_realpath "$1")"
