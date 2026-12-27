@@ -62,7 +62,7 @@ assert_example() {
 }
 
 @test "every shared example gets the encoded text and the challenge its row states" {
-  local MESSAGE name call random encoded challenge digest row rows
+  local row rows
   rows="$(jq '.challenges | length' "${EXAMPLES}")"
   [[ "${rows}" -gt 0 ]] || return 1
   for ((row = 0; row < rows; row++)); do
@@ -183,8 +183,7 @@ assert_verdict() {
 }
 
 @test "the call of every shared example can be unlocked, whatever bytes its message holds" {
-  local MESSAGE name call random encoded challenge digest row rows=0 public other_public signature
-  local state id address type origin frame after site marks counter
+  local row rows=0 public other_public signature
   public="$(create_key owner)"
   other_public="$(create_key other)"
   for row in $(jq '.challenges | to_entries[] | select(.value.challenge) | .key' "${EXAMPLES}"); do
@@ -246,7 +245,7 @@ assert_verdict() {
 }
 
 @test "letter case counts for a caller that ignores it" {
-  local MESSAGE name call random encoded challenge digest row rows=0 part value public other_public signature
+  local row rows=0 part value public other_public signature
   shopt -s nocasematch
   for row in $(jq '.challenges | to_entries[] | select(.value.name | endswith("in upper case")) | .key' "${EXAMPLES}"); do
     set_example "${row}"
@@ -347,8 +346,7 @@ create_planted() {
 # No system starts a program with 2 MiB in one variable of its environment, so a program that is given the message there
 # fails, and the check with it.
 @test "a variable of the environment named like the check's own for the message brings the held call into no program's environment" {
-  local MESSAGE name call random encoded challenge digest message=planted public other_public signature
-  local state id address type origin frame after site marks counter
+  local message=planted public other_public signature
   public="$(create_key owner)"
   other_public="$(create_key other)"
   set_unlock
@@ -407,20 +405,18 @@ assert_direct_call() {
 }
 
 @test "every step called by itself refuses for such a hook as well" {
-  local MESSAGE name call random encoded challenge digest state id public other_public signature step found
-  local address type origin frame after site marks counter key keys statement authenticator_data
+  local step public other_public signature keys statement authenticator_data
   public="$(create_key owner)"
   other_public="$(create_key other)"
   set_unlock
   sign_unlock
-  key="$(to_upper "${KEY_ID}")"
   keys="active ${KEY_ID} ${public}"$'\n'"pending ${OTHER_KEY_ID} ${other_public}"
   statement="$(get_statement | to_base64url)"
   authenticator_data="$(get_authenticator_data | to_base64url)"
 
   assert_direct_call "an active key" taken get_unlock_key "${KEY_ID}" "${keys}" || return 1
   assert_direct_call "a pending key" refused get_unlock_key "${OTHER_KEY_ID}" "${keys}" || return 1
-  assert_direct_call "the id in upper case" refused get_unlock_key "${key}" "${keys}" || return 1
+  assert_direct_call "the id in upper case" refused get_unlock_key "$(to_upper "${KEY_ID}")" "${keys}" || return 1
 
   assert_direct_call "the statement" taken is_unlock_statement "${statement}" "${challenge}" "${address}" || return 1
   assert_direct_call "another address" refused is_unlock_statement "${statement}" "${challenge}" "http://${SITE}:16145" || return 1

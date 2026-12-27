@@ -88,8 +88,8 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
 @test "the monitor's unit gives Node an empty NODE_OPTIONS of its own" {
   run bash "${RENDERER}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  run grep '^Environment=' "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
-  [[ $'\n'"${output}"$'\n' == *$'\n''Environment="NODE_OPTIONS="'$'\n'* ]] || { echo "${output}"; return 1; }
+  run grep NODE_OPTIONS "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
+  [[ "${output}" == 'Environment="NODE_OPTIONS="' ]] || { echo "${output:-no NODE_OPTIONS}"; return 1; }
 }
 
 @test "the renderer roster mirrors LAUNCHD_JOBS" {
