@@ -392,7 +392,7 @@ ga_detect_postgres() {
 # server one (a live server can still lack the OS-user role the monitor's
 # createdb path needs):
 #   present          — a login role named `id -un` that can create databases exists
-#   absent           — server live but that OS-user role is missing
+#   absent           — server live but that OS-user role is missing, may not log in or may not create databases
 #   present-but-down — server not answering (cannot evaluate the role yet)
 # Gated on a live server; reads catalog membership only, never credentials.
 ga_detect_postgres_role() {
@@ -688,7 +688,7 @@ ga_manual_missing_set() {
 }
 
 # ga_apt_bootstrap_needed — 'yes' when the apt step has work: a package to install, a PostgreSQL
-# server to start, or the peer-auth role to create. 'no' off the apt backend.
+# server to start, or the peer-auth role to create or give CREATEDB. 'no' off the apt backend.
 ga_apt_bootstrap_needed() {
   if [[ "$(ga_pkg_manager)" != "apt" ]]; then
     printf 'no\n'
@@ -728,10 +728,10 @@ EOF
   pg_verdict="$(ga_detect_postgres)"
   if [[ "${pg_verdict}" == "absent" || "${pg_verdict}" == "present-but-down" ]]; then
     printf 'start the PostgreSQL service if it is not running (%ssystemctl start postgresql)\n' "${sudo_prefix}"
-    printf 'create the PostgreSQL role %s if it is missing (as the postgres system user)\n' "$(id -un)"
-  elif [[ "$(ga_detect_postgres_role)" == "absent" ]]; then
-    printf 'create the PostgreSQL role %s (as the postgres system user)\n' "$(id -un)"
+  elif [[ "$(ga_detect_postgres_role)" != "absent" ]]; then
+    return 0
   fi
+  printf 'create the PostgreSQL role %s if it is missing (as the postgres system user); give it CREATEDB if it exists without that right\n' "$(id -un)"
 }
 
 # ga_as_root / ga_as_postgres — run one command as root / as the postgres system user. sudo
@@ -1030,9 +1030,11 @@ ga_pg_wait_ready() {
 }
 
 # ga_pg_ensure_role [RUNNER…] — IDEMPOTENT create of the OS-user peer-auth role (createuser exits 1
-# on an existing role — no --if-not-exists — which would block the install; this is a clean no-op).
+# on an existing role — no --if-not-exists — which would block the install). An existing login role that
+# may not create databases is given CREATEDB, with one line that says so; any other existing role is left
+# as it is, one barred from logging in included.
 # RUNNER is the command the psql call runs under: none → psql as the invoking user; ga_as_postgres →
-# psql as the postgres system user. Both paths create the same role.
+# psql as the postgres system user. Both paths send the same statements.
 # Mechanism: a stdin-fed query interpolates :'rolename' (the -c path does NOT — see ga_detect_postgres_role),
 # then \gexec runs the generated CREATE ROLE only when the SELECT yields a row (role ABSENT). format('%I',…)
 # server-side quote-idents the name (injection-safe; name = `id -un` for peer-auth OS-user mapping).
@@ -1048,6 +1050,15 @@ ga_pg_ensure_role() {
 SELECT format('CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER', :'rolename')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rolename')
 \gexec
+SELECT EXISTS (
+  SELECT 1 FROM pg_roles
+  WHERE rolname = :'rolename' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb
+) AS lacks_createdb
+\gset
+\if :lacks_createdb
+ALTER ROLE :"rolename" CREATEDB;
+\echo PostgreSQL role :rolename may create databases now (CREATEDB was missing)
+\endif
 SQL
 }
 

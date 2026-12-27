@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # lib/ga-deps.sh restricts GA's PostgreSQL cluster to its owner: ga_detect_pg_exposure names a
 # password-less login another local user can reach, ga_pg_harden fixes GA's own cluster (and only that),
-# ga_pg_initdb makes a fresh cluster already restricted. Runs against a throwaway cluster on a private
+# ga_pg_initdb makes a fresh cluster already restricted, ga_pg_ensure_role gives GA's role the rights the
+# preflight asks for. Runs against a throwaway cluster on a private
 # socket dir and port; skips where no initdb is on hand or the suite runs as root (initdb refuses root).
 
 setup_file() {
@@ -168,6 +169,29 @@ exit 1'
   [[ "$(ga_detect_pg_exposure)" == "ok" ]] || return 1
   [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]] || return 1
   [[ "$(q "SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust'")" == "0" ]]
+}
+
+@test "a role that may log in ends up able to create databases, said in one line when an existing one was changed" {
+  start_trust_cluster
+  id() { printf 'tester\n'; }
+  local row name made attrs verdict said got rows
+  # name | how the role is made | rolcanlogin rolcreatedb rolsuper afterwards | preflight verdict | line printed
+  rows=(
+    'no role yet||ttf|present|'
+    'a login role without the right|CREATE ROLE tester LOGIN|ttf|present|PostgreSQL role tester may create databases now (CREATEDB was missing)'
+    'a login role with the right|CREATE ROLE tester LOGIN CREATEDB|ttf|present|'
+    'a superuser|CREATE ROLE tester LOGIN SUPERUSER NOCREATEDB|tft|present|'
+    'a role barred from logging in|CREATE ROLE tester NOLOGIN|fff|absent|'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name made attrs verdict said <<<"${row}"
+    q 'DROP ROLE IF EXISTS tester' 2>/dev/null
+    [[ -z "${made}" ]] || q "${made}"
+    run ga_pg_ensure_role
+    [[ "${status}" -eq 0 && "${output}" == "${said}" ]] || { printf '%s: status=%s %s\n' "${name}" "${status}" "${output}"; return 1; }
+    got="$(q "SELECT rolcanlogin, rolcreatedb, rolsuper FROM pg_roles WHERE rolname = 'tester'")"
+    [[ "${got//|/}" == "${attrs}" && "$(ga_detect_postgres_role)" == "${verdict}" ]] || { printf '%s: %s\n' "${name}" "${got}"; return 1; }
+  done
 }
 
 @test "no server on the socket reads as down and harden is a no-op" {
