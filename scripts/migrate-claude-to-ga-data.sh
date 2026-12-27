@@ -29,9 +29,9 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-# Script dir (resolved, symlink-tolerant) — locates the shared ga-tier-a-subpaths.sh
-# leaf under ../lib. That leaf is the ONLY lib this standalone op sources (the ga-core
-# stack stays un-sourced by design).
+# Script dir (resolved, symlink-tolerant) — locates the libs under ../lib. The shared
+# ga-tier-a-subpaths.sh leaf is the ONLY one sourced into this shell; lib/ga-env.sh is
+# read in a child shell (get_active_jobs).
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 
@@ -50,7 +50,7 @@ DRY_RUN=0
 
 # launchd/tmux lifecycle targets. SoT = lib/ga-env.sh: LAUNCHD_JOBS is read from it at run time
 # (set_quiesce_jobs); LAUNCHD_LABEL_PREFIX, LAUNCHD_RETIRED_JOBS and GA_DAEMON_SESSIONS are duplicated
-# here because the migration op is a standalone one-time script that does not source the ga-core libs.
+# here because this standalone one-time script does not source the ga-core libs into its own shell.
 readonly LAUNCHD_LABEL_PREFIX="com.glass-atrium"
 # Active jobs to quiesce + resume.
 QUIESCE_LAUNCHD_JOBS=()
