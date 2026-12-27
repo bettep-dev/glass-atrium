@@ -426,6 +426,71 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+# jq and perl shims first on PATH → the real tools, less any argument of the size Linux refuses, on any host, and less the
+# call numbered LONG_CALL_FAIL_AT among those fed a long text, their count kept in long-calls
+install_text_tool_shims() {
+  local tool real
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  for tool in jq perl; do
+    real="$(command -v "${tool}")"
+    cat >"${BATS_TEST_TMPDIR}/bin/${tool}" <<SHIM
+#!/bin/bash
+LC_ALL=C
+for arg in "\$@"; do
+  if ((\${#arg} >= 131072)); then
+    echo '${tool}: Argument list too long' >&2
+    exit 126
+  fi
+done
+# a call that reads no input leaves its caller's unread
+if [[ -z "\${LONG_CALL_FAIL_AT:-}" || "\$1" == -*n* ]]; then exec "${real}" "\$@"; fi
+input="\$(mktemp "${BATS_TEST_TMPDIR}/input.XXXXXX")"
+cat >"\${input}"
+if ((\$(wc -c <"\${input}") >= 131072)); then
+  count=\$((\$(cat "${BATS_TEST_TMPDIR}/long-calls") + 1))
+  echo "\${count}" >"${BATS_TEST_TMPDIR}/long-calls"
+  if ((count == LONG_CALL_FAIL_AT)); then exit 5; fi
+fi
+exec "${real}" "\$@" <"\${input}"
+SHIM
+    chmod 755 "${BATS_TEST_TMPDIR}/bin/${tool}"
+  done
+  export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
+}
+
+@test "a claim call returns a 200,000-byte owner text whole; whichever step on it fails, the call returns it or leaves its item unacknowledged and listed to claim again" {
+  local text="${BATS_TEST_TMPDIR}/long.txt" step calls=0 document
+  perl -e 'print "Row \"a\\b\" 보고 <x>: the run hit a full disk now\n" x 4000' >"${text}"
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\",\"sender\":null}]}"
+  set_nth_reply 2 200 '{"items":[]}'
+  set_nth_reply 3 200 "$(jq -Rsc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message",
+    status: "answered", title: "Nightly backup log", body: .}' <"${text}")"
+  set_nth_reply 4 200 '{"result":"first"}'
+  install_text_tool_shims
+  # the last round's number is past every call → nothing fails in it
+  for ((step = 1; step <= calls + 1; step++)); do
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    echo 0 >"${BATS_TEST_TMPDIR}/long-calls"
+    start_stub
+    LONG_CALL_FAIL_AT="${step}" run_adapter "$(get_call 3 claim '{}')" "${PING}"
+    stop_stub
+    calls="$(<"${BATS_TEST_TMPDIR}/long-calls")"
+    document="$(get_document 3)"
+    jq -j '.claims[0].item.body // ""' <<<"${document}" | cmp -s - "${text}" \
+      || { [[ "${step}" -le "${calls}" && "$(jq -c '[.unclaimed[] | [.id, .msgId, .step]]' <<<"${document}")" == "[[17,\"${MSG_ID}\",\"fetch\"]]" ]] \
+        && ! grep -q /ack "${BATS_TEST_TMPDIR}/requests.log"; } || {
+      echo "step ${step} of ${calls}: status=${status} ${output:0:300} ${stderr:0:300}"
+      jq -c '[.method, .path]' "${BATS_TEST_TMPDIR}/requests.log"
+      return 1
+    }
+    [[ "$(get_response 3 | jq -c '.result.isError')$(get_response 90 | jq -c '.result')" == 'false{}' ]] || {
+      echo "step ${step} of ${calls}: an error result, or the next call failed: ${output:0:300} ${stderr:0:300}"
+      return 1
+    }
+  done
+  ((calls > 0))
+}
+
 @test "a claim whose later pull round fails is a result that is no error, carrying what it claimed and the failure under stoppedEarly" {
   set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\",\"sender\":null}]}"
   set_nth_reply 2 500 '{"error":"internal"}'

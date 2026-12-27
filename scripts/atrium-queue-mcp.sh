@@ -291,23 +291,32 @@ set_values() {
 
 # <id> <tool> <status> <document> → the tool result: the document as its text, an error result on a non-zero status
 # or anything but one JSON document; the end-turn markers on a successful record, and on a successful post that
-# recorded the turn
+# recorded the turn. The document may hold a text no later claim offers again → a tool that fails on it costs a second
+# try, never the document
 put_tool_result() {
-  local document="$4" is_error=false meta=null line
+  local document="$4" is_error=false meta="" count text line
   [[ "$3" -eq 0 ]] || is_error=true
-  # GA-ABSORB[handled@the error result below]: anything but one document becomes an error result
-  if [[ "$(jq -cs 'length == 1' <<<"${document}" 2>/dev/null)" != true ]]; then
+  # GA-ABSORB[handled@the error result below]: 2, jq's status for input it cannot parse; any other failure judged nothing
+  count="$(printf '%s' "${document}" | jq -s length 2>/dev/null)" || [[ $? -eq 2 ]] || count=1
+  if [[ "${count}" != 1 ]]; then
     is_error=true
     document='{"error":"failed","message":"the operation printed no result"}'
   fi
   if [[ "${is_error}" == false ]] && [[ "$2" == record ||
     "$2" == post && "$(jq -r '.isRecorded == true' <<<"${document}")" == true ]]; then
-    meta="${END_TURN_META}"
+    meta=",\"_meta\":${END_TURN_META}"
   fi
-  line="$(jq -nc --argjson id "$1" --arg text "${document}" --argjson isError "${is_error}" --argjson meta "${meta}" \
-    '{jsonrpc: "2.0", id: $id, result: ({content: [{type: "text", text: $text}], isError: $isError}
-      + if $meta == null then {} else {_meta: $meta} end)}')"
+  # shellcheck disable=SC2310  # a failed first try → the second
+  text="$(get_json_string "${document}")" || text="$(get_json_string "${document}")"
+  printf -v line '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":%s}],"isError":%s%s}}' \
+    "$1" "${text}" "${is_error}" "${meta}"
   put_line "${line}"
+}
+
+# <text> → it as a JSON string, byte-exact. Not jq's work: Linux refuses it a long text as an argument, and its raw
+# input alters a character that straddles two reads
+get_json_string() {
+  printf '%s' "$1" | perl -0777 -ne 's/(["\\])/\\$1/g; s/([\x00-\x1f])/sprintf("\\u%04x", ord $1)/ge; print "\"$_\""'
 }
 
 # <id> <result JSON>

@@ -454,7 +454,9 @@ queue_get_item() {
     queue_put_error 3 foreign_item "item ${id} does not belong to this session — stop here and take no action on it"
     return
   }
-  queue_print_item_result "${id}" "${reply}"
+  # shellcheck disable=SC2310  # a failed print → the error document
+  queue_print_item_result "${id}" "${reply}" \
+    || queue_put_error 1 failed "item ${id} was fetched, but this machine could not prepare its text"
 }
 
 # <item id> <item reply> → the fetch result (queue_get_item)
@@ -770,43 +772,70 @@ queue_claim_items() {
 
 # <pull document> <argument count> → the claim result (queue_claim_items). A pulled item whose fetch or ack fails
 # is never dropped: it is listed under unclaimed with its ids, the failing step and the error, and the items after it
-# are still claimed → the session sees every pulled item and can claim a listed one again by its ids
+# are still claimed → the session sees every pulled item and can claim a listed one again by its ids. The shell alone
+# joins the ready entries: no later claim offers an acknowledged text again, so no tool may fail on it here
 queue_claim_each() {
-  local claim out='[]' unclaimed='[]' entry status
-  while IFS=$'\t' read -r claim; do
+  local claim entry claimed="" unclaimed="" rest status
+  rest="$(jq -r 'del(.claims) | if . == {} then "}" else "," + (tojson | .[1:]) end' <<<"$1" | queue_escape_json)" || {
+    queue_put_error 1 failed "the pulled items could not be read, and none was acknowledged"
+    return
+  }
+  while IFS= read -r claim; do
     [[ -n "${claim}" ]] || continue
     status=0
     entry="$(queue_claim_item "${claim%%,*}" "${claim#*,}")" || status=$?
     if ((status == 0)); then
-      out="$(jq -nc --argjson out "${out}" --argjson entry "${entry}" '$out + [$entry]')"
+      claimed+=",${entry}"
     elif (($2 > 0)); then
       queue_put_back "${status}" "${entry}"
       return
     else
-      unclaimed="$(jq -nc --argjson all "${unclaimed}" --argjson id "${claim%%,*}" --arg msg "${claim#*,}" \
-        --argjson entry "${entry}" '$all + [{$id, msgId: $msg} + ($entry | {step, error, message})]')"
+      unclaimed+=",$(queue_get_unclaimed_entry "${claim%%,*}" "${claim#*,}" "${entry}")"
     fi
   done <<<"$(jq -r '.claims[] | "\(.item),\(.msg)"' <<<"$1")"
-  jq -c --argjson unclaimed "${unclaimed}" --argjson pulled "$1" '{claims: .}
-    + if $unclaimed == [] then {} else {$unclaimed} end + ($pulled | del(.claims))' <<<"${out}" | queue_print_json
+  [[ -z "${unclaimed}" ]] || unclaimed=",\"unclaimed\":[${unclaimed:1}]"
+  printf '{"claims":[%s]%s%s\n' "${claimed:1}" "${unclaimed}" "${rest}"
+}
+
+# <item id> <msg id> <error document with its step> → the item's unclaimed entry; its ids alone when that document cannot
+# be read, as an empty entry would break the result around it
+queue_get_unclaimed_entry() {
+  local entry
+  entry="$(jq -c --argjson id "$1" --arg msg "$2" '{$id, msgId: $msg, step, error, message}' <<<"$3" | queue_escape_json)" || entry=""
+  [[ -n "${entry}" ]] || entry="{\"id\":$1,\"msgId\":\"$2\"}"
+  printf '%s\n' "${entry}"
 }
 
 # <item id> <msg id> → one claim entry (queue_claim_items); else the failed step's error document with its step,
-# fetch or ack
+# fetch or ack. Both entries stand ready before the ack → a text that cannot be prepared is never acknowledged
 queue_claim_item() {
-  local fetched ack result
+  local fetched entries ack
   fetched="$(queue_get_item "$1")" || {
     queue_put_back "$?" "$(jq -c '. + {step: "fetch"}' <<<"${fetched}")"
+    return
+  }
+  entries="$(queue_build_claim_entries "$1" "$2" "${fetched}")" || {
+    entries="$(queue_put_error 1 failed "item $1 was fetched, but this machine could not prepare its text; it is not acknowledged")"
+    queue_put_back 1 "$(jq -c '. + {step: "fetch"}' <<<"${entries}")"
     return
   }
   ack="$(queue_create_ack "$1" "$2")" || {
     queue_put_back "$?" "$(jq -c '. + {step: "ack"}' <<<"${ack}")"
     return
   }
-  result="$(jq -r '.result' <<<"${ack}")"
-  jq -c --argjson id "$1" --arg msg "$2" --arg result "${result}" --arg sources "${QUEUE_SOURCE_SHAPE}" '{$id, msgId: $msg,
-    source: ((.item.source | strings | select(test($sources))) // "unknown"), provenance, isFirst: ($result == "first")}
-    + if $result == "first" then {item, images, hiddenImageCount} else {status: .item.status} end' <<<"${fetched}"
+  if [[ "${ack}" == '{"result":"first"}' ]]; then
+    printf '%s\n' "${entries#*$'\n'}"
+  else
+    printf '%s\n' "${entries%%$'\n'*}"
+  fi
+}
+
+# <item id> <msg id> <fetch result> → two lines, the item's claim entry for an already handled ack, then for a first one
+queue_build_claim_entries() {
+  jq -c --argjson id "$1" --arg msg "$2" --arg sources "${QUEUE_SOURCE_SHAPE}" '{$id, msgId: $msg,
+    source: ((.item.source | strings | select(test($sources))) // "unknown"), provenance} as $entry
+    | ($entry + {isFirst: false, status: .item.status}), ($entry + {isFirst: true, item, images, hiddenImageCount})' \
+    <<<"$3" | queue_escape_json
 }
 
 # <form nothing|posted> [item id…] → {form, itemIds, isChecked}: the turn's record written (queue_put_record); posted

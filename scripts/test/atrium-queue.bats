@@ -2183,6 +2183,48 @@ mark_awaiting() {
   done
 }
 
+# jq and perl shims → the real tools, less any argument of the size Linux refuses, on any host
+install_argument_limit_shims() {
+  local tool real
+  for tool in jq perl; do
+    real="$(command -v "${tool}")"
+    cat >"${BATS_TEST_TMPDIR}/bin/${tool}" <<SHIM
+#!/bin/bash
+LC_ALL=C
+for arg in "\$@"; do
+  if ((\${#arg} >= 131072)); then
+    echo '${tool}: Argument list too long' >&2
+    exit 126
+  fi
+done
+exec "${real}" "\$@"
+SHIM
+    chmod 755 "${BATS_TEST_TMPDIR}/bin/${tool}"
+  done
+}
+
+@test "a claim prints each of two 200,000-byte owner texts whole, though Linux allows neither as one argument" {
+  local text="${BATS_TEST_TMPDIR}/long.txt" item got
+  perl -e 'print "Row \"a\\b\" 보고 <x>: the run hit a full disk now\n" x 4000' >"${text}"
+  item="$(jq -Rsc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Nightly backup log", body: .}' <"${text}")"
+  set_nth_reply 1 200 "$(jq -nc --arg msg "${MSG_ID}" '{items: [17, 18] | map({id: {item: ., $msg}, source: "owner", sender: null})}')"
+  set_nth_reply 2 200 '{"items":[]}'
+  set_nth_reply 3 200 "${item}"
+  set_nth_reply 4 200 '{"result":"first"}'
+  set_nth_reply 5 200 "${item}"
+  set_nth_reply 6 200 '{"result":"first"}'
+  start_stub
+  install_argument_limit_shims
+  run_cli claim
+  got="$(jq -c '[.claims[] | [.id, .isFirst, (.item.body | utf8bytelength)]]' <<<"${output}")"
+  [[ "${status}" -eq 0 && "${got}" == '[[17,true,200000],[18,true,200000]]' ]] \
+    && jq -j '.claims[].item.body' <<<"${output}" | cmp - <(cat "${text}" "${text}") || {
+    echo "status=${status} ${got} ${output:0:300} ${stderr:0:300}"
+    return 1
+  }
+}
+
 # <round> <status> <body> <operation> → the operation run against a monitor whose pull rounds claim one item each, ids
 # from 17 on, until that round, which gets the given reply; every request after it gets one reply a fetch and an ack read
 run_failing_pull() {
