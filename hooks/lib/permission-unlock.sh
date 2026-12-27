@@ -75,7 +75,6 @@ is_unlock_valid() (
   id="${BASH_REMATCH[1]}" authenticator_data="${BASH_REMATCH[2]}" statement="${BASH_REMATCH[3]}" signature="${BASH_REMATCH[4]}"
   challenge="$(get_unlock_challenge "$1" "$2" "$3")" || exit 1
   public_key="$(get_unlock_key "${id}" "$5")" || exit 1
-  # shellcheck disable=SC2310  # each status is a verdict
   is_unlock_statement "${statement}" "${challenge}" "$4" \
     && is_unlock_authenticator_data "${authenticator_data}" "${site}" \
     && is_unlock_signature "${signature}" "${public_key}" "${authenticator_data}" "${statement}"
@@ -94,7 +93,6 @@ get_unlock_key() (
 # address, which stands in no frame
 is_unlock_statement() (
   set -o pipefail
-  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
   found="$(get_unlock_bytes "$1" | /usr/bin/env -i HOME=/var/empty /usr/bin/jq -sce "${UNLOCK_STATEMENT_JQ}" 2>/dev/null)" || exit 1
   [[ "${found}" == "[\"webauthn.get\",\"$2\",\"$3\",false,false]" ]]
 )
@@ -102,7 +100,6 @@ is_unlock_statement() (
 # is_unlock_authenticator_data <authenticator data> <site> — made for this site, the owner present and verified
 is_unlock_authenticator_data() (
   set -o pipefail
-  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
   hex="$(get_unlock_bytes "$1" | /usr/bin/env -i /usr/bin/od -An -v -tx1 2>/dev/null)" || exit 1
   hex="${hex//[[:space:]]/}"
   site_digest="$(printf '%s' "$2" | /usr/bin/env -i /usr/bin/openssl dgst -sha256 2>/dev/null)" || exit 1
@@ -117,7 +114,6 @@ is_unlock_authenticator_data() (
 is_unlock_signature() (
   set -o pipefail
   openssl=(/usr/bin/env -i /usr/bin/openssl)
-  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
   found="$({
     printf '%s\n' "-----BEGIN PUBLIC KEY-----" "${2:0:64}" "${2:64}" "-----END PUBLIC KEY-----" | {
       get_unlock_bytes "$1" | {
@@ -144,7 +140,6 @@ get_unlock_bytes() (
 get_unlock_challenge() (
   set -o pipefail
   openssl=(/usr/bin/env -i /usr/bin/openssl)
-  # shellcheck disable=SC2310,SC2312  # pipefail carries every status to the or-list
   challenge="$(build_unlock_fields "$@" | "${openssl[@]}" dgst -sha256 -binary 2>/dev/null | "${openssl[@]}" base64 -A 2>/dev/null)" || exit 1
   challenge="${challenge//+/-}"
   challenge="${challenge//\//_}"

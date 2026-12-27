@@ -303,23 +303,13 @@ create_planted() {
   done
 }
 
-@test "tools, start-up files and settings planted in the environment change nothing" {
-  local MESSAGE name call random encoded challenge digest planted="${BATS_TEST_TMPDIR}/planted" found
-  set_example 0
-  create_planted "${planted}"
-  # the planted start-up file does reach a jq that is given this home
-  [[ "$(HOME="${planted}" /usr/bin/jq -n '"four" | utf8bytelength')" == 1 ]] || return 1
-  # shellcheck disable=SC2016  # expanded by the inner shell
-  found="$(HOME="${planted}" PATH="${planted}" OPENSSL_CONF="${planted}/openssl.cnf" \
-    /bin/bash -c 'source "$1"; shift; get_unlock_challenge "$@"' _ "${LIB}" "${call}" "${digest}" "${random}" <"${MESSAGE}")" || return 1
-  assert_example "challenge" "${challenge}" "${found}"
-}
-
-@test "with all of that planted the owner's unlock stays valid and a bad signature refused, by the library alone" {
+@test "tools, start-up files and settings planted in the environment leave the owner's unlock valid and a bad signature refused, by the library alone" {
   local public other_public signature arguments row planted="${BATS_TEST_TMPDIR}/planted" found
   public="$(create_key owner)"
   other_public="$(create_key other)"
   create_planted "${planted}"
+  # the planted start-up file does reach a jq that is given this home
+  [[ "$(HOME="${planted}" /usr/bin/jq -n '"four" | utf8bytelength')" == 1 ]] || return 1
   cp "${LIB}" "${planted}/library"
   set_unlock
   sign_unlock
