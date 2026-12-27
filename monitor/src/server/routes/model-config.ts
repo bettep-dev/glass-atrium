@@ -2,7 +2,7 @@
 // DB (monitor.model_config) = UI SoT; daemon-config.json is the write-through-rendered consumer view.
 // PUT /api/model-config/agents writes agent pins and effort levels: each agent file's own model and effort line is the one SoT, no DB row.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
@@ -47,6 +47,7 @@ import {
   type TierDomainDef,
   type TierFileValue,
 } from "../model-config-consts.js";
+import { TurnLine } from "../turn-line.js";
 import type {
   AgentEffort,
   AgentPinPutBody,
@@ -164,14 +165,10 @@ async function handleGet(
 }
 
 async function buildGetResponse(): Promise<ModelConfigGetResponse> {
-  const prisma = getPrisma();
-  const rows = await prisma.modelConfig.findMany();
   // Pre-rename rows are folded in under their successors' names FIRST, so every reader below --
   // the domain rows, the budget rows and the sync state -- sees one desired state and cannot
   // disagree about it. On a migrated DB the resolution is the row map unchanged.
-  const resolution = resolveDesiredWithLegacy(
-    new Map<string, string>(rows.map((r) => [r.configKey, r.configValue])),
-  );
+  const resolution = resolveDesiredWithLegacy(await readConfigRows());
   const desired = resolution.desired;
 
   const [daemonConfig, knownModelIds, agentList] = await Promise.all([readDaemonConfig(), loadKnownModelIds(), readAgentModels()]);
@@ -198,6 +195,11 @@ async function buildGetResponse(): Promise<ModelConfigGetResponse> {
     agents: agentList.agents,
     unreadable: agentList.unreadable,
   };
+}
+
+async function readConfigRows(): Promise<Map<string, string>> {
+  const rows = await getPrisma().modelConfig.findMany();
+  return new Map(rows.map((row) => [row.configKey, row.configValue]));
 }
 
 /**
@@ -386,17 +388,24 @@ export function computeDaemonConfigSync(
 
 // PUT
 
+// Module scope, not per registration → the loopback and remote listeners save in one line
+const saveLine = new TurnLine(1);
+
+/** Validates the whole body, then saves in its turn: rows, file and answer belong to one save, and a save sent meanwhile waits. */
 async function handlePut(
   request: FastifyRequest<{ Body: ModelConfigPutBody }>,
   reply: FastifyReply,
 ): Promise<ModelConfigPutResponse | ModelConfigErrorBody | unknown> {
   const start = Date.now();
-  const prisma = getPrisma();
 
   // validate-all-first: any failure → 400 with zero DB/file writes
   const body = request.body;
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     return reply.code(400).send(invalidBody("body", "must be a JSON object"));
+  }
+  const unknownKey = Object.keys(body).find((key) => !Object.hasOwn(PUT_GROUPS, key));
+  if (unknownKey !== undefined) {
+    return reply.code(400).send(invalidBody(unknownKey, "unknown settings group"));
   }
   if (body.models === undefined && body.budgets === undefined && body.tiers === undefined) {
     return reply
@@ -419,43 +428,18 @@ async function handlePut(
     return reply.code(400).send(tierChanges);
   }
 
+  const upserts = new Map<string, string>([...modelChanges, ...budgetChanges, ...tierChanges]);
+  const endTurn = await saveLine.take();
   try {
-    const currentRows = await prisma.modelConfig.findMany();
-    const current = new Map<string, string>(currentRows.map((r) => [r.configKey, r.configValue]));
-
-    // single DB transaction over the changed rows
-    const upserts = new Map<string, string>([...modelChanges, ...budgetChanges, ...tierChanges]);
-    const changes: Record<string, { old: string | null; new: string }> = {};
-    const writes = [];
-    for (const [key, value] of upserts) {
-      const oldValue = current.get(key) ?? null;
-      if (oldValue === value) {
-        continue;
-      }
-      changes[key] = { old: oldValue, new: value };
-      writes.push(
-        prisma.modelConfig.upsert({
-          where: { configKey: key },
-          update: { configValue: value, updatedBy: UPDATED_BY },
-          create: { configKey: key, configValue: value, updatedBy: UPDATED_BY },
-        }),
-      );
-    }
-    if (writes.length > 0) {
-      await prisma.$transaction(writes);
-    }
+    const changes = await putConfigRows(upserts);
 
     // Single-writer audit (AC-9): the audit-log middleware emits the one row; the
     // handler only attaches the old→new diff for payload enrichment.
     (request as FastifyRequest & AuditChangeCarrier).auditChange = { changes };
 
-    // render side effects — full desired state, so a re-save heals prior drift
-    const merged = new Map(current);
-    for (const [key, value] of upserts) {
-      merged.set(key, value);
-    }
+    // render side effects — full desired state as stored, so a re-save heals prior drift
     // every PUT key renders into daemon-config.json; no agent file is written here
-    const surfaces: SurfaceResult[] = upserts.size > 0 ? [await renderDaemonConfig(merged)] : [];
+    const surfaces: SurfaceResult[] = upserts.size > 0 ? [await renderDaemonConfig(await readConfigRows())] : [];
 
     const getShape = await buildGetResponse();
     const responseBody: ModelConfigPutResponse = { ...getShape, surfaces };
@@ -470,7 +454,31 @@ async function handlePut(
     return responseBody;
   } catch (error) {
     return failWithDb(request, reply, "/api/model-config", error);
+  } finally {
+    endTurn();
   }
+}
+
+/**
+ * Stores the rows whose value differs, in one transaction; the caller holds the save turn.
+ * @returns old→new of each stored row
+ */
+async function putConfigRows(upserts: ReadonlyMap<string, string>): Promise<Record<string, { old: string | null; new: string }>> {
+  const prisma = getPrisma();
+  const current = await readConfigRows();
+  const changed = [...upserts].filter(([key, value]) => current.get(key) !== value);
+  if (changed.length > 0) {
+    await prisma.$transaction(
+      changed.map(([key, value]) =>
+        prisma.modelConfig.upsert({
+          where: { configKey: key },
+          update: { configValue: value, updatedBy: UPDATED_BY },
+          create: { configKey: key, configValue: value, updatedBy: UPDATED_BY },
+        }),
+      ),
+    );
+  }
+  return Object.fromEntries(changed.map(([key, value]) => [key, { old: current.get(key) ?? null, new: value }]));
 }
 
 // PUT agents — per-agent pins and effort levels
@@ -1039,12 +1047,13 @@ class FileChangedError extends Error {
 /**
  * Temp file + rename inside the target's own directory (atomic on the same volume).
  * - The temp file is created exclusively → a planted file or link at its name fails the write, never redirects it.
+ * - Its name is unique per call → writers of one file never meet at it.
  * - The target's mode carries over; a new file takes NEW_FILE_MODE.
  * @param expected - the text the write was computed from → the target is re-read just before the rename
  * @throws FileChangedError when the re-read differs from `expected`
  */
 async function atomicWrite(resolvedPath: string, content: string, expected?: string): Promise<void> {
-  const tmp = path.join(path.dirname(resolvedPath), `.${path.basename(resolvedPath)}.tmp-${process.pid}-${Date.now()}`);
+  const tmp = path.join(path.dirname(resolvedPath), `.${path.basename(resolvedPath)}.tmp-${randomUUID()}`);
   const mode = await getFileMode(resolvedPath);
   const handle = await fs.open(tmp, "wx", mode);
   try {

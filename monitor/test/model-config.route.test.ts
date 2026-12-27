@@ -33,6 +33,7 @@ import {
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as waitFor } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -43,7 +44,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { loadScreenModule } from "./lib/render-screen.js";
-import { AGENT_PIN_WRITE_LIMIT, registerModelConfigRoutes, resetAgentPinWriteState } from "../src/server/routes/model-config.js";
+import { AGENT_PIN_WRITE_LIMIT, registerModelConfigRoutes, renderDaemonConfig, resetAgentPinWriteState } from "../src/server/routes/model-config.js";
 import type {
   AgentPinPutResponse,
   AgentPinRefusalCode,
@@ -535,8 +536,8 @@ test("PUT: a key only another group knows → 400 naming the group-qualified fie
   }
 });
 
-test("PUT: a group that is not an object, or a body with no group → 400 naming it, and nothing is written", async () => {
-  // Each malformed group follows a valid one the handler validates first — a write has something to land.
+test("PUT: a group that is not an object, a key beside the three groups, or a body with no group → 400 naming it, and nothing is written", async () => {
+  // Each malformed group or extra key rides beside a valid one — a write has something to land.
   const rows: ReadonlyArray<{ name: string; payload: object; field: string; reason: string }> = [
     {
       name: "tiers null",
@@ -555,6 +556,12 @@ test("PUT: a group that is not an object, or a body with no group → 400 naming
       payload: { models: { "model.daemon_cycle_worker": "claude-sonnet-4-6" }, budgets: "x" },
       field: "budgets",
       reason: "must be an object",
+    },
+    {
+      name: "a key beside the groups",
+      payload: { budgets: { "budget.worker_max_usd": "2.00" }, agents: { "glass-atrium-dev-beta": "claude-sonnet-5" } },
+      field: "agents",
+      reason: "unknown settings group",
     },
     {
       name: "an empty body",
@@ -648,6 +655,60 @@ test("PUT: caps, knobs and the daemon model write daemon-config.json and their r
   assert.deepStrictEqual(readAgentFolder(), before);
 
   await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
+});
+
+// two saves at once
+
+// many times one save's run time → a second save that is not kept waiting has answered by then
+const SECOND_SAVE_HOLD_MS = 1_000;
+
+test("PUT: a save sent on the other listener while one is being written waits — both changes are stored, and the file holds the rows as stored", async (t) => {
+  const other = await buildOtherListener();
+  const save = async (listener: FastifyInstance, payload: object) => listener.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload });
+  const openFile = promises.open;
+  let second: ReturnType<typeof save> | undefined;
+  // the first open is the first save's temp file, its rows already read → a second save let in now would be written over
+  t.mock.method(promises, "open", async (...args: Parameters<typeof promises.open>) => {
+    if (second === undefined) {
+      second = save(other, { budgets: { "budget.pre_verify_max_usd": "2.20" }, tiers: { "tier.cycle_max_budget_usd": "2.30" } });
+      await Promise.race([second, waitFor(SECOND_SAVE_HOLD_MS)]);
+    }
+    return openFile(...args);
+  });
+  try {
+    const answers = [await save(app, { budgets: { "budget.worker_max_usd": "1.10" }, tiers: { "tier.cycle_max_budget_usd": "1.30" } }), await second];
+    for (const answer of answers) {
+      assert.strictEqual(answer?.statusCode, 200, answer?.body);
+      assert.deepStrictEqual((answer.json() as ModelConfigPutResponse).surfaces, [{ surface: "daemon-config.json", status: "ok" }]);
+    }
+    const stored = {
+      worker: await getDbValue("budget.worker_max_usd"),
+      preVerify: await getDbValue("budget.pre_verify_max_usd"),
+      cycle: await getDbValue("tier.cycle_max_budget_usd"),
+    };
+    assert.deepStrictEqual(stored, { worker: "1.10", preVerify: "2.20", cycle: "2.30" }, "each save's own change is stored, the later one's where both name a setting");
+    const rendered = JSON.parse(readFileSync(daemonConfigPath, "utf8")) as Record<string, unknown>;
+    assert.deepStrictEqual(
+      { worker: rendered.worker_max_budget_usd, preVerify: rendered.pre_verify_max_budget_usd, cycle: rendered.cycle_max_budget_usd },
+      stored,
+      "file and rows agree",
+    );
+  } finally {
+    await other.close();
+    await resetTierState();
+  }
+});
+
+test("daemon-config.json: renders started in the same millisecond each finish, and leave no temp file", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const entriesBefore = readdirSync(dir.fixture).sort();
+  try {
+    const results = await Promise.all(Array.from({ length: 8 }, () => renderDaemonConfig(new Map([["budget.worker_max_usd", "3.00"]]))));
+    assert.deepStrictEqual(results.map((result) => result.status), Array(8).fill("ok"));
+    assert.deepStrictEqual(readdirSync(dir.fixture).sort(), entriesBefore);
+  } finally {
+    writeDaemonConfigFixture();
+  }
 });
 
 // ----- audit single-writer (AC-9) ----------------------------------------------------
