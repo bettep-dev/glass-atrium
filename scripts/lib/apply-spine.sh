@@ -184,7 +184,7 @@ spine_is_merge_claimed_path() {
   [[ "${_SPINE_ROSTER_SET}" == *$'\n'"${path}"$'\n'* ]] && return 0
   [[ "${path}" == agents/*.md ]] || return 1
   rest="${path#agents/}"
-  [[ "${rest}" == */* ]] && return 1                            # below the non-recursive glob
+  [[ "${rest}" == */* ]] && return 1                            # below the top level of agents/
   [[ "${rest}" == 'GLASS_ATRIUM_GLOBAL_RULES.md' ]] && return 1 # non-agent charter
   return 0
 }
