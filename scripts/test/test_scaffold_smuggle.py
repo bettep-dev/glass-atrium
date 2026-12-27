@@ -159,13 +159,12 @@ def test_when_stub_domains_carry_a_fence_then_render_halts() -> None:
 
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An empty GA root, with the subprocess-backed ADD steps switched off."""
+    """An empty GA root, with the farm swap of the ADD switched off."""
     (tmp_path / "agents").mkdir()
     (tmp_path / "agent-registry.json").write_text(
         json.dumps({"agents": {}}), encoding="utf-8"
     )
-    for step in ("git_add", "regenerate_manifest", "swap_symlinks"):
-        monkeypatch.setattr(add_mod, step, lambda *_a, **_k: None)
+    monkeypatch.setattr(add_mod, "swap_symlinks", lambda *_a, **_k: None)
     return tmp_path
 
 

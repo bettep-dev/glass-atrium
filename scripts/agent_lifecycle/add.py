@@ -11,6 +11,9 @@ Responsibilities:
         4. registry entry add            (undo: remove the row, atomic)
         5. generate-manifest.sh          (undo: regenerate from prior git state)
         6. glass-atrium agents-only swap (undo: re-run swap)
+        7. farm link of the new agent    (undo: unlink)
+    Steps 2 and 5 run only when the install root is a git work tree; step 7 only
+    when it is not.
     A forward-step failure rolls back in reverse; a rollback-step failure STOPS,
     writes a recovery marker, and hands off (no 'orphan 0' claim) — the B5
     failed-rollback branch, all owned by the Transaction.
@@ -47,7 +50,15 @@ from .scaffold import (
     require_dev_scope_for_stanza,
 )
 from .stanza import atomic_write_text, insert_name_in_text, remove_name_in_text
-from .subproc import git_add, git_unstage, regenerate_manifest, swap_symlinks
+from .subproc import (
+    create_farm_symlink,
+    get_skipped_steps,
+    git_add,
+    git_unstage,
+    prune_farm_symlink,
+    regenerate_manifest,
+    swap_symlinks,
+)
 from .transaction import RollbackFailedError, Transaction, TransactionError
 from .validation import validated_agent_md
 
@@ -86,7 +97,7 @@ def evaluate_add_gate(paths: StorePaths, req: AddRequest) -> GateVerdict:
 
 
 def run_add(paths: StorePaths, req: AddRequest) -> str:
-    """Execute the gated derived-chain ADD; return a one-line result summary.
+    """Execute the gated derived-chain ADD; return a result line + one per skipped step.
 
     Raises AddRefused (gate/pre-flight, zero writes), TransactionError (a forward
     step failed but rollback was clean), RollbackFailedError (rollback itself
@@ -160,11 +171,12 @@ def _run_add_locked(
     tx.run("write .md", do=_write_md, undo=_trash_md)
 
     # Step 2 — git add (undo = unstage).
-    tx.run(
-        "git add",
-        do=lambda: git_add(paths.ga_root, rel_md),
-        undo=lambda: git_unstage(paths.ga_root, rel_md),
-    )
+    if paths.has_work_tree:
+        tx.run(
+            "git add",
+            do=lambda: git_add(paths.ga_root, rel_md),
+            undo=lambda: git_unstage(paths.ga_root, rel_md),
+        )
 
     # Step 3 — DEV only: scope-dev roster stanza insert (undo = remove).
     if is_dev:
@@ -197,11 +209,12 @@ def _run_add_locked(
     )
 
     # Step 5 — manifest regenerate (undo = regenerate again from prior git state).
-    tx.run(
-        "manifest regenerate",
-        do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
-        undo=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
-    )
+    if paths.has_work_tree:
+        tx.run(
+            "manifest regenerate",
+            do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
+            undo=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
+        )
 
     # Step 6 — symlink swap (undo = re-run swap; the farm rebuilds from the
     # rolled-back manifest, so re-running after step-5 undo reconverges).
@@ -210,6 +223,14 @@ def _run_add_locked(
         do=lambda: swap_symlinks(paths.install_script, paths.ga_root),
         undo=lambda: swap_symlinks(paths.install_script, paths.ga_root),
     )
+
+    # Step 7 — the swap links manifest rows alone, and without a work tree the new agent has none.
+    if not paths.has_work_tree:
+        tx.run(
+            "farm symlink",
+            do=lambda: create_farm_symlink(paths.ga_root, req.name),
+            undo=lambda: prune_farm_symlink(paths.ga_root, req.name),
+        )
 
     # dev-note 5: scope-rule membership needs no follow-up — build_entry wrote the
     # `rules` object this ADD just committed, so the registry carries the new
@@ -234,7 +255,8 @@ def _run_add_locked(
             "Rule membership is already on the registry row; the Scope Legend "
             "row is a separate manual edit."
         )
-    return f"added {req.name} ({req.scope}/{req.origin}); {len(tx.written_labels())} steps committed.{note}"
+    summary = f"added {req.name} ({req.scope}/{req.origin}); {len(tx.written_labels())} steps committed.{note}"
+    return "\n".join([summary, *get_skipped_steps(paths)])
 
 
 def dry_run_add(paths: StorePaths, req: AddRequest) -> str:
@@ -244,8 +266,9 @@ def dry_run_add(paths: StorePaths, req: AddRequest) -> str:
     BEFORE any authoring spend) and the targets-absent pre-flight, mutating
     nothing. Request data flows as data (the AddRequest), never as an interpolated
     code string — no code-interpolation surface. Output JSON: {allowed,
-    preflight_clear, reasons, q3_conflicts}. No mutation lock is taken — a preview
-    must never block on an in-flight mutation.
+    preflight_clear, reasons, q3_conflicts}, plus skipped_steps on an install
+    without a git work tree. No mutation lock is taken — a preview must never
+    block on an in-flight mutation.
     """
     # Mirror run_add's pre-write validation WITHOUT entering the transaction —
     # including the born-prefixed normalization, so the dry-run previews the
@@ -282,6 +305,9 @@ def dry_run_add(paths: StorePaths, req: AddRequest) -> str:
             for pair in verdict.q3_conflicts
         ],
     }
+    skipped = get_skipped_steps(paths)
+    if skipped:
+        out["skipped_steps"] = skipped
     return json.dumps(out)
 
 

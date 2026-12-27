@@ -420,6 +420,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Adding or deleting an agent works on an install that is not a git repository.
+  The git stage and the manifest step are skipped there, and the command and its
+  dry run each name both.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
@@ -620,6 +623,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
+- Remote access turned off on the Remote access page stays off when a later
+  turn-on is refused. Only a turn-on that was written opens it again.
+- The monitor's log names a broken database connection (`EPIPE`) as an outage
+  and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -1041,6 +1048,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   beside a save leaves no body file behind.
 - A document save whose row cannot be read, or whose new body file cannot be
   written, answers 503 at once, and the next save of that document goes through.
+- `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
+  target differ, names each pair and ends with exit status 3. On macOS it stops
+  every Glass Atrium launchd job before it moves anything.
+  `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
+  first commit.
 
 ### Security
 
@@ -1231,6 +1243,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
+- The monitor knows an API request by the route or decoded path it reaches, on
+  the local and on the remote listener, so a read is refused the same way
+  however its address is spelled.
 
 ## [1.0.5] - 2026-11-27
 
