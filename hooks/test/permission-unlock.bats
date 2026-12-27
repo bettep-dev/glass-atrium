@@ -394,6 +394,30 @@ create_planted() {
   }
 }
 
+@test "jq is started with the empty home the check names, also for a caller whose keyword option takes such words away" {
+  local public other_public signature arguments starts="${BATS_TEST_TMPDIR}/starts"
+  public="$(create_key owner)"
+  other_public="$(create_key other)"
+  set_unlock
+  sign_unlock
+  set_arguments
+  # the function stands before the system's env: it notes the words in front of each jq, then starts it
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  /bin/bash -p -c '
+    source "$1"; starts="$2"; shift 2
+    /usr/bin/env() {
+      words="$*"
+      [[ "${words}" != *" /usr/bin/jq "* ]] || printf "%s\n" "${words%% /usr/bin/jq *}" >>"${starts}"
+      command /usr/bin/env "$@"
+    }
+    set -k
+    is_unlock_valid "$@"' _ "${LIB}" "${starts}" "${arguments[@]}" <"${MESSAGE}" || {
+    echo "not valid"
+    return 1
+  }
+  assert_example "the words in front of jq" $'-i HOME=/var/empty\n-i HOME=/var/empty' "$(<"${starts}")"
+}
+
 # <row name> <taken | refused> <function> <argument>... → fails naming the row when a hook that calls it by itself sees
 # otherwise, or when a refusal prints anything. The hook's traps end in exit 0, and it ignores letter case.
 assert_direct_call() {

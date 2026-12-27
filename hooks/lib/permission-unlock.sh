@@ -64,7 +64,8 @@ reset_unlock_shell() {
   # a hook's own ERR trap may end in exit 0, and inherited it would turn a refusal into "valid"
   trap - ERR
   # +a, +x: a caller's allexport or xtrace would hand the held call to every program's environment, or to standard error
-  set +ax -o pipefail
+  # +k: a caller's keyword option would take HOME out of the words behind env -i, and jq would start without it
+  set +akx -o pipefail
   shopt -u nocasematch
   LC_ALL=C
 }
@@ -171,7 +172,7 @@ get_unlock_challenge() (
 build_unlock_fields() (
   reset_unlock_shell
   [[ "$1" =~ ${UNLOCK_CALL_ID} && "$2" =~ ${UNLOCK_HEX} && "$3" =~ ${UNLOCK_HEX} ]] || exit 1
-  # HOME: a folder without a jq start-up file; unset, jq asks the account database for the real one
+  # HOME: a folder without a jq start-up file. Without it the jq of macOS (1.7.1) knows no home at all; other versions unmeasured
   { printf '["%s","%s","%s"]\n' "$1" "$2" "$3" && /usr/bin/env -i /bin/cat; } \
     | /usr/bin/env -i HOME=/var/empty /usr/bin/jq -sej "${UNLOCK_FIELDS_JQ}" 2>/dev/null || exit 1
 )
