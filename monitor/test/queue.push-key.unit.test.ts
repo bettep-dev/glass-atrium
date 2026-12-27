@@ -5,7 +5,7 @@
 import test, { type TestContext, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createPrivateKey, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, verify } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { inspect } from "node:util";
 import type { PrismaClient } from "../src/generated/prisma/client.js";
 import { PUSH_KEY, PushKeyError, createPushKey, getPushPublicKey, getPushSigner, setBackupExclusion } from "../src/server/queue/push-key.js";
 import { PushStoreError } from "../src/server/queue/push-subscriptions.js";
+import { buildPushVerifier } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const TEMP_PREFIX = "push-key-";
@@ -47,14 +48,6 @@ async function createKeyOrFail(dir: string): Promise<string> {
   return made.key;
 }
 
-/** The browser's own reading of the public key: 65 bytes, the mark of an uncompressed point and its two halves. */
-function buildVerifier(publicKey: string): ReturnType<typeof createPublicKey> {
-  const point = Buffer.from(publicKey, "base64url");
-  assert.deepEqual([point.length, point[0]], [65, 4]);
-  const [x, y] = [point.subarray(1, 33), point.subarray(33)].map((half) => half.toString("base64url"));
-  return createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" });
-}
-
 describe("making the key pair", () => {
   test("a read makes nothing; the first creation leaves an owner-only folder and file whose signatures the public key proves", async (t) => {
     const dir = await getFreshDir(t);
@@ -68,7 +61,7 @@ describe("making the key pair", () => {
     const held = await getPushSigner(dir);
     assert.ok(held.state === "ready", `the signer was not read: ${held.state}`);
     const data = Buffer.from("a token's text");
-    assert.ok(verify("sha256", data, { key: buildVerifier(publicKey), dsaEncoding: "ieee-p1363" }, held.key.sign(data)));
+    assert.ok(verify("sha256", data, { key: buildPushVerifier(publicKey), dsaEncoding: "ieee-p1363" }, held.key.sign(data)));
   });
 
   test("a second creation keeps the file, the public key and every subscription", async (t) => {

@@ -1,7 +1,9 @@
 // What a browser reports when it subscribes, built from fixed bytes at run time; no push service ever issued any of it.
-// And that browser's own reading of a message, written from RFC 8188 and RFC 8291 alone.
+// And that browser's own reading of a message and of the monitor's public key, written from RFC 8188, 8291 and 8292 alone.
 
-import { type ECDH, createDecipheriv, createECDH, hkdfSync } from "node:crypto";
+import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKey, hkdfSync } from "node:crypto";
+
+import type { PushTarget } from "../../src/server/queue/push-subscriptions.js";
 
 /** The push host this computer's browser reports. */
 export const COMPUTER_PUSH_HOST = "fcm.googleapis.com";
@@ -23,6 +25,21 @@ function buildPair(seed: number): ECDH {
 
 export function buildPushInput(seed: number): { address: string; keys: { p256dh: string; auth: string } } {
   return { address: buildPushAddress(seed), keys: buildBrowserKeys(seed) };
+}
+
+/** The same browser as the store keeps it, on this computer and told about nothing yet. */
+export function buildPushRow(seed: number): Omit<PushTarget, "id"> {
+  const { p256dh, auth } = buildBrowserKeys(seed);
+  const read = (text: string) => Uint8Array.from(Buffer.from(text, "base64url"));
+  return { remoteDeviceId: null, address: buildPushAddress(seed), p256dh: read(p256dh), auth: read(auth), lastAnnouncedItemId: 0n };
+}
+
+/** Reads the monitor's public key as a browser does: 65 bytes, the mark of an uncompressed point and its two halves. */
+export function buildPushVerifier(publicKey: string): KeyObject {
+  const point = Buffer.from(publicKey, "base64url");
+  if (point.length !== 65 || point[0] !== 4) throw new Error("the public key is no uncompressed point");
+  const [x, y] = [point.subarray(1, 33), point.subarray(33)].map((half) => half.toString("base64url"));
+  return createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" });
 }
 
 export interface OpenedPush {

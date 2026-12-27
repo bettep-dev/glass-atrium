@@ -1,15 +1,15 @@
 // One push message: what it may hold, that no two kinds can be told apart from outside, and that its encryption and its
-// signed token are the standards' own. The browser's side is test/lib/push-fixtures.ts → openPushBody.
+// signed token are the standards' own. The browser's side is test/lib/push-fixtures.ts.
 // Runner: npx tsx --test test/queue.push-message.unit.test.ts
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { createECDH, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { createECDH, generateKeyPairSync, sign, verify } from "node:crypto";
 
 import { WAITING_KINDS, type WaitingItem, type WaitingKind } from "../src/server/queue/items.js";
 import type { PushSigner } from "../src/server/queue/push-key.js";
 import { PUSH_MESSAGE, type PushMessage, type PushRequest, buildPushMessage, buildPushRequest, encryptContent } from "../src/server/queue/push-message.js";
-import { COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, openPushBody } from "./lib/push-fixtures.js";
+import { COMPUTER_PUSH_HOST, buildPushRow, buildPushVerifier, openPushBody } from "./lib/push-fixtures.js";
 
 const NOW = Date.parse("2026-12-27T09:30:15.250Z");
 const SEED = 1;
@@ -22,22 +22,10 @@ const signer: PushSigner = {
   sign: (data) => sign("sha256", data, { key: pair.privateKey, dsaEncoding: "ieee-p1363" }),
 };
 
-function buildTarget() {
-  const keys = buildBrowserKeys(SEED);
-  return {
-    id: 7n,
-    remoteDeviceId: null,
-    address: buildPushAddress(SEED),
-    p256dh: Uint8Array.from(Buffer.from(keys.p256dh, "base64url")),
-    auth: Uint8Array.from(Buffer.from(keys.auth, "base64url")),
-    lastAnnouncedItemId: 0n,
-  };
-}
-
 const buildItems = (kind: WaitingKind, count: number, from = 1): WaitingItem[] =>
   Array.from({ length: count }, (_, index) => ({ id: BigInt(from + index), kind }));
 
-const buildRequest = (message: PushMessage): PushRequest => buildPushRequest(buildTarget(), message, signer, NOW);
+const buildRequest = (message: PushMessage): PushRequest => buildPushRequest(buildPushRow(SEED), message, signer, NOW);
 
 describe("what a message states", () => {
   test("every waiting item by kind, approvals first, and the one new item's number and kind", () => {
@@ -95,9 +83,7 @@ describe("what the push service can see", () => {
     assert.deepEqual([read(head), named], [{ typ: "JWT", alg: "ES256" }, { aud: `https://${COMPUTER_PUSH_HOST}`, sub: "https://github.com/bettep-dev/glass-atrium" }]);
     const lifeS = Number(exp) - NOW / 1_000;
     assert.ok(lifeS > 0 && lifeS <= 12 * HOUR_S, `the token lives ${lifeS} s`);
-    const [x, y] = [Buffer.from(key, "base64url").subarray(1, 33), Buffer.from(key, "base64url").subarray(33)].map((half) => half.toString("base64url"));
-    const verifier = createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" });
-    assert.ok(verify("sha256", Buffer.from(`${head}.${claims}`), { key: verifier, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url")));
+    assert.ok(verify("sha256", Buffer.from(`${head}.${claims}`), { key: buildPushVerifier(key), dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url")));
   });
 });
 
@@ -127,7 +113,7 @@ describe("the encryption", () => {
   });
 
   test("a browser key off the curve is refused, and the error does not quote it", () => {
-    const target = buildTarget();
+    const target = buildPushRow(SEED);
     target.p256dh[40] = (target.p256dh[40] ?? 0) ^ 1;
     assert.throws(
       () => buildPushRequest(target, buildPushMessage([], []), signer, NOW),
@@ -136,6 +122,6 @@ describe("the encryption", () => {
   });
 
   test("a content past the fixed length is refused, never sent longer", () => {
-    assert.throws(() => encryptContent(Buffer.alloc(PUSH_MESSAGE.CONTENT_BYTES + 1), buildTarget(), PUSH_MESSAGE.CONTENT_BYTES), RangeError);
+    assert.throws(() => encryptContent(Buffer.alloc(PUSH_MESSAGE.CONTENT_BYTES + 1), buildPushRow(SEED), PUSH_MESSAGE.CONTENT_BYTES), RangeError);
   });
 });

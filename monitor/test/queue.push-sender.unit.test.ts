@@ -15,7 +15,7 @@ import type { PushMessage } from "../src/server/queue/push-message.js";
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
 import type { PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
-import { buildBrowserKeys, buildPushAddress, openPushBody } from "./lib/push-fixtures.js";
+import { buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 
 const START = Date.parse("2026-12-27T09:30:15.250Z");
 const MINUTE_MS = 60_000;
@@ -31,16 +31,7 @@ interface Call {
 }
 
 function buildTarget(browser: number, change: Partial<PushTarget> = {}): PushTarget {
-  const keys = buildBrowserKeys(browser);
-  return {
-    id: BigInt(browser),
-    remoteDeviceId: null,
-    address: buildPushAddress(browser),
-    p256dh: Uint8Array.from(Buffer.from(keys.p256dh, "base64url")),
-    auth: Uint8Array.from(Buffer.from(keys.auth, "base64url")),
-    lastAnnouncedItemId: 0n,
-    ...change,
-  };
+  return { id: BigInt(browser), ...buildPushRow(browser), ...change };
 }
 
 /** The queue, its subscribed browsers and the push service in memory; `answer` is the service's word for each call. */

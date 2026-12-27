@@ -32,7 +32,7 @@ import {
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
-import { buildBrowserKeys, buildPushAddress, buildPushInput, openPushBody } from "./lib/push-fixtures.js";
+import { buildBrowserKeys, buildPushAddress, buildPushInput, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 type Tx = Prisma.TransactionClient;
@@ -73,14 +73,7 @@ async function createDevice(tx: Tx, seed: number): Promise<bigint> {
 }
 
 function buildRow(seed: number, remoteDeviceId: bigint | null = null): Prisma.QueuePushSubscriptionUncheckedCreateInput {
-  const keys = buildBrowserKeys(seed);
-  return {
-    remoteDeviceId,
-    address: buildPushAddress(seed),
-    p256dh: Uint8Array.from(Buffer.from(keys.p256dh, "base64url")),
-    auth: Uint8Array.from(Buffer.from(keys.auth, "base64url")),
-    lastAnnouncedItemId: 0n,
-  };
+  return { ...buildPushRow(seed), remoteDeviceId };
 }
 
 /** A registered device with its subscription. */
