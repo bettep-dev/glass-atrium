@@ -1213,6 +1213,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `autoagent/autoagents-eval.sh` passes only an answer whose first line states
   `RESULT: PASS`; any other first line, or an empty answer, is a FAIL. Its log is
   `logs/autoagents-eval.log` in the data folder, readable by the owner only.
+  Without `scripts/lib/atrium-config.sh` it exits 6 and scans nothing.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
