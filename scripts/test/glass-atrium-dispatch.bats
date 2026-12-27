@@ -6,6 +6,7 @@
 # to the updater, NOT consumed by ga_parse_args (the installer parser loud-dies on an
 # unknown flag); a missing / non-executable updater loud-fails (die → rc 1); the
 # RETIRED skill-dir update.sh path never returns to the shipped manifest maps.
+# The bare entry point refuses without a terminal instead of drawing the menu.
 # Hermetic: dispatch tests run the REAL binary against a per-test mktemp fake updater
 # (ATRIUM_UPDATE_SCRIPT) — gh / /dev/tty / the live skill are never touched; the
 # manifest assertion reads the tracked manifest read-only.
@@ -38,6 +39,18 @@ printf 'FAKE_UPDATER args=[%s]\n' "\$*"
 exit ${code}
 EOF
   chmod +x "${path}"
+}
+
+# the bare entry point
+
+@test "glass-atrium with no terminal on stdin and stdout exits 2 with its message and draws no menu" {
+  # dumb: the exit cleanup has no cursor sequence to add to the message
+  run env TERM=dumb HOME="${WORK}" GA_DATA_ROOT="${WORK}/data" bash "${BIN}" </dev/null
+  [[ "${status}" -eq 2 && "${output}" == "glass-atrium: no interactive terminal available.
+use the passthrough form, e.g. 'glass-atrium doctor'." ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
 }
 
 # subcommand dispatch

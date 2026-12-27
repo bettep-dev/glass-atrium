@@ -4922,6 +4922,21 @@ describe("the permission-prompt card", () => {
     assert.match(textOf(foot), /Mark as read closes this item\. It answers nothing in the terminal\./);
   });
 
+  describe("nothing on the sheet answers the prompt, whatever the server hands with it", () => {
+    const press = { state: "sent", notice: "Deny sent.", card: { tool: "Bash", program: "git", since: "2026-11-13T05:12:00.000Z" } };
+    for (const [name, facts] of [["a held call", { heldCall: { id: "5ca1ab1e-0000-4000-8000-000000000091" } }], ["a press on record", { press }]] as const) {
+      test(name, () => {
+        const item = promptItem(facts);
+        const { queue, calls } = buildQueue();
+        const foot = render("SheetFootQ", { item, draft: {}, queue, isBusy: false, error: null });
+        const controls = [renderCard(item), foot].flatMap((tree) => findNodes(tree, (node) => ["button", "input", "textarea", "select", "a"].includes(String(node.type))));
+        assert.deepEqual(controls.map((node) => textOf(node)), ["Mark as read", "Read later"]);
+        for (const control of controls) (control.props.onClick as () => void)();
+        assert.deepEqual(calls, [["settle", 91, "seen"], ["later", 91]]);
+      });
+    }
+  });
+
   test("a refused act is said in the foot", () => {
     const foot = render("SheetFootQ", { item: promptItem(), draft: {}, queue: buildQueue().queue, isBusy: false, error: "This item is not open." });
     assert.match(textOf(foot), /This item is not open\./);

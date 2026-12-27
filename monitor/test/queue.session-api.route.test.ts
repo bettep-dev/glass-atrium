@@ -79,7 +79,7 @@ function getQueueOpsNumber(name: string): number {
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
-  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, hostProgramPath: null });
   await instance.ready();
   return instance;
 }
@@ -778,6 +778,8 @@ describe("post and get by id", () => {
       { route: "POST /api/queue/scan-approvals/consume", body: { sessionId } },
       { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash" } },
       { route: "POST /api/queue/permission-prompts/end", body: { sessionId, agentId: null } },
+      { route: "POST /api/queue/held-calls/ask", body: { id: randomUUID(), nonce: "A".repeat(43) } },
+      { route: "POST /api/queue/held-calls/collect", body: { id: randomUUID(), nonce: "A".repeat(43) } },
     ];
     const replies = [];
     for (const row of rows) {
@@ -849,7 +851,7 @@ describe("post secret scan", () => {
     const scannerPath = path.join(fixtureRoot, `${name}.sh`);
     if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath, hostProgramPath: null });
     await instance.ready();
     try {
       return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });

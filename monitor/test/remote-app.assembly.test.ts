@@ -3,9 +3,9 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import "dotenv/config";
@@ -15,6 +15,8 @@ import type { FastifyInstance, HTTPMethods } from "fastify";
 import { buildApp, buildRemoteApp } from "../src/server/app.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { heldCalls } from "../src/server/queue/held-calls.js";
+import { putPromptItem, takeDeny } from "../src/server/queue/items.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
@@ -61,6 +63,8 @@ before(async () => {
       cliPath: "/opt/atrium-test/scripts/atrium-queue.sh",
       imageDir: path.join(fixtureRoot, "images"),
       scannerPath: REPO_SECRET_SCANNER_PATH,
+      hostProgramPath: null,
+      getAnswerSettings: async () => ({ level: "deny-and-allow", port: 16145, keys: [], hostCheck: null }),
     },
   });
   await app.ready();
@@ -186,6 +190,20 @@ describe("the surface behind the gate", () => {
   }
 });
 
+test("a registered device that asks for a held call's view is refused before the route runs", async () => {
+  for (const method of ["GET", "HEAD"] as const) {
+    const response = await app.inject({
+      method,
+      url: `/api/queue/owner/held-calls/${randomUUID()}`,
+      remoteAddress: PHONE,
+      headers: { host: HOST, origin: ORIGIN, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${issueDevice()}` },
+    });
+
+    assert.equal(response.statusCode, 403, method);
+    if (method === "GET") assert.deepEqual(response.json(), { error: "route_not_available" });
+  }
+});
+
 describe("queue answers from a registered device", () => {
   test("a registered device answers a queue item at the remote Host, by fetch metadata or by the remote page Origin", async () => {
     const rows = [
@@ -206,6 +224,67 @@ describe("queue answers from a registered device", () => {
       assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId } })).status, "answered", row.name);
     }
   });
+});
+
+describe("a held call's deny from a registered device", () => {
+  /** A held call of a registered session's main agent, with the owner's item for it. */
+  async function hold() {
+    const { sessionId } = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: await seedDecision() }, select: { sessionId: true } });
+    const event = { session_id: sessionId, cwd: "/srv/shop", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm run deploy-7731" } };
+    const bytes = Buffer.from(JSON.stringify(event));
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const held = heldCalls.open(bytes, digest);
+    await heldCalls.putProgram(held.id, { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: homedir() });
+    const at = new Date();
+    const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, openedAt: at, calls: [{ tool: "Bash", target: null, isWithheld: false, reportedAt: at }] }, at);
+    assert.ok(item);
+    return { ...held, digest, sessionId, itemId: item.id };
+  }
+
+  function send(presented: string, id: string, payload: object, headers: Record<string, string> = { [CSRF_HEADER]: getCsrfToken(presented) }) {
+    return app.inject({
+      method: "POST",
+      url: `/api/queue/owner/held-calls/${id}/press`,
+      remoteAddress: PHONE,
+      headers: { host: HOST, origin: ORIGIN, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${presented}`, ...headers },
+      payload,
+    });
+  }
+
+  const findPresses = (nonce: string) =>
+    getPrisma().queuePress.findMany({ where: { nonceHash: Uint8Array.from(createHash("sha256").update(nonce).digest()) }, select: { pressed: true, door: true, deviceId: true } });
+
+  test("the item hands the device the call's id and digest without its text, and the press is recorded with that device and released once", async () => {
+    const presented = issueDevice();
+    const held = await hold();
+
+    const list = await app.inject({ method: "GET", url: `/api/queue/owner/items?sessionId=${held.sessionId}`, remoteAddress: PHONE, headers: { host: HOST, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${presented}` } });
+    const response = await send(presented, held.id, { digest: held.digest, answer: "deny" });
+
+    const items: Array<{ id: number; prompt: { heldCall: { card: { since: string } } } | null }> = list.json().items;
+    const heldCall = items.find(({ id }) => id === held.itemId)?.prompt?.heldCall;
+    assert.deepEqual(heldCall, { id: held.id, digest: held.digest, card: { tool: "Bash", program: "npm", since: heldCall?.card.since } });
+    assert.ok(!list.body.includes("deploy-7731"));
+    assert.deepEqual([response.statusCode, response.json()], [200, { ok: true, state: "sent" }]);
+    assert.deepEqual(await findPresses(held.nonce), [{ pressed: "deny", door: "device", deviceId: devices.get(presented)?.id }]);
+    assert.deepEqual([takeDeny(held.id, held.nonce)?.answer, takeDeny(held.id, held.nonce)], ["deny", null]);
+  });
+
+  const refusals: Array<{ name: string; answer: string; headers?: Record<string, string>; getSender: () => string; outcome: [number, string] }> = [
+    { name: "an allow", answer: "allow", getSender: issueDevice, outcome: [403, "held_call_allow_refused"] },
+    { name: "a deny without the page's token", answer: "deny", headers: {}, getSender: issueDevice, outcome: [403, "not_page_origin"] },
+    { name: "a deny of a device nobody registered", answer: "deny", getSender: () => randomBytes(32).toString("base64url"), outcome: [401, "not_registered"] },
+  ];
+  for (const row of refusals) {
+    test(`${row.name} is refused, with no record and nothing released`, async () => {
+      const held = await hold();
+
+      const response = await send(row.getSender(), held.id, { digest: held.digest, answer: row.answer }, row.headers);
+
+      assert.deepEqual([response.statusCode, response.json().error], row.outcome);
+      assert.deepEqual([await findPresses(held.nonce), takeDeny(held.id, held.nonce), heldCalls.ask(held.id, held.nonce)], [[], null, true]);
+    });
+  }
 });
 
 describe("the document edit body limit", () => {

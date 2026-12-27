@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import { QueueRequestError } from "./errors.js";
+import type { CallAgent, CallCard } from "./held-calls.js";
 import { type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
 
 /**
@@ -40,6 +41,14 @@ export interface PromptReportInput {
 
 type PromptIdentity = Pick<PromptReport, "sessionId" | "promptId" | "agent">;
 
+/** The owner's one deny on the held call `callId`: `sent` once its press is on record, `taken` once the hook collected it. */
+export interface PromptPress {
+  readonly callId: string;
+  /** The pressed call itself; the reported call this stands beside may be another one. */
+  readonly card: CallCard;
+  readonly state: "sent" | "taken";
+}
+
 /** One call the prompt asks about; `target` null with `isWithheld` false → the tool shows its name alone. */
 export interface PromptCall {
   readonly id: string;
@@ -47,6 +56,8 @@ export interface PromptCall {
   readonly target: string | null;
   readonly isWithheld: boolean;
   readonly reportedAt: Date;
+  /** A press made while this was the agent's newest reported call; absent → none was. */
+  readonly press?: PromptPress | undefined;
 }
 
 export interface PromptReport {
@@ -101,6 +112,25 @@ export class PermissionPromptRepository {
    */
   openListed(sessionId: string, listedAt: Date): void {
     this.putReport({ sessionId, promptId: null, agent: null }, [], listedAt, null);
+  }
+
+  /**
+   * A deny was sent for the agent's held call. Nothing ties a report to a held call → the press stands beside the newest
+   * reported call and names its own by its card, so a report that comes late or early makes it no other call's.
+   */
+  putPressSent({ sessionId, agentId }: CallAgent, call: Omit<PromptPress, "state">): void {
+    const report = this.findByAgent(sessionId, agentId);
+    const newest = report?.calls.at(-1);
+    if (report === null || newest === undefined) return;
+    this.reports.set(report.id, { ...report, calls: [...report.calls.slice(0, -1), { ...newest, press: { ...call, state: "sent" } }] });
+  }
+
+  /** The hook collected that deny; no call carries it → nothing changes. */
+  putPressTaken(callId: string): void {
+    for (const [id, report] of this.reports) {
+      if (!report.calls.some((call) => call.press?.callId === callId)) continue;
+      this.reports.set(id, { ...report, calls: report.calls.map((call) => (call.press?.callId === callId ? { ...call, press: { ...call.press, state: "taken" } } : call)) });
+    }
   }
 
   /** Copies, in the order the agents began to wait. */
