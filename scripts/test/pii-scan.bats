@@ -171,6 +171,26 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"app.conf:2"$'\n'* ]] || { echo "${output}"; return 1; }
 }
 
+@test "credential: beside a machine pattern on the same line, both hits print path:line only, in both modes" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/both-repo" target number
+  mkdir -p "${repo}/src"
+  git -C "${repo}" init -q
+  printf 'log_root = "%s/logs" # %s rotate-monthly\n' "${HOME}" "$(fake_sk_token)" >"${repo}/src/app.conf"
+  printf 'owner: %s # %s rotate-monthly\n' "${USER}" "$(fake_sk_token)" >>"${repo}/src/app.conf"
+  git -C "${repo}" add src/app.conf
+  install_scanner_copy "${repo}"
+  for target in --worktree-only "${repo}/src"; do
+    run bash "${repo}/scripts/pii-scan.sh" "${target}"
+    [[ "${output}" != *"$(fake_body 32 Q)"* && "${output}" != *"rotate-monthly"* ]] \
+      || { echo "${target}: text of the hit line was printed"; return 1; }
+    for number in 1 2; do
+      [[ "${status}" -eq 1 && "$(grep -c "src/app.conf:${number}\$" <<<"${output}")" -eq 2 ]] \
+        || { echo "${target}, line ${number}: status ${status}"; echo "${output}"; return 1; }
+    done
+  done
+}
+
 @test "credential: the allow marker exempts a fake token on its own line only" {
   printf 'FAKE=%s # %s (fake token)\n' "$(fake_sk_token)" "pii-scan: allow" >"${WORK}/fixture.bats"
   run bash "${SCANNER}" "${WORK}"
@@ -217,7 +237,7 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
     printf '\000\n\001\002\377caf\351 %s/logs\n' "${HOME}"
   } >"${WORK}/long.log"
   run bash "${SCANNER}" "${WORK}"
-  [[ "${status}" -eq 1 && "${output}" == *"long.log:20002:"* ]] || { echo "${output}"; return 1; }
+  [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *"/long.log:20002"$'\n'* ]] || { echo "${output}"; return 1; }
 }
 
 @test "binary skip: a .gitattributes binary mark does not hide a tracked text file" {
@@ -284,6 +304,27 @@ require_ga_repo() {
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   for line in "check 1/2: worktree-clean" "worktree-clean: PASS" "check 2/2: history-clean" "history-clean: PASS" "ALL CLEAN"; do
     [[ "${output}" == *"${line}"* ]] || { echo "missing: ${line}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "tracked mode: a UTF-8 locale hides no hit on a line with an invalid byte or an attached non-ASCII letter" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/locale-repo" utf8_locale file
+  utf8_locale="$(locale -a | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found }')"
+  [[ -n "${utf8_locale}" ]] || { echo "no UTF-8 locale on this machine"; return 1; }
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  printf 'k=%s # caf\351\n' "$(fake_sk_token)" >"${repo}/a-key.conf"
+  # same shape after the invalid byte: one such line must not end the search for the rest
+  printf 'k=%s\n' "$(fake_sk_token)" >"${repo}/b-key.conf"
+  printf 'caf\351 owner: %s\n' "${USER}" >"${repo}/c-owner.md"
+  printf 'caf\303\251%s\n' "${USER}" >"${repo}/d-owner.md"
+  git -C "${repo}" add a-key.conf b-key.conf c-owner.md d-owner.md
+  install_scanner_copy "${repo}"
+  LC_ALL="${utf8_locale}" run bash "${repo}/scripts/pii-scan.sh" --worktree-only
+  for file in a-key.conf b-key.conf c-owner.md d-owner.md; do
+    [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"${file}:1"$'\n'* ]] \
+      || { echo "${file} not reported: status ${status}"; echo "${output}"; return 1; }
   done
 }
 
