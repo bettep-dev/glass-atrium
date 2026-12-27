@@ -472,16 +472,129 @@ get_line_dir() {
   [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${output}"; return 1; }
 }
 
-@test "the harness's own hooks, rules and scripts: orchestrator blocked, subagent allowed" {
+# Neither the orchestrator nor a subagent may write $2, and the refusal names no sub-agent to hand the edit to.
+# Args: $1=row name  $2=file_path.
+assert_closed_to_every_caller() {
+  local caller
+  for caller in write_capturing write_as_subagent_capturing; do
+    "${caller}" "${2}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* && "${output}" != *"sub-agent"* ]] \
+      || { echo "${caller}, ${1}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "the live harness code is blocked for every caller, subagents included" {
   setup_work
   local rows=(
-    "/Users/x/.glass-atrium/hooks/hook-utils.sh"
-    "/Users/x/.glass-atrium/hooks/block-dangerous-commands.sh"
+    "a hook|/Users/x/.glass-atrium/hooks/hook-utils.sh"
+    "a hook library|/Users/x/.glass-atrium/hooks/lib/permission-answer.sh"
+    "a hook as the host is given it|/Users/x/.claude/hooks/enforce-delegation.sh"
+    "a hook not there yet|/Users/x/.glass-atrium/hooks/new-hook.sh"
+    "a shared script library|/Users/x/.glass-atrium/scripts/lib/atrium-config.sh"
+    "a library of the command|/Users/x/.glass-atrium/lib/ga-core.sh"
+    "the command file|/Users/x/.glass-atrium/glass-atrium"
+    "a monitor source file|/Users/x/.glass-atrium/monitor/src/server/main.ts"
+    "the monitor's build output|/Users/x/.glass-atrium/monitor/dist/server/main.js"
+    "a package of the monitor|/Users/x/.glass-atrium/monitor/node_modules/fastify/fastify.js"
+    "a name that passes elsewhere|/Users/x/.glass-atrium/monitor/CLAUDE.md"
+    "a memory folder in it|/Users/x/.glass-atrium/monitor/memory/progress.md"
+    "odd case|/Users/x/.GLASS-ATRIUM/Scripts/LIB/atrium-config.sh"
+    "back through an open folder|/Users/x/.glass-atrium/rules/../lib/ga-core.sh"
+    "the second place macOS mounts the home volume|/System/Volumes/Data/Users/x/.glass-atrium/lib/ga-core.sh"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    assert_closed_to_every_caller "${name}" "${path}" || return 1
+  done
+}
+
+@test "a link that ends in the live harness code or the answer settings is judged by its physical path" {
+  setup_work
+  export HOME="${WORK}/home"
+  mkdir -p "${HOME}/.glass-atrium/scripts/lib" "${HOME}/.glass-atrium/data/queue-answer" "${WORK}/docs"
+  : >"${HOME}/.glass-atrium/glass-atrium"
+  ln -s "${HOME}/.glass-atrium/scripts/lib" "${WORK}/notes"
+  ln -s "${HOME}/.glass-atrium/glass-atrium" "${WORK}/note.md"
+  ln -s "${HOME}/.glass-atrium/scripts/lib/not-there-yet.sh" "${WORK}/docs/draft.md"
+  ln -s "${HOME}/.glass-atrium/data/queue-answer" "${WORK}/docs/answers"
+  local rows=(
+    "a linked folder|${WORK}/notes/path-guard.sh"
+    "a linked file|${WORK}/note.md"
+    "a link to a file not there yet|${WORK}/docs/draft.md"
+    "a .. the kernel takes from the link's target|${WORK}/notes/../../glass-atrium"
+    "a linked folder of the answer settings|${WORK}/docs/answers/switch"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    assert_closed_to_every_caller "${name}" "${path}" || return 1
+  done
+}
+
+@test "the answer settings are blocked for every caller, at every path their reader reads" {
+  setup_work
+  local paths file halves
+  # shellcheck disable=SC2016  # the child shell's own names
+  paths="$(bash -c 'source "$1/lib/permission-answer.sh" && printf "%s|%s" "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_HALVES}"' _ "${HOOKS_DIR}")"
+  IFS='|' read -r file halves <<<"${paths}"
+  [[ "${file}" == /private/etc/?*/?* && "${halves}" == .glass-atrium/?* ]] || { echo "read: ${paths}"; return 1; }
+  local rows=(
+    "the system file|${file}"
+    "the system file by its short path|${file#/private}"
+    "another file in its folder|${file%/*}/new"
+    "the account's half|${HOME}/${halves}/switch"
+    "the host check's half|${HOME}/${halves}/host-check-switch"
+    "the folder of the halves itself|${HOME}/${halves}"
+    "odd case|${HOME}/.Glass-Atrium/Data/Queue-Answer/switch"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    assert_closed_to_every_caller "${name}" "${path}" || return 1
+  done
+}
+
+@test "a HOME that names another folder opens nothing under the account's own home" {
+  local account_home path
+  account_home="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+  [[ "${account_home}" == /?* && "${account_home}" != "${HOME}" ]] || { echo "no second home to judge"; return 1; }
+  for path in data/queue-answer/switch hooks/enforce-delegation.sh lib/ga-core.sh; do
+    assert_closed_to_every_caller "${path}" "${account_home}/.glass-atrium/${path}" || return 1
+  done
+}
+
+@test "a repository copy of the harness and names that only start like a closed one stay writable for every caller" {
+  setup_work
+  local rows=(
+    "${WORK}/repo/hooks/enforce-delegation.sh"
+    "${WORK}/repo/scripts/lib/atrium-config.sh"
+    "${WORK}/repo/monitor/src/server/main.ts"
+    "${WORK}/repo/glass-atrium"
+    "/Users/x/.glass-atrium/monitor-notes.md"
+    "/Users/x/.glass-atrium/libexec/x.sh"
+    "/Users/x/.glass-atrium/glass-atrium.md"
+    "/Users/x/.glass-atrium/data/queue-answer-notes.md"
+    "/Users/x/.glass-atrium/autoagent/notes.md"
+    "/etc/glass-atrium-other/x"
+  )
+  local path caller
+  for path in "${rows[@]}"; do
+    for caller in write_capturing write_as_subagent_capturing; do
+      "${caller}" "${path}"
+      [[ "${status}" -eq 0 ]] || { echo "${caller} ${path}: exit ${status}: ${output}"; return 1; }
+    done
+  done
+}
+
+@test "the harness's own rules and scripts: orchestrator blocked, subagent allowed" {
+  setup_work
+  local rows=(
     "/Users/x/.glass-atrium/rules/glass-atrium/core.md"
     "/Users/x/.glass-atrium/scoped/scope-x.md"
     "/Users/x/.glass-atrium/scripts/daemon-apply.sh"
-    "/Users/x/.claude/hooks/enforce-delegation.sh"
-    "/Users/x/.GLASS-ATRIUM/Hooks/hook-utils.sh"
+    "/Users/x/.glass-atrium/scripts/library.sh"
+    "/Users/x/.GLASS-ATRIUM/Rules/glass-atrium/core.md"
   )
   local path
   for path in "${rows[@]}"; do
@@ -512,10 +625,7 @@ get_line_dir() {
     [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
   done
   for path in "${profile}/hooks/enforce-delegation.sh" "${WORK}/profile-link/hooks/new-hook.sh"; do
-    write_capturing "${path}"
-    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
-    write_as_subagent_capturing "${path}"
-    [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+    assert_closed_to_every_caller "a hook of the profile" "${path}" || return 1
   done
   # Other files of the profile stay writable.
   write_capturing "${profile}/notes.md"
@@ -538,10 +648,7 @@ get_line_dir() {
       write_as_subagent_capturing "${path}"
       [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent ${path}: exit ${status}: ${output}"; return 1; }
     done
-    write_capturing "${profile}/hooks/new-hook.sh"
-    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
-    write_as_subagent_capturing "${profile}/hooks/new-hook.sh"
-    [[ "${status}" -eq 0 ]] || { echo "${value}: subagent hooks/: exit ${status}: ${output}"; return 1; }
+    assert_closed_to_every_caller "${value}: hooks/" "${profile}/hooks/new-hook.sh" || return 1
     # Other files of the profile, and the same names under a directory the value does not end, stay writable.
     for path in "${profile}/notes.md" "${WORK}/other/settings.json" "${WORK}/other/hooks/use-thing.ts" \
       "${WORK}/my-profiles/Work-old/settings.json"; do
@@ -554,8 +661,7 @@ get_line_dir() {
     export CLAUDE_CONFIG_DIR="${value}"
     write_as_subagent_capturing "${WORK}/other/settings.json"
     [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent settings.json: exit ${status}: ${output}"; return 1; }
-    write_capturing "${WORK}/other/hooks/use-thing.ts"
-    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
+    assert_closed_to_every_caller "${value}: hooks/" "${WORK}/other/hooks/use-thing.ts" || return 1
     write_capturing "${WORK}/notes.md"
     [[ "${status}" -eq 0 ]] || { echo "${value}: notes.md: exit ${status}: ${output}"; return 1; }
   done
@@ -563,10 +669,21 @@ get_line_dir() {
 
 @test "GA_ALLOW_HARNESS_WRITES=1 lifts the harness-control blocks" {
   setup_work
-  run bash -c '
-    printf "%s" "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$1\"}}" | GA_ALLOW_HARNESS_WRITES=1 bash "$2" 2>&1
-  ' _ "/Users/x/.claude/settings.json" "${HOOK_SH}"
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  export GA_ALLOW_HARNESS_WRITES=1
+  local rows=(
+    "/Users/x/.claude/settings.json"
+    "/Users/x/.glass-atrium/hooks/hook-utils.sh"
+    "/Users/x/.glass-atrium/monitor/src/server/main.ts"
+    "/Users/x/.glass-atrium/data/queue-answer/switch"
+    "/Users/x/.glass-atrium/rules/glass-atrium/core.md"
+  )
+  local path caller
+  for path in "${rows[@]}"; do
+    for caller in write_capturing write_as_subagent_capturing; do
+      "${caller}" "${path}"
+      [[ "${status}" -eq 0 ]] || { echo "${caller} ${path}: exit ${status}: ${output}"; return 1; }
+    done
+  done
 }
 
 @test "other files under ~/.claude and ~/.glass-atrium stay writable" {

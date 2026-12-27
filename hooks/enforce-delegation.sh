@@ -9,10 +9,11 @@
 #           the allowed names, one with no payload cwd to anchor it, or a chain that cannot be
 #           resolved or passes 40 hops cannot be judged and blocks under DEL-004 too; so does an
 #           internal error from step 2 on, for every caller
-#   DEL-005 harness control — Claude Code settings files, the project-tools trust file and the waiting
-#           line's folder (blocked for every caller), and the harness's own hooks/rules/scoped/scripts
-#           trees (blocked for a direct orchestrator write; a subagent may maintain them).
-#           GA_ALLOW_HARNESS_WRITES=1 lifts both
+#   DEL-005 harness control — blocked for every caller: the control files (Claude Code settings, the trust
+#           files, the waiting line's folder), the answer settings and the live harness code; blocked for a
+#           direct orchestrator write: the harness's own rules/scoped/scripts trees (a subagent may
+#           maintain them). Which path is in which class: step 3b.
+#           GA_ALLOW_HARNESS_WRITES=1 lifts every one
 # Block channel = stderr emit_error + exit 2 (non-substitutable with the stdout decision channel — see shared-hook-capability-contract.md)
 #
 # memory/* path-prefix exception: the orchestrator MAY directly Write/Edit session-state files under
@@ -251,9 +252,10 @@ is_sensitive_target() {
 
 # 3b. Harness controls. The settings files decide which hooks run, so a write to one is blocked for
 #     every caller, subagents included: ~/.claude/settings.json, settings.local.json, a project's
-#     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir. The harness's own code and rule trees
-#     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
-#     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
+#     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir.
+#     The answer settings (is_answer_settings) and the live harness code (is_harness_code) are blocked for every
+#     caller too. The rule trees and the scripts outside scripts/lib/ (is_delegated_tree) stay editable by a
+#     subagent but not by a direct orchestrator write.
 #     The directory CLAUDE_CONFIG_DIR names is the active profile's config root, whatever it is
 #     called: its settings.json and settings.local.json count as settings files and its hooks/ as
 #     harness code. A relative CLAUDE_CONFIG_DIR is anchored to the directory the host was started
@@ -261,7 +263,7 @@ is_sensitive_target() {
 #     so every directory whose path ends with the value counts as the config root; a value with
 #     nothing left after its leading `.` and `..` parts makes that every directory.
 #     Judged on the path as written and on both physical readings (step 3a), lowercased. GA_ALLOW_HARNESS_WRITES=1 in
-#     the environment Claude Code was started with lifts both blocks for a session the user means it.
+#     the environment Claude Code was started with lifts every one of these blocks for a session the user means it.
 is_harness_settings() {
   case "${1}" in
     */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
@@ -288,21 +290,69 @@ is_harness_settings() {
 is_line_store() {
   [[ "${1}/" == */ga-waiting-line/* ]]
 }
-is_harness_code() {
-  local path="${1}" home="${2}"
-  case "${path}" in
-    "${home}"/.claude/hooks/* | "${home}"/.glass-atrium/hooks/* | "${home}"/.glass-atrium/rules/* | \
-      "${home}"/.glass-atrium/scoped/* | "${home}"/.glass-atrium/scripts/* | "${home}"/.glass-atrium/lib/*) return 0 ;;
-    *) return 1 ;;
-  esac
+# The switch and keys for answering a permission prompt from the Queue page: the administrator's folder and the
+# account's half, as hooks/lib/permission-answer.sh reads them. Args: $1=lowercased path.
+is_answer_settings() {
+  local home
+  for home in "${HARNESS_HOMES[@]}"; do
+    case "${1}/" in
+      /etc/glass-atrium/* | /private/etc/glass-atrium/* | "${home}"/.glass-atrium/data/queue-answer/*) return 0 ;;
+      *) : ;;
+    esac
+  done
+  return 1
 }
-HARNESS_PATHS=("$(lowercase "${NORM_PATH}")")
-if [[ -n "${PHYSICAL_PATH}" ]]; then HARNESS_PATHS+=("$(lowercase "${PHYSICAL_PATH}")"); fi
-if [[ -n "${WRITTEN_PHYSICAL}" ]]; then HARNESS_PATHS+=("$(lowercase "${WRITTEN_PHYSICAL}")"); fi
-HARNESS_HOMES=("$(lowercase "${HOME%/}")")
-if HARNESS_HOME_PHYSICAL="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P)"; then
-  HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
-fi
+# The live harness code: the hooks, what they and the glass-atrium command load, and the monitor that shows the owner
+# a waiting prompt. Whole folders, because an agent that may edit one guard opens the rest first.
+# Args: $1=lowercased path.
+is_harness_code() {
+  local home config_dir
+  for home in "${HARNESS_HOMES[@]}"; do
+    case "${1}/" in
+      "${home}"/.claude/hooks/* | "${home}"/.glass-atrium/hooks/* | "${home}"/.glass-atrium/lib/* | \
+        "${home}"/.glass-atrium/scripts/lib/* | "${home}"/.glass-atrium/monitor/* | \
+        "${home}"/.glass-atrium/glass-atrium/*) return 0 ;;
+      *) : ;;
+    esac
+  done
+  for config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
+    if [[ "${1}/" == "${config_dir}"/hooks/* ]]; then return 0; fi
+  done
+  [[ "${HARNESS_CONFIG_RELATIVE}" -eq 1 && "/${1#/}/" == *"${HARNESS_CONFIG_TAIL}"/hooks/* ]]
+}
+# Args: $1=lowercased path.
+is_delegated_tree() {
+  local home
+  for home in "${HARNESS_HOMES[@]}"; do
+    case "${1}/" in
+      "${home}"/.glass-atrium/rules/* | "${home}"/.glass-atrium/scoped/* | "${home}"/.glass-atrium/scripts/*) return 0 ;;
+      *) : ;;
+    esac
+  done
+  return 1
+}
+# macOS mounts the volume of the home folders under /System/Volumes/Data as well, and no symlink says so: a path
+# there is judged a second time without that prefix.
+HARNESS_PATHS=()
+for harness_path in "${NORM_PATH}" "${PHYSICAL_PATH}" "${WRITTEN_PHYSICAL}"; do
+  [[ -n "${harness_path}" ]] || continue
+  harness_path="$(lowercase "${harness_path}")"
+  HARNESS_PATHS+=("${harness_path}")
+  if [[ "${harness_path}" == /system/volumes/data/* ]]; then
+    HARNESS_PATHS+=("${harness_path#/system/volumes/data}")
+  fi
+done
+# The account's own home counts beside HOME: a project's settings can move HOME, and the reader of the answer settings
+# asks the account database.
+# shellcheck disable=SC2310  # a failed or missing lookup leaves HOME alone
+if ! ACCOUNT_HOME="$(project_guard_get_account_home 2>/dev/null)"; then ACCOUNT_HOME="${HOME}"; fi
+HARNESS_HOMES=()
+for harness_home in "${HOME}" "${ACCOUNT_HOME}"; do
+  HARNESS_HOMES+=("$(lowercase "${harness_home%/}")")
+  if HARNESS_HOME_PHYSICAL="$(cd -P -- "${harness_home}" 2>/dev/null && pwd -P)"; then
+    HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
+  fi
+done
 # Both readings of the profile's config root: as written (absolute only) and physical (when it exists).
 # A relative value: HARNESS_CONFIG_TAIL is "/<value>" without its leading `..` parts, or "" when
 # nothing is left, and is matched at the end of any directory path.
@@ -327,7 +377,7 @@ if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
     HARNESS_CONFIG_DIRS+=("$(lowercase "${HARNESS_CONFIG_DIR%/}")")
   fi
 fi
-HARNESS_CODE=0
+DELEGATED_TREE=0
 if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
   for harness_path in "${HARNESS_PATHS[@]}"; do
     # shellcheck disable=SC2310  # predicate calls
@@ -342,16 +392,20 @@ if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
         "Write blocked: Claude Code settings decide which hooks run, so no agent edits them" \
         "Ask the user to make this settings change themselves"
     fi
-    for harness_home in "${HARNESS_HOMES[@]}"; do
-      # shellcheck disable=SC2310
-      if is_harness_code "${harness_path}" "${harness_home}"; then HARNESS_CODE=1; fi
-    done
-    for harness_config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
-      if [[ "${harness_path}" == "${harness_config_dir}"/hooks/* ]]; then HARNESS_CODE=1; fi
-    done
-    if [[ "${HARNESS_CONFIG_RELATIVE}" -eq 1 && "/${harness_path#/}" == *"${HARNESS_CONFIG_TAIL}"/hooks/* ]]; then
-      HARNESS_CODE=1
+    # shellcheck disable=SC2310  # predicate calls
+    if is_answer_settings "${harness_path}"; then
+      block_write "DEL-005" \
+        "Write blocked: these settings decide whether the Queue page may answer a permission prompt, so no agent edits them" \
+        "Ask the user to change them in a terminal with glass-atrium queue-answer"
     fi
+    # shellcheck disable=SC2310  # predicate calls
+    if is_harness_code "${harness_path}"; then
+      block_write "DEL-005" \
+        "Write blocked: this file is part of the installed harness code, which no agent edits in place" \
+        "Change it in the repository, from where glass-atrium update installs it, or ask the user to make the change"
+    fi
+    # shellcheck disable=SC2310  # predicate calls
+    if is_delegated_tree "${harness_path}"; then DELEGATED_TREE=1; fi
   done
 fi
 
@@ -367,12 +421,12 @@ fi
 #    from here, so the record's suggestion names delegation.
 INTERNAL_ERROR_SUGGESTION="Delegate the edit to a sub-agent"
 
-# 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
+# 5. (cont.) Rule trees and scripts (step 3b): a subagent may maintain them, the orchestrator
 #    may not write them directly.
-if [[ "${HARNESS_CODE}" -eq 1 ]]; then
+if [[ "${DELEGATED_TREE}" -eq 1 ]]; then
   block_write "DEL-005" \
-    "Orchestrator direct write blocked: the harness's own hooks, rules and scripts are never a direct edit" \
-    "Delegate the change to a sub-agent (glass-atrium-dev-shell for hooks and scripts), or ask the user"
+    "Orchestrator direct write blocked: the harness's own rules and scripts are never a direct edit" \
+    "Delegate the change to a sub-agent (glass-atrium-dev-shell for scripts), or ask the user"
 fi
 
 # 5a. Allowed basename (recorded in step 2): pass when the target resolved, no reading of it is
