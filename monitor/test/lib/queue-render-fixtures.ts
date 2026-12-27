@@ -959,7 +959,7 @@ export function getPermissionPromptFixture(rest: QueueFixture = getRestFixture()
         { tool: "Bash", summary: "git", isWithheld: false, reportedAt: getAt(5) },
         { tool: "Write", summary: SCAN_PATH, isWithheld: false, reportedAt: getAt(4) },
       ],
-      isConfirmed: false, confirmedAt: getAt(3), heldCall: null, press: null,
+      isConfirmed: false, confirmedAt: getAt(3), heldCall: null, press: null, unheldReason: null,
     },
   });
   return { ...rest, items: [...rest.items, item] };
