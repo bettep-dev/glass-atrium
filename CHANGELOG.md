@@ -1025,6 +1025,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- `scripts/pii-scan.sh` prints only the path and line number of a credential it
+  finds, in the tracked tree as in a directory. It uses this machine's host name
+  as a pattern only from six characters on; a shorter one is skipped with a note.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
