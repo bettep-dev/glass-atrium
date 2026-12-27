@@ -2,8 +2,6 @@
 // sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
-import { createHash } from "node:crypto";
-
 import { z } from "zod";
 
 import {
@@ -22,7 +20,7 @@ import { type CallEntry, type MarkedCall, getMarkedCall, getSegmentsText } from 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
-import { type CallAgent, type CallCard, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, type PressableCall, heldCalls, isInBackgroundSession } from "./held-calls.js";
+import { type CallAgent, type CallCard, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, type PressableCall, getCallDigest, heldCalls, isInBackgroundSession } from "./held-calls.js";
 import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
@@ -276,7 +274,7 @@ export type PromptAsker = { kind: "main" } | { kind: "agent"; type: string | nul
 
 export interface PromptCallView {
   tool: string;
-  /** What the call asks for (prompt-target.ts → TARGET_FORM); null → withheld where `isWithheld`, else the tool shows its name alone or the item is closed. */
+  /** What the call asks for, a shell command by its program name alone; null → withheld where `isWithheld`, else the tool shows its name alone or the item is closed. */
   summary: string | null;
   isWithheld: boolean;
   reportedAt: string;
@@ -569,8 +567,7 @@ export async function buildOpenCallView(
   { scan, closeCounts }: { scan: (texts: readonly string[]) => Promise<TextFinding>; closeCounts: CloseCounts },
 ): Promise<OpenCallView> {
   const facts = getCallViewFacts(call.id, call, closeCounts);
-  const isDigested = createHash("sha256").update(call.bytes).digest("hex") === call.digest;
-  const marked = isDigested ? getMarkedCall(call.bytes) : null;
+  const marked = getCallDigest(call.bytes) === call.digest ? getMarkedCall(call.bytes) : null;
   if (marked === null) return { state: "unreadable", ...facts };
   const entries = [...marked.host, ...marked.input];
   const pieceCount = getPieceCount(entries);

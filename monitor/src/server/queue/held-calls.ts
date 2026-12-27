@@ -163,7 +163,7 @@ export class HeldCallRepository {
    * leave every call held, as nothing certain says whose call this is · 422 `held_call_size` · 429 `held_call_cap`; none carries call text
    */
   open(bytes: Uint8Array, digest: string): OpenedCall {
-    if (getHash(bytes).toString("hex") !== digest) {
+    if (getCallDigest(bytes) !== digest) {
       throw new QueueRequestError(400, "held_call_digest_mismatch", "the received call does not hash to the digest sent with it");
     }
     const reading = getEventReading(bytes);
@@ -174,9 +174,9 @@ export class HeldCallRepository {
     this.assertCapacity(agent.sessionId, bytes.length);
     const id = randomUUID();
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
-    // new Uint8Array copies, where Buffer's own slice would share the sender's memory
     const openedAt = this.now();
     const card = { tool: getToolName(reading), program: null, since: openedAt.toISOString() };
+    // new Uint8Array copies, where Buffer's own slice would share the sender's memory
     const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt, answers, sessionKind: null, card };
     const openedMs = this.elapsedMs();
     this.stored.set(id, { call, nonceHash: getHash(nonce), openedMs, askedMs: openedMs, seenMs: null });
@@ -383,6 +383,11 @@ function getAgentKey({ sessionId, agentId }: CallAgent): string {
 // equal-length hashes → timingSafeEqual never throws
 function isOwnNonce(entry: Pick<StoredCall, "nonceHash"> | undefined, nonce: string): boolean {
   return entry !== undefined && timingSafeEqual(getHash(nonce), entry.nonceHash);
+}
+
+/** By the digest rule above. */
+export function getCallDigest(bytes: Uint8Array): string {
+  return getHash(bytes).toString("hex");
 }
 
 function getHash(input: Uint8Array | string): Buffer {
