@@ -1,8 +1,9 @@
 #!/bin/bash -p
 # queue-permission-prompt.sh — tells the monitor that a session, or an agent inside it, waits at a permission prompt
 # (PermissionRequest) and that it waits no longer (PostToolBatch, Stop, SubagentStop), so the owner's Queue page can show
-# it. It takes no part in the prompt: nothing is printed and the exit is 0 whatever happens, so the question stays at the
-# terminal.
+# it. With answering on it also opens a shell call or a file change at the monitor and stays for as long as the monitor
+# holds that call, within its own limits. Nothing is printed and the exit is 0 whatever happens, so the question stays at
+# the terminal.
 # The system's own bash in its privileged mode → no start-up file and no function of the environment runs in it.
 
 set -Eeuo pipefail
@@ -21,7 +22,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 # a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
-unset -v message event report
+unset -v message event report held_call claim
 
 # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
 source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
@@ -51,6 +52,19 @@ readonly CHECK_DEADLINE_S=2
 # the largest call the monitor holds: monitor/src/server/queue/held-calls.ts → HELD_CALL_LIMIT.CALL_BYTES;
 # queue-permission-prompt.bats compares the two
 readonly CALL_MAX_BYTES=1048576
+# The longest hold a host was seen to wait out is twelve hours; the five minutes less are for this hook's steps ahead of the
+# hold and for its last questions.
+readonly HOLD_MAX_S=42900
+# From one ask to the next, however long each takes, and the most any question may take. No shorter than the monitor's
+# CONFIRM_MS (HELD_CALL_LIMIT) → the first ask already hears that an agent in the background was let go, whose prompt opens
+# only after this hook.
+readonly ASK_PACE_S=3
+# with every ask at that pace it is the time limit once more, for a clock that cannot be read
+readonly HOLD_MAX_ASKS=$((HOLD_MAX_S / ASK_PACE_S))
+# asks without an answer, one behind the other; one more would come after the monitor's LAPSE_MS
+readonly ASK_MAX_FAILS=4
+# one look of the hold at its clock (get_clock), each number in the one form shell arithmetic reads as written
+readonly CLOCK_SHAPE='^(0|[1-9][0-9]{0,14}) (0|[1-9][0-9]{0,14})$'
 
 # The host's event, slurped → "opened" or "ended", the session's and the agent's id each as a file name on one line, the
 # route's body on the next; nothing for an event that names no session, or a prompt without its turn or tool.
@@ -112,7 +126,9 @@ else "hold" end'
 # one itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
 # for an agent whose prompt was reported: a mark in the session's awaiting set says so → the other batches of a session
 # send nothing.
-# Status 0 only for a prompt whose call may be held; its report is the same either way.
+# Status 0 only for a prompt whose call may be held; its report is the same either way. Then its output is the port to hold
+# it at, on a line of its own, and every byte of the message with one dot behind them; for any other status it counts for
+# nothing.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
   local message event kind session agent mark session_kind verdict
@@ -133,8 +149,10 @@ report_event() {
   fi
   # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
   verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "${message}" "${QUEUE_PINNED_PORT}")" || verdict=""
-  send_opened "${event#*$'\n'}" "${mark}"
-  [[ "${verdict}" == hold ]]
+  send_opened "${event#*$'\n'}" "${mark}" >/dev/null
+  [[ "${verdict}" == hold ]] || return 1
+  # a shell without a child of its own → no signal of one cuts the write short
+  (printf '%s\n%s.' "${QUEUE_PINNED_PORT}" "${message}")
 }
 
 # stdin → every byte of it and one dot behind them, as a shell drops line ends from the end. A NUL, which a shell drops
@@ -262,5 +280,69 @@ is_target_clean() {
   printf '%s\n' "$1" | /usr/bin/jq -r '.target // empty' | /bin/bash -p "${SCANNER}"
 }
 
+# <port> <the message, one dot behind it> → the call opened once at the monitor of that port, and the hook kept until the
+# monitor or a limit of its own lets go
+hold_call() {
+  local message="${2%.}" clock digest claim
+  clock="$(get_clock)"
+  # shellcheck disable=SC2310  # without a digest or a claim nothing is held
+  digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 0
+  # shellcheck disable=SC2310  # as above
+  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || return 0
+  # shellcheck disable=SC2310  # either way nothing is decided at the prompt
+  await_answer "$1" "${claim}" "${clock}" || return 0
+}
+
+# <port> <claim> <the clock at the start> → 0 once an answer waits at the monitor; 1 when the hold ended without one: let go,
+# refused, out of time, or no answer to ASK_MAX_FAILS asks. A pause runs beside its ask → a slow monitor stretches nothing;
+# the last one ends by itself.
+await_answer() {
+  local asks fails=0 state status clock
+  /bin/sleep "${ASK_PACE_S}" &
+  for ((asks = 0; asks < HOLD_MAX_ASKS; asks++)); do
+    wait "$!" || return 1
+    /bin/sleep "${ASK_PACE_S}" &
+    status=0
+    # shellcheck disable=SC2310  # the status is judged below
+    state="$(run_with_deadline "${ASK_PACE_S}" queue_ask_held_call "$1" "$2")" || status=$?
+    clock="$(get_clock)"
+    # shellcheck disable=SC2310  # the status is the verdict; it stands between an answer and its use
+    is_hold_in_time "$3" "${clock}" || return 1
+    case "${status} ${state}" in
+      '0 held') fails=0 ;;
+      '0 answered') return 0 ;;
+      '1 ' | "${DEADLINE_STATUS} ") ((++fails < ASK_MAX_FAILS)) || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
+# → "<seconds since the system started, its sleeps among them> <seconds of them slept>", from two clocks that setting the time
+# does not move; nothing when they cannot be read
+get_clock() {
+  # CLOCK_MONOTONIC_RAW and CLOCK_UPTIME_RAW of macOS; CLOCK_BOOTTIME and CLOCK_MONOTONIC of Linux
+  local clocks=(4 8)
+  [[ "${ANSWER_SETTINGS_SYSTEM}" == Darwin ]] || clocks=(7 1)
+  # shellcheck disable=SC2016  # variables of perl
+  /usr/bin/env -i /usr/bin/perl -MTime::HiRes=clock_gettime \
+    -e 'my ($all, $awake) = map { clock_gettime($_) } @ARGV; printf "%d %d\n", $all, $all - $awake' "${clocks[@]}" || true
+}
+
+# <the clock at the start> <the clock now> → 0 while the hold is within its time and the system has not slept since. A clock
+# that cannot be read says nothing, as the asks are counted too; a reading in another form ends the hold.
+is_hold_in_time() {
+  local started slept
+  [[ -n "$1" && -n "$2" ]] || return 0
+  # digits first: bash 3.2 drops the whole line of a failed arithmetic, its way out included
+  [[ "$1" =~ ${CLOCK_SHAPE} ]] || return 1
+  started="${BASH_REMATCH[1]}"
+  slept="${BASH_REMATCH[2]}"
+  [[ "$2" =~ ${CLOCK_SHAPE} ]] || return 1
+  # one second of sleep may be two readings rounded apart
+  ((BASH_REMATCH[1] - started < HOLD_MAX_S && BASH_REMATCH[2] - slept <= 1))
+}
+
 # shellcheck disable=SC2310  # a report cut off or refused changes nothing at the prompt
-run_with_deadline "${REPORT_DEADLINE_S}" report_event || true
+held_call="$(run_with_deadline "${REPORT_DEADLINE_S}" report_event)" || exit 0
+hold_call "${held_call%%$'\n'*}" "${held_call#*$'\n'}"

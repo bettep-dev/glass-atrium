@@ -166,9 +166,33 @@ assert_requests() {
   }
 }
 
-# → the last request's body
+# → the last report's body
 get_report() {
-  tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .body
+  jq -rs 'map(select(.path | startswith("/api/queue/permission-prompts"))) | last.body // empty' "${BATS_TEST_TMPDIR}/requests.log"
+}
+
+# <the check's word> → the requests such a prompt makes while the stand-in answers every one of them like a report: the
+# report, and for a call that may be held its opening, which that answer does not open
+get_prompt_requests() {
+  if [[ "$1" == hold ]]; then echo 2; else echo 1; fi
+}
+
+# <row name> <the host's event, a file> → fails unless the last request opened that very call: at the settings' port, every
+# byte the host wrote, with the digest of those bytes
+assert_opened() {
+  local sent want digest
+  digest="$(shasum -a 256 <"$2")"
+  want="POST /api/queue/held-calls/open 127.0.0.1:${STUB_PORT} ${digest%% *}"
+  sent="$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" \
+    | jq -r '[.method, .path, .headers.host, .headers["x-glass-atrium-call-digest"]] | join(" ")')"
+  [[ "${sent}" == "${want}" ]] || {
+    echo "$1: sent '${sent}', expected '${want}'"
+    return 1
+  }
+  tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -j .body | cmp - "$2" || {
+    echo "$1: the bytes differ"
+    return 1
+  }
 }
 
 # <example> <port> → that shared example of the answer settings in a scratch folder, naming that port, with the owner and
@@ -205,7 +229,7 @@ run_with_deadline() {
     printf '%s\n' "${word}"
   else
     run_bounded "$@" || status=$?
-    printf '%s\n' "${status}" >>"${VERDICTS}"
+    [[ "$2" != report_event ]] || printf '%s\n' "${status}" >>"${VERDICTS}"
   fi
   return "${status}"
 }
@@ -225,9 +249,10 @@ assert_verdict() {
 }
 
 # <row name> <word> <event> [environment entry…] → fails unless the check comes to that word while the host sees nothing and
-# the monitor of the recorded port gets the one report it gets with answering off, to its report route
+# the monitor of the recorded port gets the one report it gets with answering off, to its report route, and behind it the
+# whole call for the word "hold" alone
 assert_checked() {
-  local name="$1" want="$2" before plain
+  local name="$1" want="$2" before plain sent
   before="$(request_count)"
   put_answer_settings level-off "${STUB_PORT}"
   run_hook "${@:3}"
@@ -237,12 +262,14 @@ assert_checked() {
   run_hook "${@:3}"
   assert_silent "${name}" || return 1
   assert_verdict "${name}" "${want}" || return 1
-  assert_requests "${name}" "$((before + 2))" || return 1
-  [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')" == "${plain}" \
-    && "${plain}" == "[\"/api/queue/permission-prompts\",\"127.0.0.1:${STUB_PORT}\","* ]] || {
-    echo "${name}: with answering off ${plain}, on $(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log")"
+  assert_requests "${name}" "$((before + 1 + $(get_prompt_requests "${want}")))" || return 1
+  sent="$(sed -n "$((before + 2))p" "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')"
+  [[ "${sent}" == "${plain}" && "${plain}" == "[\"/api/queue/permission-prompts\",\"127.0.0.1:${STUB_PORT}\","* ]] || {
+    echo "${name}: with answering off ${plain}, on ${sent}"
     return 1
   }
+  printf '%s\n' "$3" >"${BATS_TEST_TMPDIR}/checked"
+  [[ "${want}" != hold ]] || assert_opened "${name}" "${BATS_TEST_TMPDIR}/checked"
 }
 
 @test "a prompt of the main session is reported once, with the program's name and nothing else of the command" {
@@ -718,7 +745,7 @@ ROWS
   run_hook "$(build_event Bash '{"command":"make"}')"
   assert_silent "deny and allow" || return 1
   assert_verdict "deny and allow" hold || return 1
-  assert_requests "deny and allow" 1
+  assert_requests "deny and allow" 2
 }
 
 @test "settings that are off, not vouched for or for another port hold nothing, and the port they name is asked nothing" {
@@ -739,7 +766,7 @@ ROWS
     esac
     run_hook "$(build_event Bash '{"command":"make"}')" ATRIUM_MONITOR_PORT=
     chmod g-w "${settings}" 2>/dev/null || true
-    count=$((count + 1))
+    count=$((count + $(get_prompt_requests "${word}")))
     if ! { assert_silent "${name}" && assert_verdict "${name}" "${word}" && assert_requests "${name}" "${count}" \
       && [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .headers.host)" == "127.0.0.1:${pinned}" ]]; }; then
       echo "${name}: $(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log")"
@@ -797,8 +824,9 @@ SWAP
       continue
     fi
     assert_verdict "${name}" "${word}" || return 1
-    rows=$((rows + 1))
+    rows=$((rows + $(get_prompt_requests "${word}")))
     assert_requests "${name}" "${rows}" || return 1
+    [[ "${word}" != hold ]] || assert_opened "${name}" "${event}" || return 1
   done <<<"$(jq -r '.calls[] | select(.repeat != null) | [.name, .repeat, .base64] | @tsv' "${GA}/monitor/test/fixtures/held-call-digests.json")"
   [[ "${rows}" -gt 1 ]] || {
     echo "no examples"
@@ -823,18 +851,21 @@ ROWS
 }
 
 @test "a message with a byte that is no text holds nothing, and its report goes out" {
-  local name bytes count=0 event="${BATS_TEST_TMPDIR}/event"
+  local name bytes word count=0 event="${BATS_TEST_TMPDIR}/event"
   start_answering
   while IFS='|' read -r name bytes; do
     # shellcheck disable=SC2059  # the row is the format
     build_event Bash '{"command":"make @@"}' | BYTES="${bytes}" perl -pe 'my $b = pack "H*", $ENV{BYTES}; s/\@\@/$b/' >"${event}"
     run --separate-stderr /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
     assert_silent "${name}" || return 1
-    assert_verdict "${name}" "$([[ "${name}" == letters* ]] && echo hold || echo unclear)" || return 1
-    count=$((count + 1))
+    word="$([[ "${name}" == letters* ]] && echo hold || echo unclear)"
+    assert_verdict "${name}" "${word}" || return 1
+    count=$((count + $(get_prompt_requests "${word}")))
     assert_requests "${name}" "${count}" || return 1
+    [[ "${word}" != hold ]] || assert_opened "${name}" "${event}" || return 1
   done <<'ROWS'
 letters of two and four bytes|c3a9f09f9492
+letters a shell marks its own text with|7f2a5c5c7f
 a byte no text holds|ff
 a NUL|00
 a letter cut off|c3
@@ -866,6 +897,7 @@ ROWS
     run --separate-stderr env LC_ALL="${letters}" /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
     assert_silent "${name}" || return 1
     assert_verdict "${name} of $(wc -c <"${event}") bytes" "${word}" || return 1
+    [[ "${word}" != hold ]] || assert_opened "${name}" "${event}" || return 1
     [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
       get_report
       return 1
@@ -936,7 +968,7 @@ ROWS
     cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
     assert_silent "${name}" || return 1
     assert_verdict "${name}" "${word}" || return 1
-    count=$((count + 1))
+    count=$((count + $(get_prompt_requests "${word}")))
     assert_requests "${name}" "${count}" || return 1
   done <<'ROWS'
 every tool there|hooks/queue-permission-prompt.sh|no tool of this name|hold
@@ -945,6 +977,321 @@ no reader of the fields|hooks/queue-permission-prompt.sh|/usr/bin/jq -ne|unclear
 no reader of the mode and the tool|hooks/queue-permission-prompt.sh|/usr/bin/jq -r "${CALL_JQ}"|none
 no reader of the settings|hooks/lib/project-settings-guard.sh|python3 -I -S -c|unchecked
 ROWS
+}
+
+CLAIM='{"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95","nonce":"Zq3-vN8_xR1tYb6LwKd0PfHs7UjCgAe5MoIi2BnQrX4"}'
+
+# <text in the hook> <text in its place> → the copy so changed; fails when the hook holds no such text
+set_hook_text() {
+  grep -qF -- "$1" "${ROOT}/${HOOK}" || {
+    echo "the hook does not hold '$1'"
+    return 1
+  }
+  OLD="$1" NEW="$2" perl -0777 -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "${ROOT}/${HOOK}"
+}
+
+# [n] [command] → every ask of the copy is noted in asks.log, whether it reaches a monitor or not, and that command runs
+# ahead of the n-th
+put_asks() {
+  : >"${BATS_TEST_TMPDIR}/asks.log"
+  printf '%s\n' "${1:-0}" "${2:-:}" >"${BATS_TEST_TMPDIR}/ask-plan"
+}
+
+# <readings, a semicolon between two> → what the copy's clock says at each look, the last one from then on; an empty reading
+# is a clock that cannot be read. "real" → the system's own clock. Each reading is noted in clock.log.
+put_clock() {
+  local clock="${BATS_TEST_TMPDIR}/clock" log="${BATS_TEST_TMPDIR}/clock.log" look
+  : >"${log}"
+  # shellcheck disable=SC2016  # the stand-in expands its own
+  look='/usr/bin/perl "$@"'
+  [[ "$1" == real ]] || {
+    look="/usr/bin/sed -n \"\$((\$(/usr/bin/wc -l <${log}) + 1))p\" ${clock}.readings"
+    { tr ';' '\n' <<<"$1" && for _ in {1..20}; do printf '%s\n' "${1##*;}"; done; } >"${clock}.readings"
+  }
+  # shellcheck disable=SC2016  # the stand-in expands its own
+  printf '#!/bin/bash\nreading="$(%s)"\nprintf "%%s\\n" "${reading}" | /usr/bin/tee -a %q\n[[ -n "${reading}" ]]\n' \
+    "${look}" "${log}" >"${clock}"
+  chmod +x "${clock}"
+}
+
+# start_answering, with a hold of a minute at most → a hook that never lets go fails its row
+start_bounded() {
+  start_answering
+  set_hook_text HOLD_MAX_S=42900 HOLD_MAX_S=60
+}
+
+# start_bounded, with short pauses, and the asks and the clock of the hold in the row's hands
+start_holding() {
+  start_bounded || return 1
+  put_asks
+  put_clock real
+  {
+    printf 'readonly ASKS=%q\n' "${BATS_TEST_TMPDIR}"
+    cat <<'NOTED'
+eval "$(declare -f queue_ask_held_call | sed '1s/^queue_ask_held_call/ask_monitor/')"
+queue_ask_held_call() {
+  local at
+  echo ask >>"${ASKS}/asks.log"
+  { IFS= read -r at && IFS= read -r command; } <"${ASKS}/ask-plan"
+  (($(wc -l <"${ASKS}/asks.log") != at)) || eval "${command}"
+  ask_monitor "$@"
+}
+NOTED
+  } >>"${ROOT}/scripts/lib/queue-session.sh"
+  printf '#!/bin/bash\nexec /bin/sleep 0.05\n' >"${BATS_TEST_TMPDIR}/pause"
+  chmod +x "${BATS_TEST_TMPDIR}/pause"
+  set_hook_text /bin/sleep "${BATS_TEST_TMPDIR}/pause" || return 1
+  set_hook_text /usr/bin/perl "${BATS_TEST_TMPDIR}/clock"
+}
+
+# <word, or "<status> <body>"> → that reply as the stand-in's reply file holds it
+build_reply() {
+  case "$1" in
+    claim) printf '201\n%s' "${CLAIM}" ;;
+    held) printf '200\n{"isHeld":true,"hasAnswer":false}' ;;
+    answered) printf '200\n{"isHeld":true,"hasAnswer":true,"message":"print this","decision":{"behavior":"allow"}}' ;;
+    gone) printf '200\n{"isHeld":false,"hasAnswer":false}' ;;
+    failing) printf '503\n{"error":"internal"}' ;;
+    silent) printf 'hang\n' ;;
+    *) printf '%s\n%s' "${1%% *}" "${1#* }" ;;
+  esac
+}
+
+# <the opening's reply> <the asks' replies, a semicolon between two> → a new stand-in at the port of settings and record,
+# which takes the report, answers so, and goes on with the last reply; the log starts anew
+start_held_stub() {
+  local reply="${BATS_TEST_TMPDIR}/reply" word n=3
+  stop_stub
+  find "${BATS_TEST_TMPDIR}" -maxdepth 1 \( -name 'reply.*' -o -name requests.log \) -delete
+  set_reply 200 '{"reportId":null}'
+  cp "${reply}" "${reply}.1"
+  build_reply "$1" >"${reply}.2"
+  while IFS= read -r word; do
+    build_reply "${word}" >"${reply}.${n}"
+    n=$((n + 1))
+  done <<<"${2//;/$'\n'}"
+  build_reply "${2##*;}" >"${reply}"
+  record_stub
+  put_answer_settings deny "${STUB_PORT}"
+}
+
+# <row name> <asks> → fails unless the stand-in got one report, one opening behind it and that many asks, each with the claim
+# of that opening and nothing else
+assert_asked() {
+  local want sent
+  want="$(jq -nc --arg claim "${CLAIM}" --argjson asks "$2" \
+    '"/api/queue/permission-prompts", "/api/queue/held-calls/open", (range($asks) | "/api/queue/held-calls/ask" + $claim)')"
+  sent="$(jq -c '.path + (if .path | endswith("/ask") then .body else "" end)' "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${sent}" == "${want}" ]] || {
+    echo "$1: sent"
+    echo "${sent}"
+    return 1
+  }
+}
+
+# <row name> <count> → fails unless the hook asked that often, answered or not
+assert_ask_count() {
+  local count
+  count="$(wc -l <"${BATS_TEST_TMPDIR}/asks.log" | tr -d ' ')"
+  [[ "${count}" -eq "$2" ]] || {
+    echo "$1: ${count} asks, expected $2"
+    return 1
+  }
+}
+
+@test "a held call is asked about until the monitor holds it no longer, and never opened again" {
+  local name opening replies asks
+  start_holding || return 1
+  while IFS='|' read -r name opening replies asks; do
+    start_held_stub "${opening}" "${replies}"
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    assert_silent "${name}" || return 1
+    assert_asked "${name}" "${asks}" || return 1
+  done <<'ROWS'
+let go before the first ask|claim|gone|1
+let go later|claim|held;held;gone|3
+an answer that waits|claim|held;answered|2
+a refusal|claim|held;400 {"error":"invalid"}|2
+a reply in another form|claim|held;200 {"isHeld":true}|2
+a monitor that fails and is well again, twice|claim|failing;failing;failing;held;failing;failing;failing;gone|8
+a monitor that fails for good|claim|failing|4
+a monitor that started anew and holds nothing|claim|held;failing;failing;gone|4
+an opening refused|409 {"error":"answering_off"}|held|0
+an opening the monitor fails at|failing|held|0
+an opening without its one-time value|201 {"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95"}|held|0
+an opening without a reply|silent|held|0
+ROWS
+}
+
+@test "a monitor that stays away or falls silent under a hold ends it without a word" {
+  local name at replies heard asks
+  start_holding || return 1
+  while IFS='|' read -r name at replies heard asks; do
+    start_held_stub claim "${replies}"
+    put_asks "${at}" "kill ${STUB_PID}"
+    SECONDS=0
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    ((SECONDS < 30)) || {
+      echo "${name}: ${SECONDS} s"
+      return 1
+    }
+    assert_silent "${name}" || return 1
+    assert_asked "${name}" "${heard}" || return 1
+    assert_ask_count "${name}" "${asks}" || return 1
+  done <<'ROWS'
+gone behind its first answer|2|held|1|5
+silent behind its first answer|0|held;silent|2|5
+ROWS
+}
+
+@test "no reply keeps a call past the hook's own limits, on a clock that runs, stands still or cannot be read" {
+  local name readings asks planted="${BATS_TEST_TMPDIR}/planted"
+  start_holding || return 1
+  set_hook_text HOLD_MAX_S=60 HOLD_MAX_S=12 || return 1
+  while IFS='|' read -r name readings asks; do
+    put_clock "${readings/PLANTED/${planted}}"
+    start_held_stub claim held
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    assert_silent "${name}" || return 1
+    assert_asked "${name}" "${asks}" || return 1
+    [[ ! -e "${planted}" ]] || {
+      echo "${name}: the reading ran"
+      return 1
+    }
+  done <<'ROWS'
+the time is up|1000 5;1003 5;1012 5|2
+one second before that|1000 5;1003 5;1011 5;1012 5|3
+a clock that stands still|1000 5|4
+no clock||4
+no clock from the second look on|1000 5;|4
+a sleep of the Mac|1000 5;1003 5;1006 7|2
+a second lost to rounding|1000 5;1003 6;1006 5|4
+no digits at the start|x 5;1003 5|1
+no digits later|1000 5;1003 5;y 5|2
+no digits for the sleeps|1000 x|1
+a sign|-1000 5|1
+one number alone|1000|1
+a number more|1000 5 1|1
+a number with a zero in front|1000 5;0900 5|1
+a program for a number|asks[$(:>PLANTED)] 5;1003 5|1
+ROWS
+}
+
+@test "with the pauses and the clock of the system, the asks keep their pace and the clock tells the time between them" {
+  local clock="${BATS_TEST_TMPDIR}/clock.log" pace first last
+  start_bounded || return 1
+  put_clock real
+  set_hook_text /usr/bin/perl "${BATS_TEST_TMPDIR}/clock" || return 1
+  pace="$(sed -n 's/^readonly ASK_PACE_S=//p' "${ROOT}/${HOOK}")"
+  start_held_stub claim 'held;gone'
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "two asks" || return 1
+  assert_asked "two asks" 2 || return 1
+  [[ "$(grep -cE '^[1-9][0-9]* [0-9]+$' "${clock}")" -eq 3 && "$(wc -l <"${clock}")" -eq 3 ]] || {
+    cat "${clock}"
+    return 1
+  }
+  IFS=' ' read -r first _ <"${clock}"
+  IFS=' ' read -r last _ <<<"$(tail -n 1 "${clock}")"
+  ((pace > 0 && last - first >= 2 * pace)) || {
+    echo "a pace of ${pace} s, and the clock says"
+    cat "${clock}"
+    return 1
+  }
+}
+
+@test "the pace of the asks fits the monitor's own times: the last failed one it can still take, the first behind an agent's look" {
+  local store="${GA}/monitor/src/server/queue/held-calls.ts" lapse confirm pace fails
+  lapse="$(sed -n 's/^  LAPSE_MS: \([0-9_]*\),$/\1/p' "${store}" | tr -d _)"
+  confirm="$(sed -n 's/^  CONFIRM_MS: \([0-9_]*\),$/\1/p' "${store}" | tr -d _)"
+  pace="$(sed -n 's/^readonly ASK_PACE_S=\([0-9]*\)$/\1000/p' "${GA}/${HOOK}")"
+  fails="$(sed -n 's/^readonly ASK_MAX_FAILS=\([0-9]*\)$/\1/p' "${GA}/${HOOK}")"
+  [[ -n "${lapse}" && -n "${confirm}" && -n "${pace}" && -n "${fails}" ]] \
+    && ((pace >= confirm && fails * pace < lapse && (fails + 1) * pace >= lapse)) || {
+    echo "lapse ${lapse}, look ${confirm}, pace ${pace}, fails ${fails}"
+    return 1
+  }
+}
+
+@test "a question that never ends is cut off, and four of them end the hold" {
+  local name asks
+  start_holding || return 1
+  set_hook_text ASK_PACE_S=3 ASK_PACE_S=1 || return 1
+  while IFS='|' read -r name asks; do
+    cp -p "${ROOT}/scripts/lib/queue-session.sh" "${BATS_TEST_TMPDIR}/intact"
+    printf '%s() { /bin/sleep 60; }\n' "${name}" >>"${ROOT}/scripts/lib/queue-session.sh"
+    put_asks
+    start_held_stub claim held
+    SECONDS=0
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/scripts/lib/queue-session.sh"
+    assert_silent "${name}" || return 1
+    assert_ask_count "${name}" "${asks}" || return 1
+    ((SECONDS < 30)) || {
+      echo "${name}: ${SECONDS} s"
+      return 1
+    }
+  done <<'ROWS'
+queue_open_held_call|0
+ask_monitor|4
+ROWS
+}
+
+# A child of its own notes what the program beside it is handed: of the environment names alone, never a value. The names a row
+# plants are those the hook's own variables carry.
+@test "during a hold no program is told the call, its id or its one-time value by argument or environment" {
+  local seen="${BATS_TEST_TMPDIR}/arguments" leaks="${BATS_TEST_TMPDIR}/leaks" noter="${BATS_TEST_TMPDIR}/noter"
+  start_holding || return 1
+  : >"${seen}"
+  : >"${leaks}"
+  {
+    printf '#!/bin/bash\nreadonly SEEN=%q LEAKS=%q\n' "${seen}" "${leaks}"
+    cat <<'NOTER'
+printf '%s\n' "$*" >>"${SEEN}"
+for name in $(compgen -e); do
+  [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+  case "${!name}" in *call-sentinel* | *5e0c9a47* | *Zq3-vN8*) printf '%s\n' "${name}" >>"${LEAKS}" ;; *) ;; esac
+done
+NOTER
+  } >"${noter}"
+  chmod +x "${noter}"
+  # shellcheck disable=SC2016  # functions of the copy
+  printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' curl "${noter}" curl curl jq "${noter}" jq jq \
+    >>"${ROOT}/scripts/lib/queue-session.sh"
+  start_held_stub claim 'held;gone'
+  run_hook "$(build_event Bash '{"command":"echo call-sentinel"}')" PLANTED=call-sentinel message=x held_call=x claim=x \
+    event=x report=x state=x reply=x digest=x clock=x verdict=x
+  assert_silent "a hold" || return 1
+  assert_verdict "a hold" hold || return 1
+  assert_asked "a hold" 2 || return 1
+  [[ "$(grep -c '^curl ' "${seen}")" -eq 4 && "$(sort -u "${leaks}")" == PLANTED ]] || {
+    echo "$(grep -c '^curl ' "${seen}") requests noted; in a child's environment: $(sort -u "${leaks}")"
+    return 1
+  }
+  if grep -F -e call-sentinel -e 5e0c9a47 -e Zq3-vN8 "${seen}"; then
+    echo "stood in an argument list"
+    return 1
+  fi
+}
+
+@test "once the host ends the hook, nobody asks about the call any more" {
+  local out="${BATS_TEST_TMPDIR}/out" event="${BATS_TEST_TMPDIR}/event" hook count
+  start_holding || return 1
+  start_held_stub claim held
+  build_event Bash '{"command":"make"}' >"${event}"
+  "${ROOT}/${HOOK}" <"${event}" >"${out}" 2>&1 3>&- &
+  hook=$!
+  await_requests 4
+  kill -TERM "${hook}"
+  await_exit "${hook}"
+  # the question under way when the hook ended
+  sleep 1
+  count="$(request_count)"
+  sleep 1
+  [[ "${AWAITED_STATUS}" != running && "${count}" -ge 4 && "$(request_count)" -eq "${count}" && ! -s "${out}" ]] || {
+    echo "status ${AWAITED_STATUS}, ${count} requests, then $(request_count); printed: $(cat "${out}")"
+    return 1
+  }
 }
 
 # <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
