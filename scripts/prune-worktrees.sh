@@ -281,7 +281,8 @@ check_contained() {
 
 check_clean() {
   local status count=0 line
-  status="$(git -C "${1}" status --porcelain --untracked-files=all)" || {
+  # GIT_OPTIONAL_LOCKS=0: runs ahead of the lock check, so it must not take a live writer's index lock.
+  status="$(GIT_OPTIONAL_LOCKS=0 git -C "${1}" status --porcelain --untracked-files=all)" || {
     PART_FACT='git status failed'
     return 1
   }

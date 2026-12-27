@@ -213,6 +213,22 @@ is_registered() {
   done
 }
 
+@test "a run leaves the git index of a live-locked worktree untouched" {
+  local wt index before
+  wt="$(add_worktree feat)"
+  index="$(git -C "${wt}" rev-parse --git-path index)"
+  hold_lock "${wt}" >/dev/null
+  # Stale index entry: a git status free to take the index lock would rewrite the file.
+  touch -t 202001010000 "${wt}/tracked.txt"
+  before="$(cksum <"${index}")"
+
+  run bash "${PRUNE_SH}" "${wt}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  [[ "${output}" == *"kept: ${wt} — lock: fail"* ]] || { echo "not kept by the lock alone: ${output}"; return 1; }
+  [[ "$(cksum <"${index}")" == "${before}" ]] || { echo "index rewritten: ${output}"; return 1; }
+}
+
 @test "a lock aged past its TTL does not hold the worktree" {
   local wt lock
   wt="$(add_worktree feat)"
