@@ -19,7 +19,8 @@ export type DbFailureBody =
   | { error: "invalid_input"; reason: string }
   | { error: "database_unavailable" };
 
-const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+// Prisma codes (P20xx) and errno names (EPIPE) share the five-character shape · no standard SQLSTATE class starts with P or E
+const SQLSTATE_PATTERN = /^(?![EP])[0-9A-Z]{5}$/;
 // Class 22 = data exception · 23 = integrity violation → client-supplied value fault.
 const INPUT_SQLSTATE_CLASSES: ReadonlySet<string> = new Set(["22", "23"]);
 // Class 08 = connection exception · 53 = insufficient resources · 57 = operator intervention.
@@ -56,9 +57,7 @@ function extractAdapterCause(error: unknown): Record<string, unknown> | null {
 }
 
 function isSqlState(code: unknown): code is string {
-  // Prisma's own codes (P20xx) also match the 5-char shape — exclude the P
-  // prefix (no standard SQLSTATE class starts with P).
-  return typeof code === "string" && SQLSTATE_PATTERN.test(code) && !code.startsWith("P");
+  return typeof code === "string" && SQLSTATE_PATTERN.test(code);
 }
 
 function findSqlState(error: unknown): SqlStateHit | null {
