@@ -5,13 +5,13 @@
 
 import test, { after, afterEach, describe } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 
-import { pushStateQuerySchema, pushSubscribeBodySchema, pushUnsubscribeBodySchema } from "../src/server/queue/schemas.js";
+import { getAddressDigest } from "../src/server/queue/push-subscriptions.js";
+import { pushStateQuerySchema,pushSubscribeBodySchema, pushUnsubscribeBodySchema } from "../src/server/queue/schemas.js";
 import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
 import { PUSH_WORKER } from "../src/server/response-headers.js";
 import { PUSH_PATH } from "../src/server/routes/queue-push.js";
@@ -69,7 +69,6 @@ const CHECK_MS = 15_000;
 const REST_MS = 60_000;
 const PUBLIC_KEY = Buffer.alloc(65, 4).toString("base64url");
 const OLD_PUBLIC_KEY = Buffer.alloc(65, 5).toString("base64url");
-const getDigest = (address: string) => createHash("sha256").update(address, "utf8").digest("hex");
 
 /** One browser: its permission, its worker and its push subscription, each step written to `steps` in the order it happens. */
 class FakeBrowser {
@@ -160,7 +159,7 @@ class FakeMonitor {
       body: {
         key: this.keyState === "ready" ? { state: "ready", publicKey: PUBLIC_KEY } : { state: this.keyState },
         count: { all: this.rows.length + this.deviceCount, device: this.deviceCount },
-        browsers: this.rows.map(({ address, trouble }) => ({ digest: getDigest(address), trouble })),
+        browsers: this.rows.map(({ address, trouble }) => ({ digest: getAddressDigest(address), trouble })),
       },
     };
   }
@@ -525,6 +524,13 @@ describe("sending the test again", () => {
     await press("Send it again");
     assert.match(document.body.textContent!, /The test was not sent\. Try again in a minute\./);
     assert.deepEqual([getShownTexts(), page.browser.steps], [["P4", "P19"], []]);
+  });
+
+  test("a press refused for the address itself drops the subscription, though the monitor holds its row", async () => {
+    await openPage(buildOn());
+    page.monitor.refusal = { status: 409, body: { error: "address_conflict" } };
+    await press("Send it again");
+    assert.deepEqual([page.browser.subscription, page.browser.isRegistered], [null, false]);
   });
 });
 
