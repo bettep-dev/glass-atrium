@@ -2,6 +2,8 @@
 // sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
+import { z } from "zod";
+
 import {
   Prisma,
   type QueueAnswerRoute,
@@ -14,10 +16,15 @@ import {
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { type CallEntry, type MarkedCall, getMarkedCall, getSegmentsText } from "./call-marks.js";
+import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
+import { type CallAgent, type CallCard, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, type PressableCall, getCallDigest, heldCalls, isInBackgroundSession } from "./held-calls.js";
+import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
+import { type TextFinding, getDisplayText, getTextFinding } from "./prompt-target.js";
 import { DELIVERY_RULE_SELECT, TERMINAL, getDeliveryState, getShownState } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
@@ -28,10 +35,23 @@ export const DEVIATION_STATUSES = ["unacked", "held", "expired", "resume_pending
 // Every state an answer leads to; open, seen and withdrawn carry no answer → never "answered outside"
 const ANSWERED_STATUSES = new Set<QueueItemStatus>([...ACKABLE, "delivered"]);
 export const SESSION_ID_PREFIX_LENGTH = 8;
+// an agent id's end, not its start: a teammate's id starts with its name, so only the end tells two apart
+const AGENT_ID_TAIL_LENGTH = 8;
+const PLAN_SUMMARY = "wants a plan approved";
+const NOTEBOOK_TOOL = "NotebookEdit";
+/** The shell, write and edit tools, the only ones whose call may keep the allow. */
+const ALLOWABLE_TOOLS: ReadonlySet<string> = new Set(["Bash", "Write", "Edit"]);
+/**
+ * PIECES: fields plus the pieces of their names and texts; past it no text of the call is shown.
+ * Measured: 64 KiB of source code are about 6,000 pieces · a view at the limit about 4 MiB of JSON · a list of digits at the store's size limit ten times that.
+ */
+export const CALL_VIEW_LIMIT = { PIECES: 50_000 } as const;
 // ponytail: refusals past this cap in one page's time span are cut (isRefusalListCut) → upgrade: their own cursor
 const REFUSAL_PAGE_MAX = 100;
 // The relay refusals the relay module decided: only those audit rows carry a reason
 export const RELAY_REFUSAL_FILTER = Prisma.sql`a."target_table" = 'queue-relay' AND a."result_code" = 'blocked' AND a."payload" -> 'change' ->> 'reason' IS NOT NULL`;
+/** A prompt's wait reads as confirmed this long after the host last listed it: three sweep intervals (scheduler.ts); a test binds the two. */
+export const PROMPT_CONFIRMED_MS = 90_000;
 // Item rows `i` whose session is no probe → a probe session's item reaches no owner surface
 export const NOT_PROBE_ITEM_FILTER = Prisma.sql`NOT EXISTS (SELECT 1 FROM "monitor"."queue_sessions" s WHERE s."session_id" = i."session_id" AND s."is_probe")`;
 
@@ -172,6 +192,124 @@ export interface ScanApprovalLines {
   lines: SecretLineView[];
 }
 
+/**
+ * Why a call gets the deny alone.
+ * - repeated_name: the tool input gives a name twice, every value of it flagged where the call is shown
+ * - too_long · secret_shape · scan_unavailable: prompt-target.ts → TextFinding
+ * - too_large: past CALL_VIEW_LIMIT, so its text is neither shown nor scanned
+ * - background_session: the host lists the main agent's session as no interactive one
+ * - other_tool: neither the shell, write or edit tool nor a notebook edit, a tool name that is no string included
+ */
+export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "too_large" | "agent" | "background_session" | "notebook_edit" | "other_tool";
+
+interface CallViewFacts {
+  id: string;
+  /** As the call's own bytes report it; any local process can send them. */
+  session: { id: string; isProven: false };
+  /** null → the main session. */
+  agentIdTail: string | null;
+  /** How often calls of exactly this agent ended, by reason; `newer_call` → replaced. */
+  closeCounts: CloseCounts;
+}
+
+/** A claim of a local process, built from the bytes it sent and nothing else. */
+interface OpenCallFacts extends CallViewFacts {
+  /** A press names the call by `id` and this. */
+  digest: string;
+  openedAt: string;
+  /**
+   * What the call's own bytes leave possible, never more than the store's record; `allow` here is no permission yet.
+   * Not judged here, each of them deny only: a call whose session no listing named yet (held-calls.ts → HeldCall.sessionKind) · a host version without a fitting mark · a recorded change to the harness files.
+   * The owner's settings are not asked either.
+   */
+  answers: HeldCallAnswer[];
+  denyOnly: DenyOnlyReason[];
+}
+
+export interface HeldCallView extends OpenCallFacts {
+  state: "held";
+  call: MarkedCall;
+}
+
+/** A whole call in more pieces than CALL_VIEW_LIMIT → none of its text, as a part would look like the whole. */
+export interface TooLargeCallView extends OpenCallFacts {
+  state: "too_large";
+  pieceCount: number;
+}
+
+/** Its bytes are not one whole call or not the digested ones → no text and no answers. */
+export interface UnreadableCallView extends CallViewFacts {
+  state: "unreadable";
+}
+
+type OpenCallView = HeldCallView | TooLargeCallView | UnreadableCallView;
+
+export interface ClosedCallView extends CallViewFacts {
+  state: "closed";
+  reason: CloseReason;
+}
+
+/** Reads `prompt_calls` back. */
+export const storedCallsSchema = z.array(
+  z.object({
+    tool: z.string(),
+    target: z.string().nullable(),
+    isWithheld: z.boolean(),
+    reportedAt: z.string(),
+    press: z
+      .object({
+        callId: z.string(),
+        state: z.enum(["sent", "taken"]),
+        card: z.object({ tool: z.string().nullable(), program: z.string().nullable(), since: z.string() }),
+      })
+      .optional(),
+  }),
+);
+
+/** One call as `prompt_calls` stores it: the report's own display form, without the call id the report store keeps to itself. */
+export type StoredPromptCall = z.infer<typeof storedCallsSchema>[number];
+
+/** Who waits: `type` is a subagent's type or a teammate's own name; unknown → only the host's listing told of the prompt. */
+export type PromptAsker = { kind: "main" } | { kind: "agent"; type: string | null; idTail: string } | { kind: "unknown" };
+
+export interface PromptCallView {
+  tool: string;
+  /** What the call asks for, a shell command by its program name alone; null → withheld where `isWithheld`, else the tool shows its name alone or the item is closed. */
+  summary: string | null;
+  isWithheld: boolean;
+  reportedAt: string;
+}
+
+/**
+ * What became of the owner's latest deny on a call of this agent.
+ * - sent: on record, not collected yet · denied: the hook collected it, which proves nothing of what the host did then
+ * - not_taken: not collected in time, or lost in a monitor restart → the call takes no other press
+ */
+export interface PromptPressView {
+  state: "sent" | "denied" | "not_taken";
+  /** The monitor's fixed words for it. */
+  notice: string;
+  /** The pressed call, which may be none of the item's `calls`; its program is dropped once the item closed. */
+  card: CallCard;
+}
+
+/** A permission prompt as a local hook reported it: an unauthenticated claim; its wait began at the item's `askedAt`. */
+export interface PromptFacts {
+  asker: PromptAsker;
+  /** Oldest first; past one, some may already be answered. Empty → no tool was reported. */
+  calls: PromptCallView[];
+  /** The host still shows the wait; false → "not confirmed", since `confirmedAt` where it ever was, and on every closed item. */
+  isConfirmed: boolean;
+  confirmedAt: string | null;
+  /**
+   * The agent's held call: what a deny of it must name, with the card that says which call that is, as it may be none of
+   * `calls`; null → no call of it takes one now, as on every closed item.
+   */
+  heldCall: PressableCall | null;
+  /** null → no call was pressed, or a call newer than the pressed one is held. */
+  press: PromptPressView | null;
+}
+
 /** How the owner's answer was made; its time is the item's `answeredAt`. */
 export interface AnswerRecord {
   route: QueueAnswerRoute;
@@ -227,6 +365,8 @@ export interface OwnerItemView {
   relay: RelayFacts | null;
   /** null on every item but a secret-approval decision. */
   scanApproval: ScanApprovalFacts | null;
+  /** null on every item but a permission prompt: that report takes no reply. */
+  prompt: PromptFacts | null;
 }
 
 /** A history page; the relay thread adds the refusal records of the page's time span. */
@@ -402,6 +542,76 @@ export async function getScanApprovalLinesOrThrow(id: number): Promise<ScanAppro
   const lines = secretRequests.findLines(item.secretRequestId);
   if (request === null || lines === null) throw new QueueRequestError(409, "secret_request_gone", "the request's lines are gone: approved, declined, expired or used");
   return { path: request.path, rule: request.rule, agentType: request.agent.type, lines };
+}
+
+/**
+ * The view of exactly this call, never of the one that replaced it.
+ * @throws QueueRequestError 404 `unknown_held_call` — no call had this id, or it closed too long ago to be told
+ */
+export async function getCallViewOrThrow(id: string, scannerPath: string): Promise<OpenCallView | ClosedCallView> {
+  const call = heldCalls.find(id);
+  if (call !== null) {
+    const scan = (texts: readonly string[]) => getTextFinding(texts, scannerPath);
+    const view = await buildOpenCallView(call, { scan, closeCounts: heldCalls.findCloseCounts(call) });
+    // the call may have closed during the scan → its text is dropped with it
+    if (heldCalls.find(id) !== null) return view;
+  }
+  const closed = heldCalls.findClosed(id);
+  if (closed === null) throw new QueueRequestError(404, "unknown_held_call", "no call with this id is held or closed lately");
+  return { state: "closed", ...getCallViewFacts(id, closed, heldCalls.findCloseCounts(closed)), reason: closed.reason };
+}
+
+/** @param sources.scan - searches the call's text, one line per field, for a credential */
+export async function buildOpenCallView(
+  call: HeldCall,
+  { scan, closeCounts }: { scan: (texts: readonly string[]) => Promise<TextFinding>; closeCounts: CloseCounts },
+): Promise<OpenCallView> {
+  const facts = getCallViewFacts(call.id, call, closeCounts);
+  const marked = getCallDigest(call.bytes) === call.digest ? getMarkedCall(call.bytes) : null;
+  if (marked === null) return { state: "unreadable", ...facts };
+  const entries = [...marked.host, ...marked.input];
+  const pieceCount = getPieceCount(entries);
+  const isTooLarge = pieceCount > CALL_VIEW_LIMIT.PIECES;
+  const denyOnly = getDenyOnlyReasons(call, marked, isTooLarge ? "too_large" : await scan(entries.map(getEntryLine)));
+  const answers = call.answers.filter((answer) => answer === "deny" || denyOnly.length === 0);
+  const open = { ...facts, digest: call.digest, openedAt: call.openedAt.toISOString(), answers, denyOnly };
+  return isTooLarge ? { state: "too_large", ...open, pieceCount } : { state: "held", ...open, call: marked };
+}
+
+function getPieceCount(entries: readonly CallEntry[]): number {
+  return entries.reduce((sum, { name, value }) => sum + 1 + (name?.length ?? 0) + (value.kind === "text" ? value.segments.length : 0), 0);
+}
+
+function getCallViewFacts(id: string, { sessionId, agentId }: CallAgent, closeCounts: CloseCounts): CallViewFacts {
+  return { id, session: { id: sessionId, isProven: false }, agentIdTail: agentId === null ? null : getAgentIdTail(agentId), closeCounts };
+}
+
+function getDenyOnlyReasons(call: HeldCall, { host, input }: MarkedCall, finding: TextFinding | "too_large"): DenyOnlyReason[] {
+  const tool = host.find(({ depth, name }) => depth === 0 && name !== null && getSegmentsText(name) === "tool_name");
+  const reasons: Array<DenyOnlyReason | null> = [
+    input.some((entry) => entry.isRepeated) ? "repeated_name" : null,
+    finding === "clean" ? null : finding,
+    call.agentId === null ? null : "agent",
+    call.agentId === null && isInBackgroundSession(call) ? "background_session" : null,
+    getToolReason(tool?.value.kind === "text" ? getValueText(tool) : null),
+  ];
+  return reasons.filter((reason) => reason !== null);
+}
+
+/** @param tool - null → the call's tool name is no string */
+function getToolReason(tool: string | null): DenyOnlyReason | null {
+  if (tool === NOTEBOOK_TOOL) return "notebook_edit";
+  return tool !== null && ALLOWABLE_TOOLS.has(tool) ? null : "other_tool";
+}
+
+/** Name and value on one line, as a setting is written → the scan reads a secret by its name too. */
+function getEntryLine(entry: CallEntry): string {
+  return entry.name === null ? getValueText(entry) : `${getSegmentsText(entry.name)}: ${getValueText(entry)}`;
+}
+
+function getValueText({ value }: CallEntry): string {
+  if (value.kind === "text") return getSegmentsText(value.segments);
+  return value.kind === "literal" ? value.source : "";
 }
 
 /**
@@ -587,6 +797,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, n
     sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),
     scanApproval: getScanApprovalFacts(item),
+    prompt: getPromptFacts(item, now),
   };
 }
 
@@ -615,6 +826,48 @@ function getScanApprovalFacts(item: Pick<QueueItem, "secretRequestId" | "withdra
     agentType: request.agent.type,
     requestId: request.id,
   };
+}
+
+function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
+  if (item.promptReportId === null) return null;
+  const calls = storedCallsSchema.parse(item.promptCalls);
+  const confirmedAt = item.promptConfirmedAt;
+  // without a call nobody knows which agent waits → no agent's held call is offered
+  const heldCall = item.status === "open" && calls.length > 0 ? heldCalls.findPressable({ sessionId: item.sessionId, agentId: item.promptAgentId }) : null;
+  return {
+    asker: getPromptAsker(item, calls.length > 0),
+    calls: calls.map(toPromptCallView),
+    isConfirmed: item.status === "open" && confirmedAt !== null && now.getTime() - confirmedAt.getTime() < PROMPT_CONFIRMED_MS,
+    confirmedAt: confirmedAt?.toISOString() ?? null,
+    heldCall,
+    press: heldCall === null ? getPressView(calls.flatMap(({ press }) => press ?? []).at(-1)) : null,
+  };
+}
+
+const PRESS_NOTICE: Record<PromptPressView["state"], string> = {
+  sent: "Deny sent, not yet taken: the waiting permission hook has not collected it.",
+  denied: "Denied: the permission hook collected the deny, for this one call.",
+  not_taken: "Deny not taken: the permission hook did not collect it in time. Answer in the session's terminal; this call cannot be denied here again.",
+};
+
+// `sent` is all a row can say of a deny that was never collected → the store alone knows whether it still waits
+function getPressView(press: StoredPromptCall["press"]): PromptPressView | null {
+  if (press === undefined) return null;
+  const state = press.state === "taken" ? "denied" : heldCalls.hasRelease(press.callId) ? "sent" : "not_taken";
+  return { state, notice: PRESS_NOTICE[state], card: press.card };
+}
+
+function getPromptAsker(item: Pick<QueueItem, "promptAgentId" | "promptAgentType">, hasCall: boolean): PromptAsker {
+  if (item.promptAgentId === null) return { kind: hasCall ? "main" : "unknown" };
+  return { kind: "agent", type: item.promptAgentType || null, idTail: getAgentIdTail(item.promptAgentId) };
+}
+
+function getAgentIdTail(agentId: string): string {
+  return getDisplayText(agentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH);
+}
+
+function toPromptCallView({ target, press: _press, ...call }: StoredPromptCall): PromptCallView {
+  return { ...call, summary: DIALOG_BY_TOOL.get(call.tool) === "plan" ? PLAN_SUMMARY : target };
 }
 
 // CHECK queue_items_relay_check: sender ⇔ hop ⇔ kind relay → either null means not a relay
@@ -746,15 +999,7 @@ export function getSessionIdPrefix(sessionId: string): string {
   return sessionId.slice(0, SESSION_ID_PREFIX_LENGTH);
 }
 
-export function getCwdTail(cwd: string): string {
-  return getCwdSegments(cwd).slice(-2).join("/");
-}
-
 // cwd is an absolute realpath (queue_sessions_cwd_check) → "/" alone has no segment, shown as itself
 function getCwdBasename(cwd: string): string {
   return getCwdSegments(cwd).at(-1) ?? cwd;
-}
-
-function getCwdSegments(cwd: string): string[] {
-  return cwd.split("/").filter((segment) => segment !== "");
 }

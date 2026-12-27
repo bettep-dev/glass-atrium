@@ -4,15 +4,18 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
+import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { type ActRecord, putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
-import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
+import { type ActRecord, putAnswer, putLater, putPress, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
+import { getCallViewOrThrow, getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import {
   answerBodySchema,
   emptyBodySchema,
+  heldCallPressSchema,
+  heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
   messageBodySchema,
@@ -23,6 +26,7 @@ import {
   replyBodySchema,
   sendOnBodySchema,
 } from "../queue/schemas.js";
+import { getAdmittedDevice } from "../remote/gate.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import type { QueueRouteOptions } from "./queue.js";
@@ -37,8 +41,8 @@ const IMAGE_SERVE_HEADERS = {
   "content-security-policy": "default-src 'none'; sandbox",
   "cache-control": "private, max-age=31536000, immutable",
 } as const;
-// a captured line may be a real secret → no cache on the Mac, the phone or between them keeps a copy
-const SCAN_APPROVAL_HEADERS = { "cache-control": "private, no-store" } as const;
+// a captured line or a waiting call may hold a real secret → no cache on the Mac, the phone or between them keeps a copy
+const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 
@@ -46,6 +50,8 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
   registerReadRoutes(app, options.cliPath);
   registerScanApprovalReadRoute(app);
+  registerCallViewRoute(app, options.scannerPath);
+  registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
   registerRelayRoutes(app);
@@ -82,12 +88,46 @@ function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
 function registerScanApprovalReadRoute(app: FastifyInstance): void {
   app.get<{ Params: IdParams }>("/api/queue/owner/items/:id/scan-approval", async (request, reply) => {
     // set before the id and query checks → their 400s carry it too
-    reply.headers(SCAN_APPROVAL_HEADERS);
+    reply.headers(NO_COPY_HEADERS);
     return handleItemRequest(request, reply, {
       route: "/api/queue/owner/items/:id/scan-approval",
       schema: emptyBodySchema,
       input: request.query,
       work: (id) => getScanApprovalLinesOrThrow(id),
+    });
+  });
+}
+
+// The page on this Mac alone: the remote gate refuses the route's class to a registered device
+function registerCallViewRoute(app: FastifyInstance, scannerPath: string): void {
+  app.get("/api/queue/owner/held-calls/:id", async (request, reply) => {
+    // set before the id and query checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id",
+      schema: heldCallViewSchema,
+      input: { params: request.params, query: request.query },
+      work: ({ params }) => getCallViewOrThrow(params.id, scannerPath),
+    });
+  });
+}
+
+// The page on this Mac and a registered device send it alike; the device the gate admitted, never the body, says which one pressed
+function registerPressRoute(app: FastifyInstance, getSettings: () => Promise<AnswerSettings>): void {
+  app.post("/api/queue/owner/held-calls/:id/press", async (request, reply) => {
+    // set before the id and body checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id/press",
+      schema: heldCallPressSchema,
+      input: { params: request.params, body: request.body },
+      work: async ({ params: { id }, body }) => {
+        const device = getAdmittedDevice(request);
+        const source = device === null ? ({ door: "local", deviceId: null } as const) : ({ door: "device", deviceId: device.id } as const);
+        setAuditTarget(request, { callId: id, door: source.door, ...(device === null ? {} : { deviceId: String(device.id) }) });
+        if ((await getSettings()).level === "off") throw new QueueRequestError(409, "answering_off", "answering from this page is off; answer in the session's terminal");
+        return { ok: true, state: await putPress({ id, ...body }, source) };
+      },
     });
   });
 }

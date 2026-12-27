@@ -331,6 +331,7 @@ ga_remote_main() {
   esac
 }
 
+# Both ends of this shell a terminal: the one test for every command that asks the owner on the terminal.
 ga_remote_is_terminal() { [[ -t 0 && -t 1 ]]; }
 
 # <word> → 0 on an interactive terminal; otherwise the refusal naming <word> is printed and 1 returned.

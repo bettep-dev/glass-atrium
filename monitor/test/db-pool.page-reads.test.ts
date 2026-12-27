@@ -52,6 +52,7 @@ before(async () => {
     cliPath: "/opt/atrium-test/scripts/atrium-queue.sh",
     imageDir: path.join(fixtureRoot, "images"),
     scannerPath: REPO_SECRET_SCANNER_PATH,
+    hostProgramPath: null,
   });
   registerAuditLogHook(app);
   // a page read that starts several queries at once, as the dashboard does, each held until releaseReads

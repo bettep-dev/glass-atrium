@@ -1,7 +1,10 @@
-// Fastify server entry — the login-free app binds 127.0.0.1 ONLY (never 0.0.0.0 / ::); the opt-in remote listener is remote/start.ts.
+// Fastify server entry — the login-free app binds the loopback addresses ONLY (never 0.0.0.0 / ::); the opt-in remote listener is remote/start.ts.
 // Static public/ at /, API at /api/*; graceful shutdown on SIGINT/SIGTERM → shutdown.ts.
 
 import "dotenv/config";
+
+import { once } from "node:events";
+import { type Server, createServer } from "node:net";
 
 import type { FastifyInstance } from "fastify";
 
@@ -42,6 +45,10 @@ if (!isLoopbackHost(HOST)) {
   );
   process.exit(1);
 }
+// every name below localhost leads to both → one left free lets another program answer at it in the monitor's place
+const LOCALHOST_ADDRESS = { V4: "127.0.0.1", V6: "::1" } as const;
+// a socket bound to an IPv4 address in its IPv6 form holds the IPv4 address
+const IPV4_MAPPED_PREFIX = /^::ffff:(?=\d+\.)/;
 let queueScheduler: QueueScheduler | null = null;
 // one owner → the remote gate tracks device sockets here and a cut-off closes them
 const deviceConnections = new DeviceConnections();
@@ -66,6 +73,7 @@ async function main(): Promise<void> {
       access: remoteAccess,
     },
   });
+  const localhostListeners = buildLocalhostListeners(app);
   attachShutdown(app, {
     stopQueue: async () => {
       await queueScheduler?.stop();
@@ -109,6 +117,7 @@ async function main(): Promise<void> {
   // bind the port only after the DB gate + pre-warm pass — an unavailable DB exits before reaching here
   await app.listen({ host: HOST, port: PORT });
   app.log.info(`listening on http://${HOST}:${PORT}`);
+  await localhostListeners.open();
 
   // after listen → a DB gate failure above exits before any sweep runs
   queueScheduler = startQueueScheduler(getSweepDeps());
@@ -125,6 +134,53 @@ async function main(): Promise<void> {
 
   // boot-stage html_path ↔ document-root consistency audit — surfaces rows left behind after a root move loudly at startup (non-fatal)
   await auditHtmlRootAtBoot(app);
+}
+
+/**
+ * Holds the localhost addresses HOST leaves out. Their connections run through the app's own HTTP server → the same guards,
+ * timeouts and close as at HOST. Built before the pre-warm: its in-process requests start the app, and a started app takes no close hook.
+ */
+function buildLocalhostListeners(app: FastifyInstance): { readonly open: () => Promise<void> } {
+  const servers: Server[] = [];
+  let closed: Promise<unknown> = Promise.resolve();
+  app.addHook("preClose", async () => {
+    closed = Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  });
+  // the app's own server has closed the idle connections by now → only open requests are waited for
+  app.addHook("onClose", async () => {
+    await closed;
+  });
+  return {
+    open: async () => {
+      const held = new Set(app.addresses().map((bound) => (typeof bound === "string" ? bound : bound.address.replace(IPV4_MAPPED_PREFIX, ""))));
+      for (const address of Object.values(LOCALHOST_ADDRESS).filter((candidate) => !held.has(candidate))) {
+        const server = await openListener(app, address);
+        if (server !== null) servers.push(server);
+      }
+    },
+  };
+}
+
+/**
+ * Binds one further address. 127.0.0.1 not held → fatal, as HOST's own failed bind: the hooks and scripts ask it whatever HOST is,
+ * and an exit lets the service manager start the monitor again. ::1 not held (another holder, a host without it) → logged only.
+ * @returns null when ::1 is not held
+ */
+async function openListener(app: FastifyInstance, address: string): Promise<Server | null> {
+  // the two options are the ones node:http gives its own listening socket
+  const server = createServer({ allowHalfOpen: true, noDelay: true }, (socket) => {
+    app.server.emit("connection", socket);
+  });
+  server.listen({ host: address, port: PORT });
+  try {
+    await once(server, "listening");
+  } catch (error) {
+    if (address === LOCALHOST_ADDRESS.V4) throw error;
+    app.log.error({ err: error, address, port: PORT }, "localhost address not held");
+    return null;
+  }
+  app.log.info(`listening on the further localhost address ${address}, port ${PORT}`);
+  return server;
 }
 
 /**
