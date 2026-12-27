@@ -284,11 +284,10 @@ is_registered() {
 @test "--apply keeps a worktree when a process starts inside it after the agents check" {
   local wt
   wt="$(add_worktree feat)"
-  make_session_launcher
   export REAL_LSOF RACE_WT="${wt}" RACE_DIR="${PW_TMP}"
   REAL_LSOF="$(command -v lsof)"
   mkdir -p "${PW_TMP}/shim"
-  # First cwd listing answered as is; only then does another session's process start inside.
+  # First cwd listing answered as is; only then does a process start inside.
   cat >"${PW_TMP}/shim/lsof" <<'SHIM'
 #!/usr/bin/env bash
 n=$(($(cat "${RACE_DIR}/lsof.calls" 2>/dev/null || printf 0) + 1))
@@ -296,12 +295,10 @@ printf '%s\n' "${n}" >"${RACE_DIR}/lsof.calls"
 rc=0
 "${REAL_LSOF}" "$@" || rc=$?
 if ((n == 1)); then
-  "${RACE_DIR}/bin/claude" -c '(cd -- "$1" && exec sleep 300) & printf "%s\n" "$!" >"$2"; wait' \
-    _ "${RACE_WT}" "${RACE_DIR}/child.pid" </dev/null >/dev/null 2>&1 3>&- &
-  printf '%s\n' "$!" >"${RACE_DIR}/session.pid"
+  (cd -- "${RACE_WT}" && exec sleep 300) </dev/null >/dev/null 2>&1 3>&- &
+  printf '%s\n' "$!" >"${RACE_DIR}/child.pid"
   tries=0
-  until [[ -s "${RACE_DIR}/child.pid" \
-    && "$("${REAL_LSOF}" -a -p "$(<"${RACE_DIR}/child.pid")" -d cwd -Fn 2>/dev/null)" == *"n${RACE_WT}"* ]]; do
+  until [[ "$("${REAL_LSOF}" -a -p "$!" -d cwd -Fn 2>/dev/null)" == *"n${RACE_WT}"* ]]; do
     tries=$((tries + 1))
     ((tries < 50)) || break
     sleep 0.1
@@ -314,7 +311,7 @@ SHIM
   PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
   [[ -s "${PW_TMP}/child.pid" ]] || { echo "late process never started: ${output}"; return 1; }
   INSIDE_PID="$(<"${PW_TMP}/child.pid")"
-  STARTED_PIDS+=("${INSIDE_PID}" "$(<"${PW_TMP}/session.pid")")
+  STARTED_PIDS+=("${INSIDE_PID}")
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
 
   kill -0 "${INSIDE_PID}" || { echo "late process ended: ${output}"; return 1; }

@@ -170,9 +170,8 @@ close_out_worktree() {
     IS_REFUSED=1
     return 0
   fi
-  local wt="${RESOLVED_WT}"
-  printf 'worktree: %s\n' "${wt}"
-  judge_worktree "${wt}"
+  printf 'worktree: %s\n' "${RESOLVED_WT}"
+  judge_worktree "${RESOLVED_WT}"
 }
 
 # Sets RESOLVED_GIVEN (the argument's own spelling), RESOLVED_WT (canonical) and MAIN_CHECKOUT;
@@ -226,23 +225,6 @@ get_main_checkout() {
   if [[ -d "${MAIN_CHECKOUT}" ]]; then
     MAIN_CHECKOUT="$(cd -P -- "${MAIN_CHECKOUT}" && pwd -P)" || return 1
   fi
-}
-
-# Sets LOCK_HOLDER on a live lock; rc 1 = none. The lock key derives from the path a writer's tool call
-# named, so both spellings are looked up.
-get_live_lock_holder() {
-  local root
-  for root in "${RESOLVED_GIVEN}" "${RESOLVED_WT}"; do
-    # shellcheck disable=SC2310  # an unusable key is skipped, the other spelling still checked
-    worktree_lock_dir_for "${root}" || continue
-    # shellcheck disable=SC2310  # the liveness verdict is branched on
-    worktree_lock_is_live "${worktree_lock_dir_out}" || continue
-    # shellcheck disable=SC2310  # an unreadable holder is still a live lock
-    worktree_lock_read_holder "${worktree_lock_dir_out}" || worktree_lock_holder_out='(unreadable holder)'
-    LOCK_HOLDER="${worktree_lock_holder_out}"
-    return 0
-  done
-  return 1
 }
 
 judge_worktree() {
@@ -313,21 +295,26 @@ check_clean() {
   PART_FACT='no uncommitted or untracked change'
 }
 
+# The lock key derives from the path a writer's tool call named, so both spellings are looked up.
 check_lock() {
-  # shellcheck disable=SC2310  # the lock verdict is branched on
-  if get_live_lock_holder; then
-    PART_FACT="live writer lock held by ${LOCK_HOLDER}"
+  local root
+  for root in "${RESOLVED_GIVEN}" "${RESOLVED_WT}"; do
+    # shellcheck disable=SC2310  # an unusable key is skipped, the other spelling still checked
+    worktree_lock_dir_for "${root}" || continue
+    # shellcheck disable=SC2310  # the liveness verdict is branched on
+    worktree_lock_is_live "${worktree_lock_dir_out}" || continue
+    # shellcheck disable=SC2310  # an unreadable holder is still a live lock
+    worktree_lock_read_holder "${worktree_lock_dir_out}" || worktree_lock_holder_out='(unreadable holder)'
+    PART_FACT="live writer lock held by ${worktree_lock_holder_out}"
     return 1
-  fi
+  done
   PART_FACT='no live writer lock'
 }
 
 check_live_agents() {
-  local boot live
-  # shellcheck disable=SC2310  # no last boot → the marker's age alone decides
-  boot="$(machine_get_boot)" || boot=""
-  # shellcheck disable=SC2310  # an unreadable record store is the failing fact
-  if ! live="$(hook_get_live_child_count "${boot}")"; then
+  local live
+  # shellcheck disable=SC2310,SC2312  # unreadable records = the failing fact; no last boot → marker age decides
+  if ! live="$(hook_get_live_child_count "$(machine_get_boot)")"; then
     PART_FACT="cannot read the live-agent records in ${LIVE_CHILD_DIR}"
     return 1
   fi
