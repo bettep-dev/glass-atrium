@@ -301,6 +301,8 @@ describe("what the page says of its notifications when it is opened", () => {
     test(name, async () => {
       await openPage(open);
       assert.deepEqual(getShownTexts(), texts);
+      // nothing to say → no switch at all, whatever words it would hold
+      assert.equal(document.querySelectorAll(".queue-push-switch, .queue-push").length > 0, texts.length > 0);
       assert.deepEqual(SWITCH_BUTTONS.filter((label) => getButtons(label).length > 0).sort(), [...buttons].sort());
     });
   }
