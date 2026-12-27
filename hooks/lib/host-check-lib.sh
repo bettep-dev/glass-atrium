@@ -171,10 +171,10 @@ is_card_open() {
 # the version of one is not read, or when two differ
 get_session_version() {
   [[ -f "${CHECK_VERSIONS}" ]] || return 1
-  LC_ALL=C awk -v form="${CHECK_VERSION_FORM}" '
+  LC_ALL=C awk '
     $0 == "call" { calls++; next }
-    $0 !~ form || (version != "" && $0 != version) { bad = 1 }
-    { version = $0; versions++ }
+    versions++ && $0 != version { bad = 1 }
+    { version = $0 }
     END { if (bad || !calls || versions != calls) exit 1; print version }' "${CHECK_VERSIONS}"
 }
 

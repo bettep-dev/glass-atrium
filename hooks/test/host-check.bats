@@ -351,8 +351,8 @@ ROWS
 umask 077
 export TZ=Asia/Seoul
 source "$1/host-check-lib.sh"
+rm "${CHECK_RUN}"/{card,roots,versions,record} 2>/dev/null
 cd "${CHECK_RUN}"
-rm -f card roots versions record
 add_process "$$"
 own=0f54c2aa-9d1e-4b6f-8a37-5c1de2b09f43 foreign=5b0f6d0e-6f0a-4a52-9f3c-2f1f6f1f7c11
 put_card 1 "${own}" "$(get_steady_s) $(get_boot)" 0
@@ -440,7 +440,7 @@ ROWS
   cat >"${ACCOUNT_HOME}/writer" <<EOF
 umask 077
 source "${CODE}/host-check-lib.sh"
-rm -f "\${CHECK_RUN}/card" "\${CHECK_RUN}/roots" "\${CHECK_RUN}/other" "\${CHECK_RUN}/asked"
+rm "\${CHECK_RUN}"/{card,roots,other,asked} 2>/dev/null
 add_process "\$\$"
 boot="\$(get_boot)"
 put_card 4 0f54c2aa-9d1e-4b6f-8a37-5c1de2b09f43 "\$((\$(get_steady_s) - \$1)) \${2:-\${boot}}" 2
