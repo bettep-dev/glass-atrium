@@ -3,8 +3,8 @@
 # an answer larger than one pipe buffer is judged and reported whole — an early-exit reader (grep -q, head)
 # stops while its writer still holds data, which under pipefail is SIGPIPE 141.
 #
-# Hermetic: a per-test fake HOME supplies the agents dir, the path guard and the preflight and
-# config stubs, a stub claude prints the eval output, and the run log lands below a per-test data root.
+# Hermetic: a per-test fake HOME supplies the agents dir, the shared libraries and a preflight
+# stub, a stub claude prints the eval output, and the run log lands below a per-test data root.
 #
 # Run via: bats autoagent/test/autoagents-eval-verdict.bats
 
@@ -19,11 +19,9 @@ setup() {
   AGENTS="${FAKE_HOME}/.claude/agents"
   DATA_ROOT="${BATS_TEST_TMPDIR}/data-root"
   mkdir -p "${AGENTS}" "${FAKE_HOME}/.glass-atrium/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${GA}/scripts/lib/atrium-config.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/"
   printf '%s\n' 'llm_preflight() { echo "stub preflight ok"; }' \
     >"${FAKE_HOME}/.glass-atrium/scripts/llm-preflight.sh"
-  printf '%s\n' 'atrium_resolve_worker_model() { printf "stub-model"; }' \
-    >"${FAKE_HOME}/.glass-atrium/scripts/lib/atrium-config.sh"
   EVAL_OUTPUT="${BATS_TEST_TMPDIR}/eval-output.txt"
   CLAUDE_STUB="${FAKE_HOME}/claude-stub"
   printf '%s\n' '#!/bin/sh' "cat \"${EVAL_OUTPUT}\"" >"${CLAUDE_STUB}"

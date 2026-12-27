@@ -9,7 +9,8 @@
 #   0 = PASS or nothing to eval · 1 = FAIL (eval verdict, no verdict in the answer's first line,
 #   preflight, or claude run)
 #   4 = claude binary not found · 5 = git status failed on the default-mode scan
-#   6 = shared path guard (scripts/lib/path-guard.sh) missing — nothing is scanned
+#   6 = shared path guard (scripts/lib/path-guard.sh) or config accessors
+#   (scripts/lib/atrium-config.sh) missing — nothing is scanned
 #
 # why this arg combo (the headless `claude -p` eval invocation further below):
 #   --tools "Read,Glob,Grep" → Write-less by design: a read-only eval needs no write tool
@@ -33,6 +34,15 @@ if [[ ! -r "${PATH_GUARD}" ]]; then
 fi
 # shellcheck source=/dev/null
 source "${PATH_GUARD}"
+
+# The config accessors name the log folder and the eval model; checked the same way, before the first log line.
+CONFIG_LIB="${HOME}/.glass-atrium/scripts/lib/atrium-config.sh"
+if [[ ! -r "${CONFIG_LIB}" ]]; then
+  printf '%s\n' "[autoagents-eval] FATAL: cannot source the config accessors: ${CONFIG_LIB}" >&2
+  exit 6
+fi
+# shellcheck source=/dev/null
+source "${CONFIG_LIB}"
 
 # EXIT-trap teardown of the default-mode git-stderr scratch file (unset until that scan runs).
 # shellcheck disable=SC2329  # invoked from the EXIT trap string
@@ -61,7 +71,7 @@ else
 fi
 
 # Owner-only, beside the apply script's own log: in /tmp any local account could read it or plant a symlink there.
-LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+LOG_DIR="$(atrium_daemon_log_dir)"
 LOG_FILE="${LOG_DIR}/autoagents-eval.log"
 # absolute only: every append after the cd below would resolve a relative path against the agents dir
 if [[ "${LOG_DIR}" != /* || -L "${LOG_FILE}" ]] \
@@ -198,11 +208,8 @@ PREFLIGHT_REASON=$(llm_preflight 10.00) || {
 log "LLM preflight passed"
 
 # Background-worker model id from the daemon-config.json SoT, via atrium_resolve_worker_model
-# (lib/atrium-config.sh) — the same resolver every other daemon path uses. Sourced explicitly
-# rather than leaning on llm-preflight.sh's own source of it: that script's contract is a cost
-# gate, not a model provider. DAEMON_CONFIG override hook → canonical default when empty.
-# shellcheck source=/dev/null
-source "$HOME/.glass-atrium/scripts/lib/atrium-config.sh"
+# (lib/atrium-config.sh) — the same resolver every other daemon path uses.
+# DAEMON_CONFIG override hook → canonical default when empty.
 WORKER_MODEL="$(atrium_resolve_worker_model "${DAEMON_CONFIG:-}")"
 log "eval model resolved: ${WORKER_MODEL}"
 
