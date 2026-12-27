@@ -42,7 +42,19 @@ setup() {
   #   with a repo-local user.email.
   local h_tail="home"
   export HOME="/Users/ga-fixture-${h_tail}" GA_DATA_ROOT="/Users/ga-fixture-${h_tail}/.glass-atrium"
+  local host_tail="host"
+  set_host_names "ga-fixture-${host_tail}" "ga-fixture-${host_tail}"
   WORK="$(mktemp -d -t pii-scan-bats.XXXXXX)"
+}
+
+# hostname answers $1 and scutil $2: the machine's own name can be a word of the tracked tree
+set_host_names() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "${bin}"
+  printf '#!/bin/sh\necho "%s"\n' "$1" >"${bin}/hostname"
+  printf '#!/bin/sh\necho "%s"\n' "$2" >"${bin}/scutil"
+  chmod 755 "${bin}/hostname" "${bin}/scutil"
+  [[ ":${PATH}:" == *":${bin}:"* ]] || export PATH="${bin}:${PATH}"
 }
 
 teardown() {
@@ -97,6 +109,19 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${status}" -eq 0 ]]
 }
 
+@test "host name: a name under six characters gives one note and no finding, a longer one is found" {
+  # row = hostname | LocalHostName | exit status | note lines
+  local row host local_host want notes
+  for row in "lab|lab|0|1" "labor|labor|0|1" "lab|labor|0|2" "labhos|labhos|1|0" "labhosts|labhosts|1|0" "lab|labhosts|1|1"; do
+    IFS='|' read -r host local_host want notes <<<"${row}"
+    set_host_names "${host}" "${local_host}"
+    printf 'the %s and the %s are open\n' "${host}" "${local_host}" >"${WORK}/words.txt"
+    run bash "${SCANNER}" "${WORK}"
+    [[ "${status}" -eq "${want}" && "$(grep -c 'note: host name' <<<"${output}")" -eq "${notes}" ]] \
+      || { echo "${row}: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
 @test "dir mode: PII under node_modules/ is excluded -> exit 0" {
   mkdir -p "${WORK}/node_modules/pkg"
   printf 'home = "%s"\n' "${HOME}" >"${WORK}/node_modules/pkg/cfg.txt"
@@ -128,6 +153,45 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${output}" == *"GitHub token"* && "${output}" == *"ci.conf.bak:1"* ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"sk- style API key"* && "${output}" == *"env.local:1"* ]] || { echo "${output}"; return 1; }
   [[ "${output}" != *"$(fake_body 32 Q)"* ]] || { echo "token body leaked into the log"; return 1; }
+}
+
+@test "credential: tracked mode prints path:line only, the line itself reaches neither stream" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/cred-repo" text
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  printf 'notes\n2027_deploy_key = %s # rotate-monthly\n' "$(fake_sk_token)" >"${repo}/app.conf"
+  git -C "${repo}" add app.conf
+  install_scanner_copy "${repo}"
+  # run merges stdout and stderr, so ${output} is both streams
+  run bash "${repo}/scripts/pii-scan.sh" --worktree-only --no-machine-ids
+  for text in "$(fake_body 32 Q)" "2027_deploy_key" "rotate-monthly"; do
+    [[ "${output}" != *"${text}"* ]] || { echo "text of the hit line was printed"; return 1; }
+  done
+  [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"app.conf:2"$'\n'* ]] || { echo "${output}"; return 1; }
+}
+
+@test "credential: beside a machine pattern on the same line, both hits print path:line only, in both modes and under forced git or grep colour" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/both-repo" row git_color grep_color target number
+  mkdir -p "${repo}/src"
+  git -C "${repo}" init -q
+  printf 'log_root = "%s/logs" # %s rotate-monthly\n' "${HOME}" "$(fake_sk_token)" >"${repo}/src/app.conf"
+  printf 'owner: %s # %s rotate-monthly\n' "${USER}" "$(fake_sk_token)" >>"${repo}/src/app.conf"
+  git -C "${repo}" add src/app.conf
+  install_scanner_copy "${repo}"
+  # row = color.ui | --color in GREP_OPTIONS (the Mac's grep reads it, GNU grep from 3.6 on does not) | scan argument
+  for row in "auto|auto|--worktree-only" "always|always|--worktree-only" "auto|auto|${repo}/src" "auto|always|${repo}/src"; do
+    IFS='|' read -r git_color grep_color target <<<"${row}"
+    git -C "${repo}" config color.ui "${git_color}"
+    GREP_OPTIONS="--color=${grep_color}" run bash "${repo}/scripts/pii-scan.sh" "${target}"
+    [[ "${output}" != *"$(fake_body 32 Q)"* && "${output}" != *"rotate-monthly"* ]] \
+      || { echo "${row}: text of the hit line was printed"; return 1; }
+    for number in 1 2; do
+      [[ "${status}" -eq 1 && "$(grep -c "src/app.conf:${number}\$" <<<"${output}")" -eq 2 ]] \
+        || { echo "${row}, line ${number}: status ${status}"; echo "${output}"; return 1; }
+    done
+  done
 }
 
 @test "credential: the allow marker exempts a fake token on its own line only" {
@@ -169,10 +233,14 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "${status}" -eq 0 && "${output}" == *"binary files skipped (hold a NUL byte): 1"* ]] || { echo "${output}"; return 1; }
 }
 
-@test "binary skip: control bytes and an invalid multibyte sequence without a NUL keep a file scanned" {
-  printf '\001\002\377caf\351 %s/logs\n' "${HOME}" >"${WORK}/notes.dat"
-  run env LC_ALL=en_US.UTF-8 bash "${SCANNER}" "${WORK}"
-  [[ "${status}" -eq 1 && "${output}" == *"notes.dat:1"* ]] || { echo "${output}"; return 1; }
+@test "binary skip: a file grep takes for binary past its first buffer is still read to the end" {
+  # 320 kB of text first: GNU grep judges its first 96 KiB as text, then takes the file for binary at the NUL
+  {
+    printf 'plain text line\n%.0s' {1..20000}
+    printf '\000\n\001\002\377caf\351 %s/logs\n' "${HOME}"
+  } >"${WORK}/long.log"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *"/long.log:20002"$'\n'* ]] || { echo "${output}"; return 1; }
 }
 
 @test "binary skip: a .gitattributes binary mark does not hide a tracked text file" {
@@ -224,11 +292,43 @@ require_ga_repo() {
   [[ "${output}" == *"history-clean SKIPPED"* ]]
 }
 
-@test "tracked mode: full scan reports worktree + history as two distinct labeled checks" {
-  require_ga_repo
-  run bash "${SCANNER}"
-  [[ "${output}" == *"check 1/2: worktree-clean"* ]]
-  [[ "${output}" == *"check 2/2: history-clean"* ]]
+@test "tracked mode: full scan of a clean repo reports both labeled checks, the clean line and exit 0" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/clean-repo" line
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  git -C "${repo}" config user.email "test@example.invalid"
+  git -C "${repo}" config user.name "Test"
+  printf 'port = 16145\n' >"${repo}/cfg.txt"
+  git -C "${repo}" add cfg.txt
+  git -C "${repo}" commit -qm "add cfg"
+  install_scanner_copy "${repo}"
+  run bash "${repo}/scripts/pii-scan.sh"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  for line in "check 1/2: worktree-clean" "worktree-clean: PASS" "check 2/2: history-clean" "history-clean: PASS" "ALL CLEAN"; do
+    [[ "${output}" == *"${line}"* ]] || { echo "missing: ${line}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "tracked mode: a UTF-8 locale hides no hit on a line with an invalid byte or an attached non-ASCII letter" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/locale-repo" utf8_locale file
+  utf8_locale="$(locale -a | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found }')"
+  [[ -n "${utf8_locale}" ]] || { echo "no UTF-8 locale on this machine"; return 1; }
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  printf 'k=%s # caf\351\n' "$(fake_sk_token)" >"${repo}/a-key.conf"
+  # same shape after the invalid byte: one such line must not end the search for the rest
+  printf 'k=%s\n' "$(fake_sk_token)" >"${repo}/b-key.conf"
+  printf 'caf\351 owner: %s\n' "${USER}" >"${repo}/c-owner.md"
+  printf 'caf\303\251%s\n' "${USER}" >"${repo}/d-owner.md"
+  git -C "${repo}" add a-key.conf b-key.conf c-owner.md d-owner.md
+  install_scanner_copy "${repo}"
+  LC_ALL="${utf8_locale}" run bash "${repo}/scripts/pii-scan.sh" --worktree-only
+  for file in a-key.conf b-key.conf c-owner.md d-owner.md; do
+    [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"${file}:1"$'\n'* ]] \
+      || { echo "${file} not reported: status ${status}"; echo "${output}"; return 1; }
+  done
 }
 
 @test "tracked mode: --worktree-only rejects directory arguments (exit 2 loud-fail)" {
