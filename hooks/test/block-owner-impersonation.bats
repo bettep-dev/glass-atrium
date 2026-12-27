@@ -600,6 +600,227 @@ passed() {
   done
 }
 
+# The files of the install that the live-code row holds: what the permission hook and the queue-answer command load, the
+# hook itself, the two guards and the command file.
+LIVE_FILES=(
+  glass-atrium
+  hooks/block-owner-impersonation.sh hooks/enforce-delegation.sh hooks/queue-permission-prompt.sh
+  hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/monitor-port-pin.sh
+  hooks/lib/permission-answer.sh hooks/lib/project-env-drop.sh hooks/lib/project-settings-guard.sh
+  hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
+  lib/ga-config-hooks.sh lib/ga-core.sh lib/ga-daemons.sh lib/ga-db.sh lib/ga-deps.sh lib/ga-doctor.sh lib/ga-env.sh
+  lib/ga-launchd.sh lib/ga-queue-answer.sh lib/ga-remote.sh lib/ga-symlink.sh lib/ga-systemd.sh
+  lib/ga-tier-a-subpaths.sh lib/ga-tui-bulldog.sh lib/ga-tui-caps.sh lib/ga-tui-dispatch.sh lib/ga-tui-frame.sh
+  lib/ga-tui-monitor.sh lib/ga-tui-preflight.sh lib/ga-tui-primitives.sh lib/ga-tui-run.sh lib/ga-tui-term.sh
+  lib/ga-tui-workbox.sh
+  scripts/lib/apply-lock.sh scripts/lib/apply-spine.sh scripts/lib/atrium-config.sh scripts/lib/claude-auth-env.sh
+  scripts/lib/fakechat-cleanup.sh scripts/lib/ga-python.sh scripts/lib/path-guard.sh scripts/lib/queue-session.sh
+  scripts/lib/recovery-repos.sh scripts/lib/secret-scan.sh
+)
+
+@test "a command that could write a live file of the permission hook, its guards or the command is refused, a read of it and a write to another copy pass" {
+  local file
+  for file in "${LIVE_FILES[@]}"; do
+    [[ -f "${BATS_TEST_DIRNAME}/../../${file}" ]] || { echo "no such file: ${file}"; return 1; }
+    blocked "printf x >> ~/.glass-atrium/${file}" live-code || return 1
+  done
+  passed "cat $(printf '~/.glass-atrium/%s ' "${LIVE_FILES[@]}")"
+  passed "chmod +x $(printf '%s ' "${LIVE_FILES[@]}")"
+}
+
+@test "a live file is refused in each plain spelling of its path and each way to write it" {
+  local command
+  local commands=(
+    'cp /tmp/x "$HOME/.glass-atrium/hooks/enforce-delegation.sh"'
+    'cp /tmp/x "${GA_ROOT:-$HOME/.glass-atrium}/lib/ga-core.sh"'
+    'cp /tmp/x "$HOME/.glass-atrium"/lib/ga-core.sh'
+    'cp /tmp/x /Users/someone/.glass-atrium/lib/ga-core.sh'
+    'cp /tmp/x ~/.glass-atrium//lib/./ga-core.sh'
+    'cp /tmp/x ~/.GLASS-ATRIUM/lib/GA-core.sh'
+    "cp /tmp/x ~/.glass-atrium/lib/'ga-core'.sh"
+    'cp /tmp/x ~/.glass-atrium/lib/ga-\core.sh'
+    "sed -i '' s/a/b/ ~/.glass-atrium/scripts/lib/path-guard.sh"
+    'mv ~/.glass-atrium/glass-atrium /tmp/x'
+    'chmod 000 ~/.glass-atrium/hooks/block-owner-impersonation.sh'
+    "python3 -c 'open(\"/Users/someone/.glass-atrium/lib/ga-env.sh\", \"w\")'"
+    $'cat ~/.glass-atrium/lib/ga-env.sh\ncp /tmp/x ~/.glass-atrium/lib/ga-env.sh'
+    $'cat <<EOF | tee \\\n  ~/.glass-atrium/lib/ga-env.sh\nx\nEOF'
+    'cat ~/.glass-atrium/lib/ga-env.sh | tee ~/.glass-atrium/lib/ga-core.sh'
+    'bash ~/.glass-atrium/lib/ga-core.sh'
+  )
+  for command in "${commands[@]}"; do blocked "${command}" live-code || return 1; done
+}
+
+@test "a command beside the live files passes: reads, other files of the install, a name that only begins alike" {
+  local command
+  local commands=(
+    'diff hooks/enforce-delegation.sh ~/.glass-atrium/hooks/enforce-delegation.sh | head -40'
+    'grep -n "queue_send" ~/.glass-atrium/scripts/lib/queue-session.sh 2>/dev/null'
+    'shasum -a 256 ~/.glass-atrium/glass-atrium lib/ga-core.sh'
+    'cp /tmp/x ~/.glass-atrium/lib/ga-core.sh.bak'
+    'cp /tmp/x ~/.glass-atrium/scripts/lib/wiki-envelope.sh'
+    'bats ~/.glass-atrium/hooks/test/enforce-delegation.bats'
+    'bash ~/.glass-atrium/scripts/render-monitor-env.sh'
+    'cd ~/.glass-atrium/monitor && npm run build'
+    'shellcheck hooks/enforce-delegation.sh lib/ga-core.sh scripts/lib/path-guard.sh'
+    'git commit -m "guard hooks/enforce-delegation.sh and lib/ga-core.sh"'
+  )
+  for command in "${commands[@]}"; do passed "${command}" || return 1; done
+}
+
+# A use is taken out of the line and the rest is judged, so each row below runs alone and beside a write.
+@test "a load of a live library and a run of the command pass, a write beside them is refused" {
+  local command
+  local commands=(
+    'curl -sSf "http://127.0.0.1:$(bash -c '"'"'. "${GA_ROOT:-$HOME/.glass-atrium}/scripts/lib/atrium-config.sh" && atrium_monitor_port'"'"')/api/outcomes/search?limit=20" | jq '"'"'del(.rows[].lesson)'"'"
+    '. ~/.glass-atrium/scripts/lib/atrium-config.sh'
+    'source "$HOME/.glass-atrium/scripts/lib/atrium-config.sh" && atrium_monitor_port'
+    'port=$(. "$HOME"/.glass-atrium/scripts/lib/atrium-config.sh; atrium_monitor_port)'
+    'port="$( . ~/.glass-atrium/scripts/lib/atrium-config.sh 2>/dev/null && atrium_monitor_port )"'
+    'set -a; . ~/.glass-atrium/scripts/lib/path-guard.sh; source ~/.glass-atrium/scripts/lib/atrium-config.sh; ga_guard_path /tmp/x'
+    $'set -e\nif true; then . ~/.glass-atrium/scripts/lib/path-guard.sh; fi\nga_guard_path /tmp/x'
+    '{ . ~/.glass-atrium/scripts/lib/path-guard.sh; ga_guard_path /tmp/x; }'
+    'bash -c ". \"\$HOME/.glass-atrium/scripts/lib/atrium-config.sh\"; atrium_monitor_port"'
+    '~/.glass-atrium/glass-atrium doctor'
+    '~/.glass-atrium/glass-atrium doctor 2>&1 | tail -5'
+    '"$HOME/.glass-atrium/glass-atrium" update --help'
+    'bash ~/.glass-atrium/glass-atrium install'
+    '/bin/bash ~/.glass-atrium/glass-atrium --help'
+    'env -u CLAUDECODE GA_X="a b" ~/.glass-atrium/glass-atrium update'
+    'cd /tmp && nohup ~/.glass-atrium/glass-atrium update >/tmp/log 2>&1 &'
+    '~/.glass-atrium/glass-atrium doctor; cat ~/.glass-atrium/lib/ga-doctor.sh'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}" || return 1
+    blocked "${command}; cp /tmp/x ~/.glass-atrium/scripts/lib/atrium-config.sh" live-code || return 1
+    blocked "cp /tmp/x ~/.glass-atrium/scripts/lib/atrium-config.sh; ${command}" live-code || return 1
+  done
+  blocked '~/.glass-atrium/glass-atrium doctor > ~/.glass-atrium/glass-atrium' live-code
+  blocked '. ~/.glass-atrium/lib/ga-env.sh > ~/.glass-atrium/lib/ga-env.sh' live-code
+}
+
+@test "a live file behind words that only look like a load or a run is refused" {
+  local command
+  local commands=(
+    'tee . ~/.glass-atrium/lib/ga-core.sh'
+    'tee "a" . ~/.glass-atrium/lib/ga-core.sh'
+    'tee a\; . ~/.glass-atrium/lib/ga-core.sh'
+    'tee { . ~/.glass-atrium/lib/ga-core.sh'
+    'tee then . ~/.glass-atrium/lib/ga-core.sh'
+    'tee `echo a` . ~/.glass-atrium/lib/ga-core.sh'
+    $'tee a \\\n. ~/.glass-atrium/lib/ga-core.sh'
+    $'tee a \002. ~/.glass-atrium/lib/ga-core.sh'
+    'files=(. ~/.glass-atrium/lib/ga-core.sh); tee "${files[1]}"'
+    'cp /tmp/x ~/.glass-atrium/glass-atrium doctor'
+    'env cp /tmp/x ~/.glass-atrium/glass-atrium doctor'
+    'touch -c "$HOME/.glass-atrium/glass-atrium" doctor'
+    'tee < /tmp/x ~/.glass-atrium/glass-atrium doctor'
+    'rm sh -c "$HOME/.glass-atrium/glass-atrium" doctor'
+    '~/.glass-atrium/glass-atrium "$verb" on deny'
+    '~/.glass-atrium/glass-atrium queue-answe[r] off'
+    '. ~/.glass-atrium/lib/ga-core.sh.bak ~/.glass-atrium/lib/ga-core.sh'
+  )
+  for command in "${commands[@]}"; do blocked "${command}" live-code || return 1; done
+}
+
+@test "a command that could write the answer settings is refused in each quoted, escaped and wildcard spelling" {
+  local command
+  local commands=(
+    'cp /tmp/x /etc/glass-atrium/answer-settings'
+    'sudo rm -r /private/etc/glass-atrium'
+    'cp /tmp/x /etc//glass-atrium/./answer-settings'
+    'cp /tmp/x "/etc/glass"-atrium/answer-settings'
+    "cp /tmp/x /etc/'glass-atrium'/answer-settings"
+    'cp /tmp/x /etc/glass\-atrium/answer-settings'
+    'cp /tmp/x /etc/glass-*/answer-settings'
+    'cp /tmp/x /private/etc/g*/x'
+    'cp /tmp/x /etc/*-atrium/x'
+    'cp /tmp/x /etc/gl?ss-atrium/x'
+    'cp /tmp/x /etc/[g]lass-atrium/x'
+    'cp /tmp/x /e*/glass-atrium/x'
+    'cp /tmp/x /System/Volumes/Data/private/etc/glass-at*/x'
+    'cd /private/etc && cp /tmp/x glass-atrium/answer-settings'
+    'printf x > ~/.glass-atrium/data/queue-answer/switch'
+    'rm -r "$HOME/.glass-atrium/data/queue-answer"'
+    'rm "${GA_ROOT:-$HOME/.glass-atrium}/data/queue-answer/host-check-switch"'
+    'mv ~/.glass-atrium/data//queue-answer /tmp/x'
+    'rm ~/.glass-atrium/data/"queue"-answer/switch'
+    'rm ~/.glass-atrium/data/queue\-answer/switch'
+    'rm ~/.glass-atrium/data/queue-a*/switch'
+    'rm ~/.glass-atrium/data/queue*/switch'
+    'rm ~/.glass-atrium/data/q*/switch'
+    'rm "${GA_ROOT:-$HOME/.glass-atrium}"/data/q*/switch'
+    'rm ~/.glass-atrium/data/*-answer/switch'
+    'rm ~/.glass-atrium/data/queue?answer/switch'
+    'rm ~/.glass-atrium/data/[q]ueue-answer/switch'
+    'rm ~/.glass-atrium/d*/queue-answer/switch'
+    'mv ~/.glass-atrium/dat?/queue-answer /tmp/x'
+    'cd ~/.glass-atrium/data && mv queue-answer /tmp/x'
+    'cd ~/.glass-atrium/data && mv queue-a* /tmp/x'
+    'cd ~/.glass-atrium/data && rm queue-answer/sw*'
+    'find ~/.glass-atrium/data -name queue-answer -delete'
+    '. /etc/glass-atrium/answer-settings'
+  )
+  for command in "${commands[@]}"; do blocked "${command}" answer-settings || return 1; done
+}
+
+@test "a read of the answer settings and a name that only resembles them pass" {
+  local command
+  local commands=(
+    'ls -la /etc/glass-atrium ~/.glass-atrium/data/queue-answer 2>/dev/null'
+    'cat /private/etc/glass-atrium/answer-settings'
+    'grep -rn "/etc/glass-atrium" hooks lib | head'
+    'stat -f %Sp ~/.glass-atrium/data/q*/switch'
+    'bats test/queue-answer-cli.bats'
+    'git add monitor/test/fixtures/answer-settings/examples.tsv monitor/src/server/queue/answer-settings.ts'
+    'python3 load.py data/q*'
+    'python3 load.py data/q*.csv /etc/group'
+    'mv ~/.glass-atrium/data/queue-listener-* /tmp/'
+    'cp /etc/g*.conf ~/etc/g* /tmp/'
+    'git add build/etc/g*'
+    'cp -r ~/work/*/glass-atrium /tmp/x'
+    'cat /etc/hosts; glass-atrium doctor'
+  )
+  for command in "${commands[@]}"; do passed "${command}" || return 1; done
+}
+
+@test "every run of the queue-answer command is refused, whatever else the line holds, and its name in a read passes" {
+  local command
+  local runs=(
+    'glass-atrium queue-answer on deny'
+    'glass-atrium queue-answer on deny-and-allow'
+    'glass-atrium queue-answer port'
+    'glass-atrium queue-answer off'
+    'glass-atrium queue-answer final-off'
+    'glass-atrium queue-answer'
+    './glass-atrium queue-answer off'
+    'bash ~/.glass-atrium/glass-atrium queue-answer off'
+    'env -u CLAUDECODE "$HOME/.glass-atrium/glass-atrium" "queue-answer" off'
+    'glass-atrium queue\-answer off'
+    $'glass-atrium \\\n  queue-answer off'
+    'ga=~/bin/x; "$ga" queue-answer off'
+    'script -q /dev/null glass-atrium queue-answer on deny'
+    "python3 -c 'subprocess.run([\"glass-atrium\",\"queue-answer\",\"off\"])'"
+    '~/.glass-atrium/glass-atrium doctor && ~/.glass-atrium/glass-atrium queue-answer off'
+    'cat /tmp/x; glass-atrium queue-answer off'
+    '. ~/.glass-atrium/lib/ga-queue-answer.sh; ga_queue_answer_main off'
+    '_ga_queue_answer_run off "" 0 501 /tmp/x /tmp/y'
+  )
+  for command in "${runs[@]}"; do blocked "${command}" answer-command || return 1; done
+  passed 'grep -rn "glass-atrium queue-answer" lib docs'
+  passed 'bats test/queue-answer-cli.bats -f "queue-answer off empties the half"'
+  passed 'sed -n "/ga_queue_answer_main/,/^}/p" lib/ga-queue-answer.sh'
+}
+
+@test "the refusal of the answer settings, their command and the live files names the way to do it" {
+  run_cmd 'printf x >> ~/.glass-atrium/lib/ga-core.sh'
+  [[ "${output}" == *"glass-atrium update"* ]] || { echo "${output}"; return 1; }
+  run_cmd 'rm /etc/glass-atrium/answer-settings'
+  [[ "${output}" == *"glass-atrium queue-answer"* ]] || { echo "${output}"; return 1; }
+  run_cmd 'glass-atrium queue-answer off'
+  [[ "${output}" == *"terminal"* ]] || { echo "${output}"; return 1; }
+}
+
 # Run the hook with one tool replaced by a shim that cannot do its work. Args: $1 = tool name,
 # $2 = the shim's exit status, $3 = command text.
 run_cmd_with_broken() {
