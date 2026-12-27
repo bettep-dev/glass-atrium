@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -574,7 +575,7 @@ def test_when_root_has_no_work_tree_then_add_links_and_delete_restores_the_tree(
     paths = _write_install(outer / "install")
     if is_below_repository:
         _git(outer, "init", "--quiet")
-    before = _get_tree(paths.ga_root)
+    before = _get_tree(outer)
 
     assert _add(paths) == EXIT_OK, capsys.readouterr().err
     added = capsys.readouterr().out
@@ -583,9 +584,7 @@ def test_when_root_has_no_work_tree_then_add_links_and_delete_restores_the_tree(
 
     assert _delete(paths, "--confirm", _PROBE) == EXIT_OK, capsys.readouterr().err
     deleted = capsys.readouterr().out
-    assert _get_tree(paths.ga_root) == before
-    if is_below_repository:
-        assert _git(outer, "ls-files") == ""
+    assert _get_tree(outer) == before
     for output in (added, deleted):
         assert [line.partition(" skipped: ")[0] for line in output.splitlines()[1:]] == [
             "git stage",
@@ -624,17 +623,16 @@ def test_when_dry_run_then_it_names_the_steps_the_real_run_skips(
         (paths.ga_root / ".git").mkdir()
 
     assert _add(paths, "--dry-run") == EXIT_OK
-    add_preview = json.loads(capsys.readouterr().out)
+    add_preview = capsys.readouterr().out
     assert _delete(paths, "--dry-run") == EXIT_OK
     delete_preview = capsys.readouterr().out
 
-    assert add_preview["allowed"] is True
-    assert ("skipped_steps" in add_preview) is not has_work_tree
-    assert len(add_preview.get("skipped_steps", [])) == (0 if has_work_tree else 2)
-    for step in ("git stage skipped: ", "manifest step skipped: "):
-        named = [line for line in add_preview.get("skipped_steps", []) if step in line]
-        assert len(named) == (0 if has_work_tree else 1)
-        assert (step in delete_preview) is not has_work_tree
+    verdict = json.loads(add_preview)
+    assert verdict["allowed"] is True
+    assert ("skipped_steps" in verdict) is not has_work_tree
+    for preview in (add_preview, delete_preview):
+        named = re.findall(r"(\w+ \w+) skipped: ", preview)
+        assert named == ([] if has_work_tree else ["git stage", "manifest step"])
 
 
 @pytest.mark.usefixtures("_own_home")
