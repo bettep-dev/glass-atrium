@@ -5,9 +5,8 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import type { PrismaClient } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
-import { type AuditTarget, setAuditTarget } from "../middleware/audit-log.js";
+import { setAuditTarget } from "../middleware/audit-log.js";
 import { type PushKeyState, createPushKey, getPushPublicKey } from "../queue/push-key.js";
 import type { PushSender, PushTrouble } from "../queue/push-sender.js";
 import {
@@ -69,15 +68,15 @@ export interface PushRouteDeps {
 }
 
 /** @param keyDir - named by the caller, so no test makes a key in the real folder unasked */
-export function getPushRouteDeps(sender: PushRouteDeps["sender"], keyDir: string, getDb: () => PrismaClient = getPrisma): PushRouteDeps {
+export function getPushRouteDeps(sender: PushRouteDeps["sender"], keyDir: string): PushRouteDeps {
   return {
     sender,
-    key: { get: () => getPushPublicKey(keyDir), create: () => createPushKey(getDb(), keyDir) },
+    key: { get: () => getPushPublicKey(keyDir), create: () => createPushKey(getPrisma(), keyDir) },
     store: {
-      getOverview: () => getSubscriptionOverview(getDb()),
-      put: (input) => putSubscription(getDb(), input),
-      delete: (address) => deleteBrowserSubscription(getDb(), address),
-      deleteAll: () => deleteAllSubscriptions(getDb()),
+      getOverview: () => getSubscriptionOverview(getPrisma()),
+      put: (input) => putSubscription(getPrisma(), input),
+      delete: (address) => deleteBrowserSubscription(getPrisma(), address),
+      deleteAll: () => deleteAllSubscriptions(getPrisma()),
     },
   };
 }
@@ -159,7 +158,7 @@ async function unsubscribe({ store }: PushRouteDeps, body: { readonly address: s
 
 function sendSwitched(request: FastifyRequest, reply: FastifyReply, switched: PushSwitched): { ok: true } | { error: PushRefusal } {
   // the gate admits fetch metadata alone, so no page origin is needed to name the signal
-  setAuditTarget(request, { signal: getPageOriginSignal(request.headers, new Set()), ...switched } satisfies AuditTarget);
+  setAuditTarget(request, { signal: getPageOriginSignal(request.headers, new Set()), ...switched });
   if (!("refusal" in switched)) return { ok: true };
   reply.code(REFUSAL_STATUS[switched.refusal]);
   return { error: switched.refusal };
