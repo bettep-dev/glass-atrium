@@ -1234,6 +1234,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
+- The monitor knows an API request by the route or decoded path it reaches, on
+  the local and on the remote listener, so a read is refused the same way
+  however its address is spelled.
 
 ## [1.0.5] - 2026-11-27
 
