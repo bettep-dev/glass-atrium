@@ -1,0 +1,204 @@
+{
+  "challenges": [
+    {
+      "name": "a call of the main session has an empty agent field",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:cbed895fffa8942a62c85e6b1b7ed2331f620f8eb4d54d73470fd93ac26e2625,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "iPgMfOi8imkDQvPORcmdOryQvey8HiwClPBhKC9Z-e0"
+    },
+    {
+      "name": "a call inside an agent",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifSwiYWdlbnRfaWQiOiJhN2MzZTlmMWQyYjRjNmU4In0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,16:a7c3e9f1d2b4c6e8,4:Bash,9:/srv/shop,64:ec67633eaba4d363f0ba2cae522297c673bd21f737d44237d7e7ecc598f66ce0,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "XMhdmuTrZR8nyR-0O3Yu-FAyLxfyVLqhqhwCEbnF5Uw"
+    },
+    {
+      "name": "another opening of the same call",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "c07be4913f5a2d86b1e9740fd83c6a52907f1bce64d2a835fb0e96c17d42a3f8",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:cbed895fffa8942a62c85e6b1b7ed2331f620f8eb4d54d73470fd93ac26e2625,64:c07be4913f5a2d86b1e9740fd83c6a52907f1bce64d2a835fb0e96c17d42a3f8,",
+      "challenge": "fO246zhCQtZu8_b1p8tpi1BZibFgQpwb3K5fEEmyPU8"
+    },
+    {
+      "name": "the same message held as another call",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "b27f0c58-4e1d-4a93-8c6b-e90d3f7a1542",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:b27f0c58-4e1d-4a93-8c6b-e90d3f7a1542,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:cbed895fffa8942a62c85e6b1b7ed2331f620f8eb4d54d73470fd93ac26e2625,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "w_rM1Fkh7N4jtzUCnZ7tf4bpSn-85cO_uYrLDVQHNLg"
+    },
+    {
+      "name": "a length counts bytes and not characters",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9jYWbDqS/snpHsl4Uv8J+TgSIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiQmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6Im5wbSB0ZXN0In19",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,22:/srv/caf\u00e9/\uc791\uc5c5/\ud83d\udcc1,64:c6376e3f95415d4c8d04c401c7494ef207799306f5218d12f855eb560813fd91,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "nf8u-YcD5mPXDqfq7GSIMfa7u05WF6XmU_ZTQ1Z0-S8"
+    },
+    {
+      "name": "a decomposed character stays decomposed",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9jYWZlzIEiLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6IkJhc2giLCJ0b29sX2lucHV0Ijp7ImNvbW1hbmQiOiJucG0gdGVzdCJ9fQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,11:/srv/cafe\u0301,64:de9ec8d2db92bf83fdf5ea113e48fa623c6c83364799a56ae17ff7e72d6c4155,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "ody0zip9Txw-M-NQfoMcP-0npw3QJUQ6zNZKozgxvYI"
+    },
+    {
+      "name": "text in the form of a field stays inside its own",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wLDU6YWxsb3csIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,18:/srv/shop,5:allow,,64:dd5e9508d3ef8db03153857c403816eab59b1f8fea117d947a6a1e62494a2a26,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "D54MSaCXeb1nff3am11ZbGjVPa5RK3LAmdpCj7iZ_oc"
+    },
+    {
+      "name": "a line break at the end of the working directory is kept",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wXG4iLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6IkJhc2giLCJ0b29sX2lucHV0Ijp7ImNvbW1hbmQiOiJucG0gdGVzdCJ9fQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,10:/srv/shop\n,64:64139c4cf70b3237b287c4f2a2d06f019c9aeaccded263c0b468e2356ba33f25,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "VB3pvEG4SrpoW6VjS6nkAqmtRISwo_QJkYffNJu2Bak"
+    },
+    {
+      "name": "escaped spellings give the same values under another digest",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiXC9zcnZcL3Nob3AiLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6Ilx1MDA0MmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6Im5wbSB0ZXN0In19",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:d83033ef9ed0085da7004ddbdd174ae73b339128a45d70895fba47a3f37aba1f,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "PPFWRUrU7CbQH8KnnOR7YP8UdHNa9QogS4lelAyo46w"
+    },
+    {
+      "name": "a newline after the last brace changes the digest alone",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0K",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:8647041105e3d2f193f64b59f474b0392725ed7bdddab94c1934c55e30044257,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "2aoy_zT0lZwxRbzei_v0q2R3PG3chGV8M_ZBKI4MKPI"
+    },
+    {
+      "name": "a session id keeps the letter case of the message",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOEYzQzJBNzEtNUQ0RS00QjlBLUExQzYtMEU3RjlCMkQ0QzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8F3C2A71-5D4E-4B9A-A1C6-0E7F9B2D4C13,0:,4:Bash,9:/srv/shop,64:e733b3f3421adbec20a9169d214c1d484659814e37a7a2f3d0dd55a3b2586cf3,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "SjFcJnTW29xNre3xCQKjuHNeMZW93ojSQ4a5GkIQrOE"
+    },
+    {
+      "name": "no session id",
+      "base64": "eyJjd2QiOiIvc3J2L3Nob3AiLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6IkJhc2giLCJ0b29sX2lucHV0Ijp7ImNvbW1hbmQiOiJucG0gdGVzdCJ9fQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "an empty session id",
+      "base64": "eyJzZXNzaW9uX2lkIjoiIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "an empty agent id",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifSwiYWdlbnRfaWQiOiIifQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "an agent id of null",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifSwiYWdlbnRfaWQiOm51bGx9",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a tool name that is no string",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOjcsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6Im5wbSB0ZXN0In19",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "no working directory",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a list in place of the message",
+      "base64": "W3sic2Vzc2lvbl9pZCI6IjhmM2MyYTcxLTVkNGUtNGI5YS1hMWM2LTBlN2Y5YjJkNGMxMyIsImN3ZCI6Ii9zcnYvc2hvcCIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiQmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6Im5wbSB0ZXN0In19XQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a message cut short",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a second message behind the first",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX17InNlc3Npb25faWQiOiI4ZjNjMmE3MS01ZDRlLTRiOWEtYTFjNi0wZTdmOWIyZDRjMTMiLCJjd2QiOiIvc3J2L3Nob3AiLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6IkJhc2giLCJ0b29sX2lucHV0Ijp7ImNvbW1hbmQiOiJucG0gdGVzdCJ9fQ==",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "nothing in place of the message",
+      "base64": "",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a call id in upper case",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3D9A6F04-71BE-4C52-9E0D-5B8F12C7A6E3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a random part of 31 bytes",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b8",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a random part of 33 bytes",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b88500",
+      "encoded": null,
+      "challenge": null
+    },
+    {
+      "name": "a random part in upper case",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5E1F0C9AB7D24836E2705FBB91C4D83A6F1E0D72C95B48A3FE60179C2AD4B885",
+      "encoded": null,
+      "challenge": null
+    }
+  ]
+}
