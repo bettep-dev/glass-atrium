@@ -1025,6 +1025,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor runs the saves and deletes of one document one at a time: of two
   saves sent at once one is kept whole and the other answers 409, and a delete
   beside a save leaves no body file behind.
+- A document save whose row cannot be read, or whose new body file cannot be
+  written, answers 503 at once, and the next save of that document goes through.
 
 ### Security
 
