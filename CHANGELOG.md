@@ -1210,6 +1210,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   stop the plain call. They are not a boundary against a process that runs as
   the owner and hides what it is: the key is a 0600 file the owner's own
   processes can read.
+- `autoagent/autoagents-eval.sh` passes only an answer whose first line states
+  `RESULT: PASS`; any other first line, or an empty answer, is a FAIL. Its log is
+  `logs/autoagents-eval.log` in the data folder, readable by the owner only.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
