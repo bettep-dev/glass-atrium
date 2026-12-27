@@ -14,7 +14,7 @@ import { z } from "zod";
 import { AGENT_OUTSIDE_FOLDER_CODE, AGENT_OUTSIDE_FOLDER_REASON, type AgentFile, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
-import { getUpdateStateDir } from "../install-root.js";
+import { getUpdateStateDir, resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -119,7 +119,7 @@ export function getDaemonConfigPath(): string {
 }
 
 function getAgentsDir(): string {
-  return process.env.MODEL_CONFIG_AGENTS_DIR ?? path.join(os.homedir(), ".glass-atrium", "agents");
+  return process.env.MODEL_CONFIG_AGENTS_DIR ?? path.join(resolveAtriumRoot(), "agents");
 }
 
 export function getApplyLockPath(): string {

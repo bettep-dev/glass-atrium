@@ -14,7 +14,7 @@
 //   - Audit single-writer (AC-9): the real audit-log middleware is registered on the
 //     test app; rows are scrubbed by target_table in after().
 
-import test, { after, before, beforeEach } from "node:test";
+import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -414,6 +414,38 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     { file: "glass-atrium-zz-odd-pin.md", reason: "Model line is not a model id" },
   ]);
   assert.ok(!res.body.includes(dir.fixture), "no filesystem path in the response");
+});
+
+describe("the agents folder follows the install the server's environment names", () => {
+  const MOVED_AGENT = "glass-atrium-zz-moved";
+  const FOLDER_VARIABLES = ["MODEL_CONFIG_AGENTS_DIR", "ATRIUM_ROOT", "GA_ROOT"] as const;
+  const rows = [
+    { name: "ATRIUM_ROOT alone", variable: "ATRIUM_ROOT", getValue: (root: string) => root },
+    { name: "GA_ROOT alone", variable: "GA_ROOT", getValue: (root: string) => root },
+    { name: "MODEL_CONFIG_AGENTS_DIR, the folder itself, over an install root", variable: "MODEL_CONFIG_AGENTS_DIR", getValue: (root: string) => path.join(root, "agents") },
+  ] as const;
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const saved = FOLDER_VARIABLES.map((variable) => [variable, process.env[variable]] as const);
+      t.after(() => {
+        for (const [variable, value] of saved) {
+          if (value === undefined) delete process.env[variable];
+          else process.env[variable] = value;
+        }
+      });
+      const root = path.join(dir.fixture, `install-of-${row.variable}`);
+      mkdirSync(path.join(root, "agents"), { recursive: true });
+      writeFileSync(path.join(root, "agents", `${MOVED_AGENT}.md`), agentMarkdown(MOVED_AGENT), "utf8");
+      for (const variable of FOLDER_VARIABLES) delete process.env[variable];
+      // another install root stays named beside the folder variable → the folder variable must win over it
+      if (row.variable === "MODEL_CONFIG_AGENTS_DIR") process.env.ATRIUM_ROOT = dir.fixture;
+      process.env[row.variable] = row.getValue(root);
+
+      const res = await app.inject({ method: "GET", url: "/api/model-config" });
+      assert.strictEqual(res.statusCode, 200, res.body);
+      assert.deepStrictEqual((res.json() as ModelConfigGetResponse).agents.map((agent) => agent.name), [MOVED_AGENT]);
+    });
+  }
 });
 
 test("drift compare is variant-suffix-normalized ('claude-haiku-4-5[1m]' == 'claude-haiku-4-5')", async () => {
