@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
 import {
-  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
+  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getDoneFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
   getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
@@ -110,6 +110,7 @@ function getRead(url: URL): unknown {
   const { items, sessions, orders, resumes } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
+  if (path.startsWith("/items/")) return items.find((item) => `/items/${item.id}` === path) ?? {};
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
   if (path === "/orders") {
     const ids = url.searchParams.get("sessionIds")?.split(",");
@@ -274,6 +275,96 @@ describe("what the owner wrote on an item put off for later", () => {
 
       assert.deepEqual(page.posts.map((post) => post.path), [`/items/${item.id}/later`]);
       assert.deepEqual({ text: getBox(row.box).value, picks: getPicks() }, { text: NOTE, picks: row.picks });
+    });
+  }
+});
+
+// a notification's click opens a new tab at the one new item, or at the list
+describe("the page a notification leads to", () => {
+  const CLOSED = "This item is already closed.";
+  const openItems = restItems.filter((item) => item.status === "open");
+  const isSaidClosed = () => document.body.textContent!.includes(CLOSED);
+  const getSheet = () => document.querySelector(".queue-sheet");
+  // an ended item: out of the list, still answered by its own number
+  const endItem = (id: number, status: string) => {
+    page.fixture.items = restItems.filter((item) => item.id !== id);
+    page.read = (url) => (getPath(url) === `/items/${id}` ? { ...decision, id, status } : getRead(url));
+  };
+
+  for (const item of openItems) {
+    test(`the open ${item.kind} "${item.title}" is shown with nothing picked, no focus moved and no key that answers it`, async () => {
+      await openPage(`#queue?item=${item.id}`);
+      assert.ok(getSheet()?.textContent?.includes(item.title));
+      assert.ok(getSheet()?.textContent?.includes(item.session.name), "the asking session stands on it");
+
+      for (const key of ["Enter", " ", "Escape", "1", "2", "y", "a", "r"]) {
+        for (const metaKey of [false, true]) {
+          await React.act(async () => { document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true })); });
+        }
+      }
+      await settle();
+
+      // plain values: a failed comparison of nodes prints the whole document and never ends
+      assert.equal(document.activeElement?.tagName, "BODY");
+      assert.equal(getOptions().filter((option) => option.checked).length, 0);
+      assert.deepEqual(Array.from(document.querySelectorAll("textarea")).map((box) => box.value).filter(Boolean), []);
+      assert.deepEqual(page.posts, []);
+    });
+  }
+
+  test("each opening shows the item as the server has it at that moment", async () => {
+    await openPage(`#queue?item=${decision.id}`);
+    await React.act(async () => page.root?.unmount());
+    page.fixture.items = restItems.map((item) => (item === decision ? { ...decision, body: "The lock now takes nine minutes." } : item));
+
+    await openPage(`#queue?item=${decision.id}`);
+
+    assert.ok(getSheet()?.textContent?.includes("The lock now takes nine minutes."));
+  });
+
+  test("several new items lead to the list, with no item opened", async () => {
+    await openPage("#queue");
+    assert.deepEqual([getSheet() === null, isSaidClosed()], [true, false]);
+  });
+
+  test("an item closed by then is said to be closed, above the list, until the owner opens another", async () => {
+    endItem(decision.id, "delivered");
+    await openPage(`#queue?item=${decision.id}`);
+    const line = Array.from(document.querySelectorAll("p")).find((one) => one.textContent === CLOSED);
+    assert.ok(line && line.compareDocumentPosition(document.querySelector("[role=listbox]")!) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+
+    await press(report.title);
+    await press(/^Back to the list/);
+    assert.equal(isSaidClosed(), false);
+  });
+
+  test("a closed item among the loaded done ones shows its sheet, which says how it ended", async () => {
+    const done = getDoneFixture().done!.find((one) => one.kind === "decision")!;
+    page.read = (url) => {
+      if (getPath(url) === `/items/${done.id}`) return done;
+      return getPath(url) === "/orders" && url.searchParams.get("kind") === "item" ? { items: [done], nextCursor: null, refusals: [] } : getRead(url);
+    };
+    await openPage(`#queue?item=${done.id}`);
+    assert.deepEqual([getSheet()?.textContent?.includes(done.title), isSaidClosed()], [true, false]);
+  });
+
+  test("an open item behind the loaded rows is opened, never called closed", async () => {
+    page.fixture.items = buildReports(120);
+    await openPage("#queue?item=1120");
+    assert.ok(getSheet()?.textContent?.includes("Report 120."));
+    assert.equal(isSaidClosed(), false);
+  });
+
+  const unsaid = [
+    { name: "a number no item has", hash: "#queue?item=424242", read: getRead },
+    { name: "an item whose own read fails", hash: "#queue?item=424242", read: (url: URL) => { if (getPath(url) === "/items/424242") throw new Error("no connection"); return getRead(url); } },
+    { name: "an open item the account filter hides", hash: `#queue?profile=another-account&item=${decision.id}`, read: getRead },
+  ];
+  for (const { name, hash, read } of unsaid) {
+    test(`${name} is not called closed`, async () => {
+      page.read = read;
+      await openPage(hash);
+      assert.deepEqual([getSheet() === null, isSaidClosed()], [true, false]);
     });
   }
 });
