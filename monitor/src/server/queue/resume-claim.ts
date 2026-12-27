@@ -106,7 +106,7 @@ export async function claimResume(sessionId: string, now: Date, hooks: ClaimHook
     async (tx) => {
       if (root !== null) await lockWorktree(tx, root);
       await lockSession(tx, sessionId);
-      if (!(await isResumable(tx, sessionId))) return null;
+      if ((await findResumableSession(tx, sessionId)) === null) return null;
       await tx.queueSession.update({ where: { sessionId }, data: { worktreeRoot: root } });
       const items = await putClaimedItems(tx, sessionId, await findEligibleItems(tx, sessionId, root), now);
       await hooks.afterClaimRead?.();
@@ -123,9 +123,9 @@ export function buildWorktreeLockKey(root: string): string {
 
 /** After the claim commits, right before the spawn: a returned session, replaced since or not, or a new worktree occupant stops it. */
 export async function getRereadOutcome(claim: ResumeClaim): Promise<RereadOutcome> {
-  if (!(await isResumable(getPrisma(), claim.sessionId))) return "session_returned";
-  const row = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: claim.sessionId }, select: { worktreeRoot: true } });
-  if (row.worktreeRoot !== null && (await isWorktreeOccupied(getPrisma(), claim.sessionId, row.worktreeRoot))) return "shared_worktree";
+  const session = await findResumableSession(getPrisma(), claim.sessionId);
+  if (session === null) return "session_returned";
+  if (session.worktreeRoot !== null && (await isWorktreeOccupied(getPrisma(), claim.sessionId, session.worktreeRoot))) return "shared_worktree";
   return "spawn";
 }
 
@@ -161,10 +161,10 @@ async function lockWorktree(tx: Prisma.TransactionClient, root: string): Promise
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${buildWorktreeLockKey(root)}, 0))`;
 }
 
-async function isResumable(reader: RawReader, sessionId: string): Promise<boolean> {
-  const rows = await reader.$queryRaw<Array<{ isResumable: boolean }>>`
-    SELECT EXISTS (SELECT 1 FROM "monitor"."queue_sessions" s WHERE s."session_id" = ${sessionId}::uuid AND ${RESUMABLE_SESSION_SQL}) AS "isResumable"`;
-  return rows[0]?.isResumable === true;
+async function findResumableSession(reader: RawReader, sessionId: string): Promise<{ worktreeRoot: string | null } | null> {
+  const rows = await reader.$queryRaw<Array<{ worktreeRoot: string | null }>>`
+    SELECT s."worktree_root" AS "worktreeRoot" FROM "monitor"."queue_sessions" s WHERE s."session_id" = ${sessionId}::uuid AND ${RESUMABLE_SESSION_SQL}`;
+  return rows[0] ?? null;
 }
 
 // Session-wide gates first (marker, resume in flight, occupied worktree), then the per-item ones

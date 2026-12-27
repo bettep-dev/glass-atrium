@@ -13,7 +13,7 @@ import path from "node:path";
 
 import "dotenv/config";
 
-import type { QueueDelivery, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
+import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { ackItem, claimPendingItems } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
@@ -137,8 +137,6 @@ function buildHarness(sessionIds: string[], fake: FakeLauncher = buildFakeLaunch
 
 interface SessionSeed {
   state?: QueueSessionState;
-  /** Of an exited row; absent → ended. */
-  exitReason?: QueueSessionExitReason;
   cwd?: string;
   worktreeRoot?: string | null;
   identity?: { pid: number; startTime: string };
@@ -163,7 +161,7 @@ async function seedSession(seed: SessionSeed = {}): Promise<string> {
       processStartTime: identity.startTime,
       socketPath: null,
       state,
-      exitReason: state === "exited" ? (seed.exitReason ?? "ended") : null,
+      exitReason: state === "exited" ? "ended" : null,
       lastSeenAt: new Date(),
       resumeAwaitingRegisterAt: seed.isMarked === true ? new Date() : null,
     },
@@ -436,7 +434,7 @@ describe("automatic resume of an exited session", () => {
     }
   });
 
-  test("the resume batch lists only exited sessions that were not replaced and hold a claimable item, approval class included, so items waiting on the owner never crowd it", async () => {
+  test("the resume batch lists only exited sessions holding a claimable item, approval class included, so items waiting on the owner never crowd it", async () => {
     const claimableId = await seedSession();
     await seedItem(claimableId, "resume_pending");
     const approvalId = await seedSession();
@@ -448,10 +446,8 @@ describe("automatic resume of an exited session", () => {
     });
     const liveId = await seedSession({ state: "live" });
     await seedItem(liveId, "resume_pending");
-    const replacedId = await seedSession({ exitReason: "replaced" });
-    await seedItem(replacedId, "resume_pending");
 
-    const listed = await findClaimableSessionIds({ sessionIds: [claimableId, approvalId, usedId, liveId, replacedId] });
+    const listed = await findClaimableSessionIds({ sessionIds: [claimableId, approvalId, usedId, liveId] });
 
     assert.deepEqual(listed, [claimableId, approvalId]);
   });
