@@ -2,7 +2,7 @@
 // with no side effect: no listen, no timer, no process.exit, no DB connection (Prisma stays lazy). main.ts owns those.
 
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
@@ -12,7 +12,7 @@ import { registerRoutes } from "./routes/index.js";
 import { registerBrowserShutdownHook } from "./clauded-docs/browser-pool.js";
 import { registerAuditLogHook } from "./middleware/audit-log.js";
 import { registerRequestGuards } from "./request-guards.js";
-import { FRAME_DENY_HEADERS } from "./response-headers.js";
+import { getStaticHeaders } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
 import { setDisplayZone } from "./display-zone.js";
 import { createOwnerSession, setOwnerSession, setOwnerSessionGuardedElsewhere } from "./owner-session.js";
@@ -121,13 +121,18 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
 export async function registerSurface(app: FastifyInstance, queue?: QueueRouteOptions): Promise<void> {
   // the zone /api/health reports, sent with the shell → the page's first render is already in it
   setDisplayZone(app, DAY_BUCKET_TIMEZONE);
+  await registerStaticFiles(app);
+  await registerRoutes(app, queue);
+}
+
+/** @param root - the folder served at `/`; a test names one of its own */
+export async function registerStaticFiles(app: FastifyInstance, root: string = PUBLIC_ROOT): Promise<void> {
   await app.register(fastifyStatic, {
-    root: PUBLIC_ROOT,
+    root,
     prefix: "/",
     index: ["index.html"],
-    setHeaders: (reply) => {
-      reply.headers(FRAME_DENY_HEADERS);
+    setHeaders: (reply, file) => {
+      reply.headers(getStaticHeaders(relative(root, file)));
     },
   });
-  await registerRoutes(app, queue);
 }
