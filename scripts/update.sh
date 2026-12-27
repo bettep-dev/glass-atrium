@@ -2083,8 +2083,8 @@ update_create_agent_body() {
 }
 
 # Drive the three-anchor agent merge for every changed agents/<name>.md. Args:
-# $1 = new-release tree root · $2 = new manifest (its .version names the per-run
-# agents-bak before-image dir) · $3 = live install root.
+# $1 = new-release tree root · $2 = new manifest (its agent rows are the targets, its
+# .version names the per-run agents-bak before-image dir) · $3 = live install root.
 update_merge_agent_editable_regions() {
   local new_dir="$1" manifest="$2" root="$3"
   : "${manifest:?manifest}"
@@ -2141,9 +2141,8 @@ update_merge_agent_editable_regions() {
   _update_restore_index_rows=""
   _update_agent_create_failures=""
 
-  # Rows from the spine's merge-claimed list, never a glob of the release tree: that
-  # list is what the run hash-verified, so a member the manifest does not list is never
-  # read. An array rather than a piped loop — the merge below inherits the loop's stdin.
+  # Rows of the list the run hash-verified, never a glob of the release tree.
+  # An array rather than a piped loop — the merge below inherits the loop's stdin.
   claimed="$(spine_find_merge_claimed_files "${new_dir}" "${manifest}")"
   while IFS= read -r rel; do
     if [[ "${rel}" == agents/* ]]; then agent_rows+=("${rel}"); fi

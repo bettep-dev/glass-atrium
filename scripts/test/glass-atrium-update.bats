@@ -3956,7 +3956,6 @@ assert_withheld_from_every_roster() {
 # One release changing a byte-swapped file, an agent body and all four roster files, and adding an
 # agent; the install lacks one roster file. Every release file says "vendor-new".
 seed_merge_claimed_release() {
-  mkdir -p -- "${INSTALL}" "${NEWSRC}" "${STATE}"
   seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a
   seed_roster_quartet "${INSTALL}" "vendor-old" dev-a
   mv -- "${INSTALL}/hooks/inject-scope-rules.sh" "${STATE}/withheld-hook"
@@ -3973,12 +3972,9 @@ seed_merge_claimed_release() {
     'agents/dev-a.md' 'agents/dev-new.md' 'scripts/tool.sh'
 }
 
-# Content hash and path of every file under the install and the updater's state.
+# Checksum and path of every file under the install and the updater's state.
 get_written_digest() {
-  local file
-  while IFS= read -r file; do
-    printf '%s %s\n' "$(sha256_of "${file}")" "${file}"
-  done < <(find "${INSTALL}" "${STATE}" -type f | LC_ALL=C sort)
+  find "${INSTALL}" "${STATE}" -type f -exec cksum {} + | LC_ALL=C sort
 }
 
 @test "a merge-claimed release file off its manifest hash refuses the run before anything is written" {
@@ -3995,6 +3991,8 @@ get_written_digest() {
     "a roster file the manifest does not list|unlist|hooks/lib/styleref-roster.sh|1"
   )
   local top="${WORK}" row name change rel has_swap before i=0
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
   for row in "${rows[@]}"; do
     IFS='|' read -r name change rel has_swap <<<"${row}"
     i=$((i + 1))
@@ -4003,7 +4001,7 @@ get_written_digest() {
     seed_merge_claimed_release
     [[ "${has_swap}" -eq 1 ]] || cp -- "${NEWSRC}/scripts/tool.sh" "${INSTALL}/scripts/tool.sh"
     case "${change}" in
-      damage) sed 's/vendor-new/damaged/g' "${NEWSRC}/${rel}" >"${WORK}/changed" && cp -- "${WORK}/changed" "${NEWSRC}/${rel}" ;;
+      damage) printf '\n' >>"${NEWSRC}/${rel}" ;;
       unhash) jq --arg p "${rel}" 'del(.hashes[$p])' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
       unlist) jq --arg p "${rel}" 'del(.hashes[$p]) | .files -= [$p]' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
     esac
@@ -4016,7 +4014,6 @@ get_written_digest() {
     [[ "$(get_written_digest)" == "${before}" ]] \
       || { echo "${name}: files written by a refused run"; diff <(printf '%s\n' "${before}") <(get_written_digest); return 1; }
   done
-  WORK="${top}"
 }
 
 @test "a release at its manifest hashes still merges its agent bodies and roster files" {
