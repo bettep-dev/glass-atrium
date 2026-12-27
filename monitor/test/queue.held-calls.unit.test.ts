@@ -2,18 +2,26 @@
 // twice, the caps, the lapse, the one call held per agent, the closes with their counts, and the one release of a pressed deny.
 // Runner: npx tsx --test test/queue.held-calls.unit.test.ts (no database)
 
-import test, { describe } from "node:test";
+import test, { type TestContext, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import Fastify, { type FastifyInstance } from "fastify";
+
+import { logger } from "../src/server/logger.js";
+import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { getMarkedCall } from "../src/server/queue/call-marks.js";
-import { type CloseReason, HELD_CALL_LIMIT, type HeldCallAnswer, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
+import { type CloseReason, HELD_CALL_LIMIT, type HeldCallAnswer, HeldCallRepository, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import type { NameRepeat } from "../src/server/queue/event-values.js";
+import { registerQueueRoutes } from "../src/server/routes/queue.js";
+import { TEST_DB_SELECTED_ENV } from "../src/server/test-db-guard.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, RELEASE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
+const MONITOR_PORT = 16149;
+const MONITOR_HOST = `127.0.0.1:${MONITOR_PORT}`;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
 const MAIN = { sessionId: SESSION_ID, agentId: null };
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
@@ -70,6 +78,37 @@ function getRefusal(act: () => unknown): QueueRequestError {
     return error;
   }
   assert.fail("expected the call to be refused");
+}
+
+/** Every audit row a writer tries, in order: with no test database selected the client refuses each one, and its writer logs what it was for. */
+function getTriedAuditRows(t: TestContext): unknown[] {
+  const tried: unknown[] = [];
+  const marker = process.env[TEST_DB_SELECTED_ENV];
+  delete process.env[TEST_DB_SELECTED_ENV];
+  t.after(() => {
+    if (marker !== undefined) process.env[TEST_DB_SELECTED_ENV] = marker;
+  });
+  t.mock.method(logger, "warn", ({ err, ...row }: { err: Error }) => {
+    assert.match(err.message, /^\[test-db-guard\]/);
+    tried.push(row);
+  });
+  return tried;
+}
+
+/** The queue routes behind the audit hook, as the monitor serves them; they share the process's one store. */
+async function createRouteApp(t: TestContext): Promise<FastifyInstance> {
+  const app = Fastify({ loggerInstance: logger, disableRequestLogging: true });
+  t.after(() => app.close());
+  registerAuditLogHook(app);
+  await registerQueueRoutes(app, {
+    port: MONITOR_PORT,
+    homeDir: "/srv/home",
+    cliPath: "/srv/atrium-queue.sh",
+    imageDir: "/srv/images",
+    scannerPath: REPO_SECRET_SCANNER_PATH,
+    hostProgramPath: null,
+  });
+  return app;
 }
 
 describe("digest rule", () => {
@@ -448,6 +487,21 @@ describe("closes", () => {
       assert.deepEqual(store.find(other.id), otherBefore);
     });
   }
+
+  test("the request that opens a hold and the end of one try one audit row each, and the polls of its hook none", async (t) => {
+    const tried = getTriedAuditRows(t);
+    const app = await createRouteApp(t);
+    const bytes = buildEvent();
+    const held = heldCalls.open(bytes, sha256(bytes));
+    const poll = async (route: string) => (await app.inject({ method: "POST", url: `/api/queue/held-calls/${route}`, headers: { host: MONITOR_HOST }, payload: { ...held } })).json();
+
+    const replies = [await poll("ask"), await poll("ask"), await poll("collect")];
+    await app.inject({ method: "POST", url: "/api/queue/held-calls/open", headers: { host: MONITOR_HOST } });
+    heldCalls.close(held.id, "listing");
+
+    assert.deepEqual(replies, [{ isHeld: true, hasAnswer: false }, { isHeld: true, hasAnswer: false }, { answer: null }]);
+    assert.deepEqual(tried, [{ url: "/api/queue/held-calls/open" }, { sessionId: SESSION_ID, callId: held.id, reason: "listing" }]);
+  });
 
   test("a lapse nobody met before is in the counts read first", () => {
     const { store, advance } = createStore();
