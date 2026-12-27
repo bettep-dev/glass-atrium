@@ -129,14 +129,13 @@ export async function registerSurface(app: FastifyInstance, queue?: QueueRouteOp
   await registerRoutes(app, queue);
 }
 
-/** @param root - the folder served at `/`; a test names one of its own */
-export async function registerStaticFiles(app: FastifyInstance, root: string = PUBLIC_ROOT): Promise<void> {
+export async function registerStaticFiles(app: FastifyInstance): Promise<void> {
   await app.register(fastifyStatic, {
-    root,
+    root: PUBLIC_ROOT,
     prefix: "/",
     index: ["index.html"],
     setHeaders: (reply, file) => {
-      reply.headers(getStaticHeaders(relative(root, file)));
+      reply.headers(getStaticHeaders(relative(PUBLIC_ROOT, file)));
     },
   });
 }
