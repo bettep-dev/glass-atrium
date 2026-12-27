@@ -423,6 +423,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
+- An agent's outcome record is built from the turn that just ended, bounded by the
+  newest message that started a turn; a message sent while the agent works belongs
+  to the running turn. A turn that ends without a `[COMPLETION]` block gets a
+  synthesized record of its own tool calls and files, or none when it called no
+  tool; an earlier turn's block is recorded once, for that turn. The
+  `budget-truncation` label counts the tool calls of that turn only.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
