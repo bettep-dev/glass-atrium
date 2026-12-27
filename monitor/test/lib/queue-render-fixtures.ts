@@ -119,7 +119,7 @@ function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>):
     isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
     answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, ownerWithdrawnAt: null, sendId: null,
     attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [], misses: { count: 0, lastAt: null }, isDeliveryWindowOpen: false,
-    deviation: null, skipReason: null, canResend: false, canRemove: false, canSendOn: false, sentOn: { fromId: null, toId: null }, relay: null, scanApproval: null,
+    deviation: null, skipReason: null, canResend: false, canRemove: false, canSendOn: false, sentOn: { fromId: null, toId: null }, relay: null, scanApproval: null, prompt: null,
     ...fields,
   };
 }
@@ -945,4 +945,22 @@ export function getScanApprovalFixture(rest: QueueFixture = getRestFixture()): Q
     [SCAN_IDS.long]: buildScanRead([getScanLine("**b** <b>x</b> ## h | a | ``` U+200B"), longLine, "const x = process.env.HOME;"]),
   };
   return { ...rest, items: [...items, ...rest.items], done: [...done, ...(rest.done ?? [])], scanReads };
+}
+
+export const PROMPT_ID = 821;
+
+/** `rest` plus an open permission prompt: a subagent's two calls, the later one on a path wider than a phone's line. */
+export function getPermissionPromptFixture(rest: QueueFixture = getRestFixture()): QueueFixture {
+  const item = buildItem(PROMPT_ID, "harbor", {
+    kind: "report", title: "Waiting at a permission prompt", body: "The server's fixed words.", askedAt: getAt(5),
+    prompt: {
+      asker: { kind: "agent", type: SCAN_AGENT, idTail: "5ca1ab1e" },
+      calls: [
+        { tool: "Bash", summary: "git", isWithheld: false, reportedAt: getAt(5) },
+        { tool: "Write", summary: SCAN_PATH, isWithheld: false, reportedAt: getAt(4) },
+      ],
+      isConfirmed: false, confirmedAt: getAt(3),
+    },
+  });
+  return { ...rest, items: [...rest.items, item] };
 }

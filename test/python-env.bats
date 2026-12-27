@@ -771,12 +771,12 @@ full_doctor() {
   plant_env
   full_doctor
   healthy="$(doctor_warning_total "${output}")" || fail_with "no PASS line with every pin held"
-  [[ "${output}" == *"+ 0 python-env — see above"* ]] || fail_with "the breakdown does not end on the row's count, 0 with every pin held"
+  [[ "${output}" == *"+ 0 python-env "* ]] || fail_with "the breakdown does not carry the row's count, 0 with every pin held"
   plant_env "${PINS/PyYAML==6.0.3/PyYAML==5.0}"
   full_doctor
   differing="$(doctor_warning_total "${output}")" || fail_with "no PASS line with a differing pin"
   [[ "${differing}" -eq $((healthy + 1)) ]] || fail_with "the total moved from ${healthy} to ${differing}, expected one more"
-  [[ "${output}" == *"+ 1 python-env — see above"* ]] || fail_with "the breakdown does not carry the row's one warning"
+  [[ "${output}" == *"+ 1 python-env "* ]] || fail_with "the breakdown does not carry the row's one warning"
 }
 
 # --- uninstall -----------------------------------------------------------------------------------

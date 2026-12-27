@@ -739,19 +739,33 @@ hook_get_multi_unit_advice() {
 # hooks/ga_paths.py. Default-only change: an exported GA_DATA_ROOT still redirects both roots.
 HOOK_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
 HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
-# One empty file per running subagent (agent-tracker.sh: SubagentStart writes, SubagentStop removes).
-# A truncated agent fires no SubagentStop → a marker older than the TTL counts as dead, not running.
+# One file per running subagent of any session and profile (agent-tracker.sh: SubagentStart writes,
+# SubagentStop removes), holding what the start event says of the agent (hook_set_live_child_marker).
+# A truncated agent fires no SubagentStop → a marker older than the TTL, or from before the last boot, counts
+# as dead, not running.
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
+# A marker from before the last boot names an agent the restart cut off: the clean-up keeps it this long.
+LIVE_CHILD_CUT_KEEP_MIN=10080
+# What the marker of an ended agent said, kept this long: past the time limit of the stop's other hook, which can
+# still send the agent back to work (lib/open-stop.sh → create_send_back). Never counted as live.
+ENDED_CHILD_DIR="${HOOK_DATA_DIR}/ended-children"
+# shellcheck disable=SC2034  # read by agent-tracker.sh
+ENDED_CHILD_KEEP_MIN=60
 # The open stops of teammates: marks, send-back state and named commands (lib/open-stop.sh). A mark older
 # than LIVE_CHILD_TTL_MIN is no longer listed.
 # shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
 OPEN_STOP_DIR="${HOOK_DATA_DIR}/open-stops"
 
-# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh). Never the environment,
-# monitor/.env or config.toml, which an agent session can change: only the install-time pin
-# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it), read when it
-# is a regular file this user owns that group and others cannot write, else the shipped default port.
+# The shape a trust file is read in and the reader of the recorded port. A missing lib leaves both undefined: the
+# lookup below then asks the default port, and no trust list is read.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
+  source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
+fi
+# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh): the install-time pin
+# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it) where
+# lib/monitor-port-pin.sh reads one from it, else the shipped default port.
 # Host is fixed too: queue_send only ever dials 127.0.0.1.
 HOOK_MONITOR_PORT_PIN="${HOOK_DATA_DIR}/monitor-port.pin"
 HOOK_DEFAULT_MONITOR_PORT=16145
@@ -759,25 +773,9 @@ HOOK_DEFAULT_MONITOR_PORT=16145
 # The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
 # that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
 HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
-# True when $1 is a regular file, not a link, that this user owns and group and others cannot write:
-# the only shape a trust file is read in. Args: $1=path.
-hook_owner_only_file() {
-  local mode=""
-  [[ -f "${1}" && ! -L "${1}" && -O "${1}" ]] || return 1
-  mode="$(stat -c '%a' -- "${1}" 2>/dev/null || stat -f '%Lp' -- "${1}" 2>/dev/null || true)"
-  [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]
-}
 hook_approval_port() {
-  local pin="${HOOK_MONITOR_PORT_PIN}" val=""
-  # shellcheck disable=SC2310  # predicate: status 1 is the default-port branch
-  if hook_owner_only_file "${pin}"; then
-    IFS= read -r val <"${pin}" || true
-  fi
-  if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
-    printf '%s\n' "$((10#${val}))"
-  else
-    printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
-  fi
+  # shellcheck disable=SC2310  # status 1 is the default-port branch
+  hook_get_pinned_port "${HOOK_MONITOR_PORT_PIN}" 2>/dev/null || printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
 }
 
 # Prints the git top-level of the file $1, looked up from the file's own directory; nothing outside a
@@ -819,19 +817,58 @@ hook_project_tools_trusted() {
   return 1
 }
 
-# Writes the live-child marker of one agent; a non-zero status means no marker. Args: $1=marker key.
+# Writes the live-child marker of one agent; a non-zero status means no marker. With no body, a marker that
+# exists keeps what it holds and only its time is renewed; one that is gone takes up what agent-tracker.sh kept
+# of it, its first start time included; else it is empty, an agent nothing is known of.
+# Args: $1=marker key, $2=body, one key=value line each: type, session, project, transcript, started
+# (agent-tracker.sh writes it; lib/machine-state.sh → machine_get_agents reads it).
 hook_set_live_child_marker() {
-  mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null && : >"${LIVE_CHILD_DIR}/${1}"
+  local marker="${LIVE_CHILD_DIR}/${1}"
+  mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null || return
+  if [[ -n "${2:-}" ]]; then
+    printf '%s\n' "${2}" >"${marker}"
+  else
+    [[ -s "${marker}" ]] || mv -f -- "${ENDED_CHILD_DIR}/${1}" "${marker}" 2>/dev/null || true
+    touch -- "${marker}"
+  fi
 }
 
-# Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
+# The last boot as find reads a date; for no number a date before every marker. Args: $1=epoch seconds
+_hook_get_boot_date() {
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    date -r "${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+    date -d "@${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+  fi
+  printf '2000-01-01 00:00:00\n'
+}
+
+# The three readers below take the last boot from their caller (lib/machine-state.sh → machine_get_boot), so this
+# file loads no other for it. Without one no marker counts as older than the boot, and age alone decides.
+
+# Paths of the live agents' markers, one a line: younger than LIVE_CHILD_TTL_MIN and than the last boot.
+# Nothing with no store; rc 1 = the store cannot be read. Args: $1=last boot, epoch seconds
+hook_find_live_children() {
+  local boot
+  [[ -d "${LIVE_CHILD_DIR}" ]] || return 0
+  boot="$(_hook_get_boot_date "${1:-}")"
+  find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" -newermt "${boot}" 2>/dev/null || return 1
+}
+
+# Paths of the markers the clean-up may remove, NUL after each: past LIVE_CHILD_TTL_MIN, and those from
+# before the last boot only past LIVE_CHILD_CUT_KEEP_MIN. Args: $1=last boot, epoch seconds
+hook_find_stale_live_children() {
+  local boot
+  boot="$(_hook_get_boot_date "${1:-}")"
+  find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" \
+    \( -newermt "${boot}" -o -mmin "+${LIVE_CHILD_CUT_KEEP_MIN}" \) -print0 2>/dev/null || true
+}
+
+# Live agents = markers hook_find_live_children lists; 0 with no store; rc 1 = the store cannot be read.
+# Args: $1=last boot, epoch seconds
 hook_get_live_child_count() {
   local listing line count=0
-  [[ -d "${LIVE_CHILD_DIR}" ]] || {
-    printf '0\n'
-    return 0
-  }
-  listing="$(find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null)" || return 1
+  # shellcheck disable=SC2310  # its status 1 is passed on
+  listing="$(hook_find_live_children "${1:-}")" || return 1
   while IFS= read -r line; do
     [[ -z "${line}" ]] || count=$((count + 1))
   done <<<"${listing}"

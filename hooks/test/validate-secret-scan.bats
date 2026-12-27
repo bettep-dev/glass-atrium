@@ -378,7 +378,7 @@ make_hook_layout() {
   local root="${1}" lib
   mkdir -p "${root}/hooks/lib" "${root}/scripts/lib"
   cp "${HOOK_SH}" "${BATS_TEST_DIRNAME}/../hook-utils.sh" "${root}/hooks/"
-  for lib in pipe-drain bounded-wait scan-approval; do
+  for lib in pipe-drain bounded-wait scan-approval monitor-port-pin; do
     cp "${BATS_TEST_DIRNAME}/../lib/${lib}.sh" "${root}/hooks/lib/"
   done
   for lib in queue-session atrium-config path-guard; do
@@ -1098,11 +1098,16 @@ check_default_port_asked() {
     || { echo "${1}: status ${status}, asked: ${asked}; ${output}"; return 1; }
 }
 
-@test "a group-writable or symlinked port pin is not trusted" {
+@test "a port pin that is missing, holds no port, is group-writable or a link sends the lookup to the default port" {
   local pin
   use_monitor_stub
   use_recording_curl
   pin="${GA_DATA_ROOT}/data/monitor-port.pin"
+  mv -- "${pin}" "${BATS_TEST_TMPDIR}/good.pin"
+  check_default_port_asked "no pin" || return 1
+  (umask 077 && printf 'port\n' >"${pin}")
+  check_default_port_asked "a pin without a port" || return 1
+  mv -f -- "${BATS_TEST_TMPDIR}/good.pin" "${pin}"
   chmod 664 "${pin}"
   check_default_port_asked "group-writable pin" || return 1
   # the link's target alone would be trusted → only the link is at fault

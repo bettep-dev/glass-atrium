@@ -13,6 +13,21 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
+  order of arrival and ask who holds it; agents can read the folder that records
+  the holders but not write it. `--help` lists the forms and exit statuses.
+  `--max-wait` counts from the end of the first try, however long that took.
+- `scripts/ga-wait.sh pid <number>` says whether a process with that number
+  still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
+  else of the process.
+- A session can ask how loaded this machine is: `scripts/machine-state.sh`
+  answers free, busy, full or under strain, with the reason, every reading, free
+  disk space and the live agents of all sessions and profiles, as text or with
+  `--json`; `--log` writes the readings every ten seconds, one run at a time,
+  and ends after a day.
+  An agent that a restart cut off no longer counts as live, there or in the note
+  at a main-session commit. The limits are the new `[load_limit]` table of
+  `config.toml`; nothing is held or refused.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -112,6 +127,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   answer or order; the receiving session reads that another session wrote the
   question and that only the owner's answer counts, once. This change carries a
   database migration.
+- The Queue page shows a permission prompt that waits at a terminal, after
+  about 30 to 60 seconds: the session, the agent inside it, the tool, and since
+  when. The entry is a report and not verified, and an empty page does not
+  prove that nothing waits. The prompt is still answered at the terminal, and
+  its item goes when the agent goes on. Only sessions started after the update
+  report their prompts. If none ever appears, run glass-atrium doctor: it says
+  when the monitor's port is not recorded. On Linux it is not tested yet.
 
 ### Changed
 
@@ -1003,6 +1025,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- An agent's Bash command that can print an environment, or the arguments of
+  processes not picked by number, is refused before it runs, and the refusal
+  says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
+  the command's text, so a listing inside a script still runs.
 - A stored document's own CSS stays inside its body in the monitor's viewer
   in more cases: at-rules the viewer does not know are not passed on, a nested
   rule that could match outside its parent is dropped, and the box around the
@@ -1138,6 +1164,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the like) stay as set and are reported; session start warns when a file tries.
   `glass-atrium doctor` also names the variables bash acts on before a hook's
   first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
+- Session start and `glass-atrium doctor` also name four switches of Claude Code
+  itself when a project's settings `env` sets them:
+  `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `CLAUDE_CODE_SHELL_PREFIX`,
+  `CLAUDE_CODE_SHELL` and `CLAUDE_ENV_FILE`.
+  Session start names a project settings file it could not read as `unreadable`,
+  and both read a project's settings that name `HOME` as the project's, wherever
+  `HOME` points.
+- The session-start warning about a project's settings says a hook cannot undo
+  the shell's start-up names and Claude Code's own switches (`CLAUDE_*`), as
+  well as `disableAllHooks` and the search paths.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
