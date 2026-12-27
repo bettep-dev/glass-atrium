@@ -13,7 +13,7 @@ import path from "node:path";
 
 import "dotenv/config";
 
-import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/generated/prisma/client.js";
+import type { QueueDelivery, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { ackItem, claimPendingItems } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
@@ -137,6 +137,8 @@ function buildHarness(sessionIds: string[], fake: FakeLauncher = buildFakeLaunch
 
 interface SessionSeed {
   state?: QueueSessionState;
+  /** Of an exited row; absent → ended. */
+  exitReason?: QueueSessionExitReason;
   cwd?: string;
   worktreeRoot?: string | null;
   identity?: { pid: number; startTime: string };
@@ -161,7 +163,7 @@ async function seedSession(seed: SessionSeed = {}): Promise<string> {
       processStartTime: identity.startTime,
       socketPath: null,
       state,
-      exitReason: state === "exited" ? "ended" : null,
+      exitReason: state === "exited" ? (seed.exitReason ?? "ended") : null,
       lastSeenAt: new Date(),
       resumeAwaitingRegisterAt: seed.isMarked === true ? new Date() : null,
     },
@@ -172,6 +174,14 @@ async function seedSession(seed: SessionSeed = {}): Promise<string> {
 /** A live row for a fresh process: its own pid, so no register marks another row replaced. */
 async function seedLiveSession(cwd: string, worktreeRoot: string | null = null): Promise<string> {
   return seedSession({ state: "live", cwd, worktreeRoot, identity: await spawnLiveProcess() });
+}
+
+/** Registers a new session id for the process: a second one replaces the first. */
+async function registerNew(pid: number, cwd: string): Promise<string> {
+  const sessionId = randomUUID();
+  trackedSessionIds.push(sessionId);
+  await registerSession({ sessionId, pid, cwd }, dir.home);
+  return sessionId;
 }
 
 async function seedItem(sessionId: string, status: QueueItemStatus, options: { isApprovalClass?: boolean; nextAttempt?: number } = {}): Promise<bigint> {
@@ -426,7 +436,7 @@ describe("automatic resume of an exited session", () => {
     }
   });
 
-  test("the resume batch lists only exited sessions holding a claimable item, approval class included, so items waiting on the owner never crowd it", async () => {
+  test("the resume batch lists only exited sessions that were not replaced and hold a claimable item, approval class included, so items waiting on the owner never crowd it", async () => {
     const claimableId = await seedSession();
     await seedItem(claimableId, "resume_pending");
     const approvalId = await seedSession();
@@ -438,8 +448,10 @@ describe("automatic resume of an exited session", () => {
     });
     const liveId = await seedSession({ state: "live" });
     await seedItem(liveId, "resume_pending");
+    const replacedId = await seedSession({ exitReason: "replaced" });
+    await seedItem(replacedId, "resume_pending");
 
-    const listed = await findClaimableSessionIds({ sessionIds: [claimableId, approvalId, usedId, liveId] });
+    const listed = await findClaimableSessionIds({ sessionIds: [claimableId, approvalId, usedId, liveId, replacedId] });
 
     assert.deepEqual(listed, [claimableId, approvalId]);
   });
@@ -534,6 +546,23 @@ describe("pre-spawn re-read", () => {
     assert.equal(await getStatus(itemId), "answered");
   });
 
+  test("a session that returned and was replaced after the claim, outside every worktree, is not started", async () => {
+    const { pid } = await spawnLiveProcess();
+    const cwd = newFixtureDir("returned-replaced");
+    const sessionId = await seedSession({ cwd });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const returnAndReplace = async () => {
+      await registerSession({ sessionId, pid, cwd }, dir.home);
+      await registerNew(pid, cwd);
+    };
+    const harness = buildHarness([sessionId], undefined, { hooks: { beforeReread: returnAndReplace } });
+
+    await runPasses(harness, 1);
+
+    assert.equal(harness.fake.calls.length, 0);
+    assert.deepEqual((await getResumeRows(itemId)).map((row) => [row.result, row.abortReason]), [["aborted", "session_returned"]]);
+  });
+
   test("a resume aborted because its session returned holds no window and is no miss: the item lapses with its pull and is offered three times", async (t) => {
     const identity = await spawnLiveProcess();
     const cwd = newFixtureDir("aborted-window");
@@ -622,23 +651,29 @@ describe("worktree occupancy", () => {
     assert.equal(harness.fake.calls.length, 0);
   });
 
-  test("a replaced row always shares its worktree with the row that replaced it and is not resumed", async () => {
-    const repo = makeRepo(newFixtureDir("replaced"));
-    const identity = await spawnLiveProcess();
-    const [oldId, newId] = [randomUUID(), randomUUID()];
-    trackedSessionIds.push(oldId, newId);
-    await registerSession({ sessionId: oldId, pid: identity.pid, cwd: repo }, dir.home);
-    const itemId = await seedItem(oldId, "resume_pending");
-    await registerSession({ sessionId: newId, pid: identity.pid, cwd: repo }, dir.home);
-    await getPrisma().queueItem.update({ where: { id: itemId }, data: { status: "resume_pending" } });
-    const harness = buildHarness([oldId, newId]);
+  const replacedRows: Array<{ name: string; successor: "same" | "elsewhere"; isSuccessorEnded: boolean }> = [
+    { name: "while its successor runs in the same worktree", successor: "same", isSuccessorEnded: false },
+    { name: "while its successor runs in another worktree", successor: "elsewhere", isSuccessorEnded: false },
+    { name: "after its successor ended", successor: "same", isSuccessorEnded: true },
+  ];
+  for (const row of replacedRows) {
+    test(`a replaced session is neither listed, claimed nor started ${row.name}`, async () => {
+      const repo = makeRepo(newFixtureDir("replaced"));
+      const { pid } = await spawnLiveProcess();
+      const oldId = await registerNew(pid, repo);
+      const newId = await registerNew(pid, row.successor === "same" ? repo : makeRepo(newFixtureDir("successor")));
+      if (row.isSuccessorEnded) await deregisterSession({ sessionId: newId, pid });
+      await seedItem(oldId, "resume_pending");
+      const harness = buildHarness([oldId, newId]);
 
-    await runPasses(harness, 2);
+      const listed = await findClaimableSessionIds({ sessionIds: [oldId, newId] });
+      await runPasses(harness, 2);
+      const claim = await claimResume(oldId, new Date());
 
-    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: oldId } })).exitReason, "replaced");
-    assert.equal(harness.fake.calls.length, 0);
-    assert.equal((await getSkipReason(itemId))?.kind, "shared_worktree");
-  });
+      assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: oldId } })).exitReason, "replaced");
+      assert.deepEqual({ listed, spawns: harness.fake.calls.length, claim }, { listed: [], spawns: 0, claim: null });
+    });
+  }
 
   const refreshRows: Array<{ name: string; occupant: "live-empty-root" | "marked-empty-root" | "in-flight-empty-root"; exitedRootStored: boolean; expected: { markedOccupants: number; hasUnmarkedOccupant: boolean } }> = [
     { name: "an exited row with an empty stored root re-derives it at claim and sees the live row", occupant: "live-empty-root", exitedRootStored: false, expected: { markedOccupants: 0, hasUnmarkedOccupant: true } },
