@@ -131,6 +131,13 @@ const PROMPT_ROWS_CID = "2026-12-26T1752_q933-notice-build_9e4d";
 const PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
 // eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
 const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
+// the three browser-notification rows appended after the permission-prompt rows, five reasons re-signed in place for them
+const PUSH_ROWS_CID = "2026-12-27T1711_webpush-s45_3c1f";
+const SIGNED_PUSH_LINES = [
+  "GET /api/queue/owner/push remote-admin",
+  "POST /api/queue/owner/push/subscribe remote-admin",
+  "POST /api/queue/owner/push/unsubscribe remote-admin",
+];
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 // the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
@@ -151,7 +158,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits and permission-prompt sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt and browser-notification sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -362,7 +369,7 @@ const RESIGNED_CLAUSES = [
     route: "GET /api/queue/owner/items/:id",
     replaced: "writes nothing — page only by a new sign-off that names the page call site",
     signed:
-      "writes nothing — page only by a new sign-off that names the page call site; the fields for Remove, for Send to another session, for how the session ended and for the item it came from or went to are those of the owner list and the orders threads, and an item the owner removed or sent on keeps its answer and text in this owner view",
+      "writes nothing — class page only by a new sign-off; the fields for Remove, for Send to another session, for how the session ended and for the item it came from or went to are those of the owner list and the orders threads, and an item the owner removed or sent on keeps its answer and text in this owner view",
   },
   {
     route: "GET /api/queue/owner/orders",
@@ -442,6 +449,36 @@ const RESIGNED_CLAUSES = [
     signed:
       "work function not opened; handler read: when the call ends the session, the session's permission-prompt reports leave the in-memory store and its open permission-prompt items are withdrawn, so a false call can hide a prompt that still waits at the terminal; no prompt is allowed, denied or answered",
   },
+  {
+    route: "GET /*",
+    replaced: "sign-in assets need their own exact-path allowlist, not this wildcard",
+    signed:
+      "sign-in assets need their own exact-path allowlist, not this wildcard; it also serves the notification worker's script, push/worker.js, by that exact name with a policy of its own that names no allowed source (default-src 'none', frame-ancestors 'none'), nosniff and no-cache, on both listeners; Service-Worker-Allowed is never sent, so the worker's reach is its own folder, which holds no page; every other file gets the frame rule",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "page call site not shown to this sign-off, so not a page function",
+    signed:
+      "called by the page on this computer alone (queue.jsx getItemQ via useLandedItemQ): when the address a page was loaded at names an item, as a click on a notification does, the page reads that one item while its loaded rows leave it out, again with each read of the list until the item is no longer open; a registered device's page leaves the read out and the remote listener refuses it, so the class stays agent",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id/scan-approval",
+    replaced: "and the page registers no service worker",
+    signed:
+      "and the one service worker the page registers, the notification worker, handles no request and controls no page, so it neither sees nor keeps the reply",
+  },
+  {
+    route: "POST /api/queue/items",
+    replaced: "a secret-approval post carries no session text to scan.",
+    signed:
+      "a secret-approval post carries no session text to scan. While the owner has notifications on in a browser, an open item posted here can lead to an outbound message: the monitor's own sender, never this route, reads the waiting items and sends each subscribed browser, encrypted and through the one push host fixed in the code, the counts of waiting items by kind and, when one item is new, its kind and number, never a title, body, option, name or path; at most one attempt a minute per browser; a secret-approval item counts only while the store holds its request linked, a probe session's item never, and with no browser subscribed nothing is sent.",
+  },
+  {
+    route: "POST /api/queue/permission-prompts",
+    replaced: "and wakes no session.",
+    signed:
+      "and wakes no session. While the owner has notifications on in a browser, an open prompt item can also lead to a notification there, a false report's included: it shows the kind and the counts of waiting items and carries at most the item's number, never the session, the agent, the tool or the short field, at most one attempt a minute per browser.",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -471,8 +508,10 @@ const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda4
 const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the 123-row table the permission-prompt rows extend → its digest still verifies over the live table's leading rows
 const OWNER_ACTS_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
+// the 125-row table the browser-notification rows extend → its digest still verifies over the live table's leading rows
+const PROMPT_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
+const SIGNED_TABLE = { rowCount: 128, sha256: "249746cf3e221946bb76726388cbb583ef38106a9c5cb6673389f39b68b0754e" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -540,9 +579,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the eight permission-prompt reasons it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the browser-notification rows and reasons it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_REASONS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PUSH_ROWS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -568,6 +607,7 @@ describe("reviewer sign-offs", () => {
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, OWNER_ACTS_TABLE.rowCount)), OWNER_ACTS_TABLE.sha256, "before the permission-prompt append, the two uncalled rows left out");
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, PROMPT_TABLE.rowCount)), PROMPT_TABLE.sha256, "before the browser-notification append, the two uncalled rows left out");
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -610,14 +650,15 @@ describe("reviewer sign-offs", () => {
         [[RELAY_ANSWER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, REOFFER_CID],
         [[REOFFER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, RELAY_LIMITS_CID],
         [[RELAY_LIMITS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, PROMPT_ROWS_CID],
-        [[PROMPT_ROWS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, PROMPT_REASONS_CID],
+        [[PROMPT_ROWS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, PROMPT_REASONS_CID],
+        [[PROMPT_REASONS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, PUSH_ROWS_CID],
       ],
     );
   });
 
   test("every row past the first 94 of the table with the two uncalled rows put back is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES, ...SIGNED_PUSH_LINES]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {
