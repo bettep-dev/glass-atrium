@@ -231,26 +231,65 @@ export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   });
 }
 
+/** Rows `i` that wait for the owner → the badge and every notification count these, so the two never disagree. */
+const WAITING_ITEM_FILTER = Prisma.sql`i."status" = 'open' AND i."kind"::text <> 'relay' AND ${NOT_PROBE_ITEM_FILTER}`;
+
+// ponytail: approvals first, then the newest, past this many the oldest others are not counted → upgrade: count them in the database
+const WAITING_READ_MAX = 1_000;
+
+/** What a waiting item is to its owner, in the order a notification names them. */
+export const WAITING_KINDS = ["approval", "prompt", "decision", "report"] as const;
+export type WaitingKind = (typeof WAITING_KINDS)[number];
+
+/** Number and kind alone → no text of an item can pass from here into a notification. */
+export interface WaitingItem {
+  readonly id: bigint;
+  readonly kind: WaitingKind;
+}
+
+type WaitingRow = Pick<QueueItem, "id" | "isApprovalClass" | "secretRequestId" | "promptReportId"> & { readonly kind: string };
+
+/** The items the badge counts as awaiting, oldest first, a secret approval only while its request is linked. */
+export async function findWaitingItems(client: Prisma.TransactionClient = getPrisma()): Promise<WaitingItem[]> {
+  const rows = await client.$queryRaw<WaitingRow[]>`
+    SELECT i."id", i."kind"::text AS "kind", i."approval_class" AS "isApprovalClass", i."secret_request_id" AS "secretRequestId", i."prompt_report_id" AS "promptReportId"
+      FROM "monitor"."queue_items" i WHERE ${WAITING_ITEM_FILTER}
+      ORDER BY i."approval_class" DESC, i."id" DESC LIMIT ${WAITING_READ_MAX}`;
+  return toWaitingItems(rows).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+export function toWaitingItems(rows: readonly WaitingRow[]): WaitingItem[] {
+  return rows
+    .filter(({ secretRequestId }) => secretRequestId === null || secretRequests.isLinked(secretRequestId))
+    .map((row) => ({ id: row.id, kind: getWaitingKind(row) }));
+}
+
+function getWaitingKind(row: WaitingRow): WaitingKind {
+  if (row.isApprovalClass) return "approval";
+  if (row.promptReportId !== null) return "prompt";
+  return row.kind === "decision" ? "decision" : "report";
+}
+
 /** An answered or delivering item is a deviation only by its misses (getMissedCount). */
-export async function getCount(): Promise<QueueCount> {
+export async function getCount(client: Prisma.TransactionClient = getPrisma()): Promise<QueueCount> {
   const [[row], missedCount] = await Promise.all([
-    getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
+    client.$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
       SELECT
-        count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
+        count(*) FILTER (WHERE ${WAITING_ITEM_FILTER}) AS "awaiting",
         count(*) FILTER (WHERE "status"::text IN (${Prisma.join(DEVIATION_STATUSES)})) AS "deviations",
-        floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE "status" = 'open')))::int AS "oldest_age_seconds"
+        floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE ${WAITING_ITEM_FILTER})))::int AS "oldest_age_seconds"
       FROM "monitor"."queue_items" i
       WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
         AND ${NOT_PROBE_ITEM_FILTER}`,
-    getMissedCount(new Date()),
+    getMissedCount(new Date(), client),
   ]);
   return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0) + missedCount, oldestAgeSeconds: row?.oldest_age_seconds ?? null };
 }
 
 /** Items missed at least MISSED_BADGE.DELAY_MS ago with no newer delivery; one whose status is a deviation is already counted by it. */
-async function getMissedCount(now: Date): Promise<number> {
+async function getMissedCount(now: Date, client: Prisma.TransactionClient): Promise<number> {
   const dueAt = new Date(now.getTime() - MISSED_BADGE.DELAY_MS);
-  const items = await getPrisma().queueItem.findMany({
+  const items = await client.queueItem.findMany({
     where: {
       status: { notIn: [...TERMINAL, ...DEVIATION_STATUSES] },
       kind: { not: "relay" },
