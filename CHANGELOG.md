@@ -580,6 +580,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
   the JSON line of a failed database write escapes it.
+- The nightly aggregator counts each outcome and each budget overage in one run
+  only, in any time zone: a row that arrives while it runs, or an outcome from
+  the minute before, waits for the next run. When it cannot read the stored
+  patterns it writes no count, keeps its place and ends with exit code 3
+  (`history-unreadable` in the nightly log), which marks the cycle as degraded.
+  Excluded outcomes the database did not store are sent again.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
