@@ -2749,12 +2749,24 @@ _set_doctor_integrity_verdict() {
 # drift is logged to stderr; the count is the stdout verdict. A NEW untracked file is
 # get_surplus_file_drift's. Callers pre-verify jq + MANIFEST presence.
 manifest_hash_drift() {
-  local rows present total kept content
+  # shellcheck disable=SC2311,SC2312
+  _get_manifest_rows_drift "$(_get_manifest_rows "")" "$@"
+}
+
+# manifest.json's rows (`path<TAB>hash`) whose path starts with $1.
+_get_manifest_rows() {
+  jq -r --arg start "$1" \
+    '(.hashes // {}) | to_entries[] | select(.key | startswith($start)) | "\(.key)\t\(.value)"' -- "${MANIFEST}" || true
+}
+
+# manifest_hash_drift over the rows in $1. $2.. = the sha256 command.
+_get_manifest_rows_drift() {
+  local rows="$1" present total kept content
+  shift
   # shellcheck source-path=SCRIPTDIR
   # shellcheck source=../scripts/lib/apply-spine.sh
   source "${BASH_SOURCE[0]%/*}/../scripts/lib/apply-spine.sh"
   # Captured, never read through <( ): an un-waited child's SIGCHLD can fail the verdict printf with EINTR.
-  rows="$(jq -r '(.hashes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${MANIFEST}")" || rows=""
   # shellcheck disable=SC2311
   present="$(_get_present_manifest_rows "${rows}")"
   total="$(grep -c . <<<"${rows}" || true)"
@@ -3035,6 +3047,7 @@ get_manifest_anchor_drift() {
 # Digest records: what the install is compared with beside manifest.json, one sha256 line per kind, in the folder both
 # guards close to agents. The step that made a state records it, a reader never does:
 #   release-files   manifest.json itself · an install, an update
+#   monitor-build   every file the monitor's build puts out · the last step of a build (set_build_digest_record)
 # Only the account's own install has them. Any other root (a source tree, a test root) records none and is not compared.
 
 # The account's home folder as the account database names it, never from HOME, which a project's settings can move; empty
@@ -3044,6 +3057,7 @@ _get_account_home() {
   # shellcheck source-path=SCRIPTDIR
   # shellcheck source=../hooks/lib/project-settings-guard.sh
   source "${BASH_SOURCE[0]%/*}/../hooks/lib/project-settings-guard.sh" || return 0
+  # shellcheck disable=SC2311
   home="$(project_guard_get_account_home)"
   # bash answers / for an account the database does not hold
   [[ "${home}" != /?* ]] || printf '%s\n' "${home}"
@@ -3091,10 +3105,10 @@ get_digest_drift() {
     log "  warn : digest DRIFT — the account database names no home folder, so no recorded digest can be read"
     count=1
   else
-    for kind in release-files; do
+    for kind in release-files monitor-build; do
       # shellcheck disable=SC2311
       recorded="$(_get_recorded_digest "${dir}/${kind}.sha256")"
-      # shellcheck disable=SC2311,SC2312
+      # shellcheck disable=SC2311,SC2312,SC2310
       [[ -z "${recorded}" || "${recorded}" != "$(_get_current_digest "${kind}")" ]] || continue
       _log_digest_drift "${kind}" "${recorded}"
       count=$((count + 1))
@@ -3109,17 +3123,19 @@ _log_digest_drift() {
   # shellcheck disable=SC2311
   label="$(_get_digest_label "$1")"
   case "$1" in
-    *) remedy="'glass-atrium update'" ;;
+    monitor-build) remedy="run 'npm run build' in ${GA_ROOT}/monitor, then restart the monitor" ;;
+    *) remedy="run 'glass-atrium update'" ;;
   esac
   if [[ -z "$2" ]]; then
-    log "  warn : digest DRIFT — no readable record of ${label}; ${remedy} writes one"
+    log "  warn : digest DRIFT — no readable record of ${label}: ${remedy}"
   else
-    log "  warn : digest DRIFT — ${label} differs from its record; ${remedy} restores it"
+    log "  warn : digest DRIFT — ${label} differs from its record: ${remedy}"
   fi
 }
 
 _get_digest_label() {
   case "$1" in
+    monitor-build) printf '%s\n' "the monitor's build output (dist, public/dist)" ;;
     *) printf '%s\n' "the release's file list (manifest.json)" ;;
   esac
 }
@@ -3141,8 +3157,94 @@ _get_current_digest() {
       # shellcheck disable=SC2310
       [[ "${#sha[@]}" -eq 0 || ! -r "${MANIFEST}" ]] || _sha_hex "${sha[@]}" -- "${MANIFEST}" 2>/dev/null || true
       ;;
+    monitor-build) _get_tree_digest "${GA_ROOT}/monitor" dist public/dist ;;
     *) ;;
   esac
+}
+
+# One digest over every file and link below the folders $2.. of $1: path and content of a file, path and target of a
+# link, in path order. Empty when a folder is missing or anything in it cannot be read or is neither.
+_get_tree_digest() {
+  local py_src
+  # shellcheck disable=SC2311
+  py_src="$(_get_tree_digest_py)"
+  python3 -I -c "${py_src}" "$@" 2>/dev/null || true
+}
+
+_get_tree_digest_py() {
+  cat <<'PY'
+import hashlib
+import os
+import stat
+import sys
+
+root = os.fsencode(sys.argv[1])
+
+
+def fail(error):
+    raise error
+
+
+def get_paths(top):
+    for folder, subs, files in os.walk(top, onerror=fail):
+        yield from (os.path.join(folder, name) for name in files)
+        yield from (path for path in (os.path.join(folder, name) for name in subs) if os.path.islink(path))
+
+
+def get_content(path):
+    mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        return b"link", os.readlink(path)
+    if not stat.S_ISREG(mode):
+        raise ValueError("neither a file nor a link")
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for part in iter(lambda: file.read(1 << 20), b""):
+            digest.update(part)
+    return b"file", digest.digest()
+
+
+total = hashlib.sha256()
+for path in sorted(path for top in sys.argv[2:] for path in get_paths(os.path.join(root, os.fsencode(top)))):
+    # each part behind its length, so no name can pass for the end of another part
+    for part in (os.path.relpath(path, root), *get_content(path)):
+        total.update(b"%d:" % len(part) + part)
+print(total.hexdigest())
+PY
+}
+
+# Record the monitor's build output — only while the shipped monitor files are the release's, because the output of
+# changed sources would otherwise pass for the release's own.
+set_build_digest_record() {
+  local dir
+  # shellcheck disable=SC2311
+  dir="$(_get_digest_dir)"
+  # shellcheck disable=SC2310,SC2311,SC2312
+  if [[ "${dir}" == none ]]; then
+    return 0
+  elif [[ -n "${dir}" && "$(_is_monitor_as_released "${dir}")" == yes ]]; then
+    set_digest_record monitor-build
+  else
+    log "  warn : the monitor's build output was not recorded — its shipped files are not known to be the release's: run 'glass-atrium update', then build again"
+  fi
+}
+
+# "yes" when manifest.json is the recorded file list ($1 = the records' folder) and every monitor file it lists has the
+# listed content, else "no".
+_is_monitor_as_released() {
+  local recorded rows drift=1
+  local -a sha=()
+  # shellcheck disable=SC2310,SC2311,SC2312
+  IFS=$' \t' read -ra sha <<<"$(_resolve_sha256_cmd)" || true
+  # shellcheck disable=SC2311
+  recorded="$(_get_recorded_digest "$1/release-files.sha256")"
+  # shellcheck disable=SC2311,SC2312,SC2310
+  if [[ -n "${recorded}" && "${recorded}" == "$(_get_current_digest release-files)" ]]; then
+    rows="$(_get_manifest_rows monitor/)"
+    # shellcheck disable=SC2310
+    [[ -z "${rows}" ]] || drift="$(_get_manifest_rows_drift "${rows}" "${sha[@]}" || printf '1\n')"
+  fi
+  if [[ "${drift}" == 0 ]]; then printf 'yes\n'; else printf 'no\n'; fi
 }
 
 # Atrium hook bindings in SETTINGS_JSON vs EXPECTED_HOOK_BINDINGS + EXPECTED_HOOK_BINDING_OPTIONS. options = a

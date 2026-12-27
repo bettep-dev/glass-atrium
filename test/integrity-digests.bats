@@ -20,8 +20,13 @@ setup() {
   ACCOUNT="${SANDBOX}/account"
   ROOT="${ACCOUNT}/.glass-atrium"
   RECORDS="${ROOT}/data/integrity"
-  mkdir -p "${ROOT}/hooks" "${SANDBOX}/home/.claude" "${SANDBOX}/state"
+  mkdir -p "${ROOT}/hooks" "${ROOT}/monitor/src/server" "${ROOT}/monitor/dist/server" "${ROOT}/monitor/public/dist" \
+    "${SANDBOX}/home/.claude" "${SANDBOX}/state"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"${ROOT}/hooks/hook-a.sh"
+  printf '%s\n' 'start();' >"${ROOT}/monitor/src/server/main.ts"
+  printf '%s\n' 'start();' >"${ROOT}/monitor/dist/server/main.js"
+  printf '%s\n' 'draw();' >"${ROOT}/monitor/public/dist/app.js"
+  ln -s main.js "${ROOT}/monitor/dist/server/entry.js"
   write_manifest
 }
 
@@ -44,7 +49,7 @@ write_manifest() {
 }
 
 get_shipped_paths() {
-  printf '%s\n' hooks/hook-a.sh
+  printf '%s\n' hooks/hook-a.sh monitor/src/server/main.ts
 }
 
 # One library function against the scratch install, under the launcher's strict mode and error trap.
@@ -74,12 +79,20 @@ assert_drift() {
     || { echo "$1: status ${status}, count '${output}', expected $2: ${stderr}"; return 1; }
 }
 
-KINDS=(release-files)
+KINDS=(release-files monitor-build)
 
 @test "a record matches the state it was taken from and reads as one difference once a byte of that state changes" {
   local row kind edit
   local -a rows=(
     "release-files|printf 'tampered\n' >>hooks/hook-a.sh && write_manifest"
+    "monitor-build|printf 'x' >>monitor/dist/server/main.js"
+    "monitor-build|printf 'x' >>monitor/public/dist/app.js"
+    "monitor-build|: >monitor/dist/server/added.js"
+    "monitor-build|mv monitor/dist/server/added.js monitor/dist/server/renamed.js"
+    "monitor-build|mv monitor/dist/server/renamed.js \"\${SANDBOX}/removed.js\""
+    "monitor-build|ln -sfn ../../public/dist/app.js monitor/dist/server/entry.js"
+    "monitor-build|mv monitor/dist/server/main.js \"\${SANDBOX}/main.js\" && ln -s \"\${SANDBOX}/main.js\" monitor/dist/server/main.js"
+    "monitor-build|ln -s ../src monitor/dist/linked-folder"
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r kind edit <<<"${row}"
@@ -192,6 +205,84 @@ put_stubbed_lib() {
   cp -R "${GA}/scripts/lib" "${ROOT}/scripts/lib"
   cp -R "${GA}/hooks/lib" "${ROOT}/hooks/lib"
   printf '%s\n' '_get_account_home() { printf "%s\n" "${ACCOUNT}"; }' >>"${ROOT}/lib/ga-doctor.sh"
+}
+
+@test "a state that cannot be read counts as a difference and is not recorded" {
+  local row name edit undo
+  local -a rows=(
+    "an output folder gone|mv monitor/public/dist gone|mv gone monitor/public/dist"
+    "a pipe in the output|mkfifo monitor/dist/pipe|mv monitor/dist/pipe \"\${SANDBOX}/pipe\""
+  )
+  # root reads a file no mode opens
+  [[ "${EUID}" -eq 0 ]] || rows+=("an unreadable file in the output|chmod 000 monitor/dist/server/main.js|chmod 644 monitor/dist/server/main.js")
+  record_all || return 1
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name edit undo <<<"${row}"
+    cd "${ROOT}"
+    eval "${edit}"
+    cd "${BATS_TEST_DIRNAME}"
+    assert_drift "${name}" 1 "build output" || return 1
+    run_lib set_digest_record monitor-build || return 1
+    [[ "${status}" -eq 0 && "${stderr}" == *"not recorded"* ]] || { echo "${name}: status ${status}: ${stderr}"; return 1; }
+    cd "${ROOT}"
+    eval "${undo}"
+    cd "${BATS_TEST_DIRNAME}"
+    assert_drift "${name}: undone" 0 || return 1
+  done
+}
+
+# The build script's last command, run where npm runs it.
+run_last_build_step() {
+  local step
+  step="$(jq -r '.scripts.build | split(" && ") | last' "${GA}/monitor/package.json")"
+  mkdir -p "${ROOT}/monitor/scripts"
+  cp "${GA}/monitor/scripts/record-digest.sh" "${ROOT}/monitor/scripts/"
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" ACCOUNT="${ACCOUNT}" \
+    bash -c 'cd "$1/monitor" && eval "$2"' _ "${ROOT}" "${step}"
+  [[ "${status}" -eq 0 ]] || { echo "'${step}': exit ${status}: ${output}"; return 1; }
+}
+
+@test "a build records its output as its last step, and only while the shipped monitor files are the release's" {
+  local row name edit want record="${RECORDS}/monitor-build.sha256"
+  local -a rows=(
+    "as released|true|recorded"
+    "another shipped file changed|printf 'x' >>hooks/hook-a.sh|recorded"
+    "a shipped monitor file changed|printf 'x' >>monitor/src/server/main.ts|none"
+    "a shipped monitor file gone|mv monitor/src/server/main.ts \"\${SANDBOX}/main.ts\"|none"
+    "a monitor file changed together with the file list|printf 'x' >>monitor/src/server/main.ts && write_manifest|none"
+    "a file list without the monitor|jq 'del(.hashes[\"monitor/src/server/main.ts\"])' manifest.json >m.tmp && mv m.tmp manifest.json|none"
+    "no recorded file list|mv \"\${RECORDS}/release-files.sha256\" \"\${SANDBOX}/list\"|none"
+  )
+  put_stubbed_lib
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name edit want <<<"${row}"
+    printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"${ROOT}/hooks/hook-a.sh"
+    printf '%s\n' 'start();' >"${ROOT}/monitor/src/server/main.ts"
+    write_manifest
+    record_all || return 1
+    mv "${record}" "${SANDBOX}/earlier"
+    cd "${ROOT}"
+    eval "${edit}"
+    cd "${BATS_TEST_DIRNAME}"
+    run_last_build_step || return 1
+    if [[ "${want}" == recorded ]]; then
+      cmp "${record}" "${SANDBOX}/earlier" || { echo "${name}: ${output}"; return 1; }
+    else
+      [[ ! -e "${record}" && "${output}" == *"was not recorded"* ]] || { echo "${name}: a record was written: ${output}"; return 1; }
+    fi
+  done
+}
+
+@test "a build outside the account's install ends well and records nothing" {
+  put_stubbed_lib
+  mv "${ROOT}" "${SANDBOX}/source-tree"
+  ROOT="${SANDBOX}/source-tree"
+  run_last_build_step || return 1
+  [[ -z "${output}" && ! -e "${RECORDS}" && ! -e "${ROOT}/data" ]] || { echo "${output}"; return 1; }
+  # a monitor folder without the rest of the install
+  mv "${ROOT}/lib" "${SANDBOX}/lib"
+  run_last_build_step || return 1
+  [[ "${output}" == *"digest not recorded"* ]]
 }
 
 @test "neither a file tool nor a plain shell write of an agent reaches a record" {

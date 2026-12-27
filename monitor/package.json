@@ -13,7 +13,7 @@
     "build:css": "tailwindcss --config tailwind.config.cjs --input tailwind.input.css --output public/styles/tailwind.css",
     "vendor:assets": "node scripts/vendor-assets.mjs",
     "build:assets": "node --eval \"const{cpSync}=require('node:fs');cpSync('src','dist',{recursive:true,filter:(s)=>require('node:fs').statSync(s).isDirectory()||s.endsWith('.json')});\"",
-    "build": "tsc && npm run build:assets && npm run build:client && scripts/prune-dist.sh",
+    "build": "tsc && npm run build:assets && npm run build:client && scripts/prune-dist.sh && scripts/record-digest.sh build",
     "start": "node dist/server/main.js",
     "postinstall": "playwright install chromium",
     "lint": "eslint --max-warnings 0 public/src",
