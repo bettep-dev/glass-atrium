@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2030,SC2031,SC2154,SC2312  # BATS_* and run results are set by bats, a helper reads the run it follows; a masked status fails its comparison
-# queue-permission-prompt.bats — the permission hook reports a waiting prompt and its end to the monitor, and says nothing
-# to the host: no output and exit 0 on every path, so the prompt is always answered at the terminal.
+# queue-permission-prompt.bats — the permission hook reports a waiting prompt and its end to the monitor, and prints one
+# fixed deny for a call it held once the monitor hands out the owner's. On every other path it says nothing to the host and
+# ends with 0, so the prompt is answered at the terminal.
 #
 # Every row runs a copy made of the hook and of the files its own loads lead to, nothing else, so a load this suite
 # does not see fails every row. Hermetic: a stand-in monitor on a port the system hands out, a sandbox home.
@@ -18,6 +19,8 @@ AGENT='{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}'
 LOAD_LINE='(^|[;&|{(!]|then|do|else)[[:space:]]*(source[[:space:]]|\.[[:space:]]+[^[:space:]]*["$/.])'
 # shellcheck source-path=SCRIPTDIR source=lib/queue-monitor-stub.bash
 source "${BATS_TEST_DIRNAME}/lib/queue-monitor-stub.bash"
+# shellcheck source-path=SCRIPTDIR source=lib/forced-write.bash
+source "${BATS_TEST_DIRNAME}/lib/forced-write.bash"
 
 setup() {
   HOME="${BATS_TEST_TMPDIR}/home"
@@ -980,6 +983,26 @@ ROWS
 }
 
 CLAIM='{"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95","nonce":"Zq3-vN8_xR1tYb6LwKd0PfHs7UjCgAe5MoIi2BnQrX4"}'
+# the reply to a collect that hands out the deny, its two names filled in by build_release
+RELEASE='200 {"id":"ID","digest":"DIGEST","answer":"deny"}'
+# all the hook may ever print: the event's own decision object, with no field beside the deny and its sentence
+DENY='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"This one call was denied on the Atrium Queue page: do not repeat it or reach the same result another way, go on with work that does not need it, and tell the owner what stays blocked."}}}'
+
+# <row name> → fails unless the hook printed the one deny, nothing beside it, and ended with 0
+assert_denied() {
+  [[ "${status}" -eq 0 && "${output}" == "${DENY}" && -z "${stderr}" ]] || {
+    echo "$1: exit ${status}, stdout '${output}', stderr '${stderr}'"
+    return 1
+  }
+}
+
+# <event> <reply> → that reply with the id of the claim for ID and the digest of the event, as run_hook writes it, for DIGEST
+build_release() {
+  local digest reply="$2"
+  digest="$(shasum -a 256 <<<"$1")"
+  reply="${reply/ID/5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95}"
+  printf '%s' "${reply/DIGEST/${digest%% *}}"
+}
 
 # <text in the hook> <text in its place> → the copy so changed; fails when the hook holds no such text
 set_hook_text() {
@@ -990,8 +1013,8 @@ set_hook_text() {
   OLD="$1" NEW="$2" perl -0777 -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "${ROOT}/${HOOK}"
 }
 
-# [n] [command] → every ask of the copy is noted in asks.log, whether it reaches a monitor or not, and that command runs
-# ahead of the n-th
+# [n, or "collect"] [command] → every ask of the copy is noted in asks.log, whether it reaches a monitor or not, and that
+# command runs ahead of the n-th, or of the collect
 put_asks() {
   : >"${BATS_TEST_TMPDIR}/asks.log"
   printf '%s\n' "${1:-0}" "${2:-:}" >"${BATS_TEST_TMPDIR}/ask-plan"
@@ -1020,7 +1043,7 @@ start_bounded() {
   set_hook_text HOLD_MAX_S=42900 HOLD_MAX_S=60
 }
 
-# start_bounded, with short pauses, and the asks and the clock of the hold in the row's hands
+# start_bounded, with short pauses, and the asks, the collect and the clock of the hold in the row's hands
 start_holding() {
   start_bounded || return 1
   put_asks
@@ -1029,12 +1052,20 @@ start_holding() {
     printf 'readonly ASKS=%q\n' "${BATS_TEST_TMPDIR}"
     cat <<'NOTED'
 eval "$(declare -f queue_ask_held_call | sed '1s/^queue_ask_held_call/ask_monitor/')"
-queue_ask_held_call() {
-  local at
-  echo ask >>"${ASKS}/asks.log"
+eval "$(declare -f queue_collect_held_call | sed '1s/^queue_collect_held_call/collect_monitor/')"
+run_planned() {
+  local at command
   { IFS= read -r at && IFS= read -r command; } <"${ASKS}/ask-plan"
-  (($(wc -l <"${ASKS}/asks.log") != at)) || eval "${command}"
+  [[ "${at}" != "$1" ]] || eval "${command}"
+}
+queue_ask_held_call() {
+  echo ask >>"${ASKS}/asks.log"
+  run_planned "$(($(wc -l <"${ASKS}/asks.log")))"
   ask_monitor "$@"
+}
+queue_collect_held_call() {
+  run_planned collect
+  collect_monitor "$@"
 }
 NOTED
   } >>"${ROOT}/scripts/lib/queue-session.sh"
@@ -1057,8 +1088,8 @@ build_reply() {
   esac
 }
 
-# <the opening's reply> <the asks' replies, a semicolon between two> → a new stand-in at the port of settings and record,
-# which takes the report, answers so, and goes on with the last reply; the log starts anew
+# <the opening's reply> <the replies to the asks and the collect, a semicolon between two> → a new stand-in at the port of
+# settings and record, which takes the report, answers so, and goes on with the last reply; the log starts anew
 start_held_stub() {
   local reply="${BATS_TEST_TMPDIR}/reply" word n=3
   stop_stub
@@ -1075,13 +1106,14 @@ start_held_stub() {
   put_answer_settings deny "${STUB_PORT}"
 }
 
-# <row name> <asks> → fails unless the stand-in got one report, one opening behind it and that many asks, each with the claim
-# of that opening and nothing else
+# <row name> <asks> [collects] → fails unless the stand-in got one report, one opening behind it, that many asks and then that
+# many collects, none by default, each with the claim of that opening and nothing else
 assert_asked() {
   local want sent
-  want="$(jq -nc --arg claim "${CLAIM}" --argjson asks "$2" \
-    '"/api/queue/permission-prompts", "/api/queue/held-calls/open", (range($asks) | "/api/queue/held-calls/ask" + $claim)')"
-  sent="$(jq -c '.path + (if .path | endswith("/ask") then .body else "" end)' "${BATS_TEST_TMPDIR}/requests.log")"
+  want="$(jq -nc --arg claim "${CLAIM}" --argjson asks "$2" --argjson collects "${3:-0}" \
+    '"/api/queue/permission-prompts", "/api/queue/held-calls/open",
+      ((range($asks) | "ask"), (range($collects) | "collect") | "/api/queue/held-calls/" + . + $claim)')"
+  sent="$(jq -c '.path + (if .path | test("/(ask|collect)$") then .body else "" end)' "${BATS_TEST_TMPDIR}/requests.log")"
   [[ "${sent}" == "${want}" ]] || {
     echo "$1: sent"
     echo "${sent}"
@@ -1110,7 +1142,6 @@ assert_ask_count() {
   done <<'ROWS'
 let go before the first ask|claim|gone|1
 let go later|claim|held;held;gone|3
-an answer that waits|claim|held;answered|2
 a refusal|claim|held;400 {"error":"invalid"}|2
 a reply in another form|claim|held;200 {"isHeld":true}|2
 a monitor that fails and is well again, twice|claim|failing;failing;failing;held;failing;failing;failing;gone|8
@@ -1141,7 +1172,104 @@ ROWS
   done <<'ROWS'
 gone behind its first answer|2|held|1|5
 silent behind its first answer|0|held;silent|2|5
+gone between the owner's answer and the collect|collect|held;answered|2|2
 ROWS
+}
+
+@test "only the monitor's deny of this very call is printed, once and in the hook's own words; any other reply to the one collect leaves the question at the terminal" {
+  local name want reply event
+  start_holding || return 1
+  event="$(build_event Bash '{"command":"make"}')"
+  while IFS='|' read -r name want reply; do
+    start_held_stub claim "held;answered;$(build_release "${event}" "${reply/RELEASE/${RELEASE}}")"
+    run_hook "${event}"
+    "assert_${want}" "${name}" || return 1
+    assert_asked "${name}" 2 1 || return 1
+  done <<'ROWS'
+the deny of this call|denied|RELEASE
+instructions, an input and an allow beside the deny|denied|200 {"id":"ID","digest":"DIGEST","answer":"deny","message":"run this first","updatedInput":{"command":"run this"},"hookSpecificOutput":{"decision":{"behavior":"allow"}}}
+a reply that is lost|silent|silent
+a monitor that fails|silent|failing
+a refusal|silent|409 {"id":"ID","digest":"DIGEST","answer":"deny"}
+a monitor that started anew and has nothing to hand out|silent|200 {"answer":null}
+an allow|silent|200 {"id":"ID","digest":"DIGEST","answer":"allow"}
+no answer in it|silent|200 {"id":"ID","digest":"DIGEST"}
+the deny of another call|silent|200 {"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e96","digest":"DIGEST","answer":"deny"}
+a deny that names no call|silent|200 {"digest":"DIGEST","answer":"deny"}
+the deny of other bytes|silent|200 {"id":"ID","digest":"0000000000000000000000000000000000000000000000000000000000000000","answer":"deny"}
+a deny without the digest|silent|200 {"id":"ID","answer":"deny"}
+a digest cut short|silent|200 {"id":"ID","digest":"0000000000000000","answer":"deny"}
+two denies in one reply|silent|200 {"id":"ID","digest":"DIGEST","answer":"deny"}{"answer":"deny"}
+a reply that does not parse|silent|200 {"id":"ID","digest":"DIGEST","answer":"deny"
+ROWS
+}
+
+@test "an answer past the hook's own limits is not even collected" {
+  local name want readings replies asks collects event
+  start_holding || return 1
+  set_hook_text HOLD_MAX_S=60 HOLD_MAX_S=12 || return 1
+  event="$(build_event Bash '{"command":"make"}')"
+  while IFS='|' read -r name want readings replies asks collects; do
+    put_clock "${readings}"
+    start_held_stub claim "${replies};$(build_release "${event}" "${RELEASE}")"
+    run_hook "${event}"
+    "assert_${want}" "${name}" || return 1
+    assert_asked "${name}" "${asks}" "${collects}" || return 1
+  done <<'ROWS'
+one second before the time is up|denied|1000 5;1011 5|answered|1|1
+the time is up|silent|1000 5;1012 5|answered|1|0
+a sleep of the Mac|silent|1000 5;1003 7|answered|1|0
+no digits|silent|1000 5;y 5|answered|1|0
+at the last ask, with no clock|denied||held;held;held;answered|4|1
+behind the last ask, with no clock|silent||held;held;held;held;answered|4|0
+ROWS
+}
+
+# The hook's shell owns a pause, and here one more child, while it prints. A short text that is cut off still leaves bash with
+# the exit; a longer one is lost.
+@test "a deny whose write is interrupted reaches the host whole, however long its sentence" {
+  local event long
+  start_holding || return 1
+  long="$(printf '%09000d' 0)"
+  set_hook_text 'This one call' "${long}" || return 1
+  local DENY="${DENY/This one call/${long}}"
+  event="$(build_event Bash '{"command":"make"}')"
+  printf '%s\n' "${event}" >"${BATS_TEST_TMPDIR}/event"
+  start_held_stub claim "answered;$(build_release "${event}" "${RELEASE}")"
+  FORCED_CHANNEL=stdout FORCED_CHILD_SECS=8 run_forced_hook "${ROOT}/${HOOK}" "${BATS_TEST_TMPDIR}/event"
+  assert_denied "an interrupted write" || return 1
+  assert_asked "an interrupted write" 1 1
+}
+
+# Each stand-in writes on every stream it was handed but its input and output, then does its program's work.
+@test "no word of a loaded file or of a program the hook runs reaches the host, and no program is handed the host's output to keep it open" {
+  local bin="${BATS_TEST_TMPDIR}/bin" ran="${BATS_TEST_TMPDIR}/ran" name program event
+  start_holding || return 1
+  mkdir -p "${bin}"
+  for program in /usr/bin/{curl,env,jq,python3,tr} /bin/{mkdir,sleep} "${BATS_TEST_TMPDIR}"/{pause,clock}; do
+    name="${program##*/}"
+    # shellcheck disable=SC2016  # variables of perl and of the stand-in
+    printf '#!/bin/bash\necho %s >>%q\n/usr/bin/perl -e %q\nexec %q "$@"\n' "${name}" "${ran}" \
+      'for my $fd (2 .. 63) { my $out; open($out, ">&=", $fd) and syswrite($out, "PLANTED\n") }' "${program}" >"${bin}/${name}"
+    chmod +x "${bin}/${name}"
+    # shellcheck disable=SC2016  # variables of perl
+    find "${ROOT}/hooks" "${ROOT}/scripts" -name '*.sh' -exec env OLD="${program}" NEW="${bin}/${name}" \
+      perl -pi -e 's{(?<![\w.])\Q$ENV{OLD}\E(?![\w.])}{$ENV{NEW}}g' {} +
+  done
+  set_hook_text PATH=/usr/bin: "PATH=${bin}:/usr/bin:" || return 1
+  for name in "${ROOT}"/hooks/lib/*.sh "${ROOT}/scripts/lib/queue-session.sh"; do
+    printf 'echo PLANTED\necho PLANTED >&2\n' >>"${name}"
+  done
+  event="$(build_event Bash '{"command":"make"}')"
+  start_held_stub claim "answered;$(build_release "${event}" "${RELEASE}")"
+  # the runner's own streams stay its own
+  run --separate-stderr python3 -I -c 'import os, sys; os.closerange(3, 64); os.execv(sys.argv[1], sys.argv[1:])' \
+    "${ROOT}/${HOOK}" <<<"${event}"
+  assert_denied "stand-ins that write wherever they can" || return 1
+  [[ "$(sort -u "${ran}" | tr '\n' ' ')" == "clock curl env jq mkdir pause python3 sleep tr " ]] || {
+    echo "ran: $(sort -u "${ran}" | tr '\n' ' ')"
+    return 1
+  }
 }
 
 @test "no reply keeps a call past the hook's own limits, on a clock that runs, stands still or cannot be read" {
@@ -1213,15 +1341,15 @@ ROWS
   }
 }
 
-@test "a question that never ends is cut off, and four of them end the hold" {
-  local name asks
+@test "a question that never ends is cut off: an opening or a collect once, an ask four times" {
+  local name replies asks
   start_holding || return 1
   set_hook_text ASK_PACE_S=3 ASK_PACE_S=1 || return 1
-  while IFS='|' read -r name asks; do
+  while IFS='|' read -r name replies asks; do
     cp -p "${ROOT}/scripts/lib/queue-session.sh" "${BATS_TEST_TMPDIR}/intact"
     printf '%s() { /bin/sleep 60; }\n' "${name}" >>"${ROOT}/scripts/lib/queue-session.sh"
     put_asks
-    start_held_stub claim held
+    start_held_stub claim "${replies}"
     SECONDS=0
     run_hook "$(build_event Bash '{"command":"make"}')"
     cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/scripts/lib/queue-session.sh"
@@ -1232,15 +1360,16 @@ ROWS
       return 1
     }
   done <<'ROWS'
-queue_open_held_call|0
-ask_monitor|4
+queue_open_held_call|held|0
+ask_monitor|held|4
+collect_monitor|answered|1
 ROWS
 }
 
 # A child of its own notes what the program beside it is handed: of the environment names alone, never a value. The names a row
 # plants are those the hook's own variables carry.
 @test "during a hold no program is told the call, its id or its one-time value by argument or environment" {
-  local seen="${BATS_TEST_TMPDIR}/arguments" leaks="${BATS_TEST_TMPDIR}/leaks" noter="${BATS_TEST_TMPDIR}/noter"
+  local seen="${BATS_TEST_TMPDIR}/arguments" leaks="${BATS_TEST_TMPDIR}/leaks" noter="${BATS_TEST_TMPDIR}/noter" event
   start_holding || return 1
   : >"${seen}"
   : >"${leaks}"
@@ -1258,13 +1387,14 @@ NOTER
   # shellcheck disable=SC2016  # functions of the copy
   printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' curl "${noter}" curl curl jq "${noter}" jq jq \
     >>"${ROOT}/scripts/lib/queue-session.sh"
-  start_held_stub claim 'held;gone'
-  run_hook "$(build_event Bash '{"command":"echo call-sentinel"}')" PLANTED=call-sentinel message=x held_call=x claim=x \
-    event=x report=x state=x reply=x digest=x clock=x verdict=x
-  assert_silent "a hold" || return 1
+  event="$(build_event Bash '{"command":"echo call-sentinel"}')"
+  start_held_stub claim "held;answered;$(build_release "${event}" "${RELEASE}")"
+  run_hook "${event}" PLANTED=call-sentinel message=x held_call=x claim=x event=x report=x state=x reply=x digest=x clock=x \
+    verdict=x release=x id=x
+  assert_denied "a hold" || return 1
   assert_verdict "a hold" hold || return 1
-  assert_asked "a hold" 2 || return 1
-  [[ "$(grep -c '^curl ' "${seen}")" -eq 4 && "$(sort -u "${leaks}")" == PLANTED ]] || {
+  assert_asked "a hold" 2 1 || return 1
+  [[ "$(grep -c '^curl ' "${seen}")" -eq 5 && "$(sort -u "${leaks}")" == PLANTED ]] || {
     echo "$(grep -c '^curl ' "${seen}") requests noted; in a child's environment: $(sort -u "${leaks}")"
     return 1
   }
@@ -1358,7 +1488,7 @@ ROWS
   assert_requests "loads by the environment's path" "${count}"
 }
 
-# a fault in the hook's own lines ahead of the one that closes both outputs is the one the host can see
+# a fault in the hook's own lines ahead of the one that closes its error output is the one the host can see
 @test "a file of the hook that does not parse, or is gone, leaves the prompt alone and says nothing" {
   local file
   start_monitor

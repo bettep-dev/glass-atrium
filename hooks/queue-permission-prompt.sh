@@ -1,41 +1,44 @@
 #!/bin/bash -p
 # queue-permission-prompt.sh — tells the monitor that a session, or an agent inside it, waits at a permission prompt
 # (PermissionRequest) and that it waits no longer (PostToolBatch, Stop, SubagentStop), so the owner's Queue page can show
-# it. With answering on it also opens a shell call or a file change at the monitor and stays for as long as the monitor
-# holds that call, within its own limits. Nothing is printed and the exit is 0 whatever happens, so the question stays at
-# the terminal.
+# it. With answering on it also opens a shell call or a file change at the monitor, stays for as long as the monitor holds
+# that call, within its own limits, and prints one fixed deny, the event's own decision object, once the monitor hands out
+# the owner's. Nothing else is printed and the exit is 0 whatever happens, so any other question stays at the terminal.
 # The system's own bash in its privileged mode → no start-up file and no function of the environment runs in it.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
 # also for a library that is gone or does not parse, which ends bash 3.2 past any `||`
 trap 'exit 0' EXIT
-# nothing a loaded file or a helper prints reaches the host
-exec >/dev/null 2>&1
+exec 2>/dev/null
 # the loaded files name their tools bare → the system's folders alone; no home → no start-up file of a tool
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 
 # the shell's own BASH_SOURCE is an array → one from the environment, which would pick the files loaded below, ends here
 [[ "$(declare -p BASH_SOURCE)" == 'declare -a'* ]] || exit 0
-# No variable from a project's settings env reaches this hook: dropped before any other is read.
-# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
-[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+# Nothing a loaded file prints reaches the host, and neither does a word of the last group, where all the work is done. A
+# group keeps the host's stream where no program can reach it; a descriptor opened by hand would be handed to every one.
+{
+  # No variable from a project's settings env reaches this hook: dropped before any other is read.
+  # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+  [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
-# a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
-unset -v message event report held_call claim
+  # a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
+  unset -v message event report held_call claim
 
-# shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
-source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
-source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/permission-answer.sh
-source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/session-entrypoint.sh
-source "${BASH_SOURCE[0]%/*}/lib/session-entrypoint.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
-source "${BASH_SOURCE[0]%/*}/lib/session-kind.sh"
-# shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
-source "${BASH_SOURCE[0]%/*}/../scripts/lib/queue-session.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
+  source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
+  source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/permission-answer.sh
+  source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/session-entrypoint.sh
+  source "${BASH_SOURCE[0]%/*}/lib/session-entrypoint.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
+  source "${BASH_SOURCE[0]%/*}/lib/session-kind.sh"
+  # shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
+  source "${BASH_SOURCE[0]%/*}/../scripts/lib/queue-session.sh"
+} >/dev/null
 
 readonly SCANNER="${BASH_SOURCE[0]%/*}/../scripts/lib/secret-scan.sh"
 readonly OPENED_ROUTE=/api/queue/permission-prompts
@@ -65,6 +68,9 @@ readonly HOLD_MAX_ASKS=$((HOLD_MAX_S / ASK_PACE_S))
 readonly ASK_MAX_FAILS=4
 # one look of the hold at its clock (get_clock), each number in the one form shell arithmetic reads as written
 readonly CLOCK_SHAPE='^(0|[1-9][0-9]{0,14}) (0|[1-9][0-9]{0,14})$'
+# the one decision this hook can print → no word of a reply, of the call or of a program in it, and no field that changes the
+# call or a rule
+readonly DENY='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"This one call was denied on the Atrium Queue page: do not repeat it or reach the same result another way, go on with work that does not need it, and tell the owner what stays blocked."}}}'
 
 # The host's event, slurped → "opened" or "ended", the session's and the agent's id each as a file name on one line, the
 # route's body on the next; nothing for an event that names no session, or a prompt without its turn or tool.
@@ -281,16 +287,18 @@ is_target_clean() {
 }
 
 # <port> <the message, one dot behind it> → the call opened once at the monitor of that port, and the hook kept until the
-# monitor or a limit of its own lets go
+# monitor or a limit of its own lets go. Status 0 only once the monitor handed out the owner's deny of this very call.
 hold_call() {
   local message="${2%.}" clock digest claim
   clock="$(get_clock)"
   # shellcheck disable=SC2310  # without a digest or a claim nothing is held
-  digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 0
+  digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 1
   # shellcheck disable=SC2310  # as above
-  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || return 0
-  # shellcheck disable=SC2310  # either way nothing is decided at the prompt
-  await_answer "$1" "${claim}" "${clock}" || return 0
+  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || return 1
+  # shellcheck disable=SC2310  # the status is the verdict
+  await_answer "$1" "${claim}" "${clock}" || return 1
+  # asked once, as the monitor hands a deny out once → after a lost or unclear reply the question stays at the terminal
+  run_with_deadline "${ASK_PACE_S}" queue_collect_held_call "$1" "${claim}" "${digest}"
 }
 
 # <port> <claim> <the clock at the start> → 0 once an answer waits at the monitor; 1 when the hold ended without one: let go,
@@ -343,6 +351,10 @@ is_hold_in_time() {
   ((BASH_REMATCH[1] - started < HOLD_MAX_S && BASH_REMATCH[2] - slept <= 1))
 }
 
-# shellcheck disable=SC2310  # a report cut off or refused changes nothing at the prompt
-held_call="$(run_with_deadline "${REPORT_DEADLINE_S}" report_event)" || exit 0
-hold_call "${held_call%%$'\n'*}" "${held_call#*$'\n'}"
+# shellcheck disable=SC2310  # a report cut off or refused, and a hold that ends without a deny, decide nothing
+{
+  held_call="$(run_with_deadline "${REPORT_DEADLINE_S}" report_event)" || exit 0
+  hold_call "${held_call%%$'\n'*}" "${held_call#*$'\n'}" || exit 0
+} >/dev/null
+# a shell without a child of its own → the end of the hold's last pause cuts no write short
+(printf '%s\n' "${DENY}") || true
