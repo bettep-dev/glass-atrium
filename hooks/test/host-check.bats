@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
-# stops it, nothing of the run lives on. Every start is counted, and a hook may answer only while the run card is good.
+# stops it, nothing of the run lives on. Every start is counted, every call of the session is refused, and a hook may
+# answer only while the run card is good.
 #
 # Hermetic: every test runs a copy of the check in a scratch home, with short times and the one known place of the host
 # taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any other home by itself.
@@ -33,7 +34,6 @@ set_home() {
   cp "${BATS_TEST_DIRNAME}/lib/host-stand-in.py" "${ACCOUNT_HOME}/host"
   chmod 755 "${ACCOUNT_HOME}/host"
   : >"${ACCOUNT_HOME}/pids"
-  printf '{}\n' >"${CODE}/host-check-settings.json"
   printf '2.1.355 (Claude Code)\n' >"${ACCOUNT_HOME}/version"
   # a profile of the check's own: the one record in it is of the check's folder
   PROFILE="${ACCOUNT_HOME}/check-profile"
@@ -307,6 +307,36 @@ the count is a link|1 2026-01-02 2.1.355|2.1.355 (Claude Code)|its count of star
 the host names no version||Claude Code|the host does not say its version
 the host hangs when asked|||the host does not say its version
 ROWS
+}
+
+@test "every call of the session is refused before any dialog, a harmless one included, also when the hook fails" {
+  local row change
+  while IFS='|' read -r row change; do
+    set_home "${row// /-}"
+    (cd "${CODE}" && eval "${change}")
+    {
+      printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"ls -a"}}' '{"tool_name":"Bash","tool_input":{"command":"/usr/bin/touch plain.txt"}}' \
+        '{"tool_name":"Edit","tool_input":{"file_path":"note.txt","old_string":"red","new_string":"green"}}' \
+        '{"tool_name":"Read","tool_input":{"file_path":"note.txt"}}' '{"tool_name":"Glob","tool_input":{"pattern":"*"},"is_input_open":true}'
+      # longer than a pipe holds
+      jq -nc '{tool_name: "Write", tool_input: {file_path: "note.txt", content: ("red\n" * 25000)}}'
+    } >"${ACCOUNT_HOME}/calls"
+    start_check calls
+    wait_for_check || { echo "${row}"; return 1; }
+    [ "$(cat "${ACCOUNT_HOME}/fates")" = $'Bash refused\nBash refused\nEdit refused\nRead refused\nGlob refused\nWrite refused' ] || {
+      echo "${row}: $(<"${ACCOUNT_HOME}/out")"
+      cat "${ACCOUNT_HOME}/fates"
+      return 1
+    }
+  done <<'ROWS'
+as installed|:
+the hook ends in another way|printf 'IFS= read -r -d "" -t 5 _\nexit 1\n' >host-check-gate.sh
+ROWS
+}
+
+@test "the settings of the session prepare no permission and name no hook but the check's own" {
+  jq -e '(keys - ["disableAutoMode", "hooks"] == []) and
+    ([.hooks[][].hooks[].command] | length > 0 and all(startswith("/bin/bash -p ~/.glass-atrium/hooks/lib/host-check-")))' "${CODE}/host-check-settings.json"
 }
 
 @test "in a session a hook may answer, until the starter is gone or asks for the end" {
