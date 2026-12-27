@@ -211,8 +211,8 @@ readonly -a SCOPE_PATHS=(
 # name (autoagent/reviewer-catch-rate.sh) and its suite still ship.
 readonly EXCLUDE_RE='(^|/)monitor/test/|\.test\.[jt]s$|(^|/)archive/|(^|/)publish-release\.sh$|(^|/)autoagent/reviewer-catch-rate/'
 # The answer-settings examples ship although they lie in monitor/test/; every other exclusion holds
-# among them. The shipped suites of the reader the permission hook trusts (hooks/test/permission-answer.bats,
-# test/queue-answer-cli.bats) read them.
+# among them. The shipped suite of the reader the permission hook trusts (hooks/test/permission-answer.bats)
+# reads them.
 readonly SHIPPED_EXAMPLES='monitor/test/fixtures/answer-settings/'
 
 command -v jq >/dev/null 2>&1 || {

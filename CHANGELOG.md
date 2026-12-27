@@ -134,11 +134,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its item goes when the agent goes on. Only sessions started after the update
   report their prompts. If none ever appears, run glass-atrium doctor: it says
   when the monitor's port is not recorded. On Linux it is not tested yet.
-- `glass-atrium queue-answer on <deny | deny-and-allow>`, `port`, `off` and
-  `final-off` set whether a permission prompt may be answered from the Queue
-  page. The page has no button for it yet, so every prompt is still answered at
-  the terminal. Off until you switch it on, and macOS only; all but `off` ask
-  for the administrator password.
 - `glass-atrium doctor` names each of your settings files, and each project
   settings file of the directory it runs in, that binds a `PermissionRequest`
   hook which is not Glass Atrium's, with the number of such hooks and never
