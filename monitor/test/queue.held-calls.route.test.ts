@@ -577,10 +577,10 @@ describe("the whole-call view for the page on this Mac", () => {
 
     const reading = read(getViewUrl(held.id), { instance });
     await delay(150);
-    heldCalls.close(held.id, "session_end");
+    heldCalls.close(held.id, "listing");
     const response = await reading;
 
-    assert.deepEqual([response.json().state, response.json().reason], ["closed", "session_end"]);
+    assert.deepEqual([response.json().state, response.json().reason], ["closed", "listing"]);
     assert.ok(!response.body.includes("npm test"));
   });
 

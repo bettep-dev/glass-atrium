@@ -102,8 +102,9 @@ export interface CollectedDeny extends Pick<HeldCall, "id" | "digest"> {
  * Why a held call ended.
  * - listing: the host's session listing ended the wait (host-state.ts → getHeldWaitVerdict)
  * - unconfirmed: CONFIRM_MS ran out → the dialog of a call inside an agent may open only once the hook lets go
+ * - none for a session's end: what the registry says of one rests on local reports, which end no hold → the call lapses once its hook stops asking
  */
-export type CloseReason = "newer_call" | "listing" | "unconfirmed" | "lapse" | "press" | "session_end";
+export type CloseReason = "newer_call" | "listing" | "unconfirmed" | "lapse" | "press";
 
 /** A reason that never closed a call of the agent is absent. */
 export type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
@@ -437,7 +438,6 @@ const CLOSED_TEXT: Record<CloseReason, string> = {
   unconfirmed: "the call was let go to the terminal, as the host did not show it waiting",
   lapse: "the permission hook no longer asks about this call",
   press: "this call already had its one press",
-  session_end: "the session ended, and the call with it",
 };
 
 /** @param reason - null → no call had this id, or it closed too long ago or before a restart */
