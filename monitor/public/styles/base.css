@@ -561,11 +561,6 @@ label.ctl-checkbox-hit {
 	gap: var(--space-2);
 	max-width: var(--measure-prose);
 }
-.queue-push-line > .btn,
-.queue-push-switch > .btn {
-	flex: none;
-	white-space: nowrap;
-}
 /* three fixed-role columns above the phone's 640 (spec §3.2): the rail steps with the viewport; the middle pane is the 66ch page and its two
    32 gutters, yielding only where Orders would drop under its minimum; Orders takes the rest. The ch resolves on the desk's 15px text.
    Under 1440 Orders yields 48 → the rail keeps "All sessions" whole and a list title holds about 12 Hangul */

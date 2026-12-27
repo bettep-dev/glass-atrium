@@ -941,13 +941,12 @@ function usePushQ(readAt) {
 /** The test's button rests after each press. */
 function useTestRestQ() {
 	const [isTestResting, setResting] = useStateQ(false);
-	const timer = useRefQ(null);
-	useEffectQ(() => () => clearTimeout(timer.current), []);
-	const startRest = () => {
-		setResting(true);
-		timer.current = setTimeout(() => setResting(false), PUSH_Q.REST_MS);
-	};
-	return { isTestResting, startRest };
+	useEffectQ(() => {
+		if (!isTestResting) return;
+		const timer = setTimeout(() => setResting(false), PUSH_Q.REST_MS);
+		return () => clearTimeout(timer);
+	}, [isTestResting]);
+	return { isTestResting, startRest: () => setResting(true) };
 }
 
 /**
@@ -980,7 +979,7 @@ function getPushKindQ({ server, browser, permission }, refusal) {
 	if (refusal === "unsupported") return "unsupported";
 	if (permission === "denied") return "blocked";
 	const own = getOwnPushQ(server, browser.digest);
-	if (server.key.state === "ready" && own !== undefined && own.trouble !== "stopped") return own.trouble === null ? "on" : own.trouble;
+	if (server.key.state === "ready" && own !== undefined && own.trouble !== "stopped") return own.trouble ?? "on";
 	// the worker is there from turning on to turning off → one without a working row is a stop, not an off
 	return own !== undefined || browser.registration !== null ? "stopped" : "off";
 }
@@ -1032,7 +1031,7 @@ async function turnOnPushQ(server, publicKey) {
 	try {
 		const registration = await window.navigator.serviceWorker.register(PUSH_Q.WORKER);
 		await waitForWorkerQ(registration);
-		const isKnown = await isPushKeptQ(server, publicKey);
+		const isKnown = await deleteDeadPushQ(server, publicKey);
 		return await putPushQ(await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey }), isKnown);
 	} catch {
 		await deleteBrowserPushQ();
@@ -1053,10 +1052,11 @@ function waitForWorkerQ(registration) {
 }
 
 /**
- * Whether the subscription the browser holds goes on: the monitor knows it and it belongs to the present key. Any other is dropped on both sides,
- * because subscribing again would hand the same dead one back.
+ * Drops, on both sides, a subscription the browser holds that the monitor does not know or that belongs to another key: subscribing again would hand
+ * the same dead one back.
+ * @returns whether the one the browser holds goes on
  */
-async function isPushKeptQ(server, publicKey) {
+async function deleteDeadPushQ(server, publicKey) {
 	const { subscription, digest } = await getBrowserPushQ();
 	if (subscription === null) return false;
 	const isKnown = getOwnPushQ(server, digest) !== undefined;
@@ -1450,7 +1450,7 @@ function useLandedItemQ({ openId, list, setList }) {
 			setList((prev) => ({ ...prev, data: { ...prev.data, items: putNextPageQ(prev.data.items, [item]) } }));
 		});
 	}, [isMissing]);
-	return closedId !== null && closedId === openId;
+	return closedId === openId;
 }
 
 // one item as the list would hold it; not read, or unknown → null
