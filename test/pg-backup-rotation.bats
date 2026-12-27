@@ -102,10 +102,19 @@ count_nightly() {
   count_nightly_in "${BACKUP_DIR}"
 }
 
+# run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
+# can move the backup dir unset or pinned: one left to the caller would rotate that caller's real dumps.
+# A library path that does not exist exercises the fallback arm.
+run_backup_with() {
+  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
+    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
+    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
+    bash "${REAL_SCRIPT}"
+}
+
+# run_backup — the same with no config file: the default location under FAKE_HOME.
 run_backup() {
-  # Unset GA_DATA_ROOT/GA_ROOT so the default-path seam resolves under FAKE_HOME
-  # (a leaked env var would otherwise redirect BACKUP_DIR off the sandbox).
-  run env -u GA_DATA_ROOT -u GA_ROOT HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" bash "${REAL_SCRIPT}"
+  run_backup_with "${SANDBOX}/no-config.toml" "${GA}/scripts/lib/atrium-config.sh"
 }
 
 @test "rotation retains 14 nightly dumps despite a keep-forever pre-uninstall dump" {
@@ -144,16 +153,6 @@ run_backup() {
 #
 # NO LIVE PATH LITERAL: test/db-backup-path-consistency.bats greps every tracked
 # file for the stale backup path, so the fixture below uses sandbox paths only.
-
-# run_backup_with <config.toml path> <resolver library path> — drive the script with
-# the config seam and the library seam both pinned. A library path that does not
-# exist exercises the fallback arm.
-run_backup_with() {
-  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
-    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
-    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
-    bash "${REAL_SCRIPT}"
-}
 
 @test "a configured backup_dir carries BOTH the nightly dump and its rotation" {
   local relocated="${SANDBOX}/relocated" kept
