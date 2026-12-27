@@ -86,12 +86,10 @@ export function hasShownTarget(tool: string): boolean {
  * could not run.
  */
 export async function getShownTarget(tool: string, target: string | undefined, deps: TargetDeps): Promise<string | null> {
-  if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
+  if (target === undefined) return null;
   const form = TARGET_FORM.get(tool);
   if (form === "program" && !PROGRAM_NAME.test(target)) return null;
-  const joined = getJoinedText(target);
-  // a set → a text without such lines is scanned once
-  if (hasCredentialPlace(joined) || !(await isClean([...new Set([target, joined])], deps.scannerPath))) return null;
+  if ((await getTextFinding([target], deps.scannerPath)) !== "clean") return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH, form === "question" ? "inLines" : "inLine");
 }
@@ -143,16 +141,6 @@ function hasCredentialPlace(text: string): boolean {
     const start = text.search(command);
     return start !== -1 && option.test(text.slice(start));
   });
-}
-
-async function isClean(texts: readonly string[], scannerPath: string): Promise<boolean> {
-  try {
-    await assertTextsClean(scannerPath, texts, "permission prompt target");
-    return true;
-  } catch (error) {
-    if (error instanceof QueueRequestError) return false;
-    throw error;
-  }
 }
 
 function getPathCut(target: string, homeDir: string): string {
