@@ -429,6 +429,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   synthesized record of its own tool calls and files, or none when it called no
   tool; an earlier turn's block is recorded once, for that turn. The
   `budget-truncation` label counts the tool calls of that turn only.
+- A queue session receives an owner's text whole whatever its length, on Linux
+  too. A text its machine cannot prepare is not acknowledged and is listed to
+  claim again. An attachment also uploads with a curl older than 7.87.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
