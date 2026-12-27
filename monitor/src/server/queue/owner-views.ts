@@ -871,8 +871,8 @@ function getAgentIdTail(agentId: string): string {
   return getDisplayText(agentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH);
 }
 
-function toPromptCallView({ target, press: _press, unheldReason: _unheldReason, ...call }: StoredPromptCall): PromptCallView {
-  return { ...call, summary: DIALOG_BY_TOOL.get(call.tool) === "plan" ? PLAN_SUMMARY : target };
+function toPromptCallView({ tool, target, isWithheld, reportedAt }: StoredPromptCall): PromptCallView {
+  return { tool, isWithheld, reportedAt, summary: DIALOG_BY_TOOL.get(tool) === "plan" ? PLAN_SUMMARY : target };
 }
 
 // CHECK queue_items_relay_check: sender ⇔ hop ⇔ kind relay → either null means not a relay
