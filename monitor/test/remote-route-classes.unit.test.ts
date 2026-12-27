@@ -129,7 +129,8 @@ const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
 // the permission-prompt hook's two rows appended after the owner-act rows
 const PROMPT_ROWS_CID = "2026-12-26T1752_q933-notice-build_9e4d";
 const PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
-// the five held-call rows appended after the permission-prompt rows, under no sign-off yet
+// the five held-call rows appended after the permission-prompt rows, three owner-read reasons re-signed in place for them
+const HELD_CALLS_CID = "2026-12-27T1702_q933-sign7_bbcb";
 const HELD_CALL_LINES = [
   "POST /api/queue/held-calls/open agent",
   "POST /api/queue/held-calls/ask agent",
@@ -159,7 +160,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits and permission-prompt sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt and held-call sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -450,6 +451,24 @@ const RESIGNED_CLAUSES = [
     signed:
       "work function not opened; handler read: when the call ends the session, the session's permission-prompt reports leave the in-memory store and its open permission-prompt items are withdrawn, so a false call can hide a prompt that still waits at the terminal; no prompt is allowed, denied or answered",
   },
+  {
+    route: "GET /api/queue/owner/items",
+    replaced: "never withheld text, the report id or the host's prompt id",
+    signed:
+      "never withheld text, the report id or the host's prompt id; a permission prompt that names a call also carries its agent's held call while that call is open to a deny and none is pressed on it — the call's id, the SHA-256 digest over the host's whole message, its tool name, a shell call's one program name once the secret scan has passed it, and since when it is held — which is what a press of the deny must name, and the card that says which call it is; with no such call it carries the state of the latest deny pressed on it (sent, denied or not taken) with the monitor's fixed words and the pressed call's tool, program name and time; never the held call's whole text, its one-time value or that value's hash; nothing here allows, denies or answers a call",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "those of the orders route's kind item once it is closed",
+    signed:
+      "those of the orders route's kind item once it is closed; among those facts are, while it is open, the held call's id, digest and card or the state of the latest deny, and once it is closed that state alone, with no held call and no program name of the pressed call; never the held call's whole text, its one-time value or that value's hash; the one exception to writing nothing: a look at the held-call store first removes the calls whose hook stopped asking, and each such end writes its one audit row",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "only when the host's listing last confirmed the wait",
+    signed:
+      "only when the host's listing last confirmed the wait; where a deny was pressed on it, it also carries the state of the latest one (sent, denied or not taken) with the monitor's fixed words and the pressed call's tool name and since when that call was held, its program name dropped by the closing; no held call is offered here, and never a held call's id, digest, text, one-time value or that value's hash; the one exception to writing nothing: a look at the held-call store first removes the calls whose hook stopped asking, and each such end writes its one audit row",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -479,8 +498,10 @@ const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda4
 const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the 123-row table the permission-prompt rows extend → its digest still verifies over the live table's leading rows
 const OWNER_ACTS_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
+// the 125-row table the held-call rows extend → its digest still verifies over the live table's leading rows
+const PROMPT_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
+const SIGNED_TABLE = { rowCount: 130, sha256: "4a230afa29cf7e892f6480b980110c8bb99db6e6c2ce5b866d752cb3057a3e7b" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -548,9 +569,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the eight permission-prompt reasons it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the eight held-call reasons it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_REASONS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [HELD_CALLS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -576,6 +597,7 @@ describe("reviewer sign-offs", () => {
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, OWNER_ACTS_TABLE.rowCount)), OWNER_ACTS_TABLE.sha256, "before the permission-prompt append, the two uncalled rows left out");
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, PROMPT_TABLE.rowCount)), PROMPT_TABLE.sha256, "before the held-call append, the two uncalled rows left out");
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -618,7 +640,8 @@ describe("reviewer sign-offs", () => {
         [[RELAY_ANSWER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, REOFFER_CID],
         [[REOFFER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, RELAY_LIMITS_CID],
         [[RELAY_LIMITS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, PROMPT_ROWS_CID],
-        [[PROMPT_ROWS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, PROMPT_REASONS_CID],
+        [[PROMPT_ROWS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, PROMPT_REASONS_CID],
+        [[PROMPT_REASONS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, HELD_CALLS_CID],
       ],
     );
   });
