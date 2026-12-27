@@ -12,10 +12,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
 
-import type { PrismaClient } from "../src/generated/prisma/client.js";
 import { PUSH_KEY, PushKeyError, createPushKey, getPushPublicKey, getPushSigner, setBackupExclusion } from "../src/server/queue/push-key.js";
 import { PushStoreError } from "../src/server/queue/push-subscriptions.js";
-import { buildPushVerifier } from "./lib/push-fixtures.js";
+import { buildPushKeyDb, buildPushVerifier } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const TEMP_PREFIX = "push-key-";
@@ -30,20 +29,8 @@ async function getFreshDir(t: TestContext): Promise<string> {
 
 const getKeyPath = (dir: string): string => path.join(dir, PUSH_KEY.FILE);
 
-/** A database that counts the deletions it is asked for. */
-function buildDb(onDelete: () => void = () => undefined): { db: PrismaClient; deletions: () => number } {
-  let count = 0;
-  const $queryRaw = async (): Promise<unknown[]> => {
-    count += 1;
-    onDelete();
-    return [];
-  };
-  // deleting all subscriptions is one raw query, the only call the key file makes
-  return { db: { $queryRaw } as unknown as PrismaClient, deletions: () => count };
-}
-
 async function createKeyOrFail(dir: string): Promise<string> {
-  const made = await createPushKey(buildDb().db, dir, noExclusion);
+  const made = await createPushKey(buildPushKeyDb().db, dir, noExclusion);
   if (made.state !== "ready") throw new Error(`no key was made: ${made.state}`);
   return made.key;
 }
@@ -68,18 +55,29 @@ describe("making the key pair", () => {
     const dir = await getFreshDir(t);
     const publicKey = await createKeyOrFail(dir);
     const before = await readFile(getKeyPath(dir), "utf8");
-    const { db, deletions } = buildDb();
+    const { db, deletions, audits } = buildPushKeyDb();
     const exclude = t.mock.fn(noExclusion);
 
     assert.deepEqual(await createPushKey(db, dir, exclude), { state: "ready", key: publicKey });
 
     assert.ok((await readFile(getKeyPath(dir), "utf8")) === before, "the key file changed");
-    assert.deepEqual([deletions(), exclude.mock.callCount()], [0, 0]);
+    assert.deepEqual([deletions(), audits, exclude.mock.callCount()], [0, [], 0]);
+  });
+
+  test("a new pair leaves one audit row with the count of what it deleted and of the devices among it, written before the key exists", async (t) => {
+    const dir = await getFreshDir(t);
+    const wasThere: boolean[] = [];
+    const { db, audits } = buildPushKeyDb({ stored: [null, 5n, null], onAudit: () => wasThere.push(existsSync(getKeyPath(dir))) });
+
+    await createPushKey(db, dir, noExclusion);
+
+    assert.deepEqual(audits, [{ actor: "monitor-web", actionKind: "queue-push.make-key", resultCode: "success", payload: { count: 3, deviceCount: 1 } }]);
+    assert.deepEqual(wasThere, [false]);
   });
 
   test("two creations at once make one key and delete the old subscriptions once", async (t) => {
     const dir = await getFreshDir(t);
-    const { db, deletions } = buildDb();
+    const { db, deletions } = buildPushKeyDb();
     const [first, second] = await Promise.all([createPushKey(db, dir, noExclusion), createPushKey(db, dir, noExclusion)]);
     assert.equal(first.state, "ready");
     assert.deepEqual(second, first);
@@ -91,7 +89,7 @@ describe("making the key pair", () => {
     const old = await createKeyOrFail(dir);
     await rename(getKeyPath(dir), `${dir}.moved`);
     const wasThere: boolean[] = [];
-    const { db } = buildDb(() => wasThere.push(existsSync(getKeyPath(dir))));
+    const { db } = buildPushKeyDb({ onDelete: () => wasThere.push(existsSync(getKeyPath(dir))) });
 
     const made = await createPushKey(db, dir, noExclusion);
 
@@ -99,21 +97,27 @@ describe("making the key pair", () => {
     assert.deepEqual(wasThere, [false]);
   });
 
-  test("a failed deletion makes no key, and the next creation does", async (t) => {
-    const dir = await getFreshDir(t);
-    const { db } = buildDb(() => {
-      throw new Error("the database is away");
+  const fail = (): never => {
+    throw Object.assign(new Error("the database is away"), { name: "PrismaClientKnownRequestError", code: "P1001" });
+  };
+  const failures = [
+    { name: "a failed deletion", db: buildPushKeyDb({ onDelete: fail }).db },
+    { name: "an audit row that cannot be written", db: buildPushKeyDb({ onAudit: fail }).db },
+  ];
+  for (const { name, db } of failures) {
+    test(`${name} makes no key, and the next creation does`, async (t) => {
+      const dir = await getFreshDir(t);
+      // the database's own class and code, never its text
+      await assert.rejects(createPushKey(db, dir, noExclusion), { name: PushStoreError.name, message: "push subscription store failed: PrismaClientKnownRequestError P1001" });
+      assert.deepEqual(await getPushPublicKey(dir), { state: "absent" });
+      await createKeyOrFail(dir);
     });
-    await assert.rejects(createPushKey(db, dir, noExclusion), PushStoreError);
-    assert.deepEqual(await getPushPublicKey(dir), { state: "absent" });
-    await createKeyOrFail(dir);
-  });
+  }
 
   test("a file that comes up between the look and the write is kept, and the error names no path", async (t) => {
     const dir = await getFreshDir(t);
-    const plant = (): Promise<void> => writeFile(getKeyPath(dir), "another program's file");
     // the deletion runs after the look and before the write
-    const db = { $queryRaw: () => plant().then(() => []) } as unknown as PrismaClient;
+    const { db } = buildPushKeyDb({ onDelete: () => writeFile(getKeyPath(dir), "another program's file") });
 
     await assert.rejects(createPushKey(db, dir, noExclusion), (error: Error) => {
       assert.ok(error instanceof PushKeyError);
@@ -126,7 +130,7 @@ describe("making the key pair", () => {
 
   test("nothing a caller gets back holds the private key", async (t) => {
     const dir = await getFreshDir(t);
-    const made = await createPushKey(buildDb().db, dir, noExclusion);
+    const made = await createPushKey(buildPushKeyDb().db, dir, noExclusion);
     const answers = [made, await getPushPublicKey(dir), await getPushSigner(dir)];
     const pem = await readFile(getKeyPath(dir), "utf8");
     const secrets = [createPrivateKey(pem).export({ format: "jwk" }).d ?? pem, ...pem.split("\n").slice(1, 3)];
@@ -182,7 +186,7 @@ function createOverRefused(dir: string): ReturnType<typeof createPushKey> {
   const refuse = (): never => {
     throw new Error("a refused key file led to a new one");
   };
-  return createPushKey(buildDb(refuse).db, dir, refuse);
+  return createPushKey(buildPushKeyDb({ onDelete: refuse }).db, dir, refuse);
 }
 
 /** @param nth - which owner check sees another user: the folder is checked first, then the file */
@@ -220,7 +224,7 @@ describe("keeping the folder out of Time Machine", () => {
       seen.push([existsSync(folder), existsSync(getKeyPath(folder))]);
       return new Promise(() => undefined);
     };
-    assert.equal((await createPushKey(buildDb().db, dir, neverEnds)).state, "ready");
+    assert.equal((await createPushKey(buildPushKeyDb().db, dir, neverEnds)).state, "ready");
     assert.deepEqual(seen, [[true, false]]);
   });
 

@@ -61,7 +61,7 @@ function runRolledBack(work: (tx: Tx) => Promise<unknown>, options: { isolationL
   );
 }
 
-/** A subscribe opens its own transaction → here it runs inside the case's. */
+/** A subscribe and a new key pair open their own transaction → here it runs inside the case's. */
 function within(tx: Tx): PushTransactions {
   return { $transaction: (work) => work(tx) };
 }
@@ -342,10 +342,10 @@ describe("deleting subscriptions", () => {
     });
   });
 
-  test("a new key pair: every row goes, a device's too; a creation that finds the key leaves the rows stored since", async (t) => {
+  test("a new key pair: every row goes, a device's too, and one audit row counts them; a creation that finds the key leaves the rows stored since", async (t) => {
     const box = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
     t.after(() => deleteTempDirectory(box, TEMP_PREFIX));
-    const createKey = (tx: Tx) => createPushKey(tx, path.join(box, "web-push"), () => Promise.resolve());
+    const createKey = (tx: Tx) => createPushKey(within(tx), path.join(box, "web-push"), () => Promise.resolve());
     await runRolledBack(async (tx) => {
       await createFour(tx);
       const made = await createKey(tx);
@@ -354,6 +354,9 @@ describe("deleting subscriptions", () => {
       const later = await putOrFail(tx, 1);
       assert.deepEqual(await createKey(tx), made);
       assert.deepEqual(await getStoredIds(tx), [later]);
+      // no suite commits a row of this kind
+      const audits = await tx.auditLog.findMany({ where: { actionKind: "queue-push.make-key" }, select: { actor: true, resultCode: true, payload: true } });
+      assert.deepEqual(audits, [{ actor: "monitor-web", resultCode: "success", payload: { count: 4, deviceCount: 2 } }]);
     });
   });
 });

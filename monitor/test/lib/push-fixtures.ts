@@ -3,7 +3,8 @@
 
 import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKey, hkdfSync } from "node:crypto";
 
-import type { PushTarget } from "../../src/server/queue/push-subscriptions.js";
+import type { Prisma } from "../../src/generated/prisma/client.js";
+import type { PushTarget, PushTransactions } from "../../src/server/queue/push-subscriptions.js";
 
 /** The push host this computer's browser reports. */
 export const COMPUTER_PUSH_HOST = "fcm.googleapis.com";
@@ -32,6 +33,36 @@ export function buildPushRow(seed: number): Omit<PushTarget, "id"> {
   const { p256dh, auth } = buildBrowserKeys(seed);
   const read = (text: string) => Uint8Array.from(Buffer.from(text, "base64url"));
   return { remoteDeviceId: null, address: buildPushAddress(seed), p256dh: read(p256dh), auth: read(auth), lastAnnouncedItemId: 0n };
+}
+
+interface PushKeyDbSetup {
+  /** the device of each stored subscription, null for a browser of this computer */
+  readonly stored?: readonly (bigint | null)[];
+  readonly onDelete?: () => unknown;
+  readonly onAudit?: () => unknown;
+}
+
+type AuditFields = Pick<Prisma.AuditLogUncheckedCreateInput, "actor" | "actionKind" | "resultCode" | "payload">;
+
+/** The database a new key pair needs. It answers inside its transaction alone → a deletion or an audit row outside one fails the case. */
+export function buildPushKeyDb({ stored = [], onDelete, onAudit }: PushKeyDbSetup = {}): { db: PushTransactions; deletions: () => number; audits: readonly AuditFields[] } {
+  let count = 0;
+  const audits: AuditFields[] = [];
+  const tx = {
+    // deleting every subscription is the one raw query of a new key pair
+    $queryRaw: async () => {
+      count += 1;
+      await onDelete?.();
+      return stored.map((remoteDeviceId) => ({ remoteDeviceId }));
+    },
+    auditLog: {
+      create: async ({ data: { actor, actionKind, resultCode, payload } }: { data: AuditFields }) => {
+        await onAudit?.();
+        audits.push({ actor, actionKind, resultCode, payload });
+      },
+    },
+  };
+  return { db: { $transaction: (work) => work(tx as unknown as Prisma.TransactionClient) }, deletions: () => count, audits };
 }
 
 /** Reads the monitor's public key as a browser does: 65 bytes, the mark of an uncompressed point and its two halves. */

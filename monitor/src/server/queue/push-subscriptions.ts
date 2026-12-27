@@ -7,6 +7,7 @@ import { ECDH, createHash } from "node:crypto";
 
 import type { Prisma } from "../../generated/prisma/client.js";
 import { getErrorFacts } from "../errno.js";
+import { AUDIT_ACTOR, buildRemoteAuditWriter } from "../middleware/audit-log.js";
 
 export const PUSH = {
   /** This computer's browsers alone; a registered device holds at most one row of its own and is not among them. */
@@ -24,7 +25,7 @@ export const PUSH = {
 
 type PushDb = Prisma.TransactionClient;
 
-/** What a subscribe needs of its client: the subscribe opens its own transaction, which its lock lives in. */
+/** What a subscribe and a new key pair need of their client: each opens its own transaction. */
 export interface PushTransactions {
   $transaction<R>(work: (tx: PushDb) => Promise<R>): Promise<R>;
 }
@@ -211,11 +212,28 @@ export async function deleteBrowserSubscription(db: PushDb, address: string): Pr
 }
 
 /** @returns how many went, the registered devices' among them; their registrations stay */
-export async function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
-  const deleted = await runInStore(
-    () => db.$queryRaw<Array<{ remoteDeviceId: bigint | null }>>`
-      DELETE FROM "monitor"."queue_push_subscriptions" RETURNING "remote_device_id" AS "remoteDeviceId"`,
+export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
+  return runInStore(() => deleteEveryRow(db));
+}
+
+/**
+ * The same deletion for a new key pair, with the audit row that counts it: both commit or neither does.
+ * A page's read asks for the key, and the audit hook skips reads → the row is written here, before the key exists.
+ */
+export function deleteForNewKey(db: PushTransactions): Promise<PushCount> {
+  return runInStore(() =>
+    db.$transaction(async (tx) => {
+      const deleted = await deleteEveryRow(tx);
+      const payload = { count: deleted.all, deviceCount: deleted.device };
+      await buildRemoteAuditWriter(tx).insertEvent({ actor: AUDIT_ACTOR, actionKind: "queue-push.make-key", result: "success", payload });
+      return deleted;
+    }),
   );
+}
+
+async function deleteEveryRow(db: PushDb): Promise<PushCount> {
+  const deleted = await db.$queryRaw<Array<{ remoteDeviceId: bigint | null }>>`
+    DELETE FROM "monitor"."queue_push_subscriptions" RETURNING "remote_device_id" AS "remoteDeviceId"`;
   return { all: deleted.length, device: deleted.filter((row) => row.remoteDeviceId !== null).length };
 }
 

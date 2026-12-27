@@ -54,7 +54,7 @@ export interface PushRouteDeps {
   readonly sender: Pick<PushSender, "requestTest" | "getTrouble">;
   readonly key: {
     readonly get: () => Promise<PushKeyState<string>>;
-    /** makes the pair when none exists, and every stored subscription goes first */
+    /** makes the pair when none exists; every stored subscription goes first, and an audit row counts them */
     readonly create: () => Promise<PushKeyState<string>>;
   };
   readonly store: {

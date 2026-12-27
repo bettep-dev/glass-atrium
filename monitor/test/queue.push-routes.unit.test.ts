@@ -26,7 +26,7 @@ import { registerRemoteGate } from "../src/server/remote/gate.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import { PUSH_PATH, type PushRouteDeps, registerPushRoutes } from "../src/server/routes/queue-push.js";
-import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+import { buildBrowserKeys, buildPushAddress, buildPushInput, buildPushKeyDb } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const PORT = 16199;
@@ -278,20 +278,14 @@ describe("the read", () => {
 });
 
 describe("making the key pair", () => {
-  /** The real key file in a temporary folder; the deletion of old subscriptions and the Time Machine tool are stand-ins. */
-  async function buildKeyHarness(t: TestContext): Promise<{ harness: Harness; dir: string; deletions: () => number }> {
+  /** The real key file in a temporary folder; the database and the Time Machine tool are stand-ins. */
+  async function buildKeyHarness(t: TestContext) {
     const box = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
     t.after(() => deleteTempDirectory(box, TEMP_PREFIX));
     const dir = path.join(box, "web-push");
-    let deletions = 0;
-    const $queryRaw = async (): Promise<unknown[]> => {
-      deletions += 1;
-      return [];
-    };
-    // deleting every subscription is one raw query, the only call the key file makes
-    const db = { $queryRaw } as unknown as PrismaClient;
+    const { db, deletions, audits } = buildPushKeyDb();
     const harness = await buildHarness(t, { key: { get: () => getPushPublicKey(dir), create: () => createPushKey(db, dir, () => Promise.resolve()) } });
-    return { harness, dir, deletions: () => deletions };
+    return { harness, dir, deletions, audits };
   }
 
   test("a plain page load makes none", async (t) => {
@@ -301,13 +295,13 @@ describe("making the key pair", () => {
   });
 
   test("the read after the owner's press makes it, two at once make it once, and a later plain read shows the same", async (t) => {
-    const { harness, dir, deletions } = await buildKeyHarness(t);
+    const { harness, dir, deletions, audits } = await buildKeyHarness(t);
     const pressed = await Promise.all([1, 2].map(() => send(harness, "GET", `${PUSH_PATH.STATE}?makeKey=true`)));
     const later = await send(harness, "GET", PUSH_PATH.STATE);
     const [first, second, third] = [...pressed, later].map((response) => response.json().key);
     assert.equal(first.state, "ready");
     assert.deepEqual([second, third], [first, first]);
-    assert.deepEqual([await readdir(dir), deletions()], [[PUSH_KEY.FILE], 1]);
+    assert.deepEqual([await readdir(dir), deletions(), audits.length], [[PUSH_KEY.FILE], 1, 1]);
   });
 });
 
