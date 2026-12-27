@@ -359,7 +359,7 @@ main() {
   fi
 
   if [[ "${LEFTOVERS}" -gt 0 ]]; then
-    log "done with leftovers: ${LEFTOVERS} of the entries under ${SRC_ROOT} differ from their target, so both stay (each pair is named above). For each pair, move the copy you do not want to the Trash, then run this again."
+    log "done with leftovers: ${LEFTOVERS} under ${SRC_ROOT}. Each differs from its target, so both stay; the pairs are named above. For each pair, move the copy you do not want to the Trash, then run this again."
     exit "${EXIT_LEFTOVERS}"
   fi
   log "done"
