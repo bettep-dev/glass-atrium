@@ -1354,7 +1354,7 @@ def main(registry_path: str | None = None) -> int:
     emit_skips: dict[str, int] = defaultdict(int)
 
     # pair windows read every run, empty batch included → no verdict waits for a next batch
-    windows =get_pair_windows(started_at)
+    windows = get_pair_windows(started_at)
     # pending judged at the day anchor, as in the daemon intake
     evaluated_at = windows.end
     # side reads end at the position → counted once across runs; no record taken: skipped, no advance
