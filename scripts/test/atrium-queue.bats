@@ -532,12 +532,7 @@ post_attachments() {
   mv "${BATS_TEST_TMPDIR}/bin/curl" "${BATS_TEST_TMPDIR}/bin/any-curl"
   cat >"${BATS_TEST_TMPDIR}/bin/curl" <<SHIM
 #!/usr/bin/env bash
-for arg in "\$@"; do
-  if [[ "\${arg}" == --url-query ]]; then
-    echo 'curl: option --url-query: is unknown' >&2
-    exit 2
-  fi
-done
+[[ " \$* " != *" --url-query "* ]] || exit 2
 exec "${BATS_TEST_TMPDIR}/bin/any-curl" "\$@"
 SHIM
   chmod 755 "${BATS_TEST_TMPDIR}/bin/curl"

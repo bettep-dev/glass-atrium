@@ -801,8 +801,8 @@ queue_claim_each() {
 # be read, as an empty entry would break the result around it
 queue_get_unclaimed_entry() {
   local entry
-  entry="$(jq -c --argjson id "$1" --arg msg "$2" '{$id, msgId: $msg, step, error, message}' <<<"$3" | queue_escape_json)" || entry=""
-  [[ -n "${entry}" ]] || entry="{\"id\":$1,\"msgId\":\"$2\"}"
+  entry="$(jq -c --argjson id "$1" --arg msg "$2" '{$id, msgId: $msg, step, error, message}' <<<"$3" | queue_escape_json)" \
+    && [[ -n "${entry}" ]] || entry="{\"id\":$1,\"msgId\":\"$2\"}"
   printf '%s\n' "${entry}"
 }
 

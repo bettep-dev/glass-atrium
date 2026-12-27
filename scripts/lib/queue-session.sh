@@ -179,18 +179,15 @@ queue_send() {
     args+=(--header "content-type: ${type}" --data-binary "${body}")
   fi
   if (($# > 0)); then
-    query="$(queue_build_query "$@")" || return 1
+    # each value percent-encoded → no caller text shapes the query. Not curl's own work: its --get would send the body
+    # as the query, and its --url-query is missing before curl 7.87
+    query="$(jq -rn '$ARGS.positional | map(split("=") | "\(.[0])=\(.[1:] | join("=") | @uri)") | join("&")' --args "$@")" \
+      || return 1
     route+="?${query}"
   fi
   # -q first: no curlrc is read, so a config file cannot add a proxy, a second URL or an output file to this request.
   # --noproxy '*': a proxy variable in the environment never carries a loopback request off the machine.
   curl -q --noproxy '*' "${args[@]}" "http://127.0.0.1:${port}${route}" 2>/dev/null
-}
-
-# <name=value…> → the query string, each value percent-encoded → no caller text shapes the query. Not curl's own work:
-# its --get would send the body as the query, and its --url-query is missing before curl 7.87
-queue_build_query() {
-  jq -rn '$ARGS.positional | map(split("=") | "\(.[0])=\(.[1:] | join("=") | @uri)") | join("&")' --args "$@"
 }
 
 # <queue_send reply> → its HTTP status
