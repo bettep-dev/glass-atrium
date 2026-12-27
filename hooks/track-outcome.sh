@@ -508,12 +508,17 @@ def _read_subagent_turn_once(tpath):
     return _TURN_CACHE[tpath]
 
 
+def _get_inline_turn_items(payload_d):
+    # The turn's entries from the payload's inline messages, None when it carries none.
+    return _get_turn_items(next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
+                                 if isinstance(payload_d.get(k), list) and payload_d.get(k)), None))
+
+
 def _get_current_turn_items(payload_d):
     # The turn's entries from the payload's inline messages, else from the own transcript.
-    inline = next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
-                   if isinstance(payload_d.get(k), list) and payload_d.get(k)), None)
-    if inline:
-        return _get_turn_items(inline)
+    inline_items = _get_inline_turn_items(payload_d)
+    if inline_items is not None:
+        return inline_items
     tpath = _resolve_subagent_transcript(payload_d)
     return (_read_subagent_turn_once(tpath)[0] if tpath else None) or []
 
@@ -909,7 +914,7 @@ diag(f"synth_has_writes={synth_has_writes} synth_file_count={len(synth_files)}")
 # + raw agent_id present + no parsed [COMPLETION] (parse_tier 3) — main-session
 # Stop/PreCompact/SessionStart never pay the scan, and a parsed block always wins.
 # _read_transcript_items (the shared JSONL reader) is defined once near the top,
-# alongside _read_subagent_transcript_once (the memoized wrapper the collectors share).
+# alongside _read_subagent_turn_once (the memoized turn the collectors share).
 def _classify_terminal_so(turn_items, tail_partial=False):
     # Classify the terminal StructuredOutput pairing on the turn of ONE transcript snapshot.
     # Returns (verdict, race, block): verdict is '1' (terminal SO paired with a NON-error
@@ -993,10 +998,9 @@ def detect_terminal_structuredoutput(d):
     if parse_tier != 3:
         return '0', ''
     # Inline payload messages cannot change between reads → evaluate once, no retry.
-    inline_items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                         if isinstance(d.get(k), list) and d.get(k)), [])
-    if inline_items:
-        verdict, _race, block = _classify_terminal_so(_get_turn_items(inline_items))
+    inline_items = _get_inline_turn_items(d)
+    if inline_items is not None:
+        verdict, _race, block = _classify_terminal_so(inline_items)
         return verdict, block
     tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):

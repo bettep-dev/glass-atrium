@@ -289,16 +289,16 @@ write_user_entry() {
   jq -nc --arg t "$1" --argjson k "$2" '{type: "user", message: {role: "user", content: $t}} + $k'
 }
 
-# → the row the stop left, "<attribution>|<result>|<files>|<effort>|<mixed effort>", or none
+# → the row the stop left, "<attribution>,<result>,<files>,<effort>,<mixed effort>", or none
 get_turn_row() {
   local envelope
-  envelope="$(find "${SANDBOX}/spool" -type f 2>/dev/null | sort | head -n 1 || true)"
+  envelope="$(find "${SANDBOX}/spool" -type f 2>/dev/null || true)"
   if [[ -z "${envelope}" ]]; then
     printf 'none'
     return 0
   fi
   jq -r '.outcome | [.attribution_source, .result, .files_modified,
-    (.effort // "null"), (.has_mixed_effort | tostring)] | join("|")' "${envelope}"
+    (.effort // "null"), (.has_mixed_effort | tostring)] | join(",")' "${envelope}"
 }
 
 @test "a stop's row holds only its own turn: the newest message to the agent ends what an older turn can lend it" {
@@ -329,8 +329,8 @@ get_turn_row() {
     write_turn_entries "${entries[@]}" >"${OS_PROJECT}/S1/subagents/agent-${TURN_AGENT}.jsonl"
     stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1
     got="$(get_turn_row)"
-    [[ "${got//|/,}" == "${expect}" ]] || {
-      echo "${name}: ${got//|/,}, want ${expect}"
+    [[ "${got}" == "${expect}" ]] || {
+      echo "${name}: ${got}, want ${expect}"
       return 1
     }
   done
