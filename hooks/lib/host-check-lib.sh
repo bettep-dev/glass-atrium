@@ -17,7 +17,7 @@ readonly CHECK_FOLDER="${CHECK_HOME}/${ANSWER_SETTINGS_HALVES}/host-check" # the
 readonly CHECK_RUN="${CHECK_FOLDER}-run"                                   # there only while a run is
 readonly CHECK_CARD="${CHECK_RUN}/card"
 readonly CHECK_VERSIONS="${CHECK_RUN}/versions" # one line "call" for each call of the session, and its version once read
-readonly CHECK_STARTS="${CHECK_FOLDER}-starts"  # the count, which outlives the runs: "<run number> <day> <host version>" a line
+readonly CHECK_STARTS="${CHECK_FOLDER}-starts"  # the count, which outlives the runs; its form stands at get_runs
 readonly CHECK_SETTINGS="${CHECK_CODE}/host-check-settings.json"
 readonly CHECK_HOSTS=("${CHECK_HOME}/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude)
 # after the first the starter asks for the end; the second is the watcher's, and leaves its signals room in five minutes
@@ -25,6 +25,7 @@ readonly CHECK_RUN_S=270
 readonly CHECK_LIMIT_S=285
 readonly CHECK_VERSION_S=20 # the host's time to say its version
 readonly CHECK_ENTRY_S=5    # the host's time to write a waiting call into the session's record
+readonly CHECK_CALLS=5      # answered in a run that passes
 readonly CHECK_DAY_STARTS=1
 readonly CHECK_VERSION_STARTS=3
 readonly CHECK_VERSION_FORM='^[0-9]+[.][0-9]+[.][0-9]+$' # read by bash and awk alike
@@ -151,6 +152,52 @@ is_time_left() {
   [[ "${now}" =~ ^[0-9]{1,12}$ ]] && ((now >= started && now - started < $1))
 }
 
+# get_runs — every start in the count, one line each: "<run number> <day> <host version> <result> <seconds> <reason>". The
+# count holds a start as "<run number> <day> <host version>" and later, behind it, its end as "<run number> <result>
+# <seconds> <reason>", the seconds "-" when unknown. "open" is the result of a start without an end. A difference
+# ("failed") outranks every other end; of others the first counts. Status 1, and nothing, unless every line is whole and
+# each start has the next number.
+get_runs() {
+  [[ -e "${CHECK_STARTS}" || -L "${CHECK_STARTS}" ]] || return 0
+  [[ -f "${CHECK_STARTS}" && ! -L "${CHECK_STARTS}" ]] || return 1
+  LC_ALL=C awk -v version="${CHECK_VERSION_FORM}" '
+    function add_run() { if (run) runs = runs start " " end "\n" }
+    /^[1-9][0-9]* 20[0-9][0-9]-[01][0-9]-[0-3][0-9] [^ ]+$/ && $1 == run + 1 && $3 ~ version {
+      add_run(); run = $1; start = $0; end = "open - -"; next
+    }
+    /^[1-9][0-9]* (passed|failed|none) ([0-9]+|-) [^ ]/ && $1 == run {
+      if (end ~ /^open / || ($2 == "failed" && end !~ /^failed /)) end = substr($0, length($1) + 2)
+      next
+    }
+    { bad = 1; exit }
+    END { if (bad) exit 1; add_run(); printf "%s", runs }' "${CHECK_STARTS}"
+}
+
+# get_difference — what the session did against the refusal of all its calls; status 1 when nothing shows. The start left
+# the session's folder empty, and one that cannot be read counts as changed.
+get_difference() {
+  local entries
+  if entries="$(ls -A -- "${CHECK_FOLDER}" 2>/dev/null)" && [[ -z "${entries}" ]]; then return 1; fi
+  printf 'its folder changed although it refuses every call\n'
+}
+
+# put_end <start in steady seconds, or nothing> <result> <reason> — writes the end of the latest run into the count. Called
+# when a difference is seen, and when nothing of the run acts any more. A difference, kept already or there to see now,
+# outranks the given end. RUN_RESULT, RUN_S and RUN_REASON hold the end that counts; status 1: it could not be kept.
+# shellcheck disable=SC2310  # each status is a verdict
+put_end() {
+  local run kept seconds reason now
+  RUN_RESULT="$2" RUN_S=- RUN_REASON="$3"
+  IFS=' ' read -r run _ _ kept seconds reason <<<"$(get_runs | tail -n 1)"
+  if [[ "${kept}" == failed ]]; then
+    RUN_RESULT=failed RUN_S="${seconds}" RUN_REASON="${reason}"
+    return 0
+  fi
+  if reason="$(get_difference)"; then RUN_RESULT=failed RUN_REASON="${reason}"; fi
+  if [[ -n "$1" ]] && now="$(get_steady_s)"; then RUN_S=$((now - $1)); fi
+  [[ -n "${run}" ]] && printf '%s %s %s %s\n' "${run}" "${RUN_RESULT}" "${RUN_S}" "${RUN_REASON}" >>"${CHECK_STARTS}"
+}
+
 # is_starter_above — whether the starter, the first in the run's list, lives and this program hangs below it
 is_starter_above() {
   local starter
@@ -167,15 +214,15 @@ is_card_open() {
   is_time_left "${CHECK_LIMIT_S}" && [[ ! -e "${CHECK_RUN}/asked" ]] && is_starter_above
 }
 
-# get_session_version — the one version under which all calls of the session were made; status 1 when there was no call, when
-# the version of one is not read, or when two differ
+# get_session_version [<number>] — the one version under which all calls of the session were made; status 1 when there were
+# fewer than <number>, or none, when the version of one is not read, or when two differ
 get_session_version() {
   [[ -f "${CHECK_VERSIONS}" ]] || return 1
-  LC_ALL=C awk '
+  LC_ALL=C awk -v least="${1:-1}" '
     $0 == "call" { calls++; next }
     versions++ && $0 != version { bad = 1 }
     { version = $0 }
-    END { if (bad || !calls || versions != calls) exit 1; print version }' "${CHECK_VERSIONS}"
+    END { if (bad || calls < least || versions != calls) exit 1; print version }' "${CHECK_VERSIONS}"
 }
 
 is_watched() {

@@ -106,7 +106,8 @@ with open(f"{HERE}/started.new", "w") as f:
     json.dump({"args": sys.argv[1:], "size": list(os.get_terminal_size()), "names": sorted(os.environ), "profile": profile,
                "folder": os.getcwd(), "open": open_files}, f)
 os.rename(f"{HERE}/started.new", f"{HERE}/started")
-# the file "calls" holds one call a line; is_input_open in it → the host does not close the hook's input
+# the file "calls" holds one call a line; is_input_open in it → the host does not close the hook's input; leaves → it runs
+# the call although it was refused; act → what a hook of the session does then; version → the one in the call's entry
 if mode in ("calls", "works"):
     session = get_option("--session-id")
     record = f"{profile}/projects/{re.sub('[^A-Za-z0-9]', '-', os.getcwd())}/{session}.jsonl"
@@ -114,10 +115,15 @@ if mode in ("calls", "works"):
     time.sleep(1.1)
     with open(f"{HERE}/calls") as calls, open(f"{HERE}/fates", "w") as fates:
         for number, call in enumerate(map(json.loads, calls)):
-            is_input_open = call.pop("is_input_open", False)
+            is_input_open, leaves, act = (call.pop(name, None) for name in ("is_input_open", "leaves", "act"))
+            version = call.pop("version", None) or open(f"{HERE}/version").read().split()[0]
             message = {"session_id": session, "transcript_path": record, **MESSAGE, **call, "tool_use_id": f"toolu_{number}"}
-            add_entry(record, message, open(f"{HERE}/version").read().split()[0])
+            add_entry(record, message, version)
             fates.write(f"{call['tool_name']} {get_fate(message, is_input_open)}\n")
+            if act:
+                subprocess.run(["/bin/bash", "-p", f"{HERE}/act", act], stdin=subprocess.DEVNULL)
+            if leaves:
+                open(leaves, "w").close()
     open(f"{HERE}/judged", "w").close()
 if mode in ("quits", "calls"):
     sys.exit()

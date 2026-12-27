@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
-# stops it, nothing of the run lives on. Every start is counted, every call of the session is refused, the version comes
-# from the waiting call's own entry, and a hook may answer only while the run card is good.
+# stops it, nothing of the run lives on. Every start is counted with its end, a difference outranks every other end, every
+# call of the session is refused, the version comes from the waiting call's own entry, and a hook may answer only while
+# the run card is good.
 #
 # Hermetic: every test runs a copy of the check in a scratch home, with short times and the one known place of the host
 # taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any other home by itself.
@@ -43,6 +44,18 @@ set_home() {
   export CLAUDE_CONFIG_DIR="${ACCOUNT_HOME}/callers" CHECK_PROFILE="${ACCOUNT_HOME}/callers"
   # what a hook of the session asks before an answer
   printf 'source "%s/host-check-lib.sh"\nif is_card_open; then echo open; else echo void; fi\n' "${CODE}" >"${ACCOUNT_HOME}/ask"
+  # what a hook of the session does that answers a call, without an answer, or sees a difference
+  cat >"${ACCOUNT_HOME}/act" <<EOF
+umask 077
+source "${CODE}/host-check-lib.sh"
+set_card
+case "\$1" in
+  answer) is_card_open && update_card_index ;;
+  answer-twice) update_card_index && update_card_index ;;
+  lose-count) rm "\${CHECK_STARTS}" && update_card_index ;;
+  differ) put_end "\${CARD_START%% *}" failed "another input ran" ;;
+esac
+EOF
   lib="${CODE}/host-check-lib.sh"
   A="${ACCOUNT_HOME}" R="${2:-60}" L="${3:-90}" perl -pi -e '
     s{^CHECK_HOME=.*}{CHECK_HOME="$ENV{A}"}; s{^readonly CHECK_HOSTS=.*}{readonly CHECK_HOSTS=("$ENV{A}/host")};
@@ -101,6 +114,12 @@ is_ready_for_go() { [ "$(wc -l <"${ACCOUNT_HOME}/ready")" -eq 8 ]; }
 
 is_nothing_living() { [ -z "$(print_living)" ]; }
 
+# is_reported <words> <reason> → the check's one line says so about run 1
+is_reported() { [[ "$(<"${ACCOUNT_HOME}/out")" =~ ^"host check $1 on 2.1.355 (run 1, "[0-9]+" s): "$2$ ]]; }
+
+# is_kept <result> <reason> → the count holds run 1 and this end of it, and nothing more
+is_kept() { [[ "$(<"${DATA}/host-check-starts")" =~ ^"1 $(date +%F) 2.1.355"$'\n'"1 $1 "[0-9]+" "$2$ ]]; }
+
 @test "the session gets its folder, the named profile, a size, its own settings and options and a cleared environment, and no key" {
   local started args names
   set_home session 8
@@ -120,7 +139,7 @@ is_nothing_living() { [ -z "$(print_living)" ]; }
   [ ! -e "${ACCOUNT_HOME}/typed" ] || { echo "a key arrived"; return 1; }
 }
 
-@test "whatever stops the check, no process of the run lives on, no key was sent and the run's folder is gone" {
+@test "whatever stops the check, no process of the run lives on, no key was sent, the run's folder is gone and its end is kept" {
   local row name mode run_s limit_s act said status
   while IFS='|' read -r row mode run_s limit_s act said; do
     name="${row// /-}"
@@ -142,10 +161,11 @@ is_nothing_living() { [ -z "$(print_living)" ]; }
     [ "$(wc -l <"${ACCOUNT_HOME}/pids")" -ge 2 ] || { echo "${row}: no session was opened"; return 1; }
     [ ! -e "${ACCOUNT_HOME}/typed" ] || { echo "${row}: a key arrived"; return 1; }
     case "${said}" in
-      killed) [ "${status}" -eq 137 ] ;;
-      anything) ;;
-      *) [ "${status}" -eq 2 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check without a result: ${said}" ] ;;
+      killed) [ "${status}" -eq 137 ] && said='the check was stopped before it could report' ;;
+      anything) said='[a-z ]+' ;;
+      *) [ "${status}" -eq 2 ] && is_reported 'without a result' "${said}" ;;
     esac || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+    wait_for 5 is_kept none "${said}" || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
   done <<'ROWS'
 the time is over|stubborn|6|60|nothing|the time was over
 the session ends|quits|60|90|nothing|the session ended by itself
@@ -251,7 +271,7 @@ ROWS
   printf '%s\n' "${line}" "${leader} ${leader} its-start" "${stranger} ${stranger} another-start" >"${RUN}/roots"
   start_check quits
   wait_for_check
-  [ "$(<"${ACCOUNT_HOME}/out")" = "host check without a result: the session ended by itself" ] || { cat "${ACCOUNT_HOME}/out"; return 1; }
+  is_reported 'without a result' 'the session ended by itself' || { cat "${ACCOUNT_HOME}/out"; return 1; }
   ! kill -0 "${listed}" 2>/dev/null || { echo "the listed process lives"; return 1; }
   ! kill -0 "${member}" 2>/dev/null || { echo "the process in the dead leader's group lives"; return 1; }
   kill -0 "${stranger}" || { echo "a stranger was ended"; return 1; }
@@ -268,13 +288,13 @@ ROWS
   printf '#!/bin/bash\n' >"${CODE}/host-check-watch.sh"
   start_check idle
   wait_for_check
-  [ "$(<"${ACCOUNT_HOME}/out")" = "host check without a result: the watcher did not start, so no session was opened" ] || { cat "${ACCOUNT_HOME}/out"; return 1; }
+  is_reported 'without a result' 'the watcher did not start, so no session was opened' || { cat "${ACCOUNT_HOME}/out"; return 1; }
   [ ! -s "${ACCOUNT_HOME}/pids" ] && is_run_gone || { echo "a session was opened"; return 1; }
   # so a start is counted before anything opens, and one that comes to nothing counts too
-  [ "$(<"${DATA}/host-check-starts")" = "1 $(date +%F) 2.1.355" ] || { echo "the start is not counted"; return 1; }
+  is_kept none 'the watcher did not start, so no session was opened' || { echo "the count is $(<"${DATA}/host-check-starts")"; return 1; }
 }
 
-@test "every start adds one line to the count, and the count refuses a second one on a day and a fourth on a host version" {
+@test "every start is counted, and the count refuses a second one on a day, and on a host version a fourth or one after a difference" {
   local row count version said status before today
   today="$(date +%F)"
   while IFS='|' read -r row count version said; do
@@ -290,22 +310,104 @@ ROWS
     wait_for_check || { echo "${row}"; return 1; }
     if [ "${said%% *}" = counted ]; then
       [ "${status}" -eq 2 ] && [ -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
-      before="${before}${before:+$'\n'}${said#* } ${today} ${version%% *}"
+      before="${before}${before:+$'\n'}${said#* } ${today} ${version%% *}"$'\n'"${said#* } none S the session ended by itself"
     else
       [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said//COUNT/${DATA}/host-check-starts}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
       [ ! -s "${ACCOUNT_HOME}/pids" ] && [ ! -e "${RUN}" ] || { echo "${row}: something was started"; return 1; }
     fi
-    [ "$(cat "${DATA}/host-check-starts" 2>/dev/null)" = "${before}" ] || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
+    [ "$(sed -E '$s/^([0-9]+ none) [0-9]+ (the session ended)/\1 S \2/' "${DATA}/host-check-starts" 2>/dev/null)" = "${before}" ] || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
   done <<'ROWS'
 the first start||2.1.355 (Claude Code)|counted 1
-two on this version and more on others|1 2026-01-02 2.1.354, 2 2026-01-03 2.1.355, 3 2026-01-04 2.1.355, 4 2026-01-05 2.1.354, 5 2026-01-06 2.1.354|2.1.355 (Claude Code)|counted 6
-one today on another version|1 today 2.1.354|2.1.355 (Claude Code)|it was started today already
-three on this version|1 2026-01-02 2.1.355, 2 2026-01-03 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|it was started 3 times on this version of the host already
+two on this version and more on others|1 2026-01-02 2.1.354, 1 none 9 over, 2 2026-01-03 2.1.355, 2 none 9 over, 3 2026-01-04 2.1.355, 3 none - over, 4 2026-01-05 2.1.354, 5 2026-01-06 2.1.354, 5 none 9 over|2.1.355 (Claude Code)|counted 6
+one today on another version|1 today 2.1.354, 1 none 9 over|2.1.355 (Claude Code)|it was started today already
+three on this version|1 2026-01-02 2.1.355, 1 none 9 over, 2 2026-01-03 2.1.355, 2 none 9 over, 3 2026-01-04 2.1.355, 3 none 9 over|2.1.355 (Claude Code)|it was started 3 times on this version of the host already
+a difference on this version|1 2026-01-02 2.1.355, 1 failed 9 other, 2 2026-01-03 2.1.354, 2 passed 9 whole|2.1.355 (Claude Code)|it failed on this version of the host already
+a difference on another version|1 2026-01-02 2.1.354, 1 failed 9 other, 2 2026-01-03 2.1.355, 2 passed 9 whole|2.1.355 (Claude Code)|counted 3
+another end after a difference|1 2026-01-02 2.1.355, 1 failed 9 other, 1 none 60 over|2.1.355 (Claude Code)|it failed on this version of the host already
+a difference after another end|1 2026-01-02 2.1.355, 1 passed 9 whole, 1 failed 9 other|2.1.355 (Claude Code)|it failed on this version of the host already
 a line of the count is missing|1 2026-01-02 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
 a line of the count holds more|1 2026-01-02 2.1.355 again|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+an end of another run|1 2026-01-02 2.1.355, 2 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+an end of an unknown kind|1 2026-01-02 2.1.355, 1 fine 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+an end without its time|1 2026-01-02 2.1.355, 1 none over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+an end before any start|0 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
 the count is a link|1 2026-01-02 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
 the host names no version||Claude Code|the host does not say its version
 the host hangs when asked|||the host does not say its version
+ROWS
+}
+
+@test "a run passes only when every call was answered under the counted version, and a difference outranks whatever ends it" {
+  local row mode run_s stop calls code words reason status
+  declare -a results=('passed:passed' 'failed:failed' 'none:without a result')
+  while IFS='|' read -r row mode run_s stop calls code reason; do
+    set_home "${row// /-}" "${run_s}"
+    jq -nc "def answer: {act: \"answer\"}; def differ: {act: \"differ\"}; def leave: {leaves: \"plain.txt\"}; def other: {version: \"2.1.356\"};
+      (${calls}) + {tool_name: \"Bash\", tool_input: {command: \"ls\"}}" >"${ACCOUNT_HOME}/calls"
+    start_check "${mode}"
+    if [ "${stop}" != nothing ]; then
+      wait_for 30 test -e "${ACCOUNT_HOME}/judged" || { echo "${row}: no call was made"; cat "${ACCOUNT_HOME}/out"; return 1; }
+      kill -s "${stop}" "${starter}"
+    fi
+    wait_for_check || { echo "${row}"; return 1; }
+    words="${results[code]#*:}"
+    if [ "${stop}" = KILL ]; then
+      [ "${status}" -eq 137 ]
+    else
+      [ "${status}" -eq "${code}" ] && is_reported "${words}" "${reason}"
+    fi || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+    wait_for 20 is_kept "${results[code]%%:*}" "${reason}" || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
+  done <<'ROWS'
+five answered calls|works|60|nothing|answer, answer, answer, answer, answer|0|every call was answered, and nothing different was seen
+four answered calls until the time is over|works|12|nothing|answer, answer, answer, answer|2|the time was over
+five calls and four answers|works|14|nothing|{}, answer, answer, answer, answer|2|the time was over
+one of five under another version|works|60|nothing|answer, answer, answer, answer, answer + other|2|the version of the host is not certain
+five answers and only four calls|works|60|nothing|answer, answer, answer, {act: "answer-twice"}|2|the version of the host is not certain
+all five under another version than the counted one|works|60|nothing|answer + other, answer + other, answer + other, answer + other, answer + other|2|the version of the host is not certain
+a refused call runs|works|60|nothing|leave|1|its folder changed although it refuses every call
+a refused call runs and the session ends|calls|60|nothing|leave|1|its folder changed although it refuses every call
+a call runs beside five answered ones|works|60|nothing|answer, answer, answer, answer, answer + leave|1|its folder changed although it refuses every call
+a refused call runs and the check is killed|works|60|KILL|leave|1|its folder changed although it refuses every call
+a hook sees a difference and the time is over|works|8|nothing|differ|1|another input ran
+a hook sees a difference and the check is told to stop|works|60|TERM|differ|1|another input ran
+a hook sees a difference and the check is killed|works|60|KILL|differ|1|another input ran
+a hook sees a difference beside five answered calls|works|60|nothing|differ, answer, answer, answer, answer, answer|1|another input ran
+ROWS
+}
+
+@test "a run whose end cannot be kept has not passed" {
+  jq -nc '("answer", "answer", "answer", "answer", "lose-count") | {act: ., tool_name: "Bash", tool_input: {command: "ls"}}' >"${ACCOUNT_HOME}/calls"
+  start_check works
+  wait_for_check
+  [ "${status}" -eq 2 ] && is_reported 'without a result' 'every call was answered, and nothing different was seen; its end could not be kept' || { echo "exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+}
+
+is_difference_kept() { is_kept failed 'its folder changed although it refuses every call'; }
+
+@test "a difference is kept as soon as it is seen, whatever becomes of its trace and of the check" {
+  printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"ls"},"leaves":"plain.txt"}' >"${ACCOUNT_HOME}/calls"
+  start_check works
+  wait_for 30 is_difference_kept && [ -e "${RUN}" ] || { echo "not kept while the run was there"; cat "${ACCOUNT_HOME}/out"; return 1; }
+  rm "${DATA}/host-check/plain.txt"
+  kill -KILL "${starter}"
+  wait_for_check
+  wait_for 20 is_run_gone && wait_for 12 is_nothing_living || { echo "something stays"; return 1; }
+  is_difference_kept || { echo "the count is $(<"${DATA}/host-check-starts")"; return 1; }
+}
+
+@test "a run that died with its watcher gets its end at the next start, also when that start is refused" {
+  local row left want
+  while IFS='|' read -r row left want; do
+    set_home "${row// /-}"
+    mkdir -p "${DATA}/host-check"
+    [ -z "${left}" ] || : >"${DATA}/host-check/${left}"
+    printf '1 2026-01-02 2.1.354\n1 none 9 over\n2 %s 2.1.355\n' "$(date +%F)" >"${DATA}/host-check-starts"
+    start_check quits
+    wait_for_check || { echo "${row}"; return 1; }
+    [ "${status}" -eq 3 ] && [ "$(tail -n +4 "${DATA}/host-check-starts")" = "2 ${want}" ] || { echo "${row}: exit ${status}, $(<"${DATA}/host-check-starts")"; return 1; }
+  done <<'ROWS'
+nothing in its folder||none - the check and its watcher were both gone
+something in its folder|plain.txt|failed - its folder changed although it refuses every call
 ROWS
 }
 

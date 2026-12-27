@@ -2,7 +2,8 @@
 # host-check.sh — the check after a host update: opens one session of the installed host in a pseudo-terminal that
 # nobody watches. No key is ever sent to it. The end of all it started is the watcher's work (host-check-watch.sh).
 #
-# Takes no argument. Exit codes: 2 = the run ended without a result · 3 = nothing was started
+# Takes no argument. Reports each run in one line and in the count of starts. Exit codes: 0 = passed · 1 = failed, a
+# difference was seen · 2 = the run ended without a result · 3 = nothing was started
 # shellcheck disable=SC2310,SC2312  # a failing question is an answer: it refuses the start or ends the run
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -13,7 +14,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 
-terminal="" reason="" starts="" day="" version=""
+terminal="" result="" reason="" starts="" day="" version="" steady=""
 
 die() {
   /usr/bin/printf 'host check not started: %s\n' "$1" >&2 || true
@@ -51,10 +52,16 @@ set_lock() {
     || die 'another run is under way'
 }
 
-# A run whose starter and watcher are both gone left its folder behind, and perhaps its processes.
+# A run whose starter and watcher are both gone left its folder behind, perhaps its processes, and no end in the count.
 delete_leftover() {
-  [[ -e "${CHECK_RUN}" || -L "${CHECK_RUN}" ]] || return 0
-  end_run || die 'something of an earlier run is still there'
+  local kept
+  if [[ -e "${CHECK_RUN}" || -L "${CHECK_RUN}" ]]; then
+    end_run || die 'something of an earlier run is still there'
+  fi
+  IFS=' ' read -r _ _ _ kept _ <<<"$(get_runs | tail -n 1)"
+  if [[ "${kept}" == open ]]; then
+    put_end '' none 'the check and its watcher were both gone' || die 'the end of an earlier run cannot be kept'
+  fi
 }
 
 check_folder_empty() {
@@ -63,15 +70,11 @@ check_folder_empty() {
   [[ -z "${entries}" ]] || die "its folder is not empty: ${CHECK_FOLDER}"
 }
 
-# get_start_count [<column> <value>] — the starts in the count, or those with the value there; status 1 unless every line is
-# whole and carries its own number
-get_start_count() {
-  [[ -e "${CHECK_STARTS}" || -L "${CHECK_STARTS}" ]] || { printf '0\n' && return 0; }
-  [[ -f "${CHECK_STARTS}" && ! -L "${CHECK_STARTS}" ]] || return 1
-  LC_ALL=C awk -v column="${1:-0}" -v value="${2:-}" -v version="${CHECK_VERSION_FORM}" '
-    NF != 3 || $1 != NR || $2 !~ /^20[0-9][0-9]-[01][0-9]-[0-3][0-9]$/ || $3 !~ version { bad = 1; exit }
-    column == 0 || $column == value { found++ }
-    END { if (bad) exit 1; print found + 0 }' "${CHECK_STARTS}"
+# get_run_count <runs> <column> <value> [<result>] — how many of the lines of get_runs hold the value there, and that result
+get_run_count() {
+  LC_ALL=C awk -v column="$2" -v value="$3" -v result="${4:-}" '
+    $column == value && (result == "" || $4 == result) { found++ }
+    END { print found + 0 }' <<<"$1"
 }
 
 # get_host_version — what the installed host says of itself; no session opens for it, and an alarm ends one that hangs
@@ -86,13 +89,17 @@ get_host_version() {
 
 # Nothing tells one start from another, so each limit holds for every start, whoever makes it.
 check_limits() {
-  local unread="its count of starts cannot be read: ${CHECK_STARTS}" same_day same_version
+  local runs same_day same_version failed
+  runs="$(get_runs)" || die "its count of starts cannot be read: ${CHECK_STARTS}"
+  starts="${runs##*$'\n'}"
+  starts="${starts%% *}"
   day="$(/usr/bin/env -i /bin/date +%F)"
-  starts="$(get_start_count)" || die "${unread}"
-  same_day="$(get_start_count 2 "${day}")" || die "${unread}"
+  same_day="$(get_run_count "${runs}" 2 "${day}")"
   ((same_day < CHECK_DAY_STARTS)) || die 'it was started today already'
   version="$(get_host_version)" || die 'the host does not say its version'
-  same_version="$(get_start_count 3 "${version}")" || die "${unread}"
+  failed="$(get_run_count "${runs}" 3 "${version}" failed)"
+  ((failed == 0)) || die 'it failed on this version of the host already'
+  same_version="$(get_run_count "${runs}" 3 "${version}")"
   ((same_version < CHECK_VERSION_STARTS)) || die "it was started ${CHECK_VERSION_STARTS} times on this version of the host already"
 }
 
@@ -143,20 +150,30 @@ is_prompt_on_screen() {
     <"${CHECK_RUN}/screen"
 } 2>/dev/null
 
-# get_end_reason — why the run ends now; nothing while it goes on
-get_end_reason() {
-  if is_prompt_on_screen; then
-    printf 'a trust or sign-in prompt appeared, and nobody answered it'
+# get_end — how the run ends now, as "<result> <reason>"; nothing while it goes on
+get_end() {
+  local difference
+  if difference="$(get_difference)"; then
+    printf 'failed %s\n' "${difference}"
+  elif is_prompt_on_screen; then
+    printf 'none a trust or sign-in prompt appeared, and nobody answered it\n'
   elif ! kill -0 "${terminal}" 2>/dev/null; then
-    printf 'the session ended by itself'
+    printf 'none the session ended by itself\n'
   elif ! is_watched; then
-    printf 'the watcher was gone'
+    printf 'none the watcher was gone\n'
   elif ! is_time_left "${CHECK_RUN_S}"; then
-    printf 'the time was over'
+    printf 'none the time was over\n'
+  elif set_card && ((CARD_INDEX == CHECK_CALLS)); then
+    if [[ "$(get_session_version "${CHECK_CALLS}")" == "${version}" ]]; then
+      printf 'passed every call was answered, and nothing different was seen\n'
+    else
+      printf 'none the version of the host is not certain\n'
+    fi
   fi
 }
 
-# Whatever stopped the starter: the watcher ends the rest, and without a watcher the starter does.
+# Whatever stopped the starter: the watcher ends the rest, and without a watcher the starter does. Only then is the result
+# certain, as nothing of the run can act any more.
 # shellcheck disable=SC2329  # called by the EXIT trap
 finish() {
   local waited=0
@@ -168,10 +185,26 @@ finish() {
     waited=$((waited + 1))
   done
   if [[ -e "${CHECK_RUN}" ]] && ! end_run "$$"; then
+    [[ "${result}" == failed ]] || result=none
     reason="${reason:+${reason}; }something of the run is still there"
   fi
-  /usr/bin/printf 'host check without a result: %s\n' "${reason:-it was stopped by an error or a signal}" || true
-  exit 2
+  if ! put_end "${steady}" "${result:-none}" "${reason:-it was stopped by an error or a signal}"; then
+    [[ "${RUN_RESULT}" == failed ]] || RUN_RESULT=none
+    RUN_REASON="${RUN_REASON}; its end could not be kept"
+  fi
+  report
+}
+
+# shellcheck disable=SC2329  # called by finish
+report() {
+  local words='without a result' code=2
+  case "${RUN_RESULT}" in
+    passed) words=passed code=0 ;;
+    failed) words=failed code=1 ;;
+    *) ;;
+  esac
+  /usr/bin/printf 'host check %s on %s (run %s, %s s): %s\n' "${words}" "${version}" "${starts}" "${RUN_S}" "${RUN_REASON}" || true
+  exit "${code}"
 }
 
 (($# == 0)) || die 'it takes no argument'
@@ -195,8 +228,10 @@ if start_watcher; then
   open_session
   while [[ -z "${reason}" ]]; do
     sleep 1 || true
-    reason="$(get_end_reason)"
+    IFS=' ' read -r result reason <<<"$(get_end)"
   done
+  # at once: the starter can be killed before the run is over
+  [[ "${result}" != failed ]] || put_end "${steady}" failed "${reason}"
 else
   reason='the watcher did not start, so no session was opened'
 fi
