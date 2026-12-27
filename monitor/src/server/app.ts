@@ -24,6 +24,7 @@ import { buildRefusalLog } from "./remote/limits.js";
 import { type RemoteTls, getRemoteServerOptions, setRemoteSocketLimits } from "./remote/listener.js";
 import { type RemoteDeviceDeps, type RemoteRegistrationDeps, registerRemoteDeviceRoutes } from "./remote/routes.js";
 import type { QueueRouteOptions } from "./routes/queue.js";
+import { type PushRouteDeps, registerPushRoutes } from "./routes/queue-push.js";
 import { DAY_BUCKET_TIMEZONE } from "./timezone.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,8 @@ const PUBLIC_ROOT = resolve(HERE, "..", "..", "public");
 export interface LoopbackAppOptions {
   /** the Mac page's remote-access admin routes and the CLI's remote-cli routes; absent → neither registered (tests building the bare surface) */
   readonly admin?: RemoteAdminDeps;
+  /** the page's notification switch; absent → its routes are not registered */
+  readonly push?: PushRouteDeps;
 }
 
 export async function buildApp(port: number = getMonitorPort(), options: LoopbackAppOptions = {}): Promise<FastifyInstance> {
@@ -52,6 +55,7 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
     await registerRemoteAdminRoutes(app, options.admin);
     await registerRemoteCliRoutes(app, options.admin);
   }
+  if (options.push !== undefined) await registerPushRoutes(app, options.push);
 
   // audit-trail hook — records mutating writes to monitor.audit_log fire-and-forget (never blocks the mutation)
   registerAuditLogHook(app);

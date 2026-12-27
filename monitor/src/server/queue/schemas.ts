@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { PROMPT_LIMIT } from "./permission-prompts.js";
+import { PUSH } from "./push-subscriptions.js";
 import { SECRET_REQUEST_LIMIT } from "./scan-approvals.js";
 
 const MAX_PID = 2_147_483_647;
@@ -173,6 +174,21 @@ export const promptOpenedBodySchema = z.strictObject({
 export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
 
 export const emptyBodySchema = z.strictObject({});
+
+// shape and size only → push-subscriptions.ts judges the host, the address and the keys themselves
+const pushAddress = z.string().min(1).max(PUSH.ADDRESS_LENGTH_MAX);
+const base64UrlText = (byteCount: number) => z.string().min(1).max(Math.ceil((byteCount * 4) / 3));
+
+/** `makeKey` is what the page adds after the owner's press; a plain page load sends no query. */
+export const pushStateQuerySchema = z.strictObject({ makeKey: z.literal("true").optional() });
+
+export const pushSubscribeBodySchema = z.strictObject({
+  address: pushAddress,
+  keys: z.strictObject({ p256dh: base64UrlText(PUSH.KEY_BYTES.p256dh), auth: base64UrlText(PUSH.KEY_BYTES.auth) }),
+});
+
+/** One browser of this computer, or every subscription there is. */
+export const pushUnsubscribeBodySchema = z.union([z.strictObject({ address: pushAddress }), z.strictObject({ all: z.literal(true) })]);
 
 export const answerBodySchema = z
   .strictObject({ code: optionCode.optional(), text: requiredText(MAX_TEXT).optional(), attachmentIds })

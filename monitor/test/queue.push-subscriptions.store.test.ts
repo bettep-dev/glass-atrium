@@ -1,5 +1,5 @@
 // Browser push subscriptions against the migrated test database: one row per address and per device, the limit of this
-// computer's browsers, the last announced item, which rows a read and a delete reach, and the sender on the stored rows.
+// computer's browsers, the last announced item, which rows a read and a delete reach, and the page's routes and the sender on the stored rows.
 // Cases run in a transaction that never commits; only the two races commit rows, and delete them.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.push-subscriptions.store.test.ts
 
@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import "dotenv/config";
+
+import Fastify from "fastify";
 
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
@@ -32,6 +34,9 @@ import {
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
+import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
+import { PUSH_PATH, registerPushRoutes } from "../src/server/routes/queue-push.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { buildBrowserKeys, buildPushAddress, buildPushInput, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
@@ -283,12 +288,11 @@ describe("reading the subscriptions", () => {
 
   test("the overview counts every browser and names this computer's by digest alone, never a device's", async () => {
     await runRolledBack(async (tx) => {
-      await putOrFail(tx, 1);
-      await putOrFail(tx, 2);
+      const own = [await putOrFail(tx, 1), await putOrFail(tx, 2)];
       await createDeviceRow(tx, 3);
       assert.deepEqual(await getSubscriptionOverview(tx), {
         count: { all: 3, device: 1 },
-        digests: [1, 2].map((seed) => createHash("sha256").update(buildPushAddress(seed)).digest("hex")),
+        browsers: own.map((id, index) => ({ id, digest: createHash("sha256").update(buildPushAddress(index + 1)).digest("hex") })),
       });
     });
   });
@@ -350,6 +354,60 @@ describe("deleting subscriptions", () => {
       const later = await putOrFail(tx, 1);
       assert.deepEqual(await createKey(tx), made);
       assert.deepEqual(await getStoredIds(tx), [later]);
+    });
+  });
+});
+
+describe("the page's routes on the stored rows", () => {
+  /** The routes over the case's transaction; the key and the sender are stand-ins, and no session is asked for. */
+  async function buildRoutes(tx: Tx, t: TestContext) {
+    const app = Fastify({ logger: false });
+    t.after(() => app.close());
+    askForNoOwnerSession(app);
+    const getKey = async () => ({ state: "ready", key: buildBrowserKeys(9).p256dh }) as const;
+    await registerPushRoutes(app, {
+      sender: { requestTest: () => undefined, getTrouble: () => null },
+      key: { get: getKey, create: getKey },
+      store: {
+        getOverview: () => getSubscriptionOverview(tx),
+        put: (input) => putSubscription(within(tx), input),
+        delete: (address) => deleteBrowserSubscription(tx, address),
+        deleteAll: () => deleteAllSubscriptions(tx),
+      },
+    });
+    const headers = { "sec-fetch-site": "same-origin", [MAC_PAGE_HEADER.NAME]: MAC_PAGE_HEADER.VALUE };
+    return {
+      read: async () => (await app.inject({ method: "GET", url: PUSH_PATH.STATE, headers })).json(),
+      post: async (url: string, payload: object) => {
+        const response = await app.inject({ method: "POST", url, headers, payload });
+        return [response.statusCode, response.json()];
+      },
+    };
+  }
+
+  test("a browser turned on twice shows once in the read, and its own address turns it off", async (t) => {
+    await runRolledBack(async (tx) => {
+      const { read, post } = await buildRoutes(tx, t);
+      const input = buildPushInput(1);
+      for (const _press of [1, 2]) assert.deepEqual(await post(PUSH_PATH.SUBSCRIBE, input), [200, { ok: true }]);
+      const digest = createHash("sha256").update(input.address).digest("hex");
+      const { count, browsers } = await read();
+      assert.deepEqual({ count, browsers }, { count: { all: 1, device: 0 }, browsers: [{ digest, trouble: null }] });
+      assert.deepEqual(await post(PUSH_PATH.UNSUBSCRIBE, { address: input.address }), [200, { ok: true }]);
+      assert.deepEqual((await read()).browsers, []);
+    });
+  });
+
+  test("a device's address is neither taken over nor deleted, and the read counts the device alone", async (t) => {
+    await runRolledBack(async (tx) => {
+      const device = await createDeviceRow(tx, 3);
+      const { read, post } = await buildRoutes(tx, t);
+      assert.deepEqual(await post(PUSH_PATH.SUBSCRIBE, buildPushInput(3)), [409, { error: "address_conflict" }]);
+      assert.deepEqual(await post(PUSH_PATH.UNSUBSCRIBE, { address: buildPushAddress(3) }), [404, { error: "not_subscribed" }]);
+      const row = await tx.queuePushSubscription.findUnique({ where: { id: device.id }, select: { remoteDeviceId: true } });
+      assert.deepEqual(row, { remoteDeviceId: device.deviceId });
+      const { count, browsers } = await read();
+      assert.deepEqual({ count, browsers }, { count: { all: 1, device: 1 }, browsers: [] });
     });
   });
 });

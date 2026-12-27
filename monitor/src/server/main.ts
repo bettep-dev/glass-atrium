@@ -13,6 +13,7 @@ import { probeBrowserLaunch } from "./clauded-docs/browser-pool.js";
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { PUSH_KEY } from "./queue/push-key.js";
 import { PushSender, getPushSenderDeps } from "./queue/push-sender.js";
 import { clearRefusedNames } from "./queue/registry.js";
 import { type QueueScheduler, getSweepDeps, startQueueScheduler } from "./queue/scheduler.js";
@@ -22,6 +23,7 @@ import { buildRemoteAuditWriter } from "./middleware/audit-log.js";
 import { RegistrationCodes } from "./remote/registration-code.js";
 import { getRemoteSettings } from "./remote/settings.js";
 import { buildRemoteAccessSwitch } from "./remote/start.js";
+import { getPushRouteDeps } from "./routes/queue-push.js";
 import { attachShutdown } from "./shutdown.js";
 
 const HOST = process.env.ATRIUM_MONITOR_HOST ?? "127.0.0.1";
@@ -68,6 +70,7 @@ async function main(): Promise<void> {
       audit: buildRemoteAuditWriter(),
       access: remoteAccess,
     },
+    push: getPushRouteDeps(pushSender, PUSH_KEY.DIR),
   });
   attachShutdown(app, {
     stopQueue: async () => {

@@ -62,10 +62,10 @@ export interface PushCount {
   readonly device: number;
 }
 
-/** What a page may learn: how many browsers are subscribed, and which of this computer's by the digest of its address. */
+/** How many browsers are subscribed, and this computer's own ones: `id` finds the sender's word on one and stays in the server, `digest` is for the page. */
 export interface PushOverview {
   readonly count: PushCount;
-  readonly digests: readonly string[];
+  readonly browsers: readonly { readonly id: bigint; readonly digest: string }[];
 }
 
 export class PushStoreError extends Error {
@@ -177,10 +177,10 @@ export function findSubscription(db: PushDb, id: bigint): Promise<PushTarget | n
 
 export async function getSubscriptionOverview(db: PushDb): Promise<PushOverview> {
   const rows = await runInStore(() =>
-    db.queuePushSubscription.findMany({ orderBy: { id: "asc" }, select: { address: true, remoteDeviceId: true } }),
+    db.queuePushSubscription.findMany({ orderBy: { id: "asc" }, select: { id: true, address: true, remoteDeviceId: true } }),
   );
   const own = rows.filter((row) => row.remoteDeviceId === null);
-  return { count: { all: rows.length, device: rows.length - own.length }, digests: own.map((row) => getAddressDigest(row.address)) };
+  return { count: { all: rows.length, device: rows.length - own.length }, browsers: own.map(({ id, address }) => ({ id, digest: getAddressDigest(address) })) };
 }
 
 /** SHA-256 in lower-case hex → a page finds its own browser by hashing the address it holds. */

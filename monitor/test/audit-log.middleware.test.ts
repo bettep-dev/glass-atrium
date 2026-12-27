@@ -20,6 +20,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { buildApp } from "../src/server/app.js";
 import { ROUTE_RESOURCE, registerAuditLogHook, setAuditTarget } from "../src/server/middleware/audit-log.js";
 import { registerRoutes } from "../src/server/routes/index.js";
+import { registerIdlePushRoutes } from "./lib/live-routes.js";
 import { getOwnerCookie } from "./lib/owner-session.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 
@@ -424,6 +425,8 @@ async function collectRegisteredMutatingRoutes(): Promise<Set<string>> {
   });
   try {
     await registerRoutes(introspectApp);
+    // audited as well, but registered by the loopback assembly instead of the barrel
+    await registerIdlePushRoutes(introspectApp);
     await introspectApp.ready();
   } finally {
     try {

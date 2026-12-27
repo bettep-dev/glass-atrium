@@ -1,5 +1,5 @@
 // Every route the loopback and remote assemblies register, on one bare instance: the surface, then the Mac page's
-// remote-access routes, the CLI's and the device's. The stand-in deps are never called at registration.
+// remote-access routes, the CLI's, the device's and the notification switch. The stand-in deps are never called at registration.
 
 import type { FastifyInstance } from "fastify";
 
@@ -10,6 +10,7 @@ import { DeviceConnections } from "../../src/server/remote/connections.js";
 import { RegistrationCodes } from "../../src/server/remote/registration-code.js";
 import { registerRemoteDeviceRoutes } from "../../src/server/remote/routes.js";
 import { REMOTE_PRE_AUTH_ROUTES } from "../../src/server/remote/route-classes.js";
+import { getPushRouteDeps, registerPushRoutes } from "../../src/server/routes/queue-push.js";
 
 /** Registers the live route set on `app`; an onRoute hook the caller adds first sees every one. The clauded-docs registrar probes the DB once. */
 export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
@@ -46,4 +47,10 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
     connections: new DeviceConnections(),
     audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
   });
+  await registerIdlePushRoutes(app);
+}
+
+/** The notification routes with a sender that does nothing; the key folder and the store are reached by an answer alone. */
+export function registerIdlePushRoutes(app: FastifyInstance): Promise<void> {
+  return registerPushRoutes(app, getPushRouteDeps({ requestTest: () => undefined, getTrouble: () => null }, "/no-key-folder"));
 }
