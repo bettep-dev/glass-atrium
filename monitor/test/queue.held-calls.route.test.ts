@@ -201,6 +201,7 @@ interface PromptBody {
   calls: Array<{ tool: string; summary: string | null }>;
   heldCall: { id: string; digest: string; card: CallCard } | null;
   press: { state: string; notice: string; card: CallCard } | null;
+  unheldReason: string | null;
 }
 
 async function getPrompt(itemId: number): Promise<PromptBody> {
@@ -706,6 +707,21 @@ describe("a press on the page of this Mac", () => {
     for (const claim of forgedClaims) assert.deepEqual([(await ask(claim) as typeof HELD).hasAnswer, await collect(claim)], [false, NOTHING_TO_COLLECT]);
     assert.deepEqual([await ask(held), (await collect(held)).answer, await collect(held)], [ANSWERED, "deny", NOTHING_TO_COLLECT]);
     assert.deepEqual(await ask(forged), HELD);
+  });
+
+  test("is offered whatever reason for holding nothing a report claims; the reason shows once no call is held", async () => {
+    const sessionId = await seedSession();
+    const held = await openCall(buildEvent(sessionId));
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: null, tool: "Bash", target: "npm", unheldReason: "foreign_hook" });
+    const itemId = await writeReportItem(sessionId);
+
+    const offered = await getPrompt(itemId);
+    const isHeld = heldCalls.find(held.id) !== null;
+    heldCalls.close(held.id, "lapse");
+    const after = await getPrompt(itemId);
+
+    assert.deepEqual([isHeld, offered.heldCall?.id, offered.unheldReason], [true, held.id, null]);
+    assert.deepEqual([after.heldCall, after.unheldReason], [null, "foreign_hook"]);
   });
 
   test("not collected in time: the item says not taken and points to the terminal, and the call takes no other press", async (t) => {

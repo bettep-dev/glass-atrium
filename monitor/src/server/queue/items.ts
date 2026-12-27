@@ -373,8 +373,8 @@ function buildPromptRow(report: PromptItemReport) {
   } satisfies Prisma.QueueItemUncheckedCreateInput;
 }
 
-function toStoredCall({ tool, target, isWithheld, reportedAt, press }: Omit<PromptCall, "id">): StoredPromptCall {
-  return { tool, target, isWithheld, reportedAt: reportedAt.toISOString(), ...(press === undefined ? {} : { press }) };
+function toStoredCall({ tool, target, isWithheld, reportedAt, press, unheldReason }: Omit<PromptCall, "id">): StoredPromptCall {
+  return { tool, target, isWithheld, reportedAt: reportedAt.toISOString(), ...(press === undefined ? {} : { press }), ...(unheldReason === undefined ? {} : { unheldReason }) };
 }
 
 function getSourceFacts(item: SourceRow & { fromSession: RelaySenderRow | null }): SourceFacts {
