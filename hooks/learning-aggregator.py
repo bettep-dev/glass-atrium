@@ -3,6 +3,11 @@
 
 PG is the single sink/source: core.learning_log · core.aggregator_state.
 Read paths go through the _pg_learning_dualwrite.read_* helpers.
+
+Exit codes:
+    0 — the run ended, a batch left to the next run included
+    3 — history-unreadable: core.learning_log could not be read. Ahead of the counts → none
+        written, position left; ahead of the status sweep → counts stored, statuses left
 """
 
 # daemon runs this on an install's python3 3.9 → no 3.10+ construct at import
@@ -79,6 +84,9 @@ except Exception as _pg_import_exc:  # noqa: BLE001 — psycopg or helper itself
         f"{type(_pg_import_exc).__name__}: {_pg_import_exc}",
         file=sys.stderr,
     )
+
+EXIT_OK = 0
+EXIT_HISTORY_UNREADABLE = 3
 
 DATA_DIR = str(ga_paths.get_data_root())
 # Outcomes excluded by the input filter — append-only, deduped (grep target for missing signals).
@@ -735,7 +743,7 @@ def _sync_audit_queue_to_pg() -> int:
         return 0
 
     try:
-        _pg_insert_audit_queue_rows(rows)
+        stored_ms = _pg_insert_audit_queue_rows(rows)
     except ValueError as ve:  # malformed batch — log + skip, do NOT advance (caller can fix + retry)
         print(f"[learning-aggregator] audit_queue PG skip (validation): {ve}", file=sys.stderr)
         return 0
@@ -745,6 +753,8 @@ def _sync_audit_queue_to_pg() -> int:
             file=sys.stderr,
         )
         return 0  # offset NOT advanced → next run retries these same lines
+    if stored_ms is None:  # reported by the helper; offset NOT advanced → same retry
+        return 0
 
     # advance the watermark only after a confirmed push (covers parsed + skipped malformed lines)
     _write_audit_queue_pg_offset(total)
@@ -1262,17 +1272,27 @@ def _put_pair_statuses(
     return dormant_keys
 
 
-def main(registry_path: str | None = None) -> None:
+def main(registry_path: str | None = None) -> int:
     """registry_path overrides the live AGENT_REGISTRY_FILE for the pattern-intake allowlist.
     None keeps the production default; a caller that must not depend on a live install injects
-    a roster."""
+    a roster. Returns the process exit code (module docstring)."""
     started_at = _get_utc_now()
     read_until = (started_at - _OUTCOME_SETTLE).timestamp()
     # Watermark + outcome discovery both from PG. Helper read failure → 0.0 / empty list (full
     # scan / zero-record batch); the aggregator never dies.
     since = 0.0
+    stored: dict | None = {}
     if HAS_PG_DUALWRITE:
         since = _pg_read_aggregator_watermark("learning-aggregator")
+        stored = _pg_read_learning_log_signatures()
+    if stored is None:  # every count below is added to a stored one
+        print(
+            "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
+            "read; no count is written and the position stays, so the next run reads the same rows",
+            file=sys.stderr,
+        )
+        return EXIT_HISTORY_UNREADABLE
+    status = EXIT_OK
 
     new_records: list[dict] = []
     if HAS_PG_DUALWRITE:
@@ -1334,8 +1354,7 @@ def main(registry_path: str | None = None) -> None:
     emit_skips: dict[str, int] = defaultdict(int)
 
     # pair windows read every run, empty batch included → no verdict waits for a next batch
-    stored: dict = _pg_read_learning_log_signatures() if HAS_PG_DUALWRITE else {}
-    windows = get_pair_windows(started_at)
+    windows =get_pair_windows(started_at)
     # pending judged at the day anchor, as in the daemon intake
     evaluated_at = windows.end
     # side reads end at the position → counted once across runs; no record taken: skipped, no advance
@@ -1465,8 +1484,16 @@ def main(registry_path: str | None = None) -> None:
                 "read failed; keyless rows keep their status",
                 file=sys.stderr,
             )
+        current = _pg_read_learning_log_signatures()
+        if current is None:  # this run's counts are stored → the position still moves below
+            print(
+                "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
+                "read again after the counts; every row keeps its status this run",
+                file=sys.stderr,
+            )
+            status = EXIT_HISTORY_UNREADABLE
         dormant_keys = _put_pair_statuses(
-            _pg_read_learning_log_signatures(), pair_keys, floors, windows, registry=registry
+            current or {}, pair_keys, floors, windows, registry=registry
         )
         # the intake gate's reason outranks the dormant row
         keyed_holds = {**dict.fromkeys(dormant_keys, KEYED_HOLD_DORMANT_ROW), **keyed_holds}
@@ -1478,7 +1505,7 @@ def main(registry_path: str | None = None) -> None:
     if position <= since:
         # mirror any audit-queue appends into PG; a run that took no record leaves the watermark alone
         _sync_audit_queue_to_pg()
-        return
+        return status
 
     if HAS_PG_DUALWRITE:
         try:
@@ -1510,7 +1537,8 @@ def main(registry_path: str | None = None) -> None:
     # mirror this run's audit-queue appends (feedback + pattern stages) into core.audit_queue.
     # Last step so every append is captured; watermark-driven → idempotent (no duplicate rows).
     _sync_audit_queue_to_pg()
+    return status
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

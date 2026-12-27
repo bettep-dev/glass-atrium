@@ -243,10 +243,10 @@ def _emit_stderr_failure(
 
 def _run_with_retry(
     op_name: str, target_table: str, payload_ref: str, fn: Callable[[], None]
-) -> int:
-    """Execute fn() with 1 retry on failure. Always returns elapsed_ms, never
-    raises (except ValueError); final failure emits structured stderr +
-    best-effort hook_failures INSERT."""
+) -> int | None:
+    """Execute fn() with 1 retry on failure. Returns elapsed_ms once fn() completed,
+    None when both attempts failed; never raises (except ValueError). Final failure
+    emits structured stderr + best-effort hook_failures INSERT."""
     start_ns = time.monotonic_ns()
     last_exc: Exception | None = None
     retry_attempted = False
@@ -280,7 +280,7 @@ def _run_with_retry(
         payload_ref[:96], retry_attempted, elapsed_ms, error_msg,
     )
     _record_hook_failure(target_table, error_kind, payload_ref[:96], retry_attempted)
-    return elapsed_ms
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -346,14 +346,14 @@ def upsert_learning_pattern(
     status: str,
     approval_tier: str,
     metric_key: str | None = None,
-) -> int:
+) -> int | None:
     """UPSERT one row into core.learning_log keyed by pattern_signature.
 
     Validates the monotonic state transition before commit and raises ValueError
     on illegal regression (the caller catches, logs, and skips). Returns
-    elapsed_ms; never raises on PG-side errors, only on input validation (status
-    enum, tier enum, metric key), which runs before connect so the caller sees a
-    schema bug clearly.
+    elapsed_ms, None when the write failed; never raises on PG-side errors, only on
+    input validation (status enum, tier enum, metric key), which runs before connect
+    so the caller sees a schema bug clearly.
 
     A stored 'dormant' status survives the conflict update. metric_key (one of
     METRIC_KEYS) is written only where the column exists — a schema without it
@@ -708,11 +708,11 @@ def update_aggregator_state(
     name: str,
     last_processed_ts: datetime,
     lag_seconds: int | None = None,
-) -> int:
+) -> int | None:
     """UPSERT single-row state for the named aggregator.
 
-    Returns elapsed_ms. Never raises on PG errors. Raises ValueError on input
-    validation only, a last_processed_ts without a zone included.
+    Returns elapsed_ms, None when the write failed. Never raises on PG errors. Raises
+    ValueError on input validation only, a last_processed_ts without a zone included.
     """
     if not name or not isinstance(name, str):
         raise ValueError("name must be non-empty str")
@@ -757,7 +757,8 @@ def update_aggregator_state(
 # Row-level idempotency is NOT enforced (no unique constraint) — the caller owns
 # it via a line-count watermark, pushing only NEW lines each cycle. This helper
 # plain-INSERTs exactly the rows handed to it, so a double-call with the same
-# rows duplicates; the caller MUST advance its watermark.
+# rows duplicates; the caller MUST advance its watermark once the rows are stored,
+# and only then.
 #
 # Param-name 3-layer mapping (file column == PG column == python dict key):
 #   excluded_path  ==  excluded_path  ==  excluded_path   (path/audit-ref field)
@@ -773,7 +774,7 @@ VALUES (%(excluded_path)s, %(reason)s, COALESCE(%(excluded_at)s, now()))
 """
 
 
-def insert_audit_queue_rows(rows: list[dict]) -> int:
+def insert_audit_queue_rows(rows: list[dict]) -> int | None:
     """Batch-INSERT excluded-outcome rows into core.audit_queue (file→PG mirror).
 
     Each row dict needs `excluded_path` + `reason` (both non-empty str);
@@ -783,8 +784,9 @@ def insert_audit_queue_rows(rows: list[dict]) -> int:
     duplicates — the caller guarantees idempotency via a line-count watermark,
     handing only new lines (learning-aggregator._sync_audit_queue_to_pg).
 
-    Returns elapsed_ms; never raises on PG-side errors (degrade-not-die), only on
-    input validation so the caller can log+skip a malformed batch.
+    Returns elapsed_ms once the rows are committed, None when they are not stored; never
+    raises on PG-side errors (degrade-not-die), only on input validation so the caller
+    can log+skip a malformed batch.
     """
     if not isinstance(rows, list):
         raise ValueError("rows must be a list, got %r" % (type(rows).__name__,))
@@ -925,8 +927,8 @@ def batch_complete(stats_dict: dict) -> int:
 # The legacy md/state files are no longer written, so read sites now source from
 # PG. These are READ-only (no PG mutation), each self-contained (single short
 # autocommit connection) via psycopg.connect("dbname=glass_atrium") only — no
-# host/port/localhost. On failure they fall back to empty/zero so the aggregator
-# never crashes (degrade-not-die).
+# host/port/localhost. On failure they fall back to empty/zero, or to None where a
+# caller would act on "empty", so the aggregator never crashes (degrade-not-die).
 
 def read_aggregator_watermark(name: str) -> float:
     """Return last_processed_ts for an aggregator row as a unix epoch float.
@@ -957,7 +959,7 @@ def read_aggregator_watermark(name: str) -> float:
         return 0.0
 
 
-def read_learning_log_signatures() -> dict:
+def read_learning_log_signatures() -> dict | None:
     """Return current learning_log signatures keyed by (pattern_signature_core, agent).
 
     Shape: {(pat_core, agent): {"id": int, "frequency": int, "status": str,
@@ -965,8 +967,8 @@ def read_learning_log_signatures() -> dict:
 
     pat_core = pattern signature stripped of surrounding whitespace; the caller
     does any further normalization (its own _NUMERIC_RE.sub() before dedup).
-    Falls back to {} on any failure — the aggregator treats missing rows as new
-    entries and the PG UPSERT dedupes by signature anyway.
+    None on ANY failure, never {}: the caller adds its batch count to the frequency read
+    here, and the UPSERT replaces frequency and approval_tier with what it is handed.
     """
     try:
         with psycopg.connect("dbname=glass_atrium", connect_timeout=1, autocommit=True) as conn:
@@ -997,10 +999,10 @@ def read_learning_log_signatures() -> dict:
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(
             '{"hook":"_pg_learning_dualwrite","op":"read_learning_log_signatures",'
-            '"error_kind":"%s","fallback":"empty"}\n'
+            '"error_kind":"%s","fallback":"none"}\n'
             % type(exc).__name__
         )
-        return {}
+        return None
 
 
 # Intake predicate — proposal generation consumes only not-yet-adjudicated rows

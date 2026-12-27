@@ -1226,7 +1226,7 @@ class _AggregatorRun(unittest.TestCase):
             self.addCleanup(patcher.stop)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            module.main(registry_path=str(self.registry))
+            self.status = module.main(registry_path=str(self.registry))
         return stderr.getvalue()
 
     def _get_keys(self) -> dict[str, object]:
@@ -1699,9 +1699,8 @@ def _get_overages(at: datetime, count: int) -> list[dict]:
     return [{"agent_type": _PYTHON, "ts": at} for _ in range(count)]
 
 
-class TestAggregatorReadWindow(_AggregatorRun):
-    """The main read and both side reads share one window, and the position is its end: over
-    any two runs each row is counted by one of them."""
+class _SignalDbRun(_AggregatorRun):
+    """main() with its real side reads over one fake signal database, kept across runs."""
 
     _SIZE_EST_CORE = agg._get_signature_core(
         f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)"
@@ -1735,6 +1734,11 @@ class TestAggregatorReadWindow(_AggregatorRun):
 
     def _get_count(self, core: str) -> int:
         return self.log.rows[f"{core}|{_PYTHON}"]["frequency"]
+
+
+class TestAggregatorReadWindow(_SignalDbRun):
+    """The main read and both side reads share one window, and the position is its end: over
+    any two runs each row is counted by one of them."""
 
     def test_each_row_is_read_once_whatever_the_local_zone(self) -> None:
         for zone in ("America/Los_Angeles", "UTC", "Asia/Seoul"):
@@ -1811,6 +1815,109 @@ class TestAggregatorReadWindow(_AggregatorRun):
         ]
         self._run_at(_NOW)
         self.assertEqual(self.db.position, self.db.outcomes[-1]["record_ts"])
+
+
+def _read_unreachable_history() -> dict | None:
+    refusal = pgdw.psycopg.OperationalError("connection refused")
+    with mock.patch.object(pgdw.psycopg, "connect", side_effect=refusal):
+        return pgdw.read_learning_log_signatures()
+
+
+@unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+class TestAggregatorUnreadableHistory(_SignalDbRun):
+    """Stored counts that could not be read are never taken for an empty table: the upsert
+    replaces a stored frequency, so a run without them would write the batch count alone."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.signature = f"{_PATTERN1_CORE}|{_PYTHON}"
+        self.log.put_row(self.signature, "identified")
+        self.log.rows[self.signature]["frequency"] = 40
+        self.db.outcomes = _get_spike(_PYTHON, _NOW - timedelta(hours=2))
+
+    def test_the_run_writes_no_count_and_leaves_its_rows_to_the_next_run(self) -> None:
+        position = self.db.position
+        stderr = self._run_at(_NOW, _pg_read_learning_log_signatures=_read_unreachable_history)
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.db.position), (40, position))
+        self.assertEqual((self.log.upserts, self.status), ([], agg.EXIT_HISTORY_UNREADABLE))
+        self.assertIn("history-unreadable", stderr)
+        self._run_at(_NOW + timedelta(hours=1))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.status), (43, agg.EXIT_OK))
+
+    def test_a_failed_read_ahead_of_the_status_sweep_moves_no_status_and_counts_once(self) -> None:
+        reads = iter([self.log.read, _read_unreachable_history])
+        self._run_at(_NOW, _pg_read_learning_log_signatures=lambda: next(reads)())
+        self.assertEqual(self.log.get_status(self.signature), "identified")
+        self.assertEqual(self.status, agg.EXIT_HISTORY_UNREADABLE)
+        self._run_at(_NOW + timedelta(hours=1))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.status), (43, agg.EXIT_OK))
+
+    def test_the_process_ends_with_that_status_when_no_database_answers(self) -> None:
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),  # the driver finds libpq through it
+            "HOME": str(self.scratch), "GA_DATA_ROOT": str(self.scratch),
+            "PGHOST": str(self.scratch), "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+        }
+        run = subprocess.run(
+            [sys.executable, str(_HOOKS_DIR / "learning-aggregator.py")],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, agg.EXIT_HISTORY_UNREADABLE, run.stderr)
+
+
+class _FakeAuditQueue:
+    """core.audit_queue behind psycopg.connect: rows are kept at their commit, and the step
+    named by `failing_step` is refused as a server that went away refuses it."""
+
+    def __init__(self, failing_step: str | None) -> None:
+        self.failing_step = failing_step
+        self.paths: list[str] = []
+        self._sent: list[str] = []
+
+    def _reach(self, step: str) -> None:
+        if step == self.failing_step:
+            raise pgdw.psycopg.OperationalError("server closed the connection unexpectedly")
+
+    def connect(self, *_args: object, **_options: object) -> contextlib.AbstractContextManager:
+        self._reach("connect")
+        self._sent = []
+        return contextlib.nullcontext(self)
+
+    def cursor(self) -> contextlib.AbstractContextManager:
+        return contextlib.nullcontext(self)
+
+    def execute(self, *_args: object) -> None:
+        """The failure record's own insert: another table."""
+
+    def executemany(self, _sql: str, rows: list[dict]) -> None:
+        self._sent = [row["excluded_path"] for row in rows]
+
+    def commit(self) -> None:
+        self._reach("commit")
+        self.paths += self._sent
+
+
+@unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+class TestAuditQueuePosition(unittest.TestCase):
+    """The audit-queue position moves only past lines the database holds."""
+
+    def test_a_batch_the_database_did_not_store_is_sent_again_and_stored_once(self) -> None:
+        paths = ["pg:2026-10-05T04:30:00+00:00:unknown:feature", "pg:2026-10-05T04:31:00+00:00::doc"]
+        for failing_step in ("connect", "commit"):
+            with self.subTest(failing_step), tempfile.TemporaryDirectory() as scratch:
+                queue = _FakeAuditQueue(failing_step)
+                with mock.patch.multiple(
+                    agg, HAS_PG_DUALWRITE=True, AUDIT_QUEUE_FILE=f"{scratch}/audit-queue.txt",
+                    AUDIT_QUEUE_PG_OFFSET_FILE=f"{scratch}/audit-queue-pg-offset",
+                ), mock.patch.object(pgdw.psycopg, "connect", queue.connect), \
+                        mock.patch.object(pgdw, "RETRY_BACKOFF_SEC", 0), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    for path in paths:
+                        agg._append_audit_queue(path, "legacy_unknown")
+                    pushed = [agg._sync_audit_queue_to_pg()]
+                    queue.failing_step = None
+                    pushed += [agg._sync_audit_queue_to_pg() for _ in range(2)]
+                self.assertEqual((pushed, queue.paths), ([0, 2, 0], paths))
 
 
 @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
