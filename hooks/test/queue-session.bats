@@ -697,7 +697,7 @@ CALL_CLAIM="{\"id\":\"${CALL_ID}\",\"nonce\":\"${CALL_NONCE}\"}"
 # prints the ask's word, and "taken" once the deny was handed out
 run_denied_call() {
   local script="${BATS_TEST_TMPDIR}/denied-call.sh"
-  printf '201\n{"id":"%s","nonce":"%s"}' "${CALL_ID}" "${CALL_NONCE}" >"${BATS_TEST_TMPDIR}/reply.1"
+  printf '201\n%s' "${CALL_CLAIM}" >"${BATS_TEST_TMPDIR}/reply.1"
   printf '200\n{"isHeld":true,"hasAnswer":true}' >"${BATS_TEST_TMPDIR}/reply.2"
   printf '200\n{"id":"%s","digest":"%s","answer":"deny"}' "${CALL_ID}" "${CALL_DIGEST}" >"${BATS_TEST_TMPDIR}/reply.3"
   start_stub
@@ -730,7 +730,6 @@ assert_judged() {
 assert_reply_rows() {
   local label code body want_status want_output rows=0 port
   start_stub
-  port="${ATRIUM_MONITOR_PORT}"
   while IFS='|' read -r label code body want_status want_output <&3; do
     port="${ATRIUM_MONITOR_PORT}"
     if [[ "${code}" == down ]]; then port=1; else set_reply "${code}" "${body}"; fi

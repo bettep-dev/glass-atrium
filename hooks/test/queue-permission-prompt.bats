@@ -150,6 +150,11 @@ run_hook() {
   run --separate-stderr env "${@:2}" /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'" <<<"$1"
 }
 
+# <the event, a file> [environment entry…] → run_hook on the very bytes of that file, where a here-string adds a line end
+run_hook_file() {
+  run --separate-stderr env "${@:2}" /bin/sh -c "'${ROOT}/${HOOK}'" <"$1"
+}
+
 # <row name> → fails unless the hook said nothing and ended with 0
 assert_silent() {
   [[ "${status}" -eq 0 && -z "${output}" && -z "${stderr}" ]] || {
@@ -819,7 +824,7 @@ SWAP
     base64 -d <<<"${encoded}" | TURN="${TURN}" perl -0777 -pe 's/\{/{"prompt_id":"$ENV{TURN}","permission_mode":"default",/' >"${event}"
     word=hold
     [[ "${repeat}" != message ]] || word=unclear
-    run --separate-stderr /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    run_hook_file "${event}"
     assert_silent "${name}" || return 1
     # jq 1.7 refuses a lone surrogate's escape → nothing of that call is reported, and nothing checked
     if ! /usr/bin/jq . "${event}" >/dev/null 2>&1; then
@@ -856,25 +861,24 @@ ROWS
 @test "a message with a byte that is no text holds nothing, and its report goes out" {
   local name bytes word count=0 event="${BATS_TEST_TMPDIR}/event"
   start_answering
-  while IFS='|' read -r name bytes; do
+  while IFS='|' read -r name bytes word; do
     # shellcheck disable=SC2059  # the row is the format
     build_event Bash '{"command":"make @@"}' | BYTES="${bytes}" perl -pe 'my $b = pack "H*", $ENV{BYTES}; s/\@\@/$b/' >"${event}"
-    run --separate-stderr /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    run_hook_file "${event}"
     assert_silent "${name}" || return 1
-    word="$([[ "${name}" == letters* ]] && echo hold || echo unclear)"
     assert_verdict "${name}" "${word}" || return 1
     count=$((count + $(get_prompt_requests "${word}")))
     assert_requests "${name}" "${count}" || return 1
     [[ "${word}" != hold ]] || assert_opened "${name}" "${event}" || return 1
   done <<'ROWS'
-letters of two and four bytes|c3a9f09f9492
-letters a shell marks its own text with|7f2a5c5c7f
-a byte no text holds|ff
-a NUL|00
-a letter cut off|c3
-a letter spelled too long|c0af
-half of a pair|eda080
-a code point past the last|f4908080
+letters of two and four bytes|c3a9f09f9492|hold
+letters a shell marks its own text with|7f2a5c5c7f|hold
+a byte no text holds|ff|unclear
+a NUL|00|unclear
+a letter cut off|c3|unclear
+a letter spelled too long|c0af|unclear
+half of a pair|eda080|unclear
+a code point past the last|f4908080|unclear
 ROWS
 }
 
@@ -897,7 +901,7 @@ ROWS
   while IFS='|' read -r name word; do
     # two bytes a letter: counted as letters, twice the limit would pass
     SPARE="${spare}" perl -pe 'my $n = $ENV{SPARE}; my $x = ("\xc3\xa9" x int($n / 2)) . ("x" x ($n % 2)); s/\@\@/$x/' "${event}.short" >"${event}"
-    run --separate-stderr env LC_ALL="${letters}" /bin/sh -c "'${ROOT}/${HOOK}'" <"${event}"
+    run_hook_file "${event}" LC_ALL="${letters}"
     assert_silent "${name}" || return 1
     assert_verdict "${name} of $(wc -c <"${event}") bytes" "${word}" || return 1
     [[ "${word}" != hold ]] || assert_opened "${name}" "${event}" || return 1
@@ -913,12 +917,12 @@ ROWS
 }
 
 @test "another's hook on the prompt in a settings file the session may read holds nothing, and neither does a project's reach for the harness" {
-  local name word file text variable place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
+  local name word file text variable project place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
   local own='{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"~/.glass-atrium/hooks/queue-permission-prompt.sh"},
     {"type":"command","command":"'"${ROOT}"'/hooks/queue-permission-prompt.sh"}]}]}}'
   local foreign='{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/srv/answer.sh"}]}]}}'
   start_answering
-  while IFS='|' read -r name word file text variable; do
+  while IFS='|' read -r name word file text variable project; do
     for place in "${user}" "${shop}" "${profile}"; do
       [[ ! -e "${place}" ]] || mv "${place}" "$(mktemp -d "${BATS_TEST_TMPDIR}/used.XXXXXX")/"
     done
@@ -935,8 +939,9 @@ ROWS
       printf '%s\n' "${text}" >"${file}"
     fi
     variable="${variable/PROFILE/${profile}}"
+    project="${project/HOME/${HOME}}"
     assert_checked "${name}" "${word}" "$(build_event Bash '{"command":"make"}')" \
-      CLAUDE_PROJECT_DIR="$([[ "${name}" == *"in the home folder"* ]] && echo "${HOME}" || echo "${shop}")" "${variable:-SHOP=1}" || return 1
+      CLAUDE_PROJECT_DIR="${project:-${shop}}" "${variable:-SHOP=1}" || return 1
   done <<'ROWS'
 this install's hook alone|hold|||
 a profile that links to the user's file|hold|||CLAUDE_CONFIG_DIR=PROFILE
@@ -944,8 +949,8 @@ another's in the user's file|foreign_hook|USER/settings.json|FOREIGN|
 another's in the user's local file|foreign_hook|USER/settings.local.json|FOREIGN|
 another's in the profile's own file|foreign_hook|PROFILE/settings.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
 another's in the profile's local file|foreign_hook|PROFILE/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
-another's in the user's file, under a profile in the home folder|foreign_hook|USER/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
-the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}|
+another's in the user's file, under a profile in the home folder|foreign_hook|USER/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE|HOME
+the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}||HOME
 a user's file that does not parse|unchecked|USER/settings.json|{"hooks":|
 a profile named by no whole path|unchecked|||CLAUDE_CONFIG_DIR=.claude-shop
 another's in the project's file|foreign_hook|SHOP/settings.json|FOREIGN|
@@ -1094,8 +1099,7 @@ start_held_stub() {
   local reply="${BATS_TEST_TMPDIR}/reply" word n=3
   stop_stub
   find "${BATS_TEST_TMPDIR}" -maxdepth 1 \( -name 'reply.*' -o -name requests.log \) -delete
-  set_reply 200 '{"reportId":null}'
-  cp "${reply}" "${reply}.1"
+  set_nth_reply 1 200 '{"reportId":null}'
   build_reply "$1" >"${reply}.2"
   while IFS= read -r word; do
     build_reply "${word}" >"${reply}.${n}"
