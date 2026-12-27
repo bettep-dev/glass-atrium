@@ -134,7 +134,8 @@ describe("the notification worker in a browser", () => {
       await registerWorker(page);
       await cdp.send("ServiceWorker.deliverPushMessage", { origin: url, registrationId: await registered, data });
 
-      await pollUntil("the end of the push event", () => log.some(({ eventName }) => eventName === "Push event completed"), Boolean, { timeoutMs: TIMEOUT_MS, intervalMs: 20 });
+      const isEventEnded = await pollUntil("the end of the push event", () => log.some(({ eventName }) => eventName === "Push event completed"), Boolean, { timeoutMs: TIMEOUT_MS, intervalMs: 20 });
+      assert.ok(isEventEnded, "the worker never ended its push event");
       assert.deepEqual(getDisplayedNotes(log), [shown]);
     });
   }
