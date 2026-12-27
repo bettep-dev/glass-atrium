@@ -2,16 +2,17 @@
 // changes, and what never leads to a call. Database, key file and push service are stand-ins in memory.
 // Runner: npx tsx --test test/queue.push-sender.unit.test.ts
 
-import test, { describe } from "node:test";
+import test, { type TestContext, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
+import { inspect } from "node:util";
 
 import { logger } from "../src/server/logger.js";
 import { WAITING_KINDS, type WaitingItem, type WaitingKind, toWaitingItems } from "../src/server/queue/items.js";
 import type { PushAnswer } from "../src/server/queue/push-call.js";
 import type { PushKeyState, PushSigner } from "../src/server/queue/push-key.js";
-import type { PushMessage } from "../src/server/queue/push-message.js";
+import { type PushMessage, buildPushMessage, buildPushRequest } from "../src/server/queue/push-message.js";
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
@@ -424,6 +425,113 @@ describe("what never leads to a call", () => {
     await world.pass(MINUTE_MS);
     assert.equal(world.calls.length, 1);
   });
+});
+
+describe("a log line holds a row number and fixed codes alone", () => {
+  // what no log line may hold: the sender meets it in the item, the row, the signed request, and each error's text and cause
+  const { authorization = "" } = buildPushRequest(buildTarget(1), buildPushMessage([], []), signer, START + PUSH_PACE.SETTLE_MS).headers;
+  const hostile = {
+    title: "Pay the invoice of the corner shop",
+    body: "The spare door code is on its last page",
+    address: buildPushAddress(1),
+    ...buildBrowserKeys(1),
+    authorization,
+    signature: signer.sign(Buffer.alloc(0)).toString("base64url"),
+  };
+  const text = Object.values(hostile).join(" ");
+  const failure = Object.assign(new Error(text, { cause: new Error(text) }), { code: "ECONNREFUSED" });
+  const storeFailure = new PushStoreError(failure);
+  const fail = (error: unknown) => () => Promise.reject(error);
+
+  const subscriptionId = 1;
+  const inStore = "push subscription store failed: Error ECONNREFUSED";
+  const rows: readonly { name: string; arrange: (world: World, t: TestContext) => unknown; lines: unknown[][] }[] = [
+    { name: "a message that is taken", arrange: () => undefined, lines: [[{ subscriptionId }, "push_accepted"]] },
+    {
+      name: "a busy push service",
+      arrange: (world) => (world.answer = () => ({ status: 503, retryAfterMs: 0 })),
+      lines: [[{ subscriptionId, reason: "status_503" }, "push_not_accepted"]],
+    },
+    {
+      name: "no reply",
+      arrange: (world) => (world.answer = () => ({ status: null, reason: "ECONNRESET" })),
+      lines: [[{ subscriptionId, reason: "ECONNRESET" }, "push_not_accepted"]],
+    },
+    {
+      name: "a message the push service refuses",
+      arrange: (world) => (world.answer = () => ({ status: 403, retryAfterMs: 0 })),
+      lines: [[{ subscriptionId, reason: "status_403" }, "push_stopped"]],
+    },
+    {
+      name: "a row the address check refuses",
+      arrange: (world) => world.rows.set(1n, buildTarget(1, { remoteDeviceId: 4n })),
+      lines: [[{ subscriptionId, reason: "host_refused" }, "push_stopped"]],
+    },
+    {
+      name: "a call that throws",
+      arrange: (world, t) => t.mock.method(world.deps, "call", fail(failure)),
+      lines: [[{ subscriptionId, reason: "Error ECONNREFUSED" }, "push_stopped"]],
+    },
+    {
+      name: "a call that throws a bare text",
+      arrange: (world, t) => t.mock.method(world.deps, "call", fail(text)),
+      lines: [[{ subscriptionId, reason: "string" }, "push_stopped"]],
+    },
+    {
+      name: "a store that fails at the second look",
+      arrange: (world, t) => t.mock.method(world.deps.store, "findSubscription", fail(storeFailure)),
+      lines: [[{ subscriptionId, reason: inStore }, "push_store_failed"]],
+    },
+    {
+      name: "a store that fails at the new number",
+      arrange: (world, t) => t.mock.method(world.deps.store, "setLastAnnouncedItem", fail(storeFailure)),
+      lines: [[{ subscriptionId }, "push_accepted"], [{ subscriptionId, reason: inStore }, "push_store_failed"]],
+    },
+    {
+      name: "a store that fails to delete a subscription that is gone",
+      arrange: (world, t) => {
+        world.answer = () => ({ status: 410, retryAfterMs: 0 });
+        t.mock.method(world.deps.store, "deleteSubscription", fail(storeFailure));
+      },
+      lines: [[{ subscriptionId }, "push_subscription_gone"], [{ subscriptionId, reason: inStore }, "push_store_failed"]],
+    },
+    {
+      name: "browsers that cannot be read",
+      arrange: (world, t) => t.mock.method(world.deps.store, "findSubscriptions", fail(storeFailure)),
+      lines: [[{ reason: inStore }, "push_not_sending"]],
+    },
+    {
+      name: "a queue that cannot be read",
+      arrange: (world, t) => t.mock.method(world.deps, "findWaitingItems", fail(failure)),
+      lines: [[{ reason: "Error ECONNREFUSED" }, "push_not_sending"]],
+    },
+    {
+      name: "a key that cannot be read",
+      arrange: (world, t) => t.mock.method(world.deps, "getSigner", fail(failure)),
+      lines: [[{ reason: "Error ECONNREFUSED" }, "push_not_sending"]],
+    },
+    { name: "no key file", arrange: (world) => (world.key = { state: "absent" }), lines: [[{ reason: "key_absent" }, "push_not_sending"]] },
+    {
+      name: "a key file that is refused",
+      arrange: (world) => (world.key = { state: "refused", reason: "file_mode" }),
+      lines: [[{ reason: "key_file_mode" }, "push_not_sending"]],
+    },
+  ];
+  for (const { name, arrange, lines } of rows) {
+    test(name, async (t) => {
+      const levels = (["trace", "debug", "info", "warn", "error", "fatal"] as const).map((level) => t.mock.method(logger, level, () => undefined));
+      const world = new World(1);
+      const item = { id: 41n, kind: "approval" as const, title: hostile.title, body: hostile.body };
+      world.waiting.push(item);
+      arrange(world, t);
+      await world.pass(PUSH_PACE.SETTLE_MS);
+      const logged = levels.flatMap(({ mock }) => mock.calls.map((call) => call.arguments));
+      const shown = inspect(logged, { depth: Infinity, maxStringLength: Infinity });
+      const leaked = Object.entries(hostile).filter(([, value]) => shown.includes(value));
+      assert.deepEqual(leaked.map(([field]) => field), []);
+      assert.deepEqual(logged, lines);
+    });
+  }
 });
 
 describe("the clock", () => {
