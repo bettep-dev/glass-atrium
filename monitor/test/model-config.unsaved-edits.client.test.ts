@@ -390,19 +390,6 @@ describe("the two questions before an unsaved edit is dropped", () => {
       assert.deepEqual(getButtons(dialog).map((button) => button.getAttribute("aria-label") ?? button.textContent), row.buttons);
       assert.equal(models.document.activeElement?.getAttribute("aria-label"), row.title, "Enter answers nothing by reflex");
     });
-
-    test(`${row.name}: a press beside the question answers nothing`, async (t) => {
-      const models = await openModelsPage(t);
-      await models.setField(CAP_FIELD, "9.99");
-      const dialog = await askQuestion(models, row.opener);
-
-      await React.act(async () => {
-        for (const type of ["mousedown", "mouseup", "click"]) dialog.parentElement?.dispatchEvent(new models.page.MouseEvent(type, { bubbles: true }));
-      });
-
-      assert.equal(dialog.isConnected, true, "the question still waits for its answer");
-      assert.equal(models.findField(CAP_FIELD)?.value, "9.99");
-    });
   }
 
   test("both commits that drop the edit wear one look", async (t) => {

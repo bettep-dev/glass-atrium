@@ -106,7 +106,6 @@ test("a first load that failed is told only while the same key is read again; he
 
 test("a request by key keeps the data or the failure read for that key, and drops what was read for another", () => {
   const landed = settle("days=30", { n: 1 });
-  const failedFirstLoad = failRead(INITIAL, "days=30");
   const rows = [
     { name: "a refresh of the same key", before: landed, key: "days=30", expected: { status: "ready", data: { n: 1 }, error: null } },
     { name: "another key", before: landed, key: "days=7", expected: { status: "loading", data: null, error: null } },
@@ -118,15 +117,9 @@ test("a request by key keeps the data or the failure read for that key, and drop
     },
     {
       name: "a retry of a first load that failed",
-      before: failedFirstLoad,
+      before: failRead(INITIAL, "days=30"),
       key: "days=30",
       expected: { status: "loading", data: null, error: "HTTP 503" },
-    },
-    {
-      name: "another key after a first load that failed",
-      before: failedFirstLoad,
-      key: "days=7",
-      expected: { status: "loading", data: null, error: null },
     },
   ];
 

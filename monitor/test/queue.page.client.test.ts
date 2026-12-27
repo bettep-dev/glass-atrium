@@ -791,11 +791,6 @@ describe("an act on one item beside an act on another", () => {
 describe("an item's confirm while its act is on its way", () => {
   test("its close button is marked unavailable, and live again once a refusal is told", async () => {
     const getClose = () => document.querySelector('[role="dialog"] [aria-label="Close details"]');
-    const pressCommit = async () => {
-      const commit = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] button')).find((one) => getName(one) === "Remove");
-      await React.act(async () => commit?.click());
-      await settle();
-    };
     const { held, land } = hold<Response>();
     page.fixture.items = page.fixture.items.map((item) => (item.id === decision.id ? { ...item, canRemove: true } : item));
     page.reply = () => held;
@@ -804,7 +799,9 @@ describe("an item's confirm while its act is on its way", () => {
     await press(/^Remove$/);
     const asked = getClose()?.getAttribute("aria-disabled");
 
-    await pressCommit();
+    const commit = getControls(/^Remove$/).find((one) => one.closest('[role="dialog"]'));
+    await React.act(async () => commit?.click());
+    await settle();
     const sending = getClose()?.getAttribute("aria-disabled");
     await land(answer({ error: "refused", reason: "it was answered" }, 422));
 
