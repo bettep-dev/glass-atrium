@@ -139,23 +139,36 @@ export interface PromptItemReport extends Pick<PromptReport, "id" | "sessionId" 
 /**
  * Raises the item of one permission-prompt report, or brings the one it has up to date; the agent's item for an earlier
  * report is withdrawn. One item per report for good: read or withdrawn, it is neither raised again nor changed.
+ * @param report - says which report; its calls are written only where the store holds the report no more
  * @param confirmedAt - when the host's listing showed the wait; null → this pass confirmed nothing, an earlier time stays
  * @returns the report's open item; null when none stands: closed before, or its session is unregistered or ended
  */
 export async function putPromptItem(report: PromptItemReport, confirmedAt: Date | null): Promise<{ id: number } | null> {
-  const facts = { promptCalls: report.calls.map(toStoredCall), ...(confirmedAt === null ? {} : { promptConfirmedAt: confirmedAt }) };
+  // read as late as it can be, with the item's row locked → a press or a collect made meanwhile is in these calls, or its own write waits for this one
+  const buildFacts = () => ({
+    promptCalls: (permissionPrompts.find(report.id) ?? report).calls.map(toStoredCall),
+    ...(confirmedAt === null ? {} : { promptConfirmedAt: confirmedAt }),
+  });
   return getPrisma().$transaction(async (tx) => {
     const session = await lockSession(tx, report.sessionId);
     if (session === null || session.state === "exited") return null;
-    const stored = await tx.queueItem.findUnique({ where: { promptReportId: report.id }, select: { id: true } });
+    const stored = await lockPromptItem(tx, report.id);
     if (stored !== null) {
-      const moved = await tx.queueItem.updateMany({ where: { id: stored.id, status: "open" }, data: facts });
-      return moved.count === 0 ? null : { id: Number(stored.id) };
+      if (stored.status !== "open") return null;
+      await tx.queueItem.update({ where: { id: stored.id }, data: buildFacts(), select: { id: true } });
+      return { id: Number(stored.id) };
     }
     await withdrawPromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null, hasCall: report.calls.length > 0 }, tx);
-    const item = await tx.queueItem.create({ data: { ...buildPromptRow(report), ...facts }, select: { id: true } });
+    const item = await tx.queueItem.create({ data: { ...buildPromptRow(report), ...buildFacts() }, select: { id: true } });
     return { id: Number(item.id) };
   });
+}
+
+/** Whatever its status; null when the report never had an item. */
+async function lockPromptItem(tx: Prisma.TransactionClient, promptReportId: string): Promise<Pick<QueueItem, "id" | "status"> | null> {
+  const rows = await tx.$queryRaw<Array<Pick<QueueItem, "id" | "status">>>`
+    SELECT "id", "status"::text AS "status" FROM "monitor"."queue_items" WHERE "prompt_report_id" = ${promptReportId}::uuid FOR UPDATE`;
+  return rows[0] ?? null;
 }
 
 /** The host's listing showed the wait of an open item whose report a restart lost → only its confirmed time moves, its calls stay as stored. */

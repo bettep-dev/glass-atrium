@@ -18,13 +18,14 @@ import "dotenv/config";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
+import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
-import { takeDeny } from "../src/server/queue/items.js";
+import { putPromptItem, takeDeny } from "../src/server/queue/items.js";
 import { putPress } from "../src/server/queue/owner-items.js";
-import { PROMPT_LIMIT, type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { PROMPT_LIMIT, type PromptAgent, type PromptReport, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { getSweepDeps, startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
@@ -125,6 +126,42 @@ function hold(sessionId: string, agentId: string | null = null): OpenedCall {
   const opened = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
   heldIds.push(opened.id);
   return opened;
+}
+
+async function deny(held: OpenedCall): Promise<void> {
+  const digest = heldCalls.find(held.id)?.digest ?? assert.fail("the call is not held");
+  assert.equal(await putPress({ id: held.id, digest, answer: "deny" }, { door: "local", deviceId: null }), "sent");
+}
+
+// the store hands the deny over without waiting for the item's own write
+async function collect(held: OpenedCall, sessionId: string): Promise<void> {
+  assert.ok(takeDeny(held.id, held.nonce), "there was no deny to collect");
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (isDeepStrictEqual(await findPresses(sessionId), [[held.id, "taken"]])) return;
+    await delay(20);
+  }
+  assert.fail("the collected deny never reached the item");
+}
+
+/** Call id and state of the press beside each call of the session's one prompt item. */
+async function findPresses(sessionId: string): Promise<unknown[]> {
+  const [item] = await findItems(sessionId);
+  return (item?.promptCalls as Array<{ press?: { callId: string; state: string } }>).map(({ press }) => [press?.callId, press?.state]);
+}
+
+/** Resolves once the press has written to its item, or the database holds that write back behind another one. */
+async function waitForPressWrite(pressed: Promise<void>): Promise<void> {
+  let isWritten = false;
+  const setWritten = (): void => void (isWritten = true);
+  void pressed.then(setWritten, setWritten);
+  for (let attempt = 0; attempt < 500 && !isWritten; attempt += 1) {
+    const [blocked] = await getPrisma().$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS "count" FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%jsonb_set("prompt_calls"%'`;
+    if ((blocked?.count ?? 0) > 0) return;
+    await delay(10);
+  }
+  assert.ok(isWritten, "the press neither wrote nor waited");
 }
 
 type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
@@ -616,6 +653,59 @@ describe("a held call", () => {
   });
 });
 
+describe("an item written from an earlier copy of its report keeps what became of the owner's deny since:", () => {
+  const getCopy = (reportId: string): PromptReport => permissionPrompts.find(reportId) ?? assert.fail("the store holds no report");
+  const rows: Array<{ name: string; isRaised: boolean; beforeCopy: typeof collect; sinceCopy: typeof collect; state: string }> = [
+    { name: "a deny sent", isRaised: true, beforeCopy: async () => undefined, sinceCopy: deny, state: "sent" },
+    { name: "an earlier deny its hook collected", isRaised: true, beforeCopy: deny, sinceCopy: collect, state: "taken" },
+    { name: "a deny sent before the report had an item", isRaised: false, beforeCopy: async () => undefined, sinceCopy: deny, state: "sent" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const sessionId = await seedSession();
+      const reportId = await report(sessionId);
+      const held = hold(sessionId);
+      if (row.isRaised) await putPromptItem(getCopy(reportId), null);
+      await row.beforeCopy(held, sessionId);
+      const copy = getCopy(reportId);
+      await row.sinceCopy(held, sessionId);
+
+      await putPromptItem(copy, new Date());
+
+      assert.deepEqual(await findPresses(sessionId), [[held.id, row.state]]);
+    });
+  }
+
+  test("a deny sent while the item is being written, whose own write waits for that one", async (t) => {
+    const sessionId = await seedSession();
+    const reportId = await report(sessionId);
+    const held = hold(sessionId);
+    await putPromptItem(getCopy(reportId), null);
+    const prisma = getPrisma();
+    const original = prisma.$transaction;
+    let pressed: Promise<void> | undefined;
+    prisma.$transaction = (async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+      original.call(prisma, async (tx) => {
+        const { queueItem } = tx;
+        const update = queueItem.update;
+        queueItem.update = (async (args: Parameters<typeof update>[0]) => {
+          pressed = deny(held);
+          await waitForPressWrite(pressed);
+          return update.call(queueItem, args);
+        }) as unknown as typeof update;
+        return work(tx);
+      })) as unknown as typeof original;
+    t.after(() => {
+      prisma.$transaction = original;
+    });
+
+    await putPromptItem(getCopy(reportId), new Date());
+    await (pressed ?? assert.fail("the item's write was never intercepted"));
+
+    assert.deepEqual(await findPresses(sessionId), [[held.id, "sent"]]);
+  });
+});
+
 describe("after a monitor restart, the items still open count toward the caps of the reports", () => {
   const buildAgent = (index: number): PromptAgent => ({ id: `worker/${index}`, type: "worker" });
   // no target to scan → a full machine is raised in moments
@@ -687,24 +777,6 @@ describe("after a monitor restart", () => {
   });
 
   describe("an open item keeps what became of the owner's deny when that is written between a pass's read of the item and its own write:", () => {
-    const deny = async (held: OpenedCall): Promise<void> => {
-      const digest = heldCalls.find(held.id)?.digest ?? assert.fail("the call is not held");
-      assert.equal(await putPress({ id: held.id, digest, answer: "deny" }, { door: "local", deviceId: null }), "sent");
-    };
-    const findPresses = async (sessionId: string): Promise<unknown[]> => {
-      const [item] = await findItems(sessionId);
-      return (item?.promptCalls as Array<{ press?: { callId: string; state: string } }>).map(({ press }) => [press?.callId, press?.state]);
-    };
-    // the store hands the deny over without waiting for the item's own write
-    const collect = async (held: OpenedCall, sessionId: string): Promise<void> => {
-      assert.ok(takeDeny(held.id, held.nonce), "there was no deny to collect");
-      for (let attempt = 0; attempt < 500; attempt += 1) {
-        if (isDeepStrictEqual(await findPresses(sessionId), [[held.id, "taken"]])) return;
-        await delay(20);
-      }
-      assert.fail("the collected deny never reached the item");
-    };
-
     const rows: Array<{ name: string; beforePass: typeof collect; duringPass: typeof collect; state: string }> = [
       { name: "a deny just sent", beforePass: async () => undefined, duringPass: deny, state: "sent" },
       { name: "an earlier deny its hook just collected", beforePass: deny, duringPass: collect, state: "taken" },
