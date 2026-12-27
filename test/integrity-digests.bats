@@ -27,7 +27,18 @@ setup() {
   printf '%s\n' 'start();' >"${ROOT}/monitor/dist/server/main.js"
   printf '%s\n' 'draw();' >"${ROOT}/monitor/public/dist/app.js"
   ln -s main.js "${ROOT}/monitor/dist/server/entry.js"
+  printf '%s\n' '{}' | tee "${ROOT}/monitor/package.json" >"${ROOT}/monitor/package-lock.json"
+  put_packages "${ROOT}/monitor"
   write_manifest
+}
+
+# What a clean install leaves in monitor folder $1.
+put_packages() {
+  mkdir -p "$1/node_modules/.bin" "$1/node_modules/fastify"
+  printf '%s\n' 'module.exports = 1;' >"$1/node_modules/fastify/fastify.js"
+  printf '%s\n' '#!/usr/bin/env node' >"$1/node_modules/fastify/cli.js"
+  chmod 755 "$1/node_modules/fastify/cli.js"
+  ln -sfn ../fastify/cli.js "$1/node_modules/.bin/tsc"
 }
 
 teardown() {
@@ -49,7 +60,7 @@ write_manifest() {
 }
 
 get_shipped_paths() {
-  printf '%s\n' hooks/hook-a.sh monitor/src/server/main.ts
+  printf '%s\n' hooks/hook-a.sh monitor/package.json monitor/package-lock.json monitor/src/server/main.ts
 }
 
 # One library function against the scratch install, under the launcher's strict mode and error trap.
@@ -79,7 +90,7 @@ assert_drift() {
     || { echo "$1: status ${status}, count '${output}', expected $2: ${stderr}"; return 1; }
 }
 
-KINDS=(release-files monitor-build)
+KINDS=(release-files monitor-build monitor-packages)
 
 @test "a record matches the state it was taken from and reads as one difference once a byte of that state changes" {
   local row kind edit
@@ -93,6 +104,10 @@ KINDS=(release-files monitor-build)
     "monitor-build|ln -sfn ../../public/dist/app.js monitor/dist/server/entry.js"
     "monitor-build|mv monitor/dist/server/main.js \"\${SANDBOX}/main.js\" && ln -s \"\${SANDBOX}/main.js\" monitor/dist/server/main.js"
     "monitor-build|ln -s ../src monitor/dist/linked-folder"
+    "monitor-packages|printf 'x' >>monitor/node_modules/fastify/fastify.js"
+    "monitor-packages|mkdir monitor/node_modules/added && : >monitor/node_modules/added/index.js"
+    "monitor-packages|ln -sfn ../added/index.js monitor/node_modules/.bin/tsc"
+    "monitor-packages|mkdir monitor/node_modules/fastify/.cache && : >monitor/node_modules/fastify/.cache/x.js"
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r kind edit <<<"${row}"
@@ -231,15 +246,35 @@ put_stubbed_lib() {
   done
 }
 
-# The build script's last command, run where npm runs it.
+# npm on the search path: `ci` leaves a clean install in the working folder and exits NPM_CI_RC, `run record:digest` is the
+# monitor's own script of that name, every other command does nothing.
+put_npm() {
+  mkdir -p "${SANDBOX}/bin"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    declare -f put_packages
+    cat <<'SH'
+case "$1 ${2:-}" in
+  ci*) [[ "${NPM_CI_RC:-0}" -eq 0 ]] || exit "${NPM_CI_RC}"; put_packages . ;;
+  "run record:digest") exec sh -c "$(jq -r '.scripts["record:digest"]' "${PACKAGE_JSON}") $3" ;;
+  *) ;;
+esac
+SH
+  } >"${SANDBOX}/bin/npm"
+  chmod 755 "${SANDBOX}/bin/npm"
+}
+
+# One shell line in the scratch install's monitor folder, as npm and the setup run theirs.
+run_in_monitor() {
+  put_npm
+  run env PATH="${SANDBOX}/bin:${PATH}" HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" ACCOUNT="${ACCOUNT}" \
+    PACKAGE_JSON="${GA}/monitor/package.json" sh -c 'cd "$1/monitor" && eval "$2"' _ "${ROOT}" "$1"
+  [[ "${status}" -eq 0 ]] || { echo "'$1': exit ${status}: ${output}"; return 1; }
+}
+
+# What the build script does after its last output step.
 run_last_build_step() {
-  local step
-  step="$(jq -r '.scripts.build | split(" && ") | last' "${GA}/monitor/package.json")"
-  mkdir -p "${ROOT}/monitor/scripts"
-  cp "${GA}/monitor/scripts/record-digest.sh" "${ROOT}/monitor/scripts/"
-  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" ACCOUNT="${ACCOUNT}" \
-    bash -c 'cd "$1/monitor" && eval "$2"' _ "${ROOT}" "${step}"
-  [[ "${status}" -eq 0 ]] || { echo "'${step}': exit ${status}: ${output}"; return 1; }
+  run_in_monitor "$(jq -r '.scripts.build | split("scripts/prune-dist.sh && ")[1]' "${GA}/monitor/package.json")"
 }
 
 @test "a build records its output as its last step, and only while the shipped monitor files are the release's" {
@@ -268,8 +303,89 @@ run_last_build_step() {
     if [[ "${want}" == recorded ]]; then
       cmp "${record}" "${SANDBOX}/earlier" || { echo "${name}: ${output}"; return 1; }
     else
-      [[ ! -e "${record}" && "${output}" == *"was not recorded"* ]] || { echo "${name}: a record was written: ${output}"; return 1; }
+      [[ ! -e "${record}" && "${output}" == *"not known to be the release's"* ]] || { echo "${name}: a record was written: ${output}"; return 1; }
     fi
+  done
+}
+
+@test "what the tools keep in the packages' own cache folder is no difference" {
+  record_all || return 1
+  mkdir -p "${ROOT}/monitor/node_modules/.cache/jiti"
+  printf 'x' >"${ROOT}/monitor/node_modules/.cache/jiti/prisma.config.mjs"
+  assert_drift "a file in the cache folder" 0
+}
+
+# The three steps that may install the packages, each against the scratch install. $1 = which.
+run_package_step() {
+  local body
+  case "$1" in
+    menu) body='source "$1/lib/ga-tui-run.sh"; build_monitor' ;;
+    bootstrap) body='run_install() { :; }; bootstrap_health_gate() { :; }; load_launchd_jobs() { :; }; run_bootstrap' ;;
+    *) body='update_monitor_npm_ci "$2/monitor"' ;;
+  esac
+  if [[ "$1" == update ]]; then
+    body="source \"\$1/scripts/update.sh\"; update_ga_root() { printf '%s\n' \"\${ROOT}\"; }; ${body}"
+  else
+    body="source \"\$2/lib/ga-core.sh\"; ga_init_env \"\$2\"; ${body}"
+  fi
+  run env PATH="${SANDBOX}/bin:${PATH}" HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" ACCOUNT="${ACCOUNT}" ROOT="${ROOT}" \
+    PACKAGE_JSON="${GA}/monitor/package.json" \
+    ATRIUM_UPDATE_NPM="${SANDBOX}/bin/npm" NPM_CI_RC="${NPM_CI_RC:-0}" bash -c "set -Eeuo pipefail; ${body}" _ "${GA}" "${ROOT}"
+}
+
+@test "each step that installs the packages cleanly records them, and a build that finds them there does not" {
+  local step record="${RECORDS}/monitor-packages.sha256"
+  put_stubbed_lib
+  put_npm
+  for step in menu bootstrap update; do
+    mv "${ROOT}/monitor/node_modules" "${SANDBOX}/packages-before-${step}"
+    run_package_step "${step}"
+    [[ "${status}" -eq 0 && -f "${record}" ]] || { echo "${step}: exit ${status}, no record: ${output}"; return 1; }
+    mv "${record}" "${SANDBOX}/record-of-${step}"
+
+    # a changed package is there already: the build runs with it, and it is not taken for a clean one
+    [[ "${step}" == update ]] || {
+      printf 'x' >>"${ROOT}/monitor/node_modules/fastify/fastify.js"
+      run_package_step "${step}"
+      [[ "${status}" -eq 0 && ! -e "${record}" ]] || { echo "${step}, packages there: exit ${status}: ${output}"; return 1; }
+    }
+
+    mv "${ROOT}/monitor/node_modules" "${SANDBOX}/packages-after-${step}"
+    NPM_CI_RC=3 run_package_step "${step}"
+    [[ "${status}" -ne 0 && ! -e "${record}" ]] || { echo "${step}, failed install: exit ${status}: ${output}"; return 1; }
+    put_packages "${ROOT}/monitor"
+  done
+  # the database setup's own line
+  run_in_monitor "$(grep '^npm run record:digest' "${GA}/monitor/scripts/oss-db-setup.sh")" || return 1
+  cmp "${record}" "${SANDBOX}/record-of-menu"
+}
+
+@test "a rewritten file list is found, whatever GA_MANIFEST names" {
+  record_all || return 1
+  cp "${ROOT}/manifest.json" "${SANDBOX}/untouched.json"
+  export GA_MANIFEST="${SANDBOX}/untouched.json"
+  printf 'x' >>"${ROOT}/hooks/hook-a.sh"
+  write_manifest
+  assert_drift "the list rewritten, GA_MANIFEST names the old one" 1 "file list (manifest.json) differs" || return 1
+  # nor does it make changed sources pass for the release's
+  printf 'x' >>"${ROOT}/monitor/src/server/main.ts"
+  jq --arg h "$(get_hex "${ROOT}/monitor/src/server/main.ts")" '.hashes["monitor/src/server/main.ts"] = $h' \
+    "${SANDBOX}/untouched.json" >"${SANDBOX}/forged.json"
+  cp "${SANDBOX}/untouched.json" "${ROOT}/manifest.json"
+  export GA_MANIFEST="${SANDBOX}/forged.json"
+  mv "${RECORDS}/monitor-build.sha256" "${SANDBOX}/earlier"
+  run_lib set_digest_record monitor-build || return 1
+  [[ "${status}" -eq 0 && ! -e "${RECORDS}/monitor-build.sha256" ]]
+}
+
+@test "packages installed from a lock file that is not the release's are not recorded" {
+  local file
+  for file in package.json package-lock.json; do
+    printf '%s\n' '{"changed": true}' >"${ROOT}/monitor/${file}"
+    run_lib set_digest_record monitor-packages || return 1
+    [[ "${status}" -eq 0 && "${stderr}" == *"not known to be the release's"* && ! -e "${RECORDS}/monitor-packages.sha256" ]] \
+      || { echo "${file}: status ${status}: ${stderr}"; return 1; }
+    printf '%s\n' '{}' >"${ROOT}/monitor/${file}"
   done
 }
 
@@ -281,8 +397,7 @@ run_last_build_step() {
   [[ -z "${output}" && ! -e "${RECORDS}" && ! -e "${ROOT}/data" ]] || { echo "${output}"; return 1; }
   # a monitor folder without the rest of the install
   mv "${ROOT}/lib" "${SANDBOX}/lib"
-  run_last_build_step || return 1
-  [[ "${output}" == *"digest not recorded"* ]]
+  run_last_build_step
 }
 
 @test "neither a file tool nor a plain shell write of an agent reaches a record" {

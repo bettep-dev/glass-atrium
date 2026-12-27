@@ -2992,6 +2992,7 @@ update_monitor_npm_ci() {
     update_die_monitor_deps "npm ci" "${rc}" "npm registry unreachable (offline?), or a dependency or its postinstall (playwright install chromium) failed — see the npm output above" "${monitor_dir}"
   fi
   update_log "deps: monitor dependencies installed"
+  update_set_digest_record "$(update_ga_root)" monitor-packages
 }
 
 # prisma generate from the monitor root, so prisma.config.ts is in scope.
