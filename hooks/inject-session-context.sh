@@ -248,7 +248,7 @@ get_project_guard_line() {
     esac
     kinds="${kinds:+${kinds}, }${line}"
   done <<<"${findings}"
-  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks, the search paths, the shell's start-up names and Claude Code's own switches (CLAUDE_*) cannot be undone from a hook."
 }
 _project_guard="$(get_project_guard_line 2>/dev/null)" || _project_guard=""
 [[ -z "${_project_guard}" ]] || printf '%s\n' "${_project_guard}" >&2
