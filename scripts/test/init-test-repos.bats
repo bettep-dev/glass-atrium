@@ -13,6 +13,8 @@ source "${BATS_TEST_DIRNAME}/../lib/path-guard.sh"
 setup() {
   [[ -f "${SCRIPT}" ]] || skip "init-test-repos.sh not found: ${SCRIPT}"
   WORK="$(mktemp -d -t init-test-repos-bats.XXXXXX)"
+  # Canonical spelling (/private/var on macOS) — the one git reports.
+  WORK="$(cd -P -- "${WORK}" && pwd -P)"
   export GA_ROOT="${WORK}/ga"
   mkdir -p "${GA_ROOT}/test" "${GA_ROOT}/hooks/test" "${GA_ROOT}/scripts/test"
   printf 'fixture-a\n' >"${GA_ROOT}/test/a.txt"
