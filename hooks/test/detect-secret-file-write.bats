@@ -76,7 +76,7 @@ run_hook_in_proj() {
   envelope="$(python3 -Ic 'import json, sys
 print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"command": sys.stdin.read()}}))' \
     "${SANDBOX}/proj" <<<"${1}")"
-  run env HOME="${SANDBOX}/home" bash "${HOOK_SH}" <<<"${envelope}"
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" bash "${HOOK_SH}" <<<"${envelope}"
 }
 
 @test "violating: credential content raises the alert under every spelling of the written file's path" {
