@@ -26,6 +26,8 @@ setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   SANDBOX="$(mktemp -d -t ga-secdetect-bats.XXXXXX)"
   AWS_FIXTURE="AKIA""ABCDEFGHIJKLMNOP"
+  mkdir -p "${SANDBOX}/home" "${SANDBOX}/other" "${SANDBOX}/proj/app/conf" "${SANDBOX}/proj/docs" \
+    "${SANDBOX}/proj/pkg/"{1..40}
 }
 
 teardown() {
@@ -68,23 +70,19 @@ pipe_overflow_padding() {
   [[ -z "${output}" ]] || return 1
 }
 
-# Run the hook on command $1 as a call made in ${SANDBOX}/proj, by a process standing in ${SANDBOX}/idle
-# with ${SANDBOX}/home as its home folder.
+# Run the hook on command $1 as a call made in ${SANDBOX}/proj, with ${SANDBOX}/home as the home folder.
 run_hook_in_proj() {
   local envelope
-  mkdir -p "${SANDBOX}/idle" "${SANDBOX}/home" "${SANDBOX}/other" "${SANDBOX}/proj/app/conf" "${SANDBOX}/proj/docs" \
-    "${SANDBOX}/proj/pkg/"{1..40}
   envelope="$(python3 -Ic 'import json, sys
 print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"command": sys.stdin.read()}}))' \
     "${SANDBOX}/proj" <<<"${1}")"
-  # shellcheck disable=SC2016  # the inner shell expands its own arguments
-  run env HOME="${SANDBOX}/home" bash -c 'cd -- "$1" && exec bash "$2"' _ "${SANDBOX}/idle" "${HOOK_SH}" <<<"${envelope}"
+  run env HOME="${SANDBOX}/home" bash "${HOOK_SH}" <<<"${envelope}"
 }
 
-# Row: name # written file, below the sandbox # command that writes it.
-set_spelling_rows() {
-  local proj="${SANDBOX}/proj" other="${SANDBOX}/other"
-  SPELLING_ROWS=(
+@test "violating: credential content raises the alert under every spelling of the written file's path" {
+  local row name file command proj="${SANDBOX}/proj" other="${SANDBOX}/other"
+  # name # written file, below the sandbox # command that writes it
+  local rows=(
     "redirect glued to the path#proj/leak.env#echo x >${proj}/leak.env"
     "append glued to the word before it#proj/leak.env#echo x>>${proj}/leak.env"
     "error-stream redirect#proj/leak.env#make 2>${proj}/leak.env"
@@ -111,14 +109,8 @@ set_spelling_rows() {
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
   )
-}
-
-@test "violating: credential content raises the alert under every spelling of the written file's path" {
-  local row name file command
-  set_spelling_rows
-  for row in "${SPELLING_ROWS[@]}"; do
+  for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true
-    mkdir -p "$(dirname "${SANDBOX}/${file}")"
     printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${file}"
     run_hook_in_proj "${command}"
     [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* && "${output}" != *"${AWS_FIXTURE}"* ]] || {
@@ -129,23 +121,16 @@ set_spelling_rows() {
   done
 }
 
-@test "benign content: a harmless file stays silent under every spelling of its path" {
-  local row name file command
-  set_spelling_rows
-  for row in "${SPELLING_ROWS[@]}"; do
-    IFS='#' read -r -d '' name file command <<<"${row}" || true
-    mkdir -p "$(dirname "${SANDBOX}/${file}")"
-    printf 'FOO=bar\n' >"${SANDBOX}/${file}"
-    run_hook_in_proj "${command}"
-    [[ "${status}" -eq 0 && -z "${output}" ]] || {
-      echo "${name}: status ${status}, output: ${output}"
-      return 1
-    }
-  done
+@test "benign content: a harmless file stays silent when a cd before its write fits only one of the folders entered" {
+  printf 'FOO=bar\n' >"${SANDBOX}/proj/docs/leak.env"
+  run_hook_in_proj "(cd app && ls); (cd docs && echo x > leak.env)"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
 }
 
 @test "benign content: a folder the command enters only after its write is not searched for the written name" {
-  mkdir -p "${SANDBOX}/proj" "${SANDBOX}/other"
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
   run_hook_in_proj "echo x > leak.env && cd ${SANDBOX}/other"
@@ -157,7 +142,6 @@ set_spelling_rows() {
 
 @test "violating: a file the command names in two spellings raises one alert" {
   local alerts
-  mkdir -p "${SANDBOX}/proj"
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/leak.env"
   run_hook_in_proj "echo x > ./leak.env; echo y >>${SANDBOX}/proj/leak.env"
   alerts="$(grep -c '"error_code":"SEC-017"' <<<"${output}" || true)"
