@@ -14,7 +14,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Added
 
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
-  order of arrival and ask who holds it; agents can read the folder that records
+  line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
   `--max-wait` counts from the end of the first try, however long that took.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
@@ -25,6 +25,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
   jobs it may run side by side. A wait of nine minutes, the default for every
   form, ends with status 75 and nothing started.
+- Calls that wait in `scripts/ga-wait.sh` go by your order of projects, then by
+  arrival: `project_order` in the `[load_limit]` table of `config.toml` names the
+  projects by words in their folders' paths. `heavy_slots` there sets how many
+  heavy commands run at once, and `ga-wait.sh list` shows every holder and every
+  waiting call in the order they will be served.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
