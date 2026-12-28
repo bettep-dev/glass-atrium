@@ -63,8 +63,8 @@ if length == 1 then .[0] else error("not one statement") end
 
 # reset_unlock_shell — frees a function's own subshell from what the caller set
 reset_unlock_shell() {
-  # a hook's own ERR trap may end in exit 0, and inherited it would turn a refusal into "valid"
-  trap - ERR
+  # a hook's own ERR or RETURN trap may end in exit 0, and inherited it would turn a refusal into "valid"
+  trap - ERR RETURN
   # +a, +x: a caller's allexport or xtrace would hand the held call to every program's environment, or to standard error
   # +k: a caller's keyword option would take HOME out of the words behind env -i, and jq would start without it
   set +akx -o pipefail
@@ -84,6 +84,9 @@ reset_unlock_shell() {
 #     leaves this file's patterns and marks to the environment. A sourced library cannot undo that
 #   - for every function of this file: no DEBUG trap that functions inherit (functrace) and that ends in exit 0. It runs
 #     before reset_unlock_shell and turns a refusal into "valid"
+#   - for every function of this file: where it is called in a subshell of the caller's (a pipe, parentheses, a command
+#     substitution), no ERR or RETURN trap there that ends in exit 0. It runs once the function has returned and turns a
+#     refusal into "valid"
 #   - one try per challenge, dropped before this check (a signature has a second valid form), and its age
 #   - no allow for a message that gives a name twice: here the last value counts
 is_unlock_valid() (
