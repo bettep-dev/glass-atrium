@@ -20,6 +20,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-wait.sh run heavy -- <command>` starts a heavy command once the
+  machine has room and one of its heavy slots is free: one slot for every five
+  processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
+  jobs it may run side by side. A wait of nine minutes, the default for every
+  form, ends with status 75 and nothing started.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -27,7 +32,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`; nothing is held or refused.
+  `config.toml`; the script itself holds nothing back, but a heavy command of
+  `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
