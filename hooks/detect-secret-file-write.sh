@@ -266,15 +266,12 @@ put_existing() {
 }
 
 # Print the files `path` may name: in the current folder, else in every folder it may stand in.
-# The hook's own folder counts as current until a `cd` leaves it, and always where it is not the payload's.
 put_files() {
-  local also="${own}"
-  [[ "${own}" != "${call}" || "${here}" == "${call}" ]] || also="${here}"
   # shellcheck disable=SC2086,SC2310  # one folder per line, globbing off; the status is the verdict
   if [[ "${path}" == /* ]]; then
     put_existing "" || true
-  elif [[ -z "${here}" ]] || ! put_existing "${here}" "${also}"; then
-    put_existing ${entered} "${call}" "${own}" || true
+  elif [[ -z "${here}" ]] || ! put_existing "${here}" ${own}; then
+    put_existing ${entered} "${call}" ${own} || true
   fi
 }
 
@@ -333,6 +330,8 @@ read_step() {
 # Args: $1 = command text, $2 = payload folder, $3 = 1 when no folder is settled
 get_target_paths() (
   own="${PWD%/}/" call="${2%/}/" here="${2%/}/" outer="" entered="" is_settling=0
+  # the hook's own folder → searched beside the others, dropped where it is the payload's
+  [[ "${own}" != "${call}" ]] || own=""
   set -f
   LC_ALL=C # bytes: bash 3.2 matches a long text slowly in another locale
   IFS=$'\n'
