@@ -34,15 +34,23 @@ sync_outcome() {
   run bash "${HOOK}" <<<"{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"${RECORD}\"}}"
 }
 
-# Prints the slugs of the completed progress files, in name order, joined by a space.
-get_completed_slugs() {
-  local file slugs=""
+# Fails unless the hook left exit 0 and completed exactly the expected progress files.
+# Args: $1 = case name · $2 = their slugs, in name order, joined by a space
+assert_completed() {
+  [ "${status}" -eq 0 ] || {
+    printf '%s: exit %s\n%s\n' "${1}" "${status}" "${output}"
+    return 1
+  }
+  local file completed=""
   for file in "${GA_PROGRESS_DIR}"/progress-*.md; do
     grep -q '^status: completed$' "${file}" || continue
     file="${file##*/progress-}"
-    slugs+="${slugs:+ }${file%.md}"
+    completed+="${completed:+ }${file%.md}"
   done
-  printf '%s' "${slugs}"
+  [ "${completed}" = "${2}" ] || {
+    printf '%s: completed "%s", expected "%s"\n' "${1}" "${completed}" "${2}"
+    return 1
+  }
 }
 
 @test "a done outcome completes the progress files whose slug it holds as a whole token, and no other" {
@@ -62,32 +70,15 @@ get_completed_slugs() {
     'in the body and in the agent name|glass-atrium-dev-node|Closed the node task.|node'
     'a slug that ends in another slug|glass-atrium-dev-db|Finished rename-the-user-table.|rename-the-user-table'
   )
-  local row name agent body expected completed
+  local row name agent body expected
   for row in "${rows[@]}"; do
     IFS='|' read -r name agent body expected <<<"${row}"
     sync_outcome "${agent}" "done" "${body}"
-    [ "${status}" -eq 0 ] || {
-      printf '%s: exit %s\n%s\n' "${name}" "${status}" "${output}"
-      return 1
-    }
-    completed="$(get_completed_slugs)"
-    [ "${completed}" = "${expected}" ] || {
-      printf '%s: completed "%s", expected "%s"\n' "${name}" "${completed}" "${expected}"
-      return 1
-    }
+    assert_completed "${name}" "${expected}" || return 1
   done
 }
 
 @test "an outcome that is not done completes no progress file, even one it names" {
   sync_outcome glass-atrium-dev-db failed 'Stopped the auth task.'
-  [ "${status}" -eq 0 ] || {
-    printf '%s\n' "${output}"
-    return 1
-  }
-  local completed
-  completed="$(get_completed_slugs)"
-  [ -z "${completed}" ] || {
-    printf 'completed "%s"\n' "${completed}"
-    return 1
-  }
+  assert_completed 'result: failed' ''
 }

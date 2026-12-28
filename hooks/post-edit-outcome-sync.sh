@@ -103,7 +103,7 @@ for progress_file in "${OPEN_FILES[@]}"; do
   [[ -n "${slug}" ]] || continue
   [[ ${#slug} -ge 4 ]] || continue
 
-  # Whole token — no letter, digit, hyphen or underscore on either side; the newlines stand in for the text's ends.
+  # Whole token — the added newlines give a slug at the text's ends a neighbour.
   case $'\n'"${OUTCOME_TEXT}"$'\n' in
     *[!A-Za-z0-9_-]"${slug}"[!A-Za-z0-9_-]*)
       progress_complete "${slug}" || true
