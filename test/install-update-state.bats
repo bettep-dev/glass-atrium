@@ -160,7 +160,8 @@ file_hash() {
   local h2
   h2="$(file_hash "${STATE}/base-agents/dev-x.md")"
 
-  [[ "${h1}" == "${h2}" ]] && [[ "$(cat "${STATE}/base-agents/dev-x.md")" == "V1 body" ]]
+  [[ "${h1}" == "${h2}" ]] || return 1
+  [[ "$(cat "${STATE}/base-agents/dev-x.md")" == "V1 body" ]] || return 1
   [[ "${output}" == *"REFUSED"* ]] && [[ "${output}" == *"1 existing entries refused"* ]]
 }
 

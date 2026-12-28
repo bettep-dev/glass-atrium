@@ -72,8 +72,9 @@ def find_dwc_share_alarms(
     4-week mean, OR >= DWC_SHARE_ABSOLUTE_FLOOR. Both terms are denominator-
     guarded — a week below DWC_SHARE_MIN_WEEK_OBSERVATIONS is excluded from the
     current test and from the baseline, and the relative term needs a baseline
-    of at least DWC_SHARE_RELATIVE_MIN_BASELINE. A naive record_ts borrows the
-    reference tzinfo; a row without one cannot be bucketed and is skipped.
+    of at least DWC_SHARE_RELATIVE_MIN_BASELINE. Weeks are cut in the reference's
+    zone, whatever zone the database session gave a row. A naive record_ts borrows
+    the reference tzinfo; a row without a record_ts cannot be bucketed and is skipped.
     """
     if not rows:
         return ()
@@ -89,8 +90,10 @@ def find_dwc_share_alarms(
         record_ts = row.get("record_ts")
         if not isinstance(record_ts, datetime):
             continue
-        if record_ts.tzinfo is None and reference.tzinfo is not None:
+        if record_ts.tzinfo is None:
             record_ts = record_ts.replace(tzinfo=reference.tzinfo)
+        else:
+            record_ts = record_ts.astimezone(reference.tzinfo)
         key = (channel, _week_start(record_ts))
         totals[key] = totals.get(key, 0) + 1
         if (row.get("result") or "") == "done_with_concerns":

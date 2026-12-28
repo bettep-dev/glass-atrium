@@ -14,13 +14,17 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
+import operator
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -36,6 +40,7 @@ for _path in (_HOOKS_DIR, _AUTOAGENT_DIR, _AUTOAGENT_TEST_DIR):
         sys.path.insert(0, str(_path))
 
 import _outcome_signal as sig  # noqa: E402
+from _pg_connect import HOOK_STALL_CEILING_SEC  # noqa: E402
 
 try:
     import _pg_learning_dualwrite as pgdw  # noqa: E402
@@ -1074,6 +1079,7 @@ _PATTERN1_CORE = "repeated failure by same agent"
 _PATTERN5_CORE = "agent instruction-improvement candidate (failure rate)"
 _BUDGET_CORE = "budget-overage concentration"
 _EMIT_FAILURE_CORE = "emit-failure concentration"
+_SIZE_EST_CORE = agg._get_signature_core(f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)")
 
 
 def _get_outcome(agent: str, record_ts: datetime | None, result: str = "blocked") -> dict:
@@ -1117,8 +1123,9 @@ def _get_stub_floor(verdict: str) -> sig.FloorResult:
 
 
 class _FakeLearningLog:
-    """core.learning_log stand-in with the writers' contracts: the upsert keeps a stored
-    'dormant'; the status writer moves only a row holding the other pair member."""
+    """core.learning_log stand-in with the writers' contracts: the upsert replaces the stored
+    frequency and keeps a stored 'dormant'; the status writer moves only a row holding the other
+    pair member."""
 
     def __init__(self) -> None:
         self.rows: dict[str, dict] = {}
@@ -1144,6 +1151,7 @@ class _FakeLearningLog:
             self.put_row(kwargs["pattern_signature"], kwargs["status"])
         elif row["status"] != "dormant":
             row["status"] = kwargs["status"]
+        self.rows[kwargs["pattern_signature"]]["frequency"] = kwargs["frequency"]
 
     def put_status(self, pattern_id: int, status: str, reason: str) -> SimpleNamespace:
         row = next(r for r in self.rows.values() if r["id"] == pattern_id)
@@ -1172,7 +1180,9 @@ class _AggregatorRun(unittest.TestCase):
              floors: dict[tuple[str, str], str | None] | None = None,
              overages: Iterable[str] = (), size_est: Iterable[dict] = (),
              is_floor_unreadable: bool = False, aggregator: ModuleType | None = None,
-             read_floors: object = None, now: datetime = _NOW) -> str:
+             read_floors: object = None, now: datetime = _NOW,
+             seams: dict[str, object] | None = None) -> str:
+        """`seams` replaces any default stand-in by its aggregator name."""
         floors = floors or {}
         batch, overages, size_est = list(batch), list(overages), list(size_est)
         module = aggregator or agg
@@ -1204,9 +1214,10 @@ class _AggregatorRun(unittest.TestCase):
             "_pg_batch_complete": lambda summary: None,
             "_pg_insert_audit_queue_rows": lambda rows: 0,
             "_pg_insert_liveness_observation": lambda **kw: True,
-            "_read_budget_overages": lambda since: [{"agent_type": a} for a in overages],
-            "_read_size_est_pairs": lambda since: [],
-            "_read_size_est_window": lambda since: size_est if window is not None else None,
+            "_read_budget_overages": lambda _bounds: [{"agent_type": a} for a in overages],
+            "_read_size_est_pairs": lambda _bounds: [],
+            "_read_size_est_window": lambda _bounds: size_est if window is not None else None,
+            **(seams or {}),
         }
         # only a failed dual-write import leaves _pg_* seams absent; any other miss must raise
         is_import_failed = not module.HAS_PG_DUALWRITE
@@ -1217,7 +1228,7 @@ class _AggregatorRun(unittest.TestCase):
             self.addCleanup(patcher.stop)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            module.main(registry_path=str(self.registry))
+            self.exit_code = module.main(registry_path=str(self.registry))
         return stderr.getvalue()
 
     def _get_keys(self) -> dict[str, object]:
@@ -1229,7 +1240,7 @@ class TestAggregatorKeyedEmit(_AggregatorRun):
 
     def test_a_keyed_row_is_emitted_only_when_its_floor_passes(self) -> None:
         self._run(
-            batch=[_get_outcome(_PYTHON, _NOW, "done")],
+            batch=[_get_outcome(_PYTHON, _NOW - timedelta(hours=2), "done")],
             window=[],
             overages=[_PYTHON] * 3 + [_SHELL] * 3,
             floors={(_PYTHON, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS,
@@ -1569,14 +1580,13 @@ class TestAggregatorPairStatus(_AggregatorRun):
             self.assertEqual(self.log.get_status(signature), expected, name)
 
     def test_a_size_est_row_takes_its_status_from_both_windows(self) -> None:
-        core = agg._get_signature_core(f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)")
         detection, confirmation = _WINDOWS.start.detection, _WINDOWS.start.confirmation
         rows = [
             ("rule holds in detection and confirmation", _PYTHON, "identified"),
             ("rule holds in detection only", _SHELL, "dormant"),
         ]
         for _, agent, _ in rows:
-            self.log.put_row(f"{core}|{agent}", "identified")
+            self.log.put_row(f"{_SIZE_EST_CORE}|{agent}", "identified")
         self._run(
             window=[],
             size_est=_get_overrun_spike(_PYTHON, detection + _DAY)
@@ -1584,7 +1594,7 @@ class TestAggregatorPairStatus(_AggregatorRun):
             + _get_overrun_spike(_SHELL, detection + _DAY),
         )
         for name, agent, expected in rows:
-            self.assertEqual(self.log.get_status(f"{core}|{agent}"), expected, name)
+            self.assertEqual(self.log.get_status(f"{_SIZE_EST_CORE}|{agent}"), expected, name)
 
     def test_a_window_row_the_input_filter_excludes_contributes_to_no_pair(self) -> None:
         signature = f"{_PATTERN1_CORE}|{_PYTHON}"
@@ -1614,6 +1624,312 @@ class TestAggregatorPairStatus(_AggregatorRun):
             self.assertEqual(self.log.get_status(signature), "identified", signature)
         self.assertIn("no keyless pair verdict", stderr)
         self.assertIn("no keyed pair verdict", stderr)
+
+
+class _FakeSignalDb:
+    """core.outcomes, core.budget_overages and core.aggregator_state as the server answers them.
+
+    A side read returns the rows inside the statement's own time bounds; a position without a
+    zone is taken in the server's zone, UTC. `arriving` rows land right after the main read."""
+
+    _IS_INSIDE: ClassVar[dict[str, object]] = {">": operator.gt, "<=": operator.le}
+
+    def __init__(self) -> None:
+        self.position = _NOW - _DAY
+        self.outcomes: list[dict] = []
+        self.overages: list[dict] = []
+        self.arriving: dict[str, list[dict]] = {"outcomes": [], "overages": []}
+        self.fetched: list[tuple[object, ...]] = []
+
+    def get_position(self, _name: str) -> float:
+        return self.position.timestamp()
+
+    def put_position(self, *, last_processed_ts: datetime, **_columns: object) -> None:
+        is_zoned = last_processed_ts.tzinfo is not None
+        self.position = last_processed_ts if is_zoned else last_processed_ts.replace(tzinfo=_UTC)
+
+    def get_outcomes(self, since: float) -> list[dict]:
+        rows = [row for row in self.outcomes if row["record_ts"].timestamp() > since]
+        self.outcomes += self.arriving["outcomes"]
+        self.overages += self.arriving["overages"]
+        self.arriving = {"outcomes": [], "overages": []}
+        return sorted(rows, key=lambda row: row["record_ts"])
+
+    def connect(self, *_args: object, **_options: object) -> contextlib.AbstractContextManager:
+        return contextlib.nullcontext(self)
+
+    def cursor(self) -> contextlib.AbstractContextManager:
+        return contextlib.nullcontext(self)
+
+    def execute(self, sql: str, params: tuple[object, ...]) -> None:
+        is_overage = "core.budget_overages" in sql
+        rows, column = (self.overages, "ts") if is_overage else (self.outcomes, "record_ts")
+        bounds = list(zip(
+            re.findall(rf"\b{column} (>|<=) to_timestamp\(%s\)", sql), params, strict=False
+        ))
+        names = re.match(r"SELECT (.+?) FROM", sql).group(1).split(", ")
+        self.fetched = [
+            tuple(row[name] for name in names)
+            for row in rows
+            if all(self._IS_INSIDE[sign](row[column].timestamp(), limit) for sign, limit in bounds)
+        ]
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self.fetched
+
+
+@contextlib.contextmanager
+def _in_local_zone(name: str) -> Iterator[None]:
+    try:
+        with mock.patch.dict(os.environ, {"TZ": name}):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
+
+
+def _get_overruns(at: datetime) -> list[dict]:
+    """Three blocked outcomes that also overrun their declared size: patterns 1, 5 and 8 hold."""
+    return [
+        {**_get_outcome(_PYTHON, row["record_ts"]), **row}
+        for row in _get_overrun_spike(_PYTHON, at)
+    ]
+
+
+def _get_overages(at: datetime, count: int) -> list[dict]:
+    return [{"agent_type": _PYTHON, "ts": at} for _ in range(count)]
+
+
+class _SignalDbRun(_AggregatorRun):
+    """main() with its real side reads over one fake signal database, kept across runs."""
+
+    _READ_OVERAGES = staticmethod(agg._read_budget_overages)
+    _READ_SIZE_EST = staticmethod(agg._read_size_est_pairs)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._reset()
+
+    def _reset(self) -> None:
+        self.db = _FakeSignalDb()
+        self.log = _FakeLearningLog()
+
+    def _run_at(self, now: datetime, **seams: object) -> str:
+        driver = SimpleNamespace(connect=self.db.connect)
+        with mock.patch.dict(sys.modules, {"psycopg": driver}):
+            return self._run(
+                window=[], now=now,
+                floors={(_PYTHON, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS},
+                seams={
+                    "_read_budget_overages": self._READ_OVERAGES,
+                    "_read_size_est_pairs": self._READ_SIZE_EST,
+                    "_pg_read_aggregator_watermark": self.db.get_position,
+                    "_pg_read_outcomes_since": self.db.get_outcomes,
+                    "_pg_update_aggregator_state": self.db.put_position,
+                    **seams,
+                },
+            )
+
+    def _get_count(self, core: str) -> int:
+        return self.log.rows[f"{core}|{_PYTHON}"]["frequency"]
+
+
+class TestAggregatorReadWindow(_SignalDbRun):
+    """The main read and both side reads share one window, and the position is its end: over
+    any two runs each row is counted by one of them."""
+
+    def test_each_row_is_read_once_whatever_the_local_zone(self) -> None:
+        for zone in ("America/Los_Angeles", "UTC", "Asia/Seoul"):
+            with self.subTest(zone), _in_local_zone(zone):
+                self._reset()
+                self.db.outcomes = _get_spike(_PYTHON, _NOW - timedelta(hours=2))
+                self._run_at(_NOW)
+                self.db.outcomes += _get_spike(_PYTHON, _NOW + timedelta(minutes=30))
+                self._run_at(_NOW + timedelta(hours=1))
+                self.assertEqual(self._get_count(_PATTERN1_CORE), 6)
+
+    def test_an_overage_row_is_counted_by_one_run_only(self) -> None:
+        after_last_outcome = _get_overages(_NOW - timedelta(hours=1), 1)
+        during_the_run = _get_overages(_NOW + timedelta(seconds=1), 1)
+        rows = [
+            ("stamped after the last outcome of the batch", after_last_outcome, []),
+            ("arriving between the reads", [], during_the_run),
+        ]
+        for name, stored, arriving in rows:
+            with self.subTest(name):
+                self._reset()
+                self.db.outcomes = _get_spike(_PYTHON, _NOW - timedelta(hours=2))
+                self.db.overages = _get_overages(_NOW - timedelta(hours=3), 3) + stored
+                self.db.arriving["overages"] = arriving
+                self._run_at(_NOW)
+                self.db.outcomes += _get_spike(_PYTHON, _NOW + timedelta(hours=1))
+                self._run_at(_NOW + _DAY)
+                self.assertEqual(self._get_count(_BUDGET_CORE), 4)
+
+    def test_an_outcome_landing_during_the_run_is_counted_by_the_next_run_only(self) -> None:
+        slowest_write = timedelta(seconds=HOOK_STALL_CEILING_SEC)
+        rows = [
+            ("stamped before the run, its write still under way", _NOW - slowest_write),
+            ("stamped during the run", _NOW + timedelta(seconds=1)),
+        ]
+        for name, stamped_at in rows:
+            with self.subTest(name):
+                self._reset()
+                self.db.outcomes = [
+                    *_get_overruns(_NOW - timedelta(hours=2)),
+                    *_get_overruns(_NOW - slowest_write + timedelta(seconds=1))[:1],
+                ]
+                self.db.arriving["outcomes"] = _get_overruns(stamped_at)[:1]
+                self._run_at(_NOW)
+                self.db.outcomes += _get_overruns(_NOW + timedelta(hours=1))
+                self._run_at(_NOW + _DAY)
+                counts = [self._get_count(core) for core in (_PATTERN1_CORE, _SIZE_EST_CORE)]
+                self.assertEqual(counts, [8, 8])
+
+    def test_a_run_cut_short_leaves_every_row_it_did_not_take_to_the_next_run(self) -> None:
+        first = _NOW - timedelta(hours=2)
+        rows = [
+            ("time is up before the first row", 0),
+            ("time is up inside a group of rows with one stamp", 1),
+        ]
+        for name, looks_in_time in rows:
+            with self.subTest(name):
+                self._reset()
+                self.db.outcomes = [
+                    _get_outcome(_PYTHON, at) for at in (first,) * 4 + (first + _MINUTE,) * 3
+                ]
+                self.db.overages = _get_overages(first + timedelta(seconds=30), 3)
+                clock = itertools.chain([False] * looks_in_time, itertools.repeat(True))
+                self._run_at(_NOW, _phase_deadline_exceeded=lambda clock=clock: next(clock))
+                self._run_at(
+                    _NOW + timedelta(hours=1), _phase_deadline_exceeded=lambda: False
+                )
+                counts = [self._get_count(core) for core in (_PATTERN1_CORE, _BUDGET_CORE)]
+                self.assertEqual(counts, [7, 3])
+
+    def test_a_batch_of_excluded_rows_moves_the_position_to_its_last_row(self) -> None:
+        self.db.outcomes = [
+            {**row, "attribution_source": "agent-id-missing"}
+            for row in _get_spike(_PYTHON, _NOW - timedelta(hours=2))
+        ]
+        self._run_at(_NOW)
+        self.assertEqual(self.db.position, self.db.outcomes[-1]["record_ts"])
+
+
+def _read_unreachable_history() -> dict | None:
+    refusal = pgdw.psycopg.OperationalError("connection refused")
+    with mock.patch.object(pgdw.psycopg, "connect", side_effect=refusal):
+        return pgdw.read_learning_log_signatures()
+
+
+@unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+class TestAggregatorUnreadableHistory(_SignalDbRun):
+    """Stored counts that could not be read are never taken for an empty table: the upsert
+    replaces a stored frequency, so a run without them would write the batch count alone."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.signature = f"{_PATTERN1_CORE}|{_PYTHON}"
+        self.log.put_row(self.signature, "identified")
+        self.log.rows[self.signature]["frequency"] = 40
+        self.db.outcomes = _get_spike(_PYTHON, _NOW - timedelta(hours=2))
+
+    def test_the_run_writes_no_count_and_leaves_its_rows_to_the_next_run(self) -> None:
+        position = self.db.position
+        stderr = self._run_at(_NOW, _pg_read_learning_log_signatures=_read_unreachable_history)
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.db.position), (40, position))
+        self.assertEqual((self.log.upserts, self.exit_code), ([], agg.EXIT_HISTORY_UNREADABLE))
+        self.assertIn("history-unreadable", stderr)
+        self._run_at(_NOW + timedelta(hours=1))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.exit_code), (43, agg.EXIT_OK))
+
+    def test_a_failed_read_ahead_of_the_status_sweep_moves_no_status_and_counts_once(self) -> None:
+        reads = iter([self.log.read, _read_unreachable_history])
+        self._run_at(_NOW, _pg_read_learning_log_signatures=lambda: next(reads)())
+        self.assertEqual(self.log.get_status(self.signature), "identified")
+        self.assertEqual(self.exit_code, agg.EXIT_HISTORY_UNREADABLE)
+        self._run_at(_NOW + timedelta(hours=1))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.exit_code), (43, agg.EXIT_OK))
+
+    def test_the_process_ends_with_that_status_when_no_database_answers(self) -> None:
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),  # the driver finds libpq through it
+            "HOME": str(self.scratch), "GA_DATA_ROOT": str(self.scratch),
+            "PGHOST": str(self.scratch), "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+        }
+        run = subprocess.run(
+            [sys.executable, str(_HOOKS_DIR / "learning-aggregator.py")],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, agg.EXIT_HISTORY_UNREADABLE, run.stderr)
+
+
+class _FakeAuditQueue:
+    """core.audit_queue behind psycopg.connect: rows are kept at their commit, and the step
+    named by `failing_step` is refused as a server that went away refuses it."""
+
+    def __init__(self, failing_step: str | None) -> None:
+        self.failing_step = failing_step
+        self.paths: list[str] = []
+        self._sent: list[str] = []
+
+    def _reach(self, step: str) -> None:
+        if step == self.failing_step:
+            raise pgdw.psycopg.OperationalError("server closed the connection unexpectedly")
+
+    def connect(self, *_args: object, **_options: object) -> contextlib.AbstractContextManager:
+        self._reach("connect")
+        self._sent = []
+        return contextlib.nullcontext(self)
+
+    def cursor(self) -> contextlib.AbstractContextManager:
+        return contextlib.nullcontext(self)
+
+    def execute(self, *_args: object) -> None:
+        """The failure record's own insert: another table."""
+
+    def executemany(self, _sql: str, rows: list[dict]) -> None:
+        self._sent = [row["excluded_path"] for row in rows]
+
+    def commit(self) -> None:
+        self._reach("commit")
+        self.paths += self._sent
+
+
+@unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+class TestAuditQueuePosition(unittest.TestCase):
+    """The audit-queue position moves only past lines the database holds."""
+
+    def test_a_batch_the_database_did_not_store_is_sent_again_and_stored_once(self) -> None:
+        paths = ["pg:2026-10-05T04:30:00+00:00:unknown:feature", "pg:2026-10-05T04:31:00+00:00::doc"]
+        for failing_step in ("connect", "commit"):
+            with self.subTest(failing_step), tempfile.TemporaryDirectory() as scratch:
+                queue = _FakeAuditQueue(failing_step)
+                with mock.patch.multiple(
+                    agg, HAS_PG_DUALWRITE=True, AUDIT_QUEUE_FILE=f"{scratch}/audit-queue.txt",
+                    AUDIT_QUEUE_PG_OFFSET_FILE=f"{scratch}/audit-queue-pg-offset",
+                ), mock.patch.object(pgdw.psycopg, "connect", queue.connect), \
+                        mock.patch.object(pgdw, "RETRY_BACKOFF_SEC", 0), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    for path in paths:
+                        agg._append_audit_queue(path, "legacy_unknown")
+                    pushed = [agg._sync_audit_queue_to_pg()]
+                    queue.failing_step = None
+                    pushed += [agg._sync_audit_queue_to_pg() for _ in range(2)]
+                self.assertEqual((pushed, queue.paths), ([0, 2, 0], paths))
+
+
+@unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+class TestPositionWrite(unittest.TestCase):
+    """A stored position names one instant, so a time without a zone is refused."""
+
+    def test_a_position_without_a_zone_is_refused_before_any_connect(self) -> None:
+        rows = [("a time without a zone", _NOW.replace(tzinfo=None)), ("no time", None)]
+        with mock.patch.object(pgdw.psycopg, "connect") as connect:
+            for name, position in rows:
+                with self.subTest(name), self.assertRaisesRegex(ValueError, "last_processed_ts"):
+                    pgdw.update_aggregator_state("learning-aggregator", position)
+        connect.assert_not_called()
 
 
 @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
@@ -1779,6 +2095,9 @@ class _NonCommittingConn:
 
     def execute(self, *args: object):
         return self._conn.execute(*args)
+
+    def commit(self) -> None:
+        """No commit: the fixture's rollback takes a writer's row back too."""
 
 
 @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
@@ -2182,6 +2501,37 @@ class TestPatternFloorReadLivePg(unittest.TestCase):
                 self.assertIsNotNone(evidence, "the evidence read failed — see stderr")
                 (spawn,) = evidence["budget_overage"].triggering
                 self.assertEqual(spawn.tool_use_actual, expected)
+
+    def test_the_side_reads_take_the_rows_after_the_window_start_up_to_its_end(self) -> None:
+        since, until = _NOW - _DAY, _NOW
+        tick = timedelta(microseconds=1)
+        body = _get_outcome_body((f"{_TOOL_USE}41 declared=20",), "s2f fixture")
+        rows = [
+            ("at-start", since), ("after-start", since + tick),
+            ("at-end", until), ("after-end", until + tick),
+        ]
+        for agent_id, at in rows:
+            self._put_outcome(agent_id, at, "hook-input", "done", body_md=body)
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO core.budget_overages (agent_id, agent_type, tool_use_count, "
+                    " budget, crossed_pct, ts) VALUES (%s, %s, 28, 40, 70, %s)",
+                    (agent_id, agent_id, at),
+                )
+        window = agg._ReadWindow(since.timestamp(), until.timestamp())
+        with mock.patch("psycopg.connect", lambda *a, **k: _NonCommittingConn(self.conn)):
+            overages = agg._read_budget_overages(window)
+            size_est = agg._read_size_est_pairs(window)
+        self.assertEqual({row["agent_type"] for row in overages}, {"after-start", "at-end"})
+        self.assertEqual({row["record_ts"] for row in size_est}, {since + tick, until})
+
+    def test_a_stored_position_reads_back_as_the_same_instant_in_any_session_zone(self) -> None:
+        position = datetime(2026, 10, 5, 6, 30, 0, 123000, tzinfo=_UTC)
+        with self.conn.cursor() as cur:
+            cur.execute("SET LOCAL TIME ZONE 'America/Los_Angeles'")
+        with contextlib.redirect_stderr(io.StringIO()):
+            pgdw.update_aggregator_state("position-probe", position, 0)
+        self.assertEqual(pgdw.read_aggregator_watermark("position-probe"), position.timestamp())
 
 
 @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")

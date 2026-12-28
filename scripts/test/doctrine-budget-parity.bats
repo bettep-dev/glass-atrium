@@ -282,6 +282,6 @@ setup() { require_files "${REPORT_MD}"; }
   # Bump only the first cap on the Caps line; everything else stays byte-identical.
   sed 's/\(Caps: nodes ≤ \)\([0-9]*\)/\199/' "${REPORT_MD}" >"${fixture}"
   # The fixture must genuinely differ, or the row demonstrates nothing.
-  ! cmp -s "${REPORT_MD}" "${fixture}"
+  ! cmp -s "${REPORT_MD}" "${fixture}" || return 1
   [[ "$(caps_from_doctrine "${fixture}" "${REPORT_HEAD}")" != "$(caps_from_doctrine "${REPORT_MD}" "${REPORT_HEAD}")" ]]
 }

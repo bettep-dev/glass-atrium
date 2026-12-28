@@ -11,7 +11,8 @@ import { inspect } from "node:util";
 
 import { logger } from "../src/server/logger.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
+import { storedCallsSchema } from "../src/server/queue/owner-views.js";
+import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput, UNHELD_REASONS } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT, getShownProgram, hasShownTarget } from "../src/server/queue/prompt-target.js";
 import { promptEndedBodySchema, promptOpenedBodySchema } from "../src/server/queue/schemas.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
@@ -106,6 +107,39 @@ test("the owner's deny is kept in the pressed agent's report alone, with what it
 
   assert.deepEqual(sent, [[null, { callId: "call-1", card, state: "sent" }], [null, null]]);
   assert.deepEqual(getPresses(), [[null, { callId: "call-1", card, state: "taken" }], [null, null]]);
+});
+
+describe("why the hook holds no call", () => {
+  const FREE_TEXT = "another program answers first";
+  const rows: Array<{ name: string; sent: object; kept: string | undefined }> = [
+    { name: "a listed word", sent: { unheldReason: UNHELD_REASONS[0] }, kept: UNHELD_REASONS[0] },
+    { name: "no reason", sent: {}, kept: undefined },
+    { name: "free text", sent: { unheldReason: FREE_TEXT }, kept: undefined },
+    { name: "a listed word with more behind it", sent: { unheldReason: `${UNHELD_REASONS[0]}: ${FREE_TEXT}` }, kept: undefined },
+    { name: "a value that is no text", sent: { unheldReason: { word: FREE_TEXT } }, kept: undefined },
+  ];
+  for (const row of rows) {
+    test(`a report with ${row.name} stands, and its call keeps a listed word alone`, async () => {
+      const { store } = createStore();
+      await store.open(promptOpenedBodySchema.parse({ ...buildInput(), ...row.sent }), DEPS);
+      const call = getOnlyCall(store);
+      assert.deepEqual([call.target, call.unheldReason], ["npm", row.kept]);
+      assert.ok(!inspect(store, { depth: null, showHidden: true }).includes(FREE_TEXT));
+    });
+  }
+
+  test("each call of a turn keeps its own", async () => {
+    const { store } = createStore();
+    const reasons = ["foreign_hook", undefined, "too_large"] as const;
+    for (const unheldReason of reasons) await store.open(buildInput({ unheldReason }), DEPS);
+    assert.deepEqual(store.findAll()[0]?.calls.map((call) => call.unheldReason), reasons);
+  });
+
+  test("a stored call with a word this server does not list reads as one without a reason", () => {
+    const stored = { tool: "Bash", target: "npm", isWithheld: false, reportedAt: LISTED_AT.toISOString() };
+    const calls = storedCallsSchema.parse([{ ...stored, unheldReason: "foreign_hook" }, { ...stored, unheldReason: "a_later_word" }, stored]);
+    assert.deepEqual(calls.map((call) => [call.tool, call.unheldReason]), [["Bash", "foreign_hook"], ["Bash", undefined], ["Bash", undefined]]);
+  });
 });
 
 describe("a prompt only the host's listing shows", () => {

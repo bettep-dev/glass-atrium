@@ -81,7 +81,7 @@ jobs:
       # keep the `on: push: tags` trigger and instead PROVE that CI already
       # concluded success for this exact commit (github.sha) — the tagged commit
       # is expected to be one already merged to main, which ci.yml gates. We poll
-      # the required `ci-pass (required)` check-run for github.sha and refuse to
+      # the newest `ci-pass (required)` check-run of github.sha and refuse to
       # publish unless it concluded success. gh's built-in --jq needs no jq
       # install (this step runs before the jq install below).
       # STEP-SCOPED GH_TOKEN (audited-safe): the token is exposed only to this
@@ -90,6 +90,7 @@ jobs:
       # token (no OIDC, no PAT); the CI-green check-run READ it performs is
       # covered by the default read grant of that token.
       - name: Require CI green for the tagged commit
+        id: require-ci-green
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -99,19 +100,24 @@ jobs:
           attempts=20
           sleep_seconds=30
           for ((i = 1; i <= attempts; i++)); do
-            conclusion="$(
+            # gh applies --jq to one page at a time → list the runs here, judge them together below
+            # no pipe on this call: this shell sets no pipefail → a failed page read would go unseen
+            runs="$(
               gh api \
                 "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
                 --paginate \
-                --jq "([.check_runs[] | select(.name == \"${required_check}\")]
-                       | sort_by(.started_at) | last | .conclusion) // \"pending\""
+                --jq ".check_runs[] | select(.name == \"${required_check}\")
+                      | [.started_at, .id, .conclusion] | @tsv"
             )"
+            # newest run of all pages; a run still in progress has an empty conclusion
+            newest="$(LC_ALL=C sort -t $'\t' -k 1,1 -k 2,2n <<<"${runs}" | tail -n 1)"
+            conclusion="${newest##*$'\t'}"
             case "${conclusion}" in
               success)
                 echo "ok: ${required_check} concluded success for ${GITHUB_SHA}"
                 exit 0
                 ;;
-              pending | "" | null)
+              "")
                 echo "attempt ${i}/${attempts}: ${required_check} still pending for ${GITHUB_SHA}"
                 ;;
               *)

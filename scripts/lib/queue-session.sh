@@ -179,10 +179,14 @@ queue_send() {
   # lookup) assigns it from the install-time pin; every other caller resolves the live port as before.
   port="${QUEUE_PINNED_PORT:-}"
   [[ -n "${port}" ]] || port="$(atrium_monitor_port 2>/dev/null)" || return 1
-  local -a args=("${port}" "${method}" "${route}" "${body}" "${max_time}" "${type}")
-  # curl URL-encodes each value → no caller text shapes the query
-  for query in "$@"; do args+=(--url-query "${query}"); done
-  queue_send_to "${args[@]}"
+  if (($# > 0)); then
+    # each value percent-encoded → no caller text shapes the query. Not curl's own work: its --get would send the body
+    # as the query, and its --url-query is missing before curl 7.87
+    query="$(jq -rn '$ARGS.positional | map(split("=") | "\(.[0])=\(.[1:] | join("=") | @uri)") | join("&")' --args "$@")" \
+      || return 1
+    route+="?${query}"
+  fi
+  queue_send_to "${port}" "${method}" "${route}" "${body}" "${max_time}" "${type}"
 }
 
 # <port> <method> <route> <body as queue_send takes it, or empty> <max seconds> <content type> [curl option…] → the reply of

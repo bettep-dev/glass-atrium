@@ -174,6 +174,14 @@ async function seedLiveSession(cwd: string, worktreeRoot: string | null = null):
   return seedSession({ state: "live", cwd, worktreeRoot, identity: await spawnLiveProcess() });
 }
 
+/** Registers a new session id for the process: a second one replaces the first. */
+async function registerNew(pid: number, cwd: string): Promise<string> {
+  const sessionId = randomUUID();
+  trackedSessionIds.push(sessionId);
+  await registerSession({ sessionId, pid, cwd }, dir.home);
+  return sessionId;
+}
+
 async function seedItem(sessionId: string, status: QueueItemStatus, options: { isApprovalClass?: boolean; nextAttempt?: number } = {}): Promise<bigint> {
   const item = await getPrisma().queueItem.create({
     data: {
@@ -534,6 +542,23 @@ describe("pre-spawn re-read", () => {
     assert.equal(await getStatus(itemId), "answered");
   });
 
+  test("a session that returned and was replaced after the claim, outside every worktree, is not started", async () => {
+    const { pid } = await spawnLiveProcess();
+    const cwd = newFixtureDir("returned-replaced");
+    const sessionId = await seedSession({ cwd });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const returnAndReplace = async () => {
+      await registerSession({ sessionId, pid, cwd }, dir.home);
+      await registerNew(pid, cwd);
+    };
+    const harness = buildHarness([sessionId], undefined, { hooks: { beforeReread: returnAndReplace } });
+
+    await runPasses(harness, 1);
+
+    assert.equal(harness.fake.calls.length, 0);
+    assert.deepEqual((await getResumeRows(itemId)).map((row) => [row.result, row.abortReason]), [["aborted", "session_returned"]]);
+  });
+
   test("a resume aborted because its session returned holds no window and is no miss: the item lapses with its pull and is offered three times", async (t) => {
     const identity = await spawnLiveProcess();
     const cwd = newFixtureDir("aborted-window");
@@ -622,23 +647,29 @@ describe("worktree occupancy", () => {
     assert.equal(harness.fake.calls.length, 0);
   });
 
-  test("a replaced row always shares its worktree with the row that replaced it and is not resumed", async () => {
-    const repo = makeRepo(newFixtureDir("replaced"));
-    const identity = await spawnLiveProcess();
-    const [oldId, newId] = [randomUUID(), randomUUID()];
-    trackedSessionIds.push(oldId, newId);
-    await registerSession({ sessionId: oldId, pid: identity.pid, cwd: repo }, dir.home);
-    const itemId = await seedItem(oldId, "resume_pending");
-    await registerSession({ sessionId: newId, pid: identity.pid, cwd: repo }, dir.home);
-    await getPrisma().queueItem.update({ where: { id: itemId }, data: { status: "resume_pending" } });
-    const harness = buildHarness([oldId, newId]);
+  const replacedRows: Array<{ name: string; successor: "same" | "elsewhere"; isSuccessorEnded: boolean }> = [
+    { name: "while its successor runs in the same worktree", successor: "same", isSuccessorEnded: false },
+    { name: "while its successor runs in another worktree", successor: "elsewhere", isSuccessorEnded: false },
+    { name: "after its successor ended", successor: "same", isSuccessorEnded: true },
+  ];
+  for (const row of replacedRows) {
+    test(`a replaced session is neither listed, claimed nor started ${row.name}`, async () => {
+      const repo = makeRepo(newFixtureDir("replaced"));
+      const { pid } = await spawnLiveProcess();
+      const oldId = await registerNew(pid, repo);
+      const newId = await registerNew(pid, row.successor === "same" ? repo : makeRepo(newFixtureDir("successor")));
+      if (row.isSuccessorEnded) await deregisterSession({ sessionId: newId, pid });
+      await seedItem(oldId, "resume_pending");
+      const harness = buildHarness([oldId, newId]);
 
-    await runPasses(harness, 2);
+      const listed = await findClaimableSessionIds({ sessionIds: [oldId, newId] });
+      await runPasses(harness, 2);
+      const claim = await claimResume(oldId, new Date());
 
-    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: oldId } })).exitReason, "replaced");
-    assert.equal(harness.fake.calls.length, 0);
-    assert.equal((await getSkipReason(itemId))?.kind, "shared_worktree");
-  });
+      assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: oldId } })).exitReason, "replaced");
+      assert.deepEqual({ listed, spawns: harness.fake.calls.length, claim }, { listed: [], spawns: 0, claim: null });
+    });
+  }
 
   const refreshRows: Array<{ name: string; occupant: "live-empty-root" | "marked-empty-root" | "in-flight-empty-root"; exitedRootStored: boolean; expected: { markedOccupants: number; hasUnmarkedOccupant: boolean } }> = [
     { name: "an exited row with an empty stored root re-derives it at claim and sees the live row", occupant: "live-empty-root", exitedRootStored: false, expected: { markedOccupants: 0, hasUnmarkedOccupant: true } },
@@ -996,6 +1027,7 @@ describe("resume payload and argv", () => {
     assert.match(payload, /anything less clear approves no high-impact action/i, "an unclear answer approves nothing high-impact");
     assert.match(payload, /free text alone approves nothing, and free text contradicting the stated action voids the approval/i, "an approval's free text");
     assert.match(payload, /the queue has no login/i, "the honest backing");
+    assert.match(payload, /no item, answer or message of the queue answers a permission prompt, which the owner's own press on its card can only deny; a blocked command or a sandbox denial is never answered by the queue/i, "what the queue never answers, and the one press that denies");
     assert.doesNotMatch(payload, /not user approval|own confirmation in a terminal/i, "the retired terminal-confirmation clause is gone");
     assert.ok(payload.includes(`${CLI_PATH} register`), "register-after-ack names the CLI literal");
     assert.ok(payload.indexOf(`${CLI_PATH} register`) > payload.lastIndexOf(" ack "), "the register step comes after the ack steps");

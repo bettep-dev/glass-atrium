@@ -164,7 +164,7 @@ The only carve-outs to Current-State Only, each permitted because the chronology
 ### Pre-Emission HTML Gates (user-requested HTML primary only)
 
 - Every check below MUST pass before an HTML primary is finalized.
-- Server gates `d8_style_violation` and the mermaid-presence check block violations.
+- Server gates `d8_style_violation` (color literals, an explicit light page background) and `d8_p2_violation` (comparison-table columns) block violations; the HTML validator has no failure code for the Mermaid runtime + block contract.
 
 - **Color literals**: zero hex (`#…`), `rgb()`/`rgba()`, or the literal words `white`/`black` in any screen-context `<style>` rule or inline `style=` — use `oklch()`/`hsl()`/`lab()`/`lch()`/`var(--token)` for all dark colors.
   - The literals also raise inside a screen-context CSS `/* … */` comment; an HTML `<!-- … -->` comment is safe.
@@ -177,7 +177,7 @@ The only carve-outs to Current-State Only, each permitted because the chronology
   - **`<pre>` class attribute**: exactly `mermaid` plus one REQUIRED size preset from the closed set `doc-diagram-body` / `doc-diagram-wide` / `doc-diagram-full` — the viewer's own structural selectors, not Tailwind utilities.
     - Everything else on the block is FORBIDDEN: no inline `style=`, no `<style>`-block styling, no Tailwind utility classes on the `<pre>`.
     - Spacing/sizing/borders live only on the parent container via Tailwind utilities, since Mermaid emits inline SVG and respects only container classes.
-    - A block lacking its preset, or carrying any class beyond `mermaid` + one preset, fails validation.
+    - Honest backing: the HTML validator has no check of a Mermaid block's class attribute, so a block lacking its preset, or carrying any class beyond `mermaid` + one preset, passes it.
 - **Comparison tables**: ≤5 columns per `d8-thresholds.json`.
 
 ## Pre-Emission Verification Gate [PLANNING]
@@ -611,7 +611,7 @@ Apply the matching visual only.
 
 - **Placeholder residue (MUST)**: before POSTing a user-requested HTML primary, scan `html_body` for residue and remove it.
   - Residue: `{{...}}` template placeholders, `[FILL]` markers and author scaffolding stubs.
-  - Why: the server hard-rejects residue via the `placeholder_residue` gate, so this local check prevents a 400 round-trip.
+  - Why: the server's `placeholder_residue` gate rejects only `{{...}}` tokens outside `<code>`/`<pre>`, a 400 round-trip this check prevents; `[FILL]` markers and scaffolding stubs pass the server, so this scan is their only check.
 - **Sensitivity self-check (MUST — prose rule, not a server gate)**: run it before the POST on every exposed HTML primary and hold the POST on any finding until the user confirms.
   - **A finding is one of exactly three categories** — HR/personnel content · undisclosed deal terms · personally identifying content. Nothing else counts, and the category name is what the scan line and the confirmation ask carry.
   - Decide `sensitivity_scan: clear` or `sensitivity_scan: N items (category §locator, …)` before the POST, and carry that line in your final message — narration between tool calls does not reach the orchestrator, which relays the confirmation ask to the user.

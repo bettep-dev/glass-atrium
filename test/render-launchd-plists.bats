@@ -94,6 +94,22 @@ run_render() {
   grep -qF '<string>Asia/Seoul</string>' "${OUT}/com.glass-atrium.autoagent-cycle.plist"
 }
 
+@test "the monitor's plist starts Node with its debugger shut, for the signal and for an option from outside" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  # Node reads an option only in front of the file it runs
+  run grep -B1 -A2 '<string>--disable-sigusr1</string>' "${OUT}/com.glass-atrium.monitor.plist"
+  [[ "${lines[0]:-}" == *"/node</string>" && "${lines[2]:-}" == *"<string>--no-inspect</string>" \
+    && "${lines[3]:-}" == *"/dist/server/main.js</string>" ]] || { echo "${output}"; return 1; }
+}
+
+@test "the monitor's plist gives Node an empty NODE_OPTIONS of its own" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  run grep -A1 '<key>NODE_OPTIONS</key>' "${OUT}/com.glass-atrium.monitor.plist"
+  [[ "${lines[1]:-}" == *"<string></string>" ]] || { echo "${output:-no NODE_OPTIONS}"; return 1; }
+}
+
 @test "the renderer writes exactly the active roster's plists" {
   # load_launchd_jobs FATALs on any LAUNCHD_JOBS label the renderer did not write
   run_render

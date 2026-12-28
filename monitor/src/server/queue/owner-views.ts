@@ -24,11 +24,12 @@ import { type CallAgent, type CallCard, type CloseCounts, type CloseReason, type
 import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
+import type { UnheldReason } from "./permission-prompts.js";
 import { type TextFinding, getDisplayText, getTextFinding } from "./prompt-target.js";
 import { DELIVERY_RULE_SELECT, TERMINAL, getDeliveryState, getShownState } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
-import type { OwnerListQuery, OwnerOrdersQuery, RecentResumesQuery } from "./schemas.js";
+import { type OwnerListQuery, type OwnerOrdersQuery, type RecentResumesQuery, unheldReasonSchema } from "./schemas.js";
 
 /** The item states the count route and the item views flag as deviations. */
 export const DEVIATION_STATUSES = ["unacked", "held", "expired", "resume_pending"] as const satisfies readonly QueueItemStatus[];
@@ -263,6 +264,7 @@ export const storedCallsSchema = z.array(
         card: z.object({ tool: z.string().nullable(), program: z.string().nullable(), since: z.string() }),
       })
       .optional(),
+    unheldReason: unheldReasonSchema,
   }),
 );
 
@@ -308,6 +310,8 @@ export interface PromptFacts {
   heldCall: PressableCall | null;
   /** null → no call was pressed, or a call newer than the pressed one is held. */
   press: PromptPressView | null;
+  /** The hook's word for why it holds nothing for the newest of `calls`; null → it gave none, `heldCall` is offered, or the item is closed. */
+  unheldReason: UnheldReason | null;
 }
 
 /** How the owner's answer was made; its time is the item's `answeredAt`. */
@@ -841,6 +845,7 @@ function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
     confirmedAt: confirmedAt?.toISOString() ?? null,
     heldCall,
     press: heldCall === null ? getPressView(calls.flatMap(({ press }) => press ?? []).at(-1)) : null,
+    unheldReason: item.status === "open" && heldCall === null ? (calls.at(-1)?.unheldReason ?? null) : null,
   };
 }
 
@@ -866,8 +871,8 @@ function getAgentIdTail(agentId: string): string {
   return getDisplayText(agentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH);
 }
 
-function toPromptCallView({ target, press: _press, ...call }: StoredPromptCall): PromptCallView {
-  return { ...call, summary: DIALOG_BY_TOOL.get(call.tool) === "plan" ? PLAN_SUMMARY : target };
+function toPromptCallView({ tool, target, isWithheld, reportedAt }: StoredPromptCall): PromptCallView {
+  return { tool, isWithheld, reportedAt, summary: DIALOG_BY_TOOL.get(tool) === "plan" ? PLAN_SUMMARY : target };
 }
 
 // CHECK queue_items_relay_check: sender ⇔ hop ⇔ kind relay → either null means not a relay

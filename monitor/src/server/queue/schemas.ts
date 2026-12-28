@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 
-import { PROMPT_LIMIT } from "./permission-prompts.js";
+import { PROMPT_LIMIT, UNHELD_REASONS } from "./permission-prompts.js";
 import { SECRET_REQUEST_LIMIT } from "./scan-approvals.js";
 
 const MAX_PID = 2_147_483_647;
@@ -155,6 +155,9 @@ export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, has
 // The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
 const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
 
+/** Any other value reads as no reason and is kept nowhere: a refusal would hide the prompt. */
+export const unheldReasonSchema = z.enum(UNHELD_REASONS).optional().catch(undefined);
+
 /**
  * The hook's report of one call at a permission prompt.
  * `target` is the call's one short field, never its whole input: for a shell command the program name alone (prompt-target.ts → TARGET_FORM).
@@ -167,6 +170,7 @@ export const promptOpenedBodySchema = z.strictObject({
   agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
   tool: z.string().min(1),
   target: z.string().optional(),
+  unheldReason: unheldReasonSchema,
 });
 
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
