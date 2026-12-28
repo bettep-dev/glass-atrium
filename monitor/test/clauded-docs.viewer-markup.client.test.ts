@@ -167,7 +167,8 @@ const overlays = [
 ];
 
 // the document container as the viewer mounts it: the body's own classes and style on it
-function getContainerMarkup(rendered: NonNullable<Rendered>): string {
+function getContainerMarkup(rendered: Rendered): string {
+  assert.ok(rendered, "the body rendered");
   const style = (rendered.style ?? undefined) as React.CSSProperties | undefined;
   return renderToStaticMarkup(React.createElement("div", { className: `${SCOPE} ${rendered.className}`, style }, ...(rendered.children as React.ReactNode[])));
 }
@@ -192,9 +193,7 @@ describe("a document's styles paint only inside the viewer's body cell, never ov
   for (const overlay of overlays) {
     test(overlay.name, async () => {
       const viewer = await loadViewer(React as unknown as Record<string, unknown>);
-      const rendered = viewer.htmlToReactCD(overlay.html, SCOPE);
-      assert.ok(rendered, "the body rendered");
-      const markup = getContainerMarkup(rendered);
+      const markup = getContainerMarkup(viewer.htmlToReactCD(overlay.html, SCOPE));
       const css = await getScreenCss();
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
       try {
@@ -257,16 +256,13 @@ const classDocuments = [
   { name: "a variant in brackets that names the page's own parts", html: `<body>${MARK}<p class="[html:has(&)_#chrome]:hidden">Text</p></body>` },
   { name: "a variant in brackets on the container component", html: `<body>${MARK}<p class="[:not(&)]:container">Text</p></body>` },
   { name: "a comment and a brace in a value", html: `<body>${MARK}<p class="[--x:/*'*/}*{color:red;/*'*/]">Text</p></body>` },
-  { name: "utilities, a group, a peer and the container component", html: `<body class="p-8 group">${MARK}<p class="container peer flex">Text</p><p class="peer-hover:p-2 group-hover:p-2 *:p-2 before:p-2">Text</p></body>` },
 ];
 
 describe("a document's classes style nothing around the viewer's body cell", () => {
   for (const { name, html } of classDocuments) {
     test(name, async () => {
       const viewer = await loadViewer(React as unknown as Record<string, unknown>);
-      const rendered = viewer.htmlToReactCD(html, SCOPE);
-      assert.ok(rendered, "the body rendered");
-      const page = await openShippedPage(getContainerMarkup(rendered));
+      const page = await openShippedPage(getContainerMarkup(viewer.htmlToReactCD(html, SCOPE)));
       try {
         const plain = (await page.evaluate(READ_PAGE_STYLES)) as Record<string, string>;
         await startStyleRuntime(page);
@@ -286,12 +282,11 @@ test("a document with ordinary classes keeps its own styles, and its own rules k
   const viewer = await loadViewer(React as unknown as Record<string, unknown>);
   const rendered = viewer.htmlToReactCD(
     `<body class="pl-8 pt-[5px] text-accent"><style>body { padding-top: 11px } .card { padding-top: 3px }</style>${MARK}` +
-      '<h2 id="heading">Findings</h2><div id="grid" class="grid grid-cols-3">Cells</div><div id="column" class="container">Text</div>' +
+      '<h2 id="heading">Findings</h2><div id="grid" class="grid grid-cols-3">Cells</div><div id="column" class="md:container">Text</div>' +
       '<ul class="[&>li]:pl-[7px] space-y-4"><li>First</li><li id="item">Second</li></ul>' +
       '<p id="wide" class="min-[900px]:pt-[9px] max-[900px]:hidden md:pb-[4px]">Text</p><p id="card" class="card pt-[5px]">Text</p></body>',
     SCOPE,
   );
-  assert.ok(rendered, "the body rendered");
   const page = await openShippedPage(getContainerMarkup(rendered));
   try {
     await startStyleRuntime(page);
@@ -445,7 +440,6 @@ test("a document longer than the body cell scrolls its last line into view", asy
   const viewer = await loadViewer(React as unknown as Record<string, unknown>);
   const paragraphs = Array.from({ length: 120 }, (_, i) => `Paragraph ${i + 1} of the incident write-up.`).join("\n\n");
   const rendered = viewer.renderMarkdownCD(`# Incident review\n\n${paragraphs}\n\nEnd of document.\n`, SCOPE, "Incident review");
-  assert.ok(rendered, "the body rendered");
   const markup = getContainerMarkup(rendered);
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   try {

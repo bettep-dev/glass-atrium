@@ -30,8 +30,8 @@ type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: objec
 /** The vendored runtime as the loader meets it: nothing is drawn when it starts, and each config assignment is a build. */
 function createRuntime(builds: Build[]): object {
   return {
-    set config(config: Build) {
-      builds.push(config);
+    set config({ theme, important }: Build) {
+      builds.push({ theme, important });
     },
   };
 }
@@ -68,7 +68,7 @@ describe("ensureDocTailwind", () => {
     await page.window.ensureDocTailwind();
 
     assert.deepEqual(page.inserted, [CONFIG, RUNTIME], "the theme file is inserted first");
-    assert.deepEqual(page.builds.map(({ theme, important }) => ({ theme, important })), [{ ...THEME, important: DOC_SCOPE }]);
+    assert.deepEqual(page.builds, [{ ...THEME, important: DOC_SCOPE }]);
     assert.deepEqual(page.warnings, []);
   });
 
@@ -81,7 +81,7 @@ describe("ensureDocTailwind", () => {
       const page = loadPage({ [CONFIG]: failure });
       await page.window.ensureDocTailwind();
 
-      assert.deepEqual(page.builds.map(({ theme, important }) => ({ theme, important })), [{ theme: undefined, important: DOC_SCOPE }], "one build that names no theme: the default stays in force");
+      assert.deepEqual(page.builds, [{ theme: undefined, important: DOC_SCOPE }], "one build that names no theme: the default stays in force");
       assert.equal(page.warnings.length, 1);
       assert.ok((page.warnings[0] ?? "").startsWith(`[tailwind-runtime-loader] ${CONFIG} ${said} — `), page.warnings[0]);
       assert.match(page.warnings[0] ?? "", /default theme.*styles the document$/);

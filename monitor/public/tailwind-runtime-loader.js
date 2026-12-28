@@ -22,6 +22,8 @@
   // the name under which the vendored runtime stores the page's class names and reads them back, one space between two
   var CLASS_NAMES_KEY = "/template.html";
 
+  var CLOSERS = { "(": ")", "[": "]" };
+
   // shared by the documents opened while the scripts are on their way and by every one after both ran
   var pending = null;
 
@@ -105,8 +107,8 @@
         start = i + 1;
       }
       isEscaped = !isEscaped && ch === "\\";
-      if (ch === "(" || ch === "[") open.push(ch);
-      else if ((ch === ")" && open[open.length - 1] === "(") || (ch === "]" && open[open.length - 1] === "[")) open.pop();
+      if (CLOSERS[ch]) open.push(CLOSERS[ch]);
+      else if (ch === open[open.length - 1]) open.pop();
     }
     return variants;
   }
