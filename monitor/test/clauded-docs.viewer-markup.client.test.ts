@@ -11,7 +11,7 @@ import { dirname, resolve } from "node:path";
 import DOMPurify from "isomorphic-dompurify";
 import { marked } from "marked";
 import React from "react";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { collectText, createReactStub, findNodes, loadScreenModule, renderScreen } from "./lib/render-screen.js";
 
 // jsdom (the DOM isomorphic-dompurify runs on) and react-dom ship no types → the one call each used here, typed by hand
@@ -20,7 +20,8 @@ const { JSDOM } = require("jsdom") as { JSDOM: new (html: string) => { window: {
 const { renderToStaticMarkup } = require("react-dom/server") as { renderToStaticMarkup: (element: React.ReactElement) => string };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DOCS_SRC = resolve(__dirname, "../public/src/screens/clauded-docs.jsx");
+const PUBLIC_ROOT = resolve(__dirname, "../public");
+const DOCS_SRC = resolve(PUBLIC_ROOT, "src/screens/clauded-docs.jsx");
 const SCOPE = "doc-body-isolation";
 
 // every element that submits, or holds a value a submit would carry
@@ -165,16 +166,26 @@ const overlays = [
   },
 ];
 
+// the document container as the viewer mounts it: the body's own classes and style on it
+function getContainerMarkup(rendered: NonNullable<Rendered>): string {
+  const style = (rendered.style ?? undefined) as React.CSSProperties | undefined;
+  return renderToStaticMarkup(React.createElement("div", { className: `${SCOPE} ${rendered.className}`, style }, ...(rendered.children as React.ReactNode[])));
+}
+
 // the viewer's frame: a 120px head, then a 680px body cell beside a 300px meta rail
-async function setViewerPage(page: Awaited<ReturnType<Browser["newPage"]>>, css: string, markup: string): Promise<void> {
-  await page.route("**/*", (route) => route.abort());
-  await page.setContent(
-    `<!doctype html><html><head><style>${css}</style></head><body style="margin:0">` +
-      '<div id="chrome" style="height:120px">Viewer header</div>' +
-      '<div style="display:flex;height:680px"><div class="doc-fs-body-wrap" style="flex:1"><div class="doc-fs-body-inner">' +
-      markup +
-      '</div></div><div id="rail" style="width:300px">Meta rail</div></div></body></html>',
+function getViewerHtml(head: string, markup: string): string {
+  return (
+    `<!doctype html><html><head>${head}</head><body style="margin:0">` +
+    '<div id="chrome" style="height:120px">Viewer header</div>' +
+    '<div style="display:flex;height:680px"><div class="doc-fs-body-wrap" style="flex:1"><div class="doc-fs-body-inner">' +
+    markup +
+    '</div></div><div id="rail" style="width:300px">Meta rail</div></div></body></html>'
   );
+}
+
+async function setViewerPage(page: Page, css: string, markup: string): Promise<void> {
+  await page.route("**/*", (route) => route.abort());
+  await page.setContent(getViewerHtml(`<style>${css}</style>`, markup));
 }
 
 describe("a document's styles paint only inside the viewer's body cell, never over the chrome around it", () => {
@@ -183,9 +194,7 @@ describe("a document's styles paint only inside the viewer's body cell, never ov
       const viewer = await loadViewer(React as unknown as Record<string, unknown>);
       const rendered = viewer.htmlToReactCD(overlay.html, SCOPE);
       assert.ok(rendered, "the body rendered");
-      const markup = renderToStaticMarkup(
-        React.createElement("div", { className: `${SCOPE} ${rendered.className}`, style: (rendered.style ?? undefined) as React.CSSProperties | undefined }, ...(rendered.children as React.ReactNode[])),
-      );
+      const markup = getContainerMarkup(rendered);
       const css = await getScreenCss();
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
       try {
@@ -208,6 +217,168 @@ describe("a document's styles paint only inside the viewer's body cell, never ov
   }
 });
 
+// any origin: every request is answered from public/
+const VIEWER_URL = "http://viewer.test/";
+const SHELL_HEAD =
+  ["tokens", "base", "tailwind"].map((name) => `<link rel="stylesheet" href="styles/${name}.css">`).join("") + '<script src="tailwind-runtime-loader.js"></script>';
+// its padding shows that the style runtime has written the rules for the page's classes
+const MARK = '<p id="mark" class="pl-[13px]">Body text.</p>';
+
+/** Opens the viewer's frame around `markup`, with the shell's sheets and the loader of the shipped style runtime, not started. */
+async function openShippedPage(markup: string): Promise<Page> {
+  const html = getViewerHtml(SHELL_HEAD, `<style>${await getScreenCss()}</style>${markup}`);
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  await page.route("**/*", (route) => {
+    const { pathname } = new URL(route.request().url());
+    return route.fulfill(pathname === "/" ? { contentType: "text/html", body: html } : { path: resolve(PUBLIC_ROOT, `.${pathname}`) });
+  });
+  await page.goto(VIEWER_URL);
+  return page;
+}
+
+async function startStyleRuntime(page: Page): Promise<void> {
+  await page.evaluate("window.ensureDocTailwind()");
+  await page.waitForFunction('getComputedStyle(document.getElementById("mark")).paddingLeft === "13px"');
+}
+
+// string form → the page runs it as written (no transpiler helpers it lacks)
+const READ_PAGE_STYLES = `Object.fromEntries(
+  [...document.querySelectorAll("html, body, body *")]
+    .filter((el) => el.closest(".doc-fs-body-inner") === null)
+    .flatMap((el) => ["", "::before", "::after"].flatMap((part) => {
+      const style = getComputedStyle(el, part);
+      return [...style].map((name) => [\`\${el.id || el.className || el.tagName}\${part} \${name}\`, style.getPropertyValue(name)]);
+    })),
+)`;
+
+const classDocuments = [
+  { name: "a variant in brackets on an element", html: `<body>${MARK}<p class="[:not(&)]:hidden">Text</p></body>` },
+  { name: "a variant in brackets on the body", html: `<body class="[:not(&)]:hidden">${MARK}</body>` },
+  { name: "a variant in brackets that names the page's own parts", html: `<body>${MARK}<p class="[html:has(&)_#chrome]:hidden">Text</p></body>` },
+  { name: "a variant in brackets on the container component", html: `<body>${MARK}<p class="[:not(&)]:container">Text</p></body>` },
+  { name: "a comment and a brace in a value", html: `<body>${MARK}<p class="[--x:/*'*/}*{color:red;/*'*/]">Text</p></body>` },
+  { name: "utilities, a group, a peer and the container component", html: `<body class="p-8 group">${MARK}<p class="container peer flex">Text</p><p class="peer-hover:p-2 group-hover:p-2 *:p-2 before:p-2">Text</p></body>` },
+];
+
+describe("a document's classes style nothing around the viewer's body cell", () => {
+  for (const { name, html } of classDocuments) {
+    test(name, async () => {
+      const viewer = await loadViewer(React as unknown as Record<string, unknown>);
+      const rendered = viewer.htmlToReactCD(html, SCOPE);
+      assert.ok(rendered, "the body rendered");
+      const page = await openShippedPage(getContainerMarkup(rendered));
+      try {
+        const plain = (await page.evaluate(READ_PAGE_STYLES)) as Record<string, string>;
+        await startStyleRuntime(page);
+        const styled = (await page.evaluate(READ_PAGE_STYLES)) as Record<string, string>;
+
+        assert.ok(plain["chrome display"], "the viewer's header was read");
+        const changed = Object.keys(styled).filter((key) => styled[key] !== plain[key]);
+        assert.deepEqual(changed.slice(0, 5).map((key) => `${key}: ${plain[key]} → ${styled[key]}`), [], `${changed.length} computed values differ`);
+      } finally {
+        await page.close();
+      }
+    });
+  }
+});
+
+test("a document with ordinary classes keeps its own styles, and its own rules keep their rank over them", async () => {
+  const viewer = await loadViewer(React as unknown as Record<string, unknown>);
+  const rendered = viewer.htmlToReactCD(
+    `<body class="pl-8 pt-[5px] text-accent"><style>body { padding-top: 11px } .card { padding-top: 3px }</style>${MARK}` +
+      '<h2 id="heading">Findings</h2><div id="grid" class="grid grid-cols-3">Cells</div><div id="column" class="container">Text</div>' +
+      '<ul class="[&>li]:pl-[7px] space-y-4"><li>First</li><li id="item">Second</li></ul>' +
+      '<p id="wide" class="min-[900px]:pt-[9px] max-[900px]:hidden md:pb-[4px]">Text</p><p id="card" class="card pt-[5px]">Text</p></body>',
+    SCOPE,
+  );
+  assert.ok(rendered, "the body rendered");
+  const page = await openShippedPage(getContainerMarkup(rendered));
+  try {
+    await startStyleRuntime(page);
+    const read = await page.evaluate(`(() => {
+      const of = (selector) => getComputedStyle(document.querySelector(selector));
+      const body = of(".${SCOPE}"), item = of("#item"), wide = of("#wide");
+      return {
+        body: [body.paddingLeft, body.paddingTop, body.color],
+        heading: [of("#heading").fontSize === body.fontSize, of("#heading").marginTop],
+        gridColumns: of("#grid").gridTemplateColumns.split(" ").length,
+        columnWidth: of("#column").maxWidth,
+        item: [item.paddingLeft, item.marginTop],
+        wide: [wide.paddingTop, wide.paddingBottom, wide.display],
+        cardTop: of("#card").paddingTop,
+      };
+    })()`);
+    assert.deepEqual(read, {
+      body: ["32px", "11px", "rgb(96, 165, 250)"],
+      heading: [true, "0px"],
+      gridColumns: 3,
+      columnWidth: "1024px",
+      item: ["7px", "16px"],
+      wide: ["9px", "4px", "block"],
+      cardTop: "3px",
+    });
+  } finally {
+    await page.close();
+  }
+});
+
+// pieces of class names whose joins decide what a rule selects and where it ends
+const CLASS_PIECES = {
+  variant: ["", "", "md:", "hover:", "*:", "group-hover:", "has-[", "group-[", "peer-[", "data-[", "supports-[", "min-[", "[&", "[", "[@media", "[@keyframes_spin]:", "[@supports"],
+  inner: ["", "&", "_&", ":not(&)", ":hover", "_p", ",", ",*", "*", ">*", "(", ")", "[", "]", "'", '"', "/*", "*/", "\\", "}", "{", "x", "=a", "\u00a0"],
+  close: ["]:", "]:", "]/side:", ")]:", "']:", ":", "/**/]:"],
+  base: ["hidden", "container", "p-2", "!flex", "sr-only", "space-y-2", "w-[", "[--x:", "[color:", "bg-[url(", "content-["],
+  value: ["1px", "red", "/*'*/", '/*"*/', "}", "{", ";", "*", "*{color:red", "'", '"', "(", ")", ":not(&)", "\\", "url(", "\u00a0", ","],
+  end: ["]", "]", ")]", "']", '"]', "", "/*'*/]"],
+};
+
+test("whatever class names the page holds, the style runtime writes rules for the document alone", async () => {
+  const { variant, inner, close, base, value, end } = CLASS_PIECES;
+  const names = getSources(4000, (pick, next) => {
+    const many = (pieces: string[], most: number): string => Array.from({ length: next(most) }, () => pick(pieces)).join("");
+    const lead = pick(variant);
+    const head = lead.endsWith(":") || lead === "" ? lead : `${lead}${many(inner, 5)}${pick(close)}`;
+    const tail = pick(base);
+    return `${head}${/[[(:]$/.test(tail) ? `${tail}${many(value, 6)}${pick(end)}` : tail}`;
+  });
+  const page = await openShippedPage(`<div class="${SCOPE}">${MARK}</div>`);
+  try {
+    // on the page itself, not in the container: a diagram's labels stand there while mermaid draws them
+    await page.evaluate(`((names) => {
+      const el = document.createElement("div");
+      el.setAttribute("class", names.join(" "));
+      document.body.append(el);
+    })(${JSON.stringify(names)})`);
+    await startStyleRuntime(page);
+    const read = (await page.evaluate(String.raw`(() => {
+      const shell = [...document.querySelector('link[href$="tailwind.css"]').sheet.cssRules].map((rule) => rule.cssText);
+      const getSelectors = (text) => {
+        const list = [""];
+        let depth = 0;
+        for (const piece of text.match(/\\[^]|"(?:[^"\\]|\\[^])*"|[^]/g)) {
+          if (piece === "(" || piece === "[") depth++;
+          if (piece === ")" || piece === "]") depth--;
+          if (piece === "," && depth === 0) list.push("");
+          else list[list.length - 1] += piece;
+        }
+        return list.map((selector) => selector.trim());
+      };
+      const isTied = (rule) => {
+        if (rule instanceof CSSStyleRule) return rule.cssRules.length === 0 && getSelectors(rule.selectorText).every((selector) => selector.startsWith(":where(.doc-fs-body-inner) "));
+        return rule instanceof CSSConditionRule && [...rule.cssRules].every(isTied);
+      };
+      const rules = [...[...document.head.querySelectorAll("style")].at(-1).sheet.cssRules];
+      // a rule the shell's own sheet holds word for word changes nothing
+      return { ruleCount: rules.length, untied: rules.filter((rule) => !isTied(rule) && !shell.includes(rule.cssText)).map((rule) => rule.cssText.slice(0, 200)) };
+    })()`)) as { ruleCount: number; untied: string[] };
+
+    assert.deepEqual(read.untied.slice(0, 5), [], `${read.untied.length} rules reach the page around the document`);
+    assert.ok(read.ruleCount > names.length / 40, `the names give the runtime rules to write (${read.ruleCount})`);
+  } finally {
+    await page.close();
+  }
+});
+
 // pieces of CSS whose joins decide where a string, a url(), a name or a block ends
 const CSS_PIECES = {
   lead: ["", " ", "a: ", "--x: ", "--x.a", "--x", "--", "a", ":not(&), a", "@media all ", "@layer a;"],
@@ -218,16 +389,22 @@ const CSS_PIECES = {
   end: [" }", ") }", '" }', '") }', '" ) }', "' }", "} }"],
 };
 
+type PickPiece = (pieces: string[]) => string;
+
 // Lehmer generator: the same sources on every run
-function getCssSources(count: number): string[] {
+function getSources(count: number, build: (pick: PickPiece, next: (below: number) => number) => string): string[] {
   let state = 20011;
   const next = (below: number): number => {
     state = (state * 48271) % 2147483647;
     return state % below;
   };
-  const pick = (pieces: string[]): string => pieces[next(pieces.length)] ?? "";
+  const pick: PickPiece = (pieces) => pieces[next(pieces.length)] ?? "";
+  return Array.from({ length: count }, () => build(pick, next));
+}
+
+function getCssSources(count: number): string[] {
   const { lead, joint, name, gap, tail, end } = CSS_PIECES;
-  return Array.from({ length: count }, () => {
+  return getSources(count, (pick, next) => {
     const tails = Array.from({ length: next(8) + 1 }, () => pick(tail)).join("");
     return `p { ${pick(lead)}${pick(joint)}${pick(name)}${pick(gap)}${tails}${pick(end)}`;
   });
@@ -269,7 +446,7 @@ test("a document longer than the body cell scrolls its last line into view", asy
   const paragraphs = Array.from({ length: 120 }, (_, i) => `Paragraph ${i + 1} of the incident write-up.`).join("\n\n");
   const rendered = viewer.renderMarkdownCD(`# Incident review\n\n${paragraphs}\n\nEnd of document.\n`, SCOPE, "Incident review");
   assert.ok(rendered, "the body rendered");
-  const markup = renderToStaticMarkup(React.createElement("div", { className: `${SCOPE} ${rendered.className}` }, ...(rendered.children as React.ReactNode[])));
+  const markup = getContainerMarkup(rendered);
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   try {
     await setViewerPage(page, await getScreenCss(), markup);
