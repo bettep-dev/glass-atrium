@@ -148,7 +148,7 @@ with open(sys.argv[1], "w", encoding="utf-8", newline="") as f:
 PY
 }
 
-# Main-row field from the parser's first stdout line.
+# Field of the parser's first stdout line: the main row only where no earlier turn is sent.
 main_field() {
   printf '%s\n' "${output}" | head -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]))' "${1}"
 }
