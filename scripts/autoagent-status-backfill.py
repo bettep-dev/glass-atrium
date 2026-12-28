@@ -101,34 +101,37 @@ _FNAME_RE = re.compile(r"^autoagent-applied-(\d{4}-\d{2}-\d{2})\.jsonl$")
 # AutoagentProposal.reviewedBy. This path moves the status, so it names itself.
 _BACKFILL_ACTOR = "status-backfill"
 
-# Row lookup shared by the update and its dry-run preview: an id finds its row only while that
-# row still carries the line's cycle date, label and target.
-# id::text → an unreadable id finds no row; a cast of the id would fail the whole transaction.
-_ROW_MATCH_SQL = """
+
+class _SQL:
+    """Parameterized statements — Korean pattern_label binds safely via psycopg parameters."""
+
+    # Row lookup shared by the update and its dry-run preview: an id finds its row only while that
+    # row still carries the line's cycle date, label and target.
+    # id::text → an unreadable id finds no row; a cast of the id would fail the whole transaction.
+    ROW_MATCH = """
 WHERE cycle_date = %(cycle_date)s
   AND pattern_label = %(pattern_label)s
   AND target_file = %(target_file)s
   AND (%(proposal_id)s::text = '' OR id::text = %(proposal_id)s::text)
 """
 
-# Parameterized SQL — Korean pattern_label binds safely via psycopg parameters.
-# WHERE status='pending' makes the operation idempotent (re-runs are no-ops).
-# reviewed_at is NOT assigned: the JSONL records an apply, not a review verdict,
-# and a wall-clock stamp here would date the backfill run rather than the event.
-_UPDATE_SQL = """
+    # WHERE status='pending' makes the operation idempotent (re-runs are no-ops).
+    # reviewed_at is NOT assigned: the JSONL records an apply, not a review verdict,
+    # and a wall-clock stamp here would date the backfill run rather than the event.
+    UPDATE = """
 UPDATE core.autoagent_proposals
 SET status = 'applied'::core."ProposalStatus",
     reviewed_by = %(reviewed_by)s
-""" + _ROW_MATCH_SQL + """
+""" + ROW_MATCH + """
   AND status = 'pending'
 RETURNING id, target_agent
 """
 
-# Dry-run preview query — any status, so a named row that is not pending can be reported.
-_PREVIEW_SQL = """
+    # Any status, so a named row that is not pending can be reported.
+    PREVIEW = """
 SELECT id, target_agent, status
 FROM core.autoagent_proposals
-""" + _ROW_MATCH_SQL
+""" + ROW_MATCH
 
 
 def _parse_args() -> argparse.Namespace:
@@ -273,7 +276,7 @@ def _apply_updates(conn, tuples: list[dict], dry_run: bool, verbose: bool) -> di
             }
             try:
                 if dry_run:
-                    cur.execute(_PREVIEW_SQL, params)
+                    cur.execute(_SQL.PREVIEW, params)
                     rows = cur.fetchall()
                     if not rows:
                         stats["no_match"] += 1
@@ -310,7 +313,7 @@ def _apply_updates(conn, tuples: list[dict], dry_run: bool, verbose: bool) -> di
                                 % (r[0], r[1], t["cycle_date"], t["pattern_label"])
                             )
                 else:
-                    cur.execute(_UPDATE_SQL, params)
+                    cur.execute(_SQL.UPDATE, params)
                     rows = cur.fetchall()
                     if not rows:
                         stats["no_match"] += 1
