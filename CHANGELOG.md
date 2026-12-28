@@ -32,7 +32,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`; nothing is held or refused.
+  `config.toml`; the script itself holds nothing back, but a heavy command of
+  `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
