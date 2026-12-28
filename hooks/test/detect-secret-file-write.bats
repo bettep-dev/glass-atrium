@@ -130,14 +130,17 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   done
 }
 
-@test "violating: a home-folder word beside the written file does not hide it when HOME is unset" {
+@test "violating: a home-folder word beside the written file does not hide it when HOME is unset, with or without a data root" {
+  local data_root
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
-  run env -u HOME GA_DATA_ROOT="${SANDBOX}" bash "${HOOK_SH}" \
-    <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
-  [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
-    echo "status ${status}, output: ${output}"
-    return 1
-  }
+  for data_root in "GA_DATA_ROOT=${SANDBOX}" -uGA_DATA_ROOT; do
+    run env -u HOME "${data_root}" bash "${HOOK_SH}" \
+      <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
+    [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+      echo "${data_root}: status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "benign content: a harmless file stays silent when a cd before its write fits only one of the folders entered" {

@@ -40,6 +40,9 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# ~ names the account's home folder while HOME is unset; hook-utils.sh ends the shell on an unset one.
+HOME=~
+
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
@@ -170,7 +173,7 @@ get_target_paths() (
   for step in $(get_command_steps "${1}"); do
     path="${step##* }"
     path="${path#of=}"
-    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}" # not ${HOME}: it may be unset
+    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}"
     # shellcheck disable=SC2206  # split into one folder per line, globbing off
     bases=(${entered} "${2%/}/")
     [[ "${path}" == /* ]] && bases=("")
