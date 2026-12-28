@@ -111,7 +111,8 @@ turn_rows() {
 }
 
 # Write transcript $1, one record per following spec: user=<uuid> · msg=<id>/<input>/<output> ·
-# line=<raw text>; a trailing @<ISO time> or @now stamps the record. MODEL names the priced model.
+# tool (a tool result) · line=<raw text>; a trailing @<ISO time> or @now stamps the record. MODEL
+# names the priced model; LINE_END=crlf ends the lines with CRLF.
 make_transcript() {
   python3 - "$@" <<'PY'
 import datetime
@@ -119,15 +120,19 @@ import json
 import os
 import sys
 
-with open(sys.argv[1], "w", encoding="utf-8") as f:
+ending = "\r\n" if os.environ.get("LINE_END") == "crlf" else "\n"
+with open(sys.argv[1], "w", encoding="utf-8", newline="") as f:
     for spec in sys.argv[2:]:
         spec, _, stamp = spec.partition("@")
         kind, _, value = spec.partition("=")
         if kind == "line":
-            f.write(value + "\n")
+            f.write(value + ending)
             continue
         if kind == "user":
-            record = {"type": "user", "uuid": value, "message": {"role": "user", "content": "prompt"}}
+            record = {"type": "user", "uuid": value, "message": {"role": "user", "content": "현재 요청"}}
+        elif kind == "tool":
+            record = {"type": "user", "message": {
+                "role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
         else:
             mid, inp, out = value.split("/")
             record = {"type": "assistant", "message": {
@@ -139,7 +144,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
             stamp = stamp.replace("+00:00", "Z")
         if stamp:
             record["timestamp"] = stamp
-        f.write(json.dumps(record) + "\n")
+        f.write(json.dumps(record, ensure_ascii=False) + ending)
 PY
 }
 
@@ -149,31 +154,9 @@ main_field() {
 }
 
 # An older turn, then the current turn: two distinct priced messages, one replayed across a
-# tool round-trip, written with CRLF line ends when $2 is "crlf".
+# tool round-trip.
 make_two_turns() {
-  python3 - "$1" "${2:-lf}" <<'PY'
-import json
-import sys
-path, ending = sys.argv[1], "\r\n" if sys.argv[2] == "crlf" else "\n"
-
-def assistant(mid, inp, out):
-    return {"type": "assistant", "message": {"role": "assistant", "id": mid, "model": "claude-opus-4-8",
-            "stop_reason": "end_turn", "usage": {"input_tokens": inp, "output_tokens": out,
-            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
-
-rows = [
-    {"type": "user", "uuid": "u-old", "message": {"role": "user", "content": "old prompt"}},
-    assistant("m-old", 1000, 1000),
-    {"type": "user", "uuid": "u-cur", "message": {"role": "user", "content": "현재 요청"}},
-    assistant("m1", 10, 20),
-    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}},
-    assistant("m1", 10, 20),
-    assistant("m2", 5, 7),
-]
-with open(path, "w", encoding="utf-8", newline="") as f:
-    for row in rows:
-        f.write(json.dumps(row, ensure_ascii=False) + ending)
-PY
+  make_transcript "$1" user=u-old msg=m-old/1000/1000 user=u-cur msg=m1/10/20 tool msg=m1/10/20 msg=m2/5/7
 }
 
 # A real user message on the first line, then about $2 MB of 2.7 MB assistant lines.
@@ -194,7 +177,7 @@ PY
 @test "each of two turns before one Stop gets a row that sums its distinct messages" {
   local row
   for row in lf crlf; do
-    make_two_turns "${CT_TMP}/turns-${row}.jsonl" "${row}"
+    LINE_END="${row}" make_two_turns "${CT_TMP}/turns-${row}.jsonl"
     run_parser "${CT_TMP}/turns-${row}.jsonl" ""
     [ "${status}" -eq 0 ] || {
       echo "${row}: ${output}"

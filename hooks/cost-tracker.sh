@@ -283,9 +283,10 @@ def new_usage():
 
 def accumulate_usage(record, seen_ids, acc):
     """Fold one assistant record with usage into acc (slots: new_usage) using
-    msg.id dedup against seen_ids. Returns True if counted. The transcript replays the same assistant message across
-    tool_use round-trips (one line per round-trip, IDENTICAL usage) — dedup by
-    msg.id prevents 2-5x over-counting.
+    msg.id dedup against seen_ids. Returns True for a record with usage, an
+    already seen one included. The transcript replays the same assistant message
+    across tool_use round-trips (one line per round-trip, IDENTICAL usage) —
+    dedup by msg.id prevents 2-5x over-counting.
     The effort tier of every assistant record appends to acc[8] in scan order,
     ahead of the message / usage / dedup gates; the caller reads the newest end."""
     if record.get("type") != "assistant":
@@ -346,17 +347,15 @@ def get_turns(lines):
     - one msg.id set across all turns → a message replayed across a boundary
       counts once, in the newer turn
     - a tool_result record is no boundary → a multi-tool turn is summed in full"""
-    turns = []
+    turns = [new_turn()]
     seen_ids = set()
-    turn = new_turn()
     for record in get_records(lines):
+        turn = turns[-1]
         if is_real_user(record):
             turn["boundary"] = record
-            turns.append(turn)
-            turn = new_turn()
+            turns.append(new_turn())
         elif accumulate_usage(record, seen_ids, turn["usage"]):
             turn["ended_at"] = turn["ended_at"] or record.get("timestamp")
-    turns.append(turn)
     return turns
 
 
@@ -367,14 +366,6 @@ def get_local_time(stamp):
         return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
     except (AttributeError, ValueError, OverflowError):
         return None
-
-
-def get_born_at():
-    """Creation time of the transcript in epoch seconds; 0 when unknown."""
-    try:
-        return int(os.environ.get("TRANSCRIPT_BORN_AT", ""))
-    except ValueError:
-        return 0
 
 
 def emit_turn(turn, ended=None):
@@ -435,7 +426,10 @@ if reader.capped:
 
 # 3. Earlier turns with usage. Oldest first → the current turn is inserted last
 # and stays the newest turn row by inserted_at.
-born_at = get_born_at()
+try:
+    born_at = int(os.environ.get("TRANSCRIPT_BORN_AT", ""))
+except ValueError:
+    born_at = 0  # unknown → no turn counts as copied
 for turn in reversed(turns[1:]):
     ended = get_local_time(turn["ended_at"])
     is_copied = ended is not None and ended.timestamp() < born_at
