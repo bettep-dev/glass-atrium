@@ -113,6 +113,7 @@ describe("why the hook holds no call", () => {
   const FREE_TEXT = "another program answers first";
   const rows: Array<{ name: string; sent: object; kept: string | undefined }> = [
     { name: "a listed word", sent: { unheldReason: UNHELD_REASONS[0] }, kept: UNHELD_REASONS[0] },
+    { name: "the word for settings nobody can vouch for", sent: { unheldReason: "settings_unproven" }, kept: "settings_unproven" },
     { name: "no reason", sent: {}, kept: undefined },
     { name: "free text", sent: { unheldReason: FREE_TEXT }, kept: undefined },
     { name: "a listed word with more behind it", sent: { unheldReason: `${UNHELD_REASONS[0]}: ${FREE_TEXT}` }, kept: undefined },
@@ -127,6 +128,17 @@ describe("why the hook holds no call", () => {
       assert.ok(!inspect(store, { depth: null, showHidden: true }).includes(FREE_TEXT));
     });
   }
+
+  test("the permission hook sends listed words alone, all but the two it has no case for", () => {
+    const hookSource = readFileSync(new URL("../../hooks/queue-permission-prompt.sh", import.meta.url), "utf8");
+    // a check's own word, the filter's, the one without a check, the one behind the monitor's look
+    const forms = [/printf '([a-z_]+)\\n'/g, /(?:then|else) "([a-z_]+)"/g, /\bverdict=([a-z_]+)\b/g, /\bsend_owed ([a-z_]+)\b/g];
+    const sent = new Set(forms.flatMap((form) => [...hookSource.matchAll(form)].map(([, word]) => word)));
+    assert.ok(sent.delete("hold"), "the hook's one word for a call it may hold");
+    const listed = new Set<string | undefined>(UNHELD_REASONS);
+    assert.deepEqual([...sent].filter((word) => !listed.has(word)), []);
+    assert.deepEqual(UNHELD_REASONS.filter((word) => !sent.has(word)), ["untrusted_program", "held_calls_full"]);
+  });
 
   test("each call of a turn keeps its own", async () => {
     const { store } = createStore();
