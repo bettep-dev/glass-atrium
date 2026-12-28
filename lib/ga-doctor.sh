@@ -1740,11 +1740,11 @@ run_doctor() {
   _doctor_report_project_settings
 
   # 35. the monitor's port the permission hook reads — registration kind A: without one the hook reports no waiting
-  #     prompt and says nothing, so this row is the only sign of it. An install records the port after its preflight →
-  #     that mode asks nothing. Read-only.
+  #     prompt and says nothing, so this row is the only sign of it. Second leg: that port against the one the answer
+  #     settings name. An install records the port after its preflight → that mode asks nothing. Read-only.
   local port_pin=0
-  # shellcheck disable=SC2311
-  [[ "${mode}" == "preflight" ]] || port_pin="$(_doctor_report_port_pin)"
+  # shellcheck disable=SC2310,SC2311,SC2312
+  [[ "${mode}" == "preflight" ]] || port_pin=$(($(_doctor_report_port_pin) + $(_doctor_report_answer_port)))
 
   # 36. hooks on the permission event that are not this install's own, in the user's settings —
   #     registration kind B (report-only): its log lines only. Such a hook can answer a permission
@@ -2274,6 +2274,55 @@ _doctor_report_port_pin() {
         log "  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
       fi
     fi
+  fi
+  printf '%d\n' "${found}"
+}
+
+# §35, second leg: the port the answer settings name against the one this install recorded. Where the two differ, or the
+# settings cannot be vouched for, no prompt can be answered from the Queue page, and nothing else says why. For the
+# account's own install only, as with the digest records. A missing file of the readers is §4's finding.
+# stdout = 1 for a warning, a part of the doctor's port-pin term, else 0.
+_doctor_report_answer_port() {
+  local pin_lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" lib="${GA_ROOT}/lib/ga-queue-answer.sh" root recorded found=0
+  # shellcheck disable=SC2310,SC2311,SC2312
+  if [[ -r "${pin_lib}" && -r "${lib}" && -r "${GA_ROOT}/hooks/lib/permission-answer.sh" && "$(_get_digest_dir)" != none ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../hooks/lib/monitor-port-pin.sh
+    source "${pin_lib}"
+    # shellcheck source-path=SCRIPTDIR source=ga-queue-answer.sh
+    source "${lib}"
+    # shellcheck disable=SC2311  # the folder is there → its parent is
+    root="$(hook_get_install_root "${GA_ROOT}/hooks")"
+    # shellcheck disable=SC2310,SC2311  # status 1 is the no-port answer
+    recorded="$(_get_command_output hook_get_pinned_port "${root}/data/monitor-port.pin")" || recorded=""
+    # shellcheck disable=SC2310,SC2311
+    [[ "${ANSWER_SETTINGS_SYSTEM}" != Darwin ]] \
+      || found="$(_log_answer_port "${recorded}" 0 "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}")"
+  fi
+  printf '%d\n' "${found}"
+}
+
+# $1 = the recorded port, empty when there is none (the first leg's finding) · $2 = the uid the settings must belong to ·
+# $3 = their file · $4.. = the folders down to it. stdout = 1 for a warning, else 0: settings never made are nothing to
+# report, and a port nothing depends on, because the settings say off, is a note.
+# Call it only inside `$( )`: the ERR trap cleared here must be that subshell's.
+_log_answer_port() {
+  local recorded="$1" system_uid="$2" file="$3" kind=WARN found=1
+  # shellcheck disable=SC2034  # set by the reader in its caller
+  local switch_digest="" check_digest=""
+  local effect="no permission prompt can be answered from the Queue page"
+  local fix="run 'glass-atrium queue-answer port' in your own terminal"
+  shift 3
+  trap - ERR
+  # shellcheck disable=SC2310  # each status is a verdict
+  if _ga_queue_answer_is_absent "${file}" || _ga_queue_answer_is_absent "${file%/*}"; then
+    found=0
+  elif ! set_answer_settings_stored "${system_uid}" "${file}" "$@"; then
+    log "  WARN : the answer settings in ${file} are not used, so ${effect}. The file and every folder above it must belong to the system account and be writable by no one else, and the file must have the form that glass-atrium queue-answer writes. To replace the file, ${fix}; it names what stands in its way. Answering then stays off until you switch it on again"
+  elif [[ -z "${recorded}" || "${recorded}" == "${ANSWER_SETTINGS_PORT}" ]]; then
+    found=0
+  else
+    [[ "${ANSWER_SETTINGS_LEVEL}" != off ]] || kind=note found=0
+    log "  ${kind} : the answer settings name monitor port ${ANSWER_SETTINGS_PORT}, but this install recorded port ${recorded}. While the two differ, ${effect}. Once the monitor runs on port ${recorded}, ${fix}"
   fi
   printf '%d\n' "${found}"
 }
