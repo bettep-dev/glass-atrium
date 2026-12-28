@@ -111,13 +111,15 @@ get_plist_environment() {
          print name "=" (/<string><\/string>/ ? "" : "given") }' "$1" | sort
 }
 
-@test "the monitor's plist holds its own variables alone, with an empty one for each that names code to the loader, Node or OpenSSL" {
+@test "the monitor's plist holds its own variables alone, with an empty one for each of the loader's, Node's and OpenSSL's that it has no use for" {
   local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
   local empty=(
     DYLD_FALLBACK_FRAMEWORK_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_IMAGE_SUFFIX
     DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_VERSIONED_FRAMEWORK_PATH DYLD_VERSIONED_LIBRARY_PATH
-    NODE_COMPILE_CACHE NODE_OPTIONS NODE_PATH
-    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES
+    NODE_COMPILE_CACHE NODE_DEBUG NODE_DEBUG_NATIVE NODE_ICU_DATA NODE_NO_WARNINGS NODE_OPTIONS NODE_PATH
+    NODE_PENDING_DEPRECATION NODE_PRESERVE_SYMLINKS NODE_PRESERVE_SYMLINKS_MAIN NODE_REDIRECT_WARNINGS
+    NODE_SKIP_PLATFORM_CHECK NODE_TLS_REJECT_UNAUTHORIZED NODE_V8_COVERAGE
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
   )
   for name in "${empty[@]}" LD_PRELOAD; do outside+=("${name}=/srv/outside"); done
   run env "${outside[@]}" GA_CONFIG_TOML="${FAKE_CONFIG}" GA_PLIST_OUT="${OUT}" "${REAL_RENDERER}"

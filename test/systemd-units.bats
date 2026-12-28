@@ -89,16 +89,19 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
 get_unit_environment() {
   local unit="${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
   {
-    sed -nE -e 's/^Environment="([A-Z_]+)="$/\1=/p' -e 's/^Environment="([A-Z_]+)=.+"$/\1=given/p' "${unit}"
+    sed -nE -e 's/^Environment="([^=]+)="$/\1=/p' -e 's/^Environment="([^=]+)=.+"$/\1=given/p' "${unit}"
     sed -n 's/^UnsetEnvironment=//p' "${unit}" | tr ' ' '\n' | sed -e 's/$/ taken away/'
   } | sort
 }
 
-@test "the monitor's unit holds its own variables alone, and takes away each that names code to the loader, Node or OpenSSL" {
+@test "the monitor's unit holds its own variables alone, and takes away each of the loader's, Node's and OpenSSL's that it has no use for" {
   local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
   local taken=(
-    LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD NODE_COMPILE_CACHE NODE_PATH
-    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES
+    LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD
+    NODE_COMPILE_CACHE NODE_DEBUG NODE_DEBUG_NATIVE NODE_ICU_DATA NODE_NO_WARNINGS NODE_PATH NODE_PENDING_DEPRECATION
+    NODE_PRESERVE_SYMLINKS NODE_PRESERVE_SYMLINKS_MAIN NODE_REDIRECT_WARNINGS NODE_SKIP_PLATFORM_CHECK
+    NODE_TLS_REJECT_UNAUTHORIZED NODE_V8_COVERAGE
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
   )
   for name in "${taken[@]}" DYLD_INSERT_LIBRARIES; do outside+=("${name}=/srv/outside"); done
   run env "${outside[@]}" bash "${RENDERER}"
@@ -112,8 +115,10 @@ get_unit_environment() {
   local unit plist
   bash "${RENDERER}" 2>/dev/null
   bash "${GA}/scripts/render-launchd-plists.sh" 2>/dev/null
-  unit="$(get_unit_environment | grep -oE '^(NODE|OPENSSL)_[A-Z_]+' | sort)"
-  plist="$(grep -oE '<key>(NODE|OPENSSL)_[A-Z_]+' "${GA_PLIST_OUT}/com.glass-atrium.monitor.plist" | sed -e 's/^<key>//' | sort)"
+  # Whatever is not the loader's, whose names differ by system
+  unit="$(get_unit_environment | sed -nE -e '/^LD_/d' -e 's/(=| taken away)$//p' | sort)"
+  plist="$(grep -B1 '<string></string>' "${GA_PLIST_OUT}/com.glass-atrium.monitor.plist" \
+    | sed -nE -e '/<key>DYLD_/d' -e 's/.*<key>([^<]+)<.*/\1/p' | sort)"
   [[ -n "${unit}" && "${unit}" == "${plist}" ]] || { diff <(echo "${unit}") <(echo "${plist}"); return 1; }
 }
 
