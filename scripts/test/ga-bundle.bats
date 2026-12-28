@@ -12,6 +12,9 @@ setup() {
   git -C "${REPO}" config user.email t@example.invalid
   put_commit code.txt 'one\ntwo\nthree' notes.md '# Notes\nold' made.json '0'
   git -C "${REPO}" worktree add -q -b other "${OTHER}"
+  # the project's own hook: refuses a merge that brings bad.txt
+  printf '#!/bin/sh\n[ ! -e bad.txt ] || { echo no bad file; exit 1; }\n' >"${REPO}/.git/hooks/pre-merge-commit"
+  chmod +x "${REPO}/.git/hooks/pre-merge-commit"
 }
 
 # put_commit FILE TEXT [FILE TEXT]... — commits the files on the branch checked out.
@@ -38,11 +41,13 @@ get_state() {
   git -C "${OTHER}" status --porcelain && git -C "${OTHER}" ls-files --stage
 }
 
-# run_bundle STATUS ARGUMENT... — runs the command in the repository; fails on another status or a changed state.
+# run_bundle STATUS ARGUMENT... — runs the command in FROM, the repository's top by default; fails on another status or a
+# changed state.
 run_bundle() {
   local before
   before="$(get_state)"
-  run --separate-stderr bash -c 'cd -- "$1" && bash "${@:2}"' _ "${REPO}" "${BATS_TEST_DIRNAME}/../ga-bundle.sh" "${@:2}"
+  run --separate-stderr bash -c 'cd -- "$1" && bash "${@:2}"' _ "${FROM:-${REPO}}" \
+    "${BATS_TEST_DIRNAME}/../ga-bundle.sh" "${@:2}"
   [[ "${status}" -eq "$1" && "$(get_state)" == "${before}" ]] \
     || { printf '%s\n' "status ${status}, wanted $1" "${output}" "${stderr}" "before: ${before}"; return 1; }
 }
@@ -98,6 +103,44 @@ has_lines() {
   has_lines 'to make anew' made.json
 }
 
+@test "a look gives the same answer from every folder of a repository and from its bare clone" {
+  local wanted from
+  mkdir "${REPO}/sub"
+  put_commit .ga-bundle 'both-sides notes.md' sub/notes.md 'old'
+  add_branch a main notes.md '# Notes\nfrom a\nold' sub/notes.md 'a'
+  add_branch b main notes.md '# Notes\nfrom b\nold'
+  add_branch c main sub/notes.md 'c'
+  git clone -q --bare "${REPO}" "${BATS_TEST_TMPDIR}/bare"
+  run_bundle 0 look main a b c
+  has_lines 'proposed set' main a b
+  has_lines 'left out' 'c: conflicts in sub/notes.md'
+  wanted="${output}"
+  for from in "${REPO}/sub" "${REPO}/.git" "${BATS_TEST_TMPDIR}/bare"; do
+    FROM="${from}" run_bundle 0 look main a b c
+    [[ "${output}" == "${wanted}" ]] || { printf 'from %s:\n%s\n' "${from}" "${output}"; return 1; }
+  done
+}
+
+@test "the setting settles the very file it names, whatever characters the name holds" {
+  put_commit .ga-bundle 'both-sides no[t]e*.md\nboth-sides a"\\b.md' 'no[t]e*.md' 'old' 'a"\b.md' 'old'
+  add_branch a main 'no[t]e*.md' 'a' 'a"\b.md' 'a' notes.md 'a'
+  add_branch b main 'no[t]e*.md' 'b' 'a"\b.md' 'b'
+  add_branch c main notes.md 'c'
+  run_bundle 0 look main a b c
+  has_lines 'proposed set' main a b
+  has_lines 'left out' 'c: conflicts in notes.md'
+}
+
+@test "the user's own git attributes hold beside the setting" {
+  put_commit .ga-bundle 'both-sides notes.md'
+  printf 'code.txt merge=union' >"${BATS_TEST_TMPDIR}/attributes"
+  git -C "${REPO}" config core.attributesFile "${BATS_TEST_TMPDIR}/attributes"
+  add_branch a main notes.md '# Notes\nfrom a\nold' code.txt 'A\ntwo\nthree'
+  add_branch b main notes.md '# Notes\nfrom b\nold' code.txt 'B\ntwo\nthree'
+  run_bundle 0 look main a b
+  has_lines 'proposed set' main a b
+}
+
 @test "a conflict git lists without a file keeps its branch out beside a file the setting settles" {
   mkdir "${REPO}/d"
   put_commit .ga-bundle 'both-sides notes.md' d/1 '1' d/2 '2'
@@ -126,30 +169,37 @@ has_lines() {
 @test "a branch, a setting or a git that gives no answer ends the look with no set" {
   add_branch a main new.txt 'a'
   add_branch odd main .ga-bundle 'run something'
+  add_branch named main .ga-bundle 'both-sides notes.md'
   mkdir "${BATS_TEST_TMPDIR}/bin"
-  printf '#!/bin/sh\n[ "$1" != merge-tree ] || exit 129\nexec "%s" "$@"\n' "$(command -v git)" >"${BATS_TEST_TMPDIR}/bin/git"
+  printf '#!/bin/sh\n[ "$1" != "${UNKNOWN:-}" ] || exit 129\nexec "%s" "$@"\n' "$(command -v git)" >"${BATS_TEST_TMPDIR}/bin/git"
   chmod +x "${BATS_TEST_TMPDIR}/bin/git"
   run_bundle 69 look main a missing
   [[ -z "${output}" && "${stderr}" == *'cannot read missing'* ]] || return 1
   run_bundle 69 look odd a
   [[ -z "${output}" && "${stderr}" == *'cannot read line 1 of .ga-bundle in odd'* ]] || return 1
-  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look main a
-  [[ -z "${output}" && "${stderr}" == *'git 2.38 or later'* ]]
+  UNKNOWN=merge-tree PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look main a
+  [[ -z "${output}" && "${stderr}" == *'git 2.38 or later'* ]] || return 1
+  UNKNOWN=var PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look named a
+  [[ -z "${output}" && "${stderr}" == *'git 2.42 or later'* ]]
 }
 
 @test "a join makes one merge commit per branch of the set, on the new branch in the new worktree" {
-  put_commit .ga-bundle 'both-sides notes.md\nmade-anew made.json'
+  mkdir "${REPO}/sub"
+  add_branch d main notes.md '# Notes\nfrom d\nold' made.json '2'
+  chmod +x "${REPO}/notes.md"
+  put_commit .ga-bundle 'both-sides notes.md\nmade-anew made.json' notes.md '# Notes\nold'
   add_branch a main code.txt 'A\ntwo\nthree' notes.md '# Notes\nfrom a\nold' made.json '1'
   add_branch c main code.txt 'C\ntwo\nthree'
   add_branch b main code.txt 'one\ntwo\nB'
-  add_branch d main notes.md '# Notes\nfrom d\nold' made.json '2'
-  run_bundle 0 join "${NEW}" bundle main a c b d
+  FROM="${REPO}/sub" run_bundle 0 join --message $'- [x] Merge {branch} into {new-branch}\n\nModel: m' \
+    ../../new bundle main a c b d
   has_lines "joined in ${NEW} on bundle" main a b d
   [[ "$(git -C "${NEW}" log -3 --first-parent --format=%P)" == \
     "$(git -C "${NEW}" rev-parse HEAD~1 d HEAD~2 b main a | paste -d ' ' - -)" ]] \
     && [[ "$(git -C "${NEW}" branch --show-current)" == bundle && -z "$(git -C "${NEW}" status --porcelain)" ]] \
     && [[ "$(<"${NEW}/code.txt")" == $'A\ntwo\nB' && "$(<"${NEW}/made.json")" == 1 ]] \
-    && [[ "$(<"${NEW}/notes.md")" == $'# Notes\nfrom a\nfrom d\nold' ]]
+    && [[ "$(<"${NEW}/notes.md")" == $'# Notes\nfrom a\nfrom d\nold' && -x "${NEW}/notes.md" ]] \
+    && [[ "$(git -C "${NEW}" log -1 --format=%B)" == $'- [x] Merge d into bundle\n\nModel: m' ]]
 }
 
 @test "a merge the project's hook refuses is taken back, its branch is named, and the rest is joined" {
@@ -158,12 +208,23 @@ has_lines() {
   add_branch clean main bad.txt 'x'
   add_branch settled main notes.md '# Notes\nfrom settled\nold' bad.txt 'x'
   add_branch b main notes.md '# Notes\nfrom b\nold'
-  printf '#!/bin/sh\n[ ! -e bad.txt ] || { echo no bad file; exit 1; }\n' >"${REPO}/.git/hooks/pre-merge-commit"
-  chmod +x "${REPO}/.git/hooks/pre-merge-commit"
   run_bundle 0 join "${NEW}" bundle main a clean settled b
   has_lines "joined in ${NEW} on bundle" main a b
-  [[ "${output}" == *$'\n  clean: the merge was refused: no bad file'*$'\n  settled: the merge was refused: no bad file'* ]] \
+  [[ "${output}" == *$'\n  clean: the merge was refused: no bad file'* ]] \
+    && [[ "${output}" == *$'\n  settled: the merge was refused: Auto-merging notes.md; no bad file'* ]] \
     && [[ ! -e "${NEW}/bad.txt" && -z "$(git -C "${NEW}" status --porcelain)" ]]
+}
+
+@test "a join takes the branches that only a refused one kept out" {
+  add_branch base main one.txt '1'
+  add_branch top base bad.txt 'x' code.txt 'T\ntwo\nthree'
+  add_branch c main code.txt 'C\ntwo\nthree'
+  add_branch d c two.txt '2'
+  run_bundle 0 join "${NEW}" bundle main top base d c
+  has_lines 'proposed set' main top
+  has_lines "joined in ${NEW} on bundle" main base d
+  [[ "${output}" == *$'\n  c: d holds all of it\n'* ]] \
+    && [[ "$(git -C "${NEW}" log -2 --first-parent --format=%s)" == $'Merge d into bundle\nMerge base into bundle' ]]
 }
 
 @test "a join makes nothing without an answer, a free place or a branch that fits" {

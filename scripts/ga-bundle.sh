@@ -17,23 +17,26 @@ unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 # Number 0 is the target, the others are the branches in the given order; ALL and TAKEN list numbers, a line each.
 NAMES=() SHAS=() BASES=() REASONS=() ALL="" TAKEN=""
 # The files the setting names, a line each.
-BOTH_SIDES=$'\n' MADE_ANEW=$'\n'
-FOLDER="" BUNDLE="" SCRATCH=""
+BOTH_SIDES="" MADE_ANEW=""
+FOLDER="" BUNDLE="" SCRATCH="" MESSAGE='Merge {branch} into {new-branch}'
 
 usage() {
   cat <<TEXT
 Usage, inside the repository of the branches:
   ga-bundle.sh look <target> <branch>...
-  ga-bundle.sh join <folder> <new-branch> <target> <branch>...
+  ga-bundle.sh join [--message <text>] <folder> <new-branch> <target> <branch>...
 
 look shows whether each branch joins the target and each other one, names the files that conflict, and proposes the set
 that fits, taken in the given order. It changes no branch, no index and no file. join does the same, then makes a
 worktree of the target in the new folder, on the new branch, and joins the set there, one merge commit per branch. The
-project's hooks run: a merge one refuses is taken back, and its branch is left out.
+project's hooks run: a merge one refuses is taken back and its branch left out, and a branch that only fits without it
+is joined. The text is the message of each merge, with {branch} and {new-branch} for the names; without it, the message
+is "${MESSAGE}".
 
 A conflict keeps its branch out, except in a file that ${SETTING} in the target's own commit names, one per line:
   both-sides <file>   the lines of both sides are kept
   made-anew <file>    the target's side is kept, and the file is to be made anew after the join
+Where one side deletes such a file, or the project's .gitattributes gives it a merge of its own, git may still conflict.
 
 Exit status: 0 done, each branch left out is named · ${EXIT_NONE} join: no branch was joined · ${EXIT_USAGE} usage ·
 ${EXIT_NO_ANSWER} a branch, the setting or git gives no answer · ${EXIT_STUCK} the new worktree stands as git left it ·
@@ -47,7 +50,7 @@ end() {
   exit "$1"
 }
 
-no_answer() { end "${EXIT_NO_ANSWER}" "$1"; }
+fail_unanswered() { end "${EXIT_NO_ANSWER}" "$1"; }
 
 cleanup() {
   if ga_guard_path "${SCRATCH}"; then rm -rf -- "${SCRATCH:?}"; fi
@@ -57,20 +60,31 @@ main() {
   case "${1:-}" in
     look) shift ;;
     join)
-      FOLDER="${2:-}" BUNDLE="${3:-}"
+      shift
+      if [[ "${1:-}" == --message && -n "${2:-}" ]]; then
+        MESSAGE="$2"
+        shift 2
+      fi
+      FOLDER="${1:-}" BUNDLE="${2:-}"
       require_free_place
-      shift 3
+      shift 2
       ;;
     -h | --help) usage && return ;;
     *) end "${EXIT_USAGE}" "unknown form (see --help)" ;;
   esac
+  run_form "$@"
+}
+
+# Looks at target $1 and the branches behind it, and joins them where a folder is given.
+run_form() {
   (($# > 1)) || end "${EXIT_USAGE}" "a target and at least one branch are needed (see --help)"
-  SCRATCH="$(ga_mktemp_dir_resolved -t ga-bundle.XXXXXX)" || no_answer "no scratch folder"
+  enter_top
+  SCRATCH="$(ga_mktemp_dir_resolved -t ga-bundle.XXXXXX)" || fail_unanswered "no scratch folder"
   trap cleanup EXIT
   load_commits "$@"
   load_setting
   print_pairs
-  build_set commit_scratch "${ALL}"
+  build_set commit_scratch
   print_set "proposed set"
   [[ -z "${FOLDER}" ]] || join_set
 }
@@ -83,16 +97,24 @@ require_free_place() {
   ! git show-ref --verify --quiet "refs/heads/${BUNDLE}" || end "${EXIT_REFUSED}" "the branch exists already: ${BUNDLE}"
 }
 
+# Goes to the top of the worktree: git names files in conflict from the caller's folder on, the setting from the top on.
+enter_top() {
+  local top
+  top="$(git rev-parse --show-cdup)" || fail_unanswered "no repository here"
+  [[ -z "${FOLDER}" || "${FOLDER}" == /* ]] || FOLDER="${PWD}/${FOLDER}"
+  [[ -z "${top}" ]] || CDPATH="" cd -- "${top}"
+}
+
 load_commits() {
   local name sha base
   for name in "$@"; do
-    sha="$(git rev-parse --verify --quiet "${name}^{commit}")" || no_answer "cannot read ${name}"
-    base="$(git merge-base "${SHAS[0]:-${sha}}" "${sha}")" || no_answer "${name} shares no history with $1"
+    sha="$(git rev-parse --verify --quiet "${name}^{commit}")" || fail_unanswered "cannot read ${name}"
+    base="$(git merge-base "${SHAS[0]:-${sha}}" "${sha}")" || fail_unanswered "${name} shares no history with $1"
     ALL+="${#SHAS[@]}"$'\n'
     NAMES+=("${name}") SHAS+=("${sha}") BASES+=("${base}") REASONS+=("")
   done
   git merge-tree --write-tree "${SHAS[0]}" "${SHAS[0]}" >/dev/null \
-    || no_answer "this git cannot look whether branches join (merge-tree --write-tree, git 2.38 or later)"
+    || fail_unanswered "this git cannot look whether branches join (merge-tree --write-tree, git 2.38 or later)"
 }
 
 load_setting() {
@@ -105,25 +127,39 @@ load_setting() {
     case "${kind}" in
       both-sides) BOTH_SIDES+="${file}"$'\n' ;;
       made-anew) MADE_ANEW+="${file}"$'\n' ;;
-      *) no_answer "cannot read line ${line} of ${SETTING} in ${NAMES[0]}" ;;
+      *) fail_unanswered "cannot read line ${line} of ${SETTING} in ${NAMES[0]}" ;;
     esac
   done <"${SCRATCH}/setting"
+  [[ -z "${BOTH_SIDES}${MADE_ANEW}" ]] || write_attributes
 }
 
-# Writes file $2 of commit or tree $1 to scratch file $3 and sets its MODE and OID; all are empty where it has none.
+# Writes file $2 of commit or tree $1 to scratch file $3, empty where it has none.
 write_file() {
-  local entry _
-  entry="$(git --literal-pathspecs ls-tree --full-tree "$1" "$2")" || no_answer "cannot read $2 in $1"
-  IFS=$' \t' read -r MODE _ OID _ <<<"${entry}"
-  : >"${SCRATCH}/$3"
-  [[ -z "${OID}" ]] || git cat-file blob "${OID}" >"${SCRATCH}/$3" || no_answer "cannot read $2 in $1"
+  local entry
+  entry="$(git --literal-pathspecs ls-tree --full-tree "$1" "$2")" || fail_unanswered "cannot read $2 in $1"
+  { [[ -z "${entry}" ]] || git cat-file blob "$1:$2"; } >"${SCRATCH}/$3" || fail_unanswered "cannot read $2 in $1"
+}
+
+# Writes the attributes under which git itself settles the files of the setting, below the user's own, whose file they
+# stand in for.
+write_attributes() {
+  local own status=0
+  # a name is escaped as a pattern, then as a quoted string; the slash ties it to the top
+  local -a escape=(-e 's/[\\*?[]/\\&/g' -e 's/[\\"]/\\&/g')
+  own="$(git var GIT_ATTR_GLOBAL)" || status=$?
+  ((status <= 1)) || fail_unanswered "this git cannot settle the files ${SETTING} names (git 2.42 or later)"
+  {
+    [[ ! -r "${own}" ]] || cat -- "${own}"
+    LC_ALL=C sed "${escape[@]}" -e 's|..*|"/&" merge=union|' <<<$'\n'"${BOTH_SIDES}"
+    LC_ALL=C sed "${escape[@]}" -e 's|..*|"/&" merge=ga-bundle-target|' <<<"${MADE_ANEW}"
+  } >"${SCRATCH}/attributes"
 }
 
 # True when commit $1 is commit $2 or in its history.
 is_in() {
   local status=0
   git merge-base --is-ancestor "$1" "$2" || status=$?
-  ((status <= 1)) || no_answer "git cannot compare $1 and $2"
+  ((status <= 1)) || fail_unanswered "git cannot compare $1 and $2"
   return "${status}"
 }
 
@@ -148,55 +184,35 @@ print_pairs() {
 }
 
 # Looks whether commit $1, made of the numbers in TAKEN, and branch number $2 join. Sets JUDGED, the joined tree,
-# SETTLED, the files the setting settled, and STOP, why the branch stays out: empty = it joins.
+# OPTIONS, those git joins them under, SETTLED, the files the setting settled, and STOP, why the branch stays out:
+# empty = it joins.
 judge() {
-  local status=0 answer
-  STOP="" SETTLED=""
-  answer="$(LC_ALL=C git -c core.quotePath=false merge-tree --write-tree --name-only "$1" "${SHAS[$2]}")" || status=$?
-  JUDGED="${answer%%$'\n'*}"
-  # git answers 1 for a conflict and for a commit it cannot read alike; only a conflict comes with a tree
-  [[ "${status}" -le 1 && "${JUDGED}" =~ ^[0-9a-f]+$ ]] || no_answer "git has no answer for ${NAMES[$2]}"
-  ((status == 0)) || settle_conflicts "$1" "${SHAS[$2]}" "${answer#*$'\n'}"
+  SETTLED="" OPTIONS=(-c core.quotePath=false)
+  merge_trees "$1" "$2"
+  if [[ -n "${STOP}" && -e "${SCRATCH}/attributes" ]]; then
+    SETTLED="${FILES}"
+    OPTIONS+=(-c "core.attributesFile=${SCRATCH}/attributes" -c merge.ga-bundle-target.driver=true)
+    merge_trees "$1" "$2"
+  fi
   [[ -n "${STOP}" ]] || find_lost_line "$1" "$2"
 }
 
-# Settles the conflicts of commits $1 and $2 that $3 lists, in JUDGED, or sets STOP.
-settle_conflicts() {
-  local text=$'\n'"$3" file left="" info="" others
-  # the kinds that need not list a file, a directory renamed in two ways for one
-  others="$(awk '/^CONFLICT/ && !/^CONFLICT \((content|add\/add|modify\/delete)\)/' <<<"${text#*$'\n\n'}")"
-  for file in ${text%%$'\n\n'*}; do
-    if settle_file "$1" "$2" "${file}"; then
-      SETTLED+="${SETTLED:+, }${file}"
-      # mode 0 takes the file out, whatever object is named with it
-      info+="${MODE:-0} ${OID:-${JUDGED}}"$'\t'"${file}"$'\n'
-    else
-      left+="${left:+, }${file}"
-    fi
-  done
-  if [[ -n "${left}${others}" ]]; then
-    STOP="conflicts in ${left:-the folders}${others:+ (${others//$'\n'/; })}"
-    return
-  fi
-  JUDGED="$(
-    export GIT_INDEX_FILE="${SCRATCH}/index"
-    git read-tree "${JUDGED}" && printf '%s' "${info}" | git update-index --index-info && git write-tree
-  )" || no_answer "git cannot write the joined tree"
-}
-
-# Sets MODE and OID to what the setting makes of file $3 in commits $1 and $2; status 1 = it does not settle the file,
-# because it does not name it or a side has no lines to keep.
-settle_file() {
-  local base
-  write_file "$1" "$3" ours
-  [[ "${MADE_ANEW}" != *$'\n'"$3"$'\n'* ]] || return 0
-  [[ "${BOTH_SIDES}" == *$'\n'"$3"$'\n'* && "${MODE}" == 100* ]] || return 1
-  base="$(git merge-base "$1" "$2")" || no_answer "git cannot compare $1 and $2"
-  write_file "${base}" "$3" base
-  write_file "$2" "$3" theirs
-  [[ "${MODE}" == 100* ]] || return 1
-  git merge-file --union --quiet "${SCRATCH}"/{ours,base,theirs} || return 1
-  OID="$(git hash-object -w --no-filters "${SCRATCH}/ours")" || no_answer "git cannot write $3"
+# Merges commit $1 and branch number $2 in git's objects alone. Sets JUDGED, FILES, those in conflict, and STOP.
+merge_trees() {
+  local status=0 answer
+  STOP=""
+  answer="$(LC_ALL=C git "${OPTIONS[@]}" merge-tree --write-tree --name-only "$1" "${SHAS[$2]}")" || status=$?
+  JUDGED="${answer%%$'\n'*}"
+  # git answers 1 for a conflict and for a commit it cannot read alike; only a conflict comes with a tree
+  [[ "${status}" -le 1 && "${JUDGED}" =~ ^[0-9a-f]+$ ]] || fail_unanswered "git has no answer for ${NAMES[$2]}"
+  ((status == 1)) || return 0
+  answer=$'\n'"${answer#*$'\n'}"
+  FILES="${answer%%$'\n\n'*}"
+  # some kinds list no file, a directory renamed in two ways for one
+  [[ -n "${FILES}" ]] || FILES=$'\n'"the folders ($(awk '/^CONFLICT/' <<<"${answer}"))"
+  FILES="${FILES#$'\n'}"
+  FILES="${FILES//$'\n'/, }"
+  STOP="conflicts in ${FILES}"
 }
 
 # Sets STOP where a both-sides file in JUDGED lacks a line that branch number $2 added, or one that commit $1 holds
@@ -220,12 +236,13 @@ find_lost_line() {
   done
 }
 
-# Takes the numbers in $2 in their order, each where it fits TIP, the target with those taken before it; $1 is the
-# function that moves TIP on, or sets STOP.
+# Takes the branches in their order, each where it fits TIP, the target with those taken before it; $1 is the function
+# that moves TIP on, or sets STOP.
 build_set() {
   local index
   TIP="${SHAS[0]}" TAKEN=$'0\n'
-  for index in $2; do
+  for index in ${ALL}; do
+    REASONS[index]=""
     ! is_in "${SHAS[index]}" "${TIP}" || continue
     judge "${TIP}" "${index}"
     [[ -n "${STOP}" ]] || "$1" "${index}"
@@ -237,7 +254,7 @@ build_set() {
 # A commit no name points to: the next branch is judged against it.
 commit_scratch() {
   TIP="$(git -c user.name=ga-bundle -c user.email=ga-bundle@localhost \
-    commit-tree -p "${TIP}" -p "${SHAS[$1]}" -m look "${JUDGED}")" || no_answer "git cannot write a commit"
+    commit-tree -p "${TIP}" -p "${SHAS[$1]}" -m look "${JUDGED}")" || fail_unanswered "git cannot write a commit"
 }
 
 # Prints the target with the branches taken under title $1, then those left out and the files to make anew.
@@ -257,39 +274,33 @@ print_set() {
     printf '  %s: %s\n' "${NAMES[index]}" "${reason}"
   done
   printf 'to make anew after the join\n'
-  [[ "${MADE_ANEW}" != $'\n' ]] || printf '  none is named in %s\n' "${SETTING}"
+  [[ -n "${MADE_ANEW}" ]] || printf '  none is named in %s\n' "${SETTING}"
   for file in ${MADE_ANEW}; do printf '  %s\n' "${file}"; done
 }
 
 join_set() {
   [[ "${TAKEN}" != $'0\n' ]] || end "${EXIT_NONE}" "no branch fits, nothing was made"
   # detached first: a worktree git cannot make would leave its new branch behind
-  git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}" || no_answer "git cannot make ${FOLDER}"
+  git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}" || fail_unanswered "git cannot make ${FOLDER}"
   CDPATH="" cd -- "${FOLDER}"
   git switch --quiet --no-track -c "${BUNDLE}" || end "${EXIT_STUCK}" "git cannot make the branch in ${FOLDER}"
-  build_set merge_branch "${TAKEN}"
-  print_set "joined in ${FOLDER} on ${BUNDLE}"
+  build_set merge_branch
+  print_set "joined in ${PWD} on ${BUNDLE}"
   [[ "${TAKEN}" != $'0\n' ]] || exit "${EXIT_NONE}"
 }
 
 # Merges branch number $1 into the new worktree, or takes the merge back and sets STOP.
 merge_branch() {
-  local message="Merge ${NAMES[$1]} into ${BUNDLE}" said state
-  if ! said="$(git merge --no-ff -m "${message}" "${SHAS[$1]}" 2>&1)" \
-    && { [[ -z "${SETTLED}" ]] || ! said="$(commit_settled "${message}" 2>&1)"; }; then
+  local message="${MESSAGE}" said state
+  message=${message//\{new-branch\}/"${BUNDLE}"}
+  message=${message//\{branch\}/"${NAMES[$1]}"}
+  if ! said="$(git "${OPTIONS[@]}" merge --no-ff -m "${message}" "${SHAS[$1]}" 2>&1)"; then
     STOP="the merge was refused: ${said//$'\n'/; }"
     ! git rev-parse --verify --quiet MERGE_HEAD >/dev/null || git merge --abort || true
     state="$(git rev-parse HEAD && git status --porcelain --untracked-files=no)" || state=""
     [[ "${state}" == "${TIP}" ]] || end "${EXIT_STUCK}" "a refused merge cannot be taken back in ${FOLDER}"
   fi
   TIP="$(git rev-parse HEAD)"
-}
-
-# Ends a merge that stopped at the files of the setting with the judged tree and message $1. git runs no
-# pre-merge-commit hook then.
-commit_settled() {
-  git rev-parse --verify --quiet MERGE_HEAD >/dev/null && git read-tree --reset -u "${JUDGED}" \
-    && git hook run --ignore-missing pre-merge-commit && git commit --quiet -m "$1"
 }
 
 main "$@"
