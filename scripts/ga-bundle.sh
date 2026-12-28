@@ -34,7 +34,7 @@ is joined. The text is the message of each merge, with {branch} and {new-branch}
 is "${MESSAGE}".
 
 A conflict keeps its branch out, except in a file that ${SETTING} in the target's own commit names, one per line:
-  both-sides <file>   the lines of both sides are kept
+  both-sides <file>   the lines of both sides are kept; one that both add may stand twice
   made-anew <file>    the target's side is kept, and the file is to be made anew after the join
 Where one side deletes such a file, or the project's .gitattributes gives it a merge of its own, git may still conflict.
 
@@ -111,7 +111,7 @@ load_commits() {
     sha="$(git rev-parse --verify --quiet "${name}^{commit}")" || fail_unanswered "cannot read ${name}"
     base="$(git merge-base "${SHAS[0]:-${sha}}" "${sha}")" || fail_unanswered "${name} shares no history with $1"
     ALL+="${#SHAS[@]}"$'\n'
-    NAMES+=("${name}") SHAS+=("${sha}") BASES+=("${base}") REASONS+=("")
+    NAMES+=("${name}") SHAS+=("${sha}") BASES+=("${base}")
   done
   git merge-tree --write-tree "${SHAS[0]}" "${SHAS[0]}" >/dev/null \
     || fail_unanswered "this git cannot look whether branches join (merge-tree --write-tree, git 2.38 or later)"
@@ -187,7 +187,8 @@ print_pairs() {
 # OPTIONS, those git joins them under, SETTLED, the files the setting settled, and STOP, why the branch stays out:
 # empty = it joins.
 judge() {
-  SETTLED="" OPTIONS=(-c core.quotePath=false)
+  # any other style keeps a line that both sides add at one place once, and cuts one of two entries short
+  SETTLED="" OPTIONS=(-c core.quotePath=false -c merge.conflictStyle=diff3)
   merge_trees "$1" "$2"
   if [[ -n "${STOP}" && -e "${SCRATCH}/attributes" ]]; then
     SETTLED="${FILES}"
@@ -279,11 +280,17 @@ print_set() {
 }
 
 join_set() {
+  local stands="git ended with an error, and what it made stands: before the next call take away the worktree ${FOLDER}"
+  stands+=" (git worktree remove) and, if it is there, the branch ${BUNDLE}"
   [[ "${TAKEN}" != $'0\n' ]] || end "${EXIT_NONE}" "no branch fits, nothing was made"
   # detached first: a worktree git cannot make would leave its new branch behind
-  git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}" || fail_unanswered "git cannot make ${FOLDER}"
+  if ! git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}"; then
+    # the error of the project's post-checkout hook is git's own, with the worktree made
+    [[ ! -e "${FOLDER}" ]] || end "${EXIT_STUCK}" "${stands}"
+    fail_unanswered "git cannot make ${FOLDER}"
+  fi
   CDPATH="" cd -- "${FOLDER}"
-  git switch --quiet --no-track -c "${BUNDLE}" || end "${EXIT_STUCK}" "git cannot make the branch in ${FOLDER}"
+  git switch --quiet --no-track -c "${BUNDLE}" || end "${EXIT_STUCK}" "${stands}"
   build_set merge_branch
   print_set "joined in ${PWD} on ${BUNDLE}"
   [[ "${TAKEN}" != $'0\n' ]] || exit "${EXIT_NONE}"

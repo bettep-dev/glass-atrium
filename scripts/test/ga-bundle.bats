@@ -36,7 +36,7 @@ add_branch() {
 
 get_state() {
   git -C "${REPO}" for-each-ref | grep -v 'refs/heads/bundle$'
-  git -C "${REPO}" worktree list | grep -v '\[bundle\]$'
+  git -C "${REPO}" worktree list | grep -v '/new '
   git -C "${REPO}" status --porcelain && git -C "${REPO}" ls-files --stage
   git -C "${OTHER}" status --porcelain && git -C "${OTHER}" ls-files --stage
 }
@@ -166,12 +166,30 @@ has_lines() {
   has_lines 'left out' 'drops: notes.md would lose a line of keeps: shared'
 }
 
+@test "entries of two branches that share a line both stand whole in a both-sides file after the join" {
+  local file whole='# Notes\n- first\n  shared\n- second\n  shared\nold'
+  git -C "${REPO}" config merge.conflictStyle merge
+  # own.md never conflicts: the project's own attribute joins it, not the setting
+  put_commit .ga-bundle 'both-sides notes.md\nboth-sides own.md' own.md '# Notes\nold' .gitattributes 'own.md merge=union'
+  add_branch a main notes.md '# Notes\n- first\n  shared\nold' own.md '# Notes\n- first\n  shared\nold'
+  add_branch b main notes.md '# Notes\n- second\n  shared\nold'
+  add_branch c main own.md '# Notes\n- second\n  shared\nold'
+  run_bundle 0 join "${NEW}" bundle main a b c
+  has_lines "joined in ${NEW} on bundle" main a b c
+  for file in notes.md own.md; do
+    printf '%b\n' "${whole}" | diff - "${NEW}/${file}" || { echo "${file}"; return 1; }
+  done
+}
+
 @test "a branch, a setting or a git that gives no answer ends the look with no set" {
+  local pair answer
   add_branch a main new.txt 'a'
   add_branch odd main .ga-bundle 'run something'
   add_branch named main .ga-bundle 'both-sides notes.md'
   mkdir "${BATS_TEST_TMPDIR}/bin"
-  printf '#!/bin/sh\n[ "$1" != "${UNKNOWN:-}" ] || exit 129\nexec "%s" "$@"\n' "$(command -v git)" >"${BATS_TEST_TMPDIR}/bin/git"
+  # stands in for git: ends a call that holds UNKNOWN with the status and the text of ANSWER
+  printf '#!/bin/sh\ncase " $* " in *" "${UNKNOWN:-none}" "*) set -- ${ANSWER:-129}; echo "$2"; exit "$1" ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"${BATS_TEST_TMPDIR}/bin/git"
   chmod +x "${BATS_TEST_TMPDIR}/bin/git"
   run_bundle 69 look main a missing
   [[ -z "${output}" && "${stderr}" == *'cannot read missing'* ]] || return 1
@@ -180,7 +198,13 @@ has_lines() {
   UNKNOWN=merge-tree PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look main a
   [[ -z "${output}" && "${stderr}" == *'git 2.38 or later'* ]] || return 1
   UNKNOWN=var PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look named a
-  [[ -z "${output}" && "${stderr}" == *'git 2.42 or later'* ]]
+  [[ -z "${output}" && "${stderr}" == *'git 2.42 or later'* ]] || return 1
+  pair="$(git -C "${REPO}" rev-parse main a | paste -s -d ' ' -)"
+  for answer in 1 "129 $(git -C "${REPO}" rev-parse 'main^{tree}')"; do
+    ANSWER="${answer}" UNKNOWN="merge-tree * ${pair}" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look main a
+    [[ "${output}" != *'main + a'* && "${stderr}" == *'git has no answer for a'* ]] \
+      || { printf 'git answers %s:\n%s\n%s\n' "${answer}" "${output}" "${stderr}"; return 1; }
+  done
 }
 
 @test "a join makes one merge commit per branch of the set, on the new branch in the new worktree" {
@@ -238,4 +262,18 @@ has_lines() {
   run_bundle 64 join "${NEW}" bundle main
   run_bundle 1 join "${NEW}" bundle main late
   [[ ! -e "${NEW}" && -z "$(git -C "${REPO}" branch --list bundle)" ]]
+}
+
+@test "a worktree git made although the project's hook ended with an error is named, with what to do" {
+  local hook
+  add_branch a main new.txt 'a'
+  # the second one fails only once the branch is made
+  for hook in 'exit 3' '[ "$1" != "$2" ]'; do
+    printf '#!/bin/sh\n%s\n' "${hook}" >"${REPO}/.git/hooks/post-checkout"
+    chmod +x "${REPO}/.git/hooks/post-checkout"
+    run_bundle 70 join "${NEW}" bundle main a
+    [[ -e "${NEW}/code.txt" && "${stderr}" == *"take away the worktree ${NEW}"* ]] \
+      || { printf 'hook %s:\n%s\n' "${hook}" "${stderr}"; return 1; }
+    git -C "${REPO}" worktree remove "${NEW}"
+  done
 }
