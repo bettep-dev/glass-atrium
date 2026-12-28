@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# wiki-lock.bats — pins the helper's two lock-dir removals (dead-holder reap, owner release) and
-# its load-time dependency on the shared path guard.
+# wiki-lock.bats — pins the helper's two lock-dir removals (reap of a holder that is gone, owner
+# release) and its load-time dependency on the shared path guard.
 #
 # Each test points the lock root and the pre-upgrade /tmp root at its own temp dirs
 # (WIKI_LOCK_ROOT / WIKI_LOCK_LEGACY_ROOT), so no test touches the real /tmp.
@@ -33,6 +33,38 @@ seed_dead_holder_lock() {
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"reaped stale lock (dead pid=${DEAD_PID})"* ]] || return 1
   [ "$(cat "${LOCK_DIR}/pid")" != "${DEAD_PID}" ]
+}
+
+@test "a lock whose recorded number now belongs to another process is reaped and taken over" {
+  mkdir -p -- "${LOCK_DIR}"
+  printf '%s\n' "$$" >"${LOCK_DIR}/pid"
+  printf '%s Thu Jan  1 00:00:00 1970\n' "$$" >"${LOCK_DIR}/holder"
+  run bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- test -d "${LOCK_DIR}"
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"reaped stale lock (pid=$$ now belongs to another process)"* ]]
+}
+
+@test "a running holder keeps the lock for a caller in another zone or locale" {
+  local row name caller_tz caller_locale
+  # A POSIX zone string: it needs no zone files.
+  for row in "zone|EST5|C" "locale|JST-9|de_DE.UTF-8"; do
+    IFS='|' read -r name caller_tz caller_locale <<<"${row}"
+    # The command run under the lock is the other caller, so the holder is alive while it is judged.
+    run env TZ=JST-9 LC_ALL=C bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- \
+      env TZ="${caller_tz}" LC_ALL="${caller_locale}" bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+    [[ "${status}" -eq 2 && "${output}" != *reaped* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "a running holder without a start time of its own on record is judged by its number and keeps the lock" {
+  local name
+  mkdir -p -- "${LOCK_DIR}"
+  printf '%s\n' "$$" >"${LOCK_DIR}/pid"
+  for name in "a lock from a version that recorded none" "the start time of another number"; do
+    [[ "${name}" != *"another number" ]] || printf '%s Thu Jan  1 00:00:00 1970\n' "${DEAD_PID}" >"${LOCK_DIR}/holder"
+    run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+    [[ "${status}" -eq 2 && "$(cat "${LOCK_DIR}/pid")" == "$$" ]] || { echo "${name}: ${output}"; return 1; }
+  done
 }
 
 @test "the lock root is tightened by a chmod that takes every word after the mode as a file" {

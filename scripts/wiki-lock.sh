@@ -7,8 +7,9 @@
 # Strategy: atomic `mkdir` advisory lock — POSIX-portable + race-free (mkdir of an
 # existing dir fails atomically). Stock macOS has no flock(1), so this is the only path.
 #
-# Owner model (exclusion-critical): the lock records the REAL holder's PID; a stale
-# lock is reaped only when kill -0 shows that holder dead. Full rationale at acquire_lock().
+# Owner model (exclusion-critical): the lock records the REAL holder's PID and start time; a
+# stale lock is reaped only when that holder is gone: its PID answers to no process, or to one
+# that started at another time. Full rationale at acquire_lock().
 #
 # Interface:
 #   wiki-lock.sh acquire <name> [timeout_sec]   # exit 0 on success, 2 on timeout
@@ -20,8 +21,8 @@
 #   contention) · exit 64 on a usage error.
 #
 # Lock dir: <data root>/run/locks/wiki-lock-<name>.lock (the directory itself is the
-# token), data root = ${GA_DATA_ROOT:-$HOME/.glass-atrium}. Contains the holder PID + an
-# acquire timestamp for debugging.
+# token), data root = ${GA_DATA_ROOT:-$HOME/.glass-atrium}. Contains the holder PID, its start
+# time + an acquire timestamp for debugging.
 #
 # Why not /tmp: /tmp is shared with every local account, so another user could pre-create
 # the lock dir with a live pid (a standing denial of the wiki jobs) or own it outright.
@@ -125,7 +126,39 @@ is_older_than_min() {
   [[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null || true)" ]]
 }
 
-# Reap a stale lock: its recorded holder is dead, or it has no pid file and is older than
+# get_process_start <pid> — when the process started, empty when that cannot be read. One zone and
+# one locale for ps, so every caller reads the same text. Linux: the kernel's own count since the
+# boot, with the boot's id, because ps works the time out of the clock there and two readings of one
+# process can lie a second apart.
+get_process_start() {
+  local stat_line boot_id fields
+  if [[ ! -r /proc/self/stat || ! -r /proc/sys/kernel/random/boot_id ]]; then
+    LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart= 2>/dev/null || true
+    return 0
+  fi
+  { stat_line="$(<"/proc/$1/stat")" && boot_id="$(</proc/sys/kernel/random/boot_id)"; } 2>/dev/null || return 0
+  # The program's name stands in parentheses and may hold anything; the start is the 20th field behind it.
+  IFS=' ' read -r -a fields <<<"${stat_line##*) }"
+  [[ -z "${fields[19]:-}" ]] || printf '%s@%s\n' "${fields[19]}" "${boot_id}"
+}
+
+# get_gone_reason <lock dir> <pid> — why the recorded holder is gone, empty while it may still hold
+# the lock. Without a start time for that very pid (a lock from a version that recorded none, or one
+# being taken right now) the pid alone decides: a running process keeps the lock.
+get_gone_reason() {
+  local lock_dir="$1" owner_pid="$2" recorded start
+  if ! kill -0 "${owner_pid}" 2>/dev/null; then
+    printf 'dead pid=%s\n' "${owner_pid}"
+    return 0
+  fi
+  recorded="$(cat "${lock_dir}/holder" 2>/dev/null || true)"
+  start="$(get_process_start "${owner_pid}")"
+  if [[ -n "${start}" && "${recorded}" == "${owner_pid} "* && "${recorded}" != "${owner_pid} ${start}" ]]; then
+    printf 'pid=%s now belongs to another process\n' "${owner_pid}"
+  fi
+}
+
+# Reap a stale lock: its recorded holder is gone, or it has no pid file and is older than
 # PIDLESS_STALE_MIN. The decision and the removal run under a second mkdir token
 # (<lock>.reap), and the holder is re-read inside it. Without that, two waiters that both saw the
 # same dead pid could each reap: the first reaps and acquires, then the second deletes the first
@@ -153,7 +186,7 @@ reap_if_stale() {
       owner_pid="$(cat "${pid_file}" 2>/dev/null || echo '')"
     fi
     if [[ -n "${owner_pid}" ]]; then
-      kill -0 "${owner_pid}" 2>/dev/null || reason="dead pid=${owner_pid}"
+      reason="$(get_gone_reason "${lock_dir}" "${owner_pid}")"
     elif is_older_than_min "${lock_dir}" "${PIDLESS_STALE_MIN}"; then
       reason="no pid file for over ${PIDLESS_STALE_MIN} min"
     fi
@@ -169,6 +202,19 @@ reap_if_stale() {
   rmdir -- "${reap_token}" 2>/dev/null || true
 }
 
+# set_holder <lock dir> <pid> <start> — record who holds a lock just made. temp + rename: a reader
+# sees either no file or the whole one, never a part. `holder` repeats the pid and lands before it,
+# so a reader never compares one holder's pid with another's start time.
+set_holder() {
+  local lock_dir="$1" owner_pid="$2" owner_start="$3"
+  if [[ -n "${owner_start}" ]]; then
+    printf '%s %s\n' "${owner_pid}" "${owner_start}" >"${lock_dir}/holder.tmp"
+    mv -f -- "${lock_dir}/holder.tmp" "${lock_dir}/holder"
+  fi
+  printf '%s\n' "${owner_pid}" >"${lock_dir}/pid.tmp"
+  mv -f -- "${lock_dir}/pid.tmp" "${lock_dir}/pid"
+}
+
 # $3 = owner PID to record as the holder. The bare `acquire` subcommand passes
 # $PPID (the caller shell) because this helper process exits the instant acquire
 # returns — recording $$ would record an already-dead PID, which reap_if_stale
@@ -179,9 +225,10 @@ acquire_lock() {
   local name="$1"
   local timeout="${2:-${DEFAULT_TIMEOUT}}"
   local owner_pid="${3:-$$}"
-  local lock_dir legacy_dir
+  local lock_dir legacy_dir owner_start
   lock_dir="$(lock_path "${name}")"
   legacy_dir="$(legacy_lock_path "${name}")"
+  owner_start="$(get_process_start "${owner_pid}")"
   ensure_lock_root
 
   local waited=0
@@ -191,9 +238,7 @@ acquire_lock() {
     # Atomic: mkdir fails if directory exists. A live pre-upgrade holder still excludes us.
     # shellcheck disable=SC2310  # predicate in a condition by design
     if ! legacy_lock_held "${legacy_dir}" && mkdir -- "${lock_dir}" 2>/dev/null; then
-      # temp + rename: a reader sees either no pid file or the whole pid, never a partial one.
-      printf '%s\n' "${owner_pid}" >"${lock_dir}/pid.tmp"
-      mv -f -- "${lock_dir}/pid.tmp" "${lock_dir}/pid"
+      set_holder "${lock_dir}" "${owner_pid}" "${owner_start}"
       date -u +%Y-%m-%dT%H:%M:%SZ >"${lock_dir}/acquired_at"
       return 0
     fi
