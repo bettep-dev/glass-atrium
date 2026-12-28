@@ -781,12 +781,14 @@ export function getRelayThreadFixture(): RelayThreadFixture {
 
 export const RELAY_ROW_IDS = { one: 421, several: 424 } as const;
 
+const RELAY_ENDS = { received: { deliveredAt: getAt(5) }, lapsed: { lapsedAt: getAt(5) } } as const;
+
 /**
  * The rest state plus two relays on their way under In delivery, quartz to meadow and harbor to three sessions, as the server sends them:
  * the open list holds the copies still on their way, the relay read both sends whole.
- * @param receivedCount - the sessions that received harbor's relay, counted from its first copy
+ * @param ends - how harbor's copies ended, from its first one on; a copy past them is still on its way
  */
-export function getRelayRowFixture(receivedCount = 1): QueueFixture {
+export function getRelayRowFixture(ends: Array<keyof typeof RELAY_ENDS> = ["received"]): QueueFixture {
   const one = buildRelayCopies({
     firstId: RELAY_ROW_IDS.one, sendId: "3a1b2c3d-0004-4e5f-8a9b-0c1d2e3f4a04", from: "quartz", minutesAgo: 2,
     text: "파트너 연동 안내의 응답 예시에서 필드 이름이 바뀌었습니다.\n초원 쪽 API 문서도 같은 이름으로 맞춰 주세요.",
@@ -795,7 +797,10 @@ export function getRelayRowFixture(receivedCount = 1): QueueFixture {
   const several = buildRelayCopies({
     firstId: RELAY_ROW_IDS.several, sendId: "3a1b2c3d-0005-4e5f-8a9b-0c1d2e3f4a05", from: "harbor", minutesAgo: 9,
     text: "배포 65 점검 결과를 공유합니다.\n모니터 화면 다섯 개를 점검했고 모두 통과했습니다.",
-    to: (["meadow", "atrium", "quartz"] as const).map((name, index) => [name, index < receivedCount ? { deliveredAt: getAt(5) } : {}]),
+    to: (["meadow", "atrium", "quartz"] as const).map((name, index) => {
+      const end = ends[index];
+      return [name, end === undefined ? {} : RELAY_ENDS[end]];
+    }),
     facts: { hop: 1, parent: { id: 398, sender: buildRelaySender("atrium"), sentAt: getAt(12) } },
   });
   const rest = getRestFixture();
