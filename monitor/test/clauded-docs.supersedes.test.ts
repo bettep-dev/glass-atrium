@@ -11,6 +11,8 @@
 //     notice for the ?include_archived alias itself
 //   - PUT body containing supersedes_id is rejected 400 (immutable after POST)
 //   - POST supersedes_id type validation (negative / non-existent id → 400)
+//   - POST supersedes_id whose predecessor row cannot be read → 503
+//   - a supersede that lands while the predecessor is being saved keeps its close
 //
 // Isolation contract:
 //   - DB: real Postgres on /tmp socket (DATABASE_URL from .env) — every row this
@@ -33,7 +35,7 @@
 // All seed titles share a per-suite UUID marker (SUITE_MARKER) so no collision
 // with existing rows. Cleanup uses LIKE on the marker.
 
-import test, { after, before } from "node:test";
+import test, { after, before, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -43,6 +45,7 @@ import { join } from "node:path";
 import "dotenv/config";
 
 import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
@@ -225,6 +228,73 @@ test("POST supersedes_id → the predecessor's close is credited to the supersed
   }
 });
 
+/** Runs `act` once, when the next row update of monitor.documents is about to reach the database. */
+function runBeforeRowUpdate(t: TestContext, act: () => Promise<void>): void {
+  const { query } = pg.Pool.prototype;
+  let hasRun = false;
+  t.mock.method(pg.Pool.prototype, "query", async function (this: pg.Pool, ...args: unknown[]) {
+    // the pool's only caller here is Prisma's pg adapter, which sends every query as a config object
+    const { text } = args[0] as pg.QueryConfig;
+    if (!hasRun && text.includes("UPDATE monitor.documents")) {
+      hasRun = true;
+      await act();
+    }
+    return Reflect.apply(query, this, args);
+  });
+}
+
+describe("PUT /api/clauded-docs/:id: a supersede that lands between the save's row read and its row write keeps its close", () => {
+  const rows = [
+    { name: "the save names no status", named: {} },
+    { name: "the save names the status it read", named: { doc_status: "doc_review", last_status_model: "model-saving" } },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const predRes = await postCreate(app, {
+        title: makeTitle("race-pred"),
+        doc_status: "doc_review",
+        author: "tester",
+        html_body: makeHtmlBody(`race-pred-${randomUUID()}`),
+        last_status_model: "model-previous",
+      });
+      assert.strictEqual(predRes.status, 201, "predecessor POST 201");
+      const pred = predRes.body as { id: number; content_hash: string };
+
+      let succId: number | null = null;
+      try {
+        runBeforeRowUpdate(t, async () => {
+          const succRes = await postCreate(app, {
+            title: makeTitle("race-succ"),
+            author: "tester",
+            html_body: makeHtmlBody(`race-succ-${randomUUID()}`),
+            supersedes_id: pred.id,
+            last_status_model: "model-superseding",
+          });
+          assert.strictEqual(succRes.status, 201, "successor POST 201");
+          succId = (succRes.body as { id: number }).id;
+        });
+        const saved = await app.inject({
+          method: "PUT",
+          url: `/api/clauded-docs/${pred.id}`,
+          payload: { expected_hash: pred.content_hash, html_body: makeHtmlBody(`race-saved-${randomUUID()}`), ...row.named },
+        });
+
+        assert.strictEqual(saved.statusCode, 200, saved.body);
+        assert.notStrictEqual(succId, null, "the supersede landed during the save");
+        const refetched = await app.inject({ method: "GET", url: `/api/clauded-docs/${pred.id}?format=html` });
+        const stored = refetched.json() as { content_hash: string; doc_status: string; last_status_model: string | null };
+        const reply = saved.json() as typeof stored;
+        assert.notStrictEqual(stored.content_hash, pred.content_hash, "the save's body is stored");
+        assert.deepStrictEqual([stored.doc_status, stored.last_status_model], ["done", "model-superseding"]);
+        assert.deepStrictEqual([reply.doc_status, reply.last_status_model], ["done", "model-superseding"], "the save's own answer says so");
+      } finally {
+        if (succId !== null) await deleteDoc(app, succId);
+        await deleteDoc(app, pred.id);
+      }
+    });
+  }
+});
+
 // ----- X-Deprecation-Notice header invariant -----
 
 test("X-Deprecation-Notice header invariant on the GET /api/clauded-docs default response", async () => {
@@ -394,6 +464,20 @@ test("POST supersedes_id=99999999 (non-existent id) → 400 'does not reference 
     body.reason.includes(String(nonExistentId)),
     `reason echoes the bad id (${nonExistentId}) for diagnostic visibility`,
   );
+});
+
+// a create left without an answer never settles → the limit is what fails the test
+test("POST supersedes_id whose predecessor row cannot be read → 503 database_unavailable", { timeout: 10_000 }, async (t) => {
+  t.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("Connection terminated unexpectedly")));
+
+  const res = await postCreate(app, {
+    title: makeTitle("unread-pred"),
+    author: "tester",
+    html_body: makeHtmlBody("unread-pred-body"),
+    supersedes_id: 1,
+  });
+
+  assert.deepStrictEqual([res.status, res.body], [503, { error: "database_unavailable" }]);
 });
 
 // ----- GET /:id successor lookup + groups chain/total fields (F34/F40) -------

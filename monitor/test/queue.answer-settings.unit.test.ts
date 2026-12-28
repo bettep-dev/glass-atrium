@@ -1,6 +1,8 @@
 // The monitor's reader of the answer settings answers off for everything but a well-formed file in a chain of folders only
 // the system account can write, matched by the account's own half. The examples and their list (fixtures/answer-settings)
 // are the ones hooks/test/permission-answer.bats holds the hook's reader to; the test account stands in for the system account.
+// Only a Mac runs "an access list entry reads as off, also behind an attribute" and the macOS half of "neither the environment
+// nor an argument moves what the production entry reads": elsewhere the first is skipped and the entry reads nothing.
 // Runner: npx tsx --test test/queue.answer-settings.unit.test.ts
 
 import test, { after, before, describe } from "node:test";
@@ -26,6 +28,9 @@ const IS_MACOS = process.platform === "darwin";
 
 const OFF = "off - 0 off";
 const ON = "deny-and-allow 16145 1 2026-03-14";
+
+// under the account's home folder
+const HALVES = ".glass-atrium/data/queue-answer";
 
 let tmpRoot = "";
 
@@ -175,23 +180,23 @@ describe("what stands at the path", () => {
 });
 
 describe("what a project can set", () => {
-  test("neither the environment nor an argument moves what the production entry reads", async () => {
-    const source = await createSource();
-    const steered = path.join(path.dirname(source.halves), "home");
-    const code = `import { getAnswerSettings, getAnswerSettingsSource } from "./src/server/queue/answer-settings.ts";
-      const steer = JSON.parse(process.argv[1]);
-      console.log(JSON.stringify({ source: getAnswerSettingsSource(steer), isSame: JSON.stringify(await getAnswerSettings(steer)) === JSON.stringify(await getAnswerSettings()) }));`;
-    const output = await getChildOutput(code, source, {
-      HOME: steered,
-      USER: "nobody",
-      LOGNAME: "nobody",
-      GA_ROOT: `${steered}/.glass-atrium`,
-      GA_DATA_ROOT: `${steered}/.glass-atrium`,
-      ATRIUM_ROOT: `${steered}/.glass-atrium`,
-      ANSWER_SETTINGS_FILE: source.file,
+  // an installed settings file may itself read as on or as off → an example of each, so one of them differs from it
+  const rows = [
+    { name: "an example that reads as on", settings: "host-check", answer: ON },
+    { name: "an example that reads as off", settings: "level-off", answer: OFF },
+  ];
+  for (const row of rows) {
+    test(`neither the environment nor an argument moves what the production entry reads: ${row.name}`, async () => {
+      const source = await createSource(row.settings);
+      assert.equal(await getAnswer(source), row.answer, "the example itself");
+      const steering = await createSteering(source);
+      const unset = Object.fromEntries(Object.keys(steering).map((name) => [name, undefined]));
+      const [steered, plain] = await Promise.all([getEntryOutput(source, steering), getEntryOutput(null, unset)]);
+      assert.deepEqual(steered.source, await getExpectedSource());
+      // assert.equal would print both answers
+      assert.ok(steered.answer === plain.answer, "the answer differs from the one given without the variables and the argument");
     });
-    assert.deepEqual(JSON.parse(output), { source: await getExpectedSource(), isSame: true });
-  });
+  }
 
   test("a program planted first in the search path is not run", async () => {
     const source = await createSource();
@@ -261,8 +266,35 @@ async function getFieldValues(settings: string, name: string): Promise<string[]>
   return lines.filter((line) => line.startsWith(`${name}=`)).map((line) => line.slice(name.length + 1));
 }
 
-async function getChildOutput(code: string, source: AnswerSettingsSource, env: Record<string, string>): Promise<string> {
-  const args = ["--import", "tsx", "--input-type=module", "--eval", code, JSON.stringify(source)];
+/**
+ * Every word of the module as a variable that names the example, so that no name it spells out is left out; then the
+ * names with a meaning of their own, whose shared home folder holds the example's halves in their place.
+ */
+async function createSteering(source: AnswerSettingsSource): Promise<Record<string, string>> {
+  const home = path.join(path.dirname(source.halves), "home");
+  const root = path.join(home, ".glass-atrium");
+  const halves = path.join(home, HALVES);
+  await mkdir(path.dirname(halves), { recursive: true });
+  await symlink(source.halves, halves);
+  const text = await readFile(path.join(MONITOR_ROOT, "src/server/queue/answer-settings.ts"), "utf8");
+  const words = Object.fromEntries(Array.from(text.matchAll(/[A-Za-z_]\w*/g), ([word]) => [word, source.file]));
+  // a path in LC_ALL ends Node itself, before the entry runs
+  const named = { LC_ALL: "C", HOME: home, USER: "nobody", LOGNAME: "nobody", GA_ROOT: root, GA_DATA_ROOT: root, ATRIUM_ROOT: root, ANSWER_SETTINGS_FILE: source.file };
+  return { ...words, ...named };
+}
+
+/** What the production entry gives in a process of its own; its answer as a digest, since a failed child's output is printed. */
+async function getEntryOutput(source: AnswerSettingsSource | null, env: NodeJS.ProcessEnv): Promise<{ source: AnswerSettingsSource | null; answer: string }> {
+  const code = `import { createHash } from "node:crypto";
+    import { getAnswerSettings, getAnswerSettingsSource } from "./src/server/queue/answer-settings.ts";
+    const steer = process.argv[1] && JSON.parse(process.argv[1]);
+    const answer = createHash("sha256").update(JSON.stringify(await getAnswerSettings(steer))).digest("hex");
+    console.log(JSON.stringify({ source: getAnswerSettingsSource(steer), answer }));`;
+  return JSON.parse(await getChildOutput(code, source, env));
+}
+
+async function getChildOutput(code: string, source: AnswerSettingsSource | null, env: NodeJS.ProcessEnv): Promise<string> {
+  const args = ["--import", "tsx", "--input-type=module", "--eval", code, ...(source === null ? [] : [JSON.stringify(source)])];
   const { stdout } = await execFileAsync(process.execPath, args, { cwd: MONITOR_ROOT, env: { ...process.env, ...env } });
   return stdout;
 }
@@ -274,6 +306,6 @@ async function getExpectedSource(): Promise<AnswerSettingsSource | null> {
     uid: { system: 0, account: ACCOUNT },
     folders: ["/", "/private", "/private/etc", "/private/etc/glass-atrium"],
     file: "/private/etc/glass-atrium/answer-settings",
-    halves: `${stdout.split(":")[8]}/.glass-atrium/data/queue-answer`,
+    halves: `${stdout.split(":")[8]}/${HALVES}`,
   };
 }
