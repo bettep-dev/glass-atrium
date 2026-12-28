@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ga-wait.sh — take a named lock from a shell, wait for it in order of arrival, or ask who holds it; run a heavy
-# command once the machine has room for it; ask whether a process still runs, by its number, or wait for its end.
+# ga-wait.sh — take a named lock from a shell, wait for it in line, or ask who holds it; run a heavy command once the
+# machine has room for it; list who holds and who waits; ask whether a process still runs, by its number, or wait for
+# its end.
 # usage() below is the contract. The holder is a process: a lease ends with it, and no lease has an age limit.
 # SC2310: the functions called in conditions answer by their status.
 # shellcheck disable=SC2310
@@ -48,22 +49,29 @@ Usage:
   ga-wait.sh take [options] <lock>                takes the lock for the calling script, a plain statement of it, no
                                                   \$( ); held until that script ends or gives it back
   ga-wait.sh give <lock>                          gives back a lock the calling script took
+  ga-wait.sh list                                 every holder, then every waiting call in the order they will be
+                                                  served, each as lines of its own up to an empty one
   ga-wait.sh pid [--max-wait <seconds>] <number>: whether a process with that number runs (running, ended, unknown); with --max-wait it waits for the end, at most that long. running means the number is in use, not that the process is yours
 
   <lock>                lower-case letters, digits and inner hyphens, 64 at most
   --max-wait <seconds>  longest wait after a first try that fails (default ${_GA_WAIT_MAX_DEFAULT}); 0 = that try alone
   --session, --project, --agent-type <text>   shown by ask as stated by the caller
 
+Waiting calls are served in this order: one the owner raised, the latest raise first; then by project_order of
+[load_limit] in config.toml; then by arrival. A call's project is the repository it is started in: --project moves
+nothing.
+
 "heavy" is no lock, and only the run form takes it. The machine has one heavy slot for every ${_GA_WAIT_SLOT_CORES} processor cores, at least
-one. The first in the line starts once a slot is free and the machine is neither full nor under strain
-(machine-state.sh shows its state). GA_HEAVY_JOBS tells the command how many jobs it may run side by side.
+one, unless heavy_slots of [load_limit] sets another number. The first in the line starts once a slot is free and the
+machine is neither full nor under strain (machine-state.sh shows its state). GA_HEAVY_JOBS tells the command how many
+jobs it may run side by side.
 
 Inside a lease of the same lock, or inside a heavy slot for heavy, a call goes at once. A second lock beside a held one
 is refused. A caller that holds a lock may wait for a heavy slot; one inside a heavy slot gets no lock.
 The command of run gets the caller's environment, except exported variables of a name the script's own files set:
 apply_lock_acquired, IFS, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*, and SECONDS with some versions of bash.
 
-Exit status: 0 done, for ask: free, for pid: ended · ${_GA_WAIT_EXIT_HELD} ask: held, pid: running · ${_GA_WAIT_EXIT_USAGE} usage ·
+Exit status: 0 done, for ask: free, for list: whatever it shows, for pid: ended · ${_GA_WAIT_EXIT_HELD} ask: held, pid: running · ${_GA_WAIT_EXIT_USAGE} usage ·
 ${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended ·
 ${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started · ${_GA_WAIT_EXIT_REFUSED} refused · 127 no such command.
 A record that cannot be read (state=damaged) counts as held until a person, not an agent, checks that nothing runs
@@ -171,6 +179,7 @@ is_still_held() {
 
 # Returns with _GA_LINE_VERDICT `turn`, the short lock still held, or with `inside`; every other end leaves the script.
 wait_turn() {
+  _GA_LINE_REPOSITORY="$(line_get_repository)" || _GA_LINE_REPOSITORY=""
   line_clock
   while :; do
     _GA_WAIT_MACHINE=""
@@ -245,13 +254,13 @@ load_machine() {
   source "${_GA_LINE_LIB_DIR}/machine-state.sh" || exit 1
 }
 
-# Sets how many heavy slots this machine has and how many jobs the command of one may run: its cores, those of one slot
-# at most. A number of cores that cannot be read counts as one.
+# Sets how many heavy slots this machine has where no setting says so, and how many jobs the command of one may run:
+# its cores, those of one slot at most. A number of cores that cannot be read counts as one.
 set_slots() {
   local cores
   cores="$(print_cores)" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=machine-unreadable"
   [[ "${cores}" =~ ^[1-9][0-9]{0,4}$ ]] || cores=1
-  _GA_LINE_SLOTS=$((cores < _GA_WAIT_SLOT_CORES ? 1 : cores / _GA_WAIT_SLOT_CORES))
+  _GA_LINE_SLOTS_DEFAULT=$((cores < _GA_WAIT_SLOT_CORES ? 1 : cores / _GA_WAIT_SLOT_CORES))
   _GA_WAIT_JOBS=$((cores < _GA_WAIT_SLOT_CORES ? cores : _GA_WAIT_SLOT_CORES))
 }
 
@@ -276,9 +285,10 @@ set_wait_traps() {
   trap 'leave; exit 143' TERM
 }
 
-# What every form that writes to the line needs first: the folder, the calling process and this one.
+# What every form that writes to the line needs first: the folder, the settings file, the calling process and this one.
 enter() {
   line_open || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+  _GA_LINE_CONFIG="$(line_get_config_file)" || _GA_LINE_CONFIG=""
   load_caller || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
 }
 
@@ -311,6 +321,50 @@ print_holder() {
   printf 'stated-session=%s\nstated-project=%s\nstated-agent-type=%s\n' \
     "${_GA_LINE_RECORD_SESSION}" "${_GA_LINE_RECORD_PROJECT}" "${_GA_LINE_RECORD_AGENT_TYPE}"
   return "${_GA_WAIT_EXIT_HELD}"
+}
+
+# Every holder, then every waiting call in the order they will be served. The waiting ones are read first: a call that
+# gets its turn in between shows twice; read the other way round it would not show at all.
+list_line() {
+  local waiting file name state
+  [[ -e "${_GA_LINE_DIR}" || -L "${_GA_LINE_DIR}" ]] || return 0
+  _GA_LINE_CONFIG="$(line_get_config_file)" || _GA_LINE_CONFIG=""
+  line_clock
+  line_load || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+  waiting="$(print_waiting)"
+  for file in "${_GA_LINE_DIR}"/leases/*; do
+    name="${file##*/}" state=0
+    line_lease_check "${name}" || state=$?
+    case "${state}" in
+      0) print_listed held "lease=${name}" ;;
+      2) print_listed uncertain "lease=${name}" ;;
+      3) printf 'state=damaged\nlock=%s\nlease=%s\n\n' "${name%.*}" "${name}" ;;
+      *) ;;
+    esac
+  done
+  [[ -z "${waiting}" ]] || printf '%s\n\n' "${waiting}"
+}
+
+print_waiting() {
+  local name place file
+  line_order_load
+  while IFS=' ' read -r name place; do
+    file="${_GA_LINE_DIR}/entries/${name}"
+    # it may have left by now, and an empty line has none
+    line_record_load "${file}" || continue
+    line_raise_load "${file}"
+    print_listed waiting "place=${place}" "raised=${_GA_LINE_RAISED}" "entry=${name}"
+  done <<<"${_GA_LINE_ORDER}"
+}
+
+# Prints the record read last. Args: $1=its state, behind it the lines that only its kind has.
+print_listed() {
+  printf 'state=%s\nlock=%s\n' "$1" "${_GA_LINE_RECORD_LOCK}"
+  shift
+  printf '%s\n' "$@"
+  line_project_find "${_GA_LINE_RECORD_REPOSITORY}"
+  printf 'project=%s\nsince=%s\nprocess=%s\nstart=%s\n\n' "${_GA_LINE_WORD:-${_GA_LINE_RECORD_REPOSITORY##*/}}" \
+    "${_GA_LINE_RECORD_SINCE}" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"
 }
 
 # Holds nothing and has no entry: any number of calls stand aside for one holder and then run beside each other.
@@ -497,6 +551,11 @@ use_line() {
   _GA_WAIT_FORM="${1:-}"
   case "${_GA_WAIT_FORM}" in
     ask | wait | run | take | give) shift ;;
+    list)
+      [[ $# -eq 1 ]] || fail_usage "list takes nothing behind it"
+      list_line
+      return
+      ;;
     -h | --help)
       usage
       return 0

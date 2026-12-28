@@ -176,3 +176,12 @@ cpu_free_percent = 60
 # shows the running count), heat. "none" → no sign counts.
 # ga:optional
 signs = "pressure,swap,heat"
+#
+# Which projects go first when heavy commands wait for a place: words separated by commas, the first goes first. A
+# command belongs to the first word found in the path of its project's folder. A project not named comes after those
+# named; within one project the first to come goes first. Missing: the first to come goes first. This is an order among
+# sessions, not a protection.
+# project_order = "<word>,<word>"
+#
+# How many heavy commands may run at the same time. Missing: one for every five processor cores, at least one.
+# heavy_slots = <number>
