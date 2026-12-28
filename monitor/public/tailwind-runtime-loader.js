@@ -15,11 +15,10 @@
   var CONFIG_SRC = "tailwind-config.js";
   var RUNTIME_SRC = "assets/vendor/tailwindcss-play-cdn-3.4.17.min.js";
 
-  // the viewer's box around a document: a rule tied to it reaches the document's container and what that holds
-  // :where() adds no weight → a utility keeps its rank against every other rule on the page
-  var DOC_SCOPE = ":where(.doc-fs-body-inner)";
+  // the viewer's page: the document stands in this box, and styles/tailwind.css carries the reset
+  var VIEWER_PAGE = { box: ".doc-fs-body-inner", preflight: false };
 
-  // the name under which the vendored runtime stores the page's class names and reads them back, one space between two
+  // the name under which the vendored runtime stores the page's class names and reads them back: one space between two, each taken whole
   var CLASS_NAMES_KEY = "/template.html";
 
   var CLOSERS = { "(": ")", "[": "]" };
@@ -54,14 +53,14 @@
   }
 
   /**
-   * The theme as the runtime takes it up: every rule it writes for a class is tied to DOC_SCOPE.
-   * The runtime ties utilities only → its reset stays out (styles/tailwind.css carries the same one), and the
-   * container component comes from addContainer.
+   * The theme as the runtime takes it up: every rule it writes for a class is tied to the box, so it reaches what
+   * the box holds and nothing else. :where() adds no weight → a utility keeps its rank against every other rule.
+   * The runtime ties utilities only → its reset is the page's own choice, and the container component comes from addContainer.
    */
-  function getDocConfig(theme) {
+  function getDocConfig(theme, page) {
     return Object.assign({}, theme, {
-      important: DOC_SCOPE,
-      corePlugins: { preflight: false, container: false },
+      important: ":where(" + page.box + ")",
+      corePlugins: { preflight: page.preflight, container: false },
       plugins: [addContainer],
     });
   }
@@ -146,7 +145,12 @@
 
   setClassNameGate();
 
-  window.ensureDocTailwind = function () {
+  /**
+   * Starts the runtime for the page's document; the first call that succeeds decides for the page.
+   * @param page - where the document stands, the viewer when left out. `box` is the selector of an element around it
+   *   ("html" on a page that is the document itself); `preflight` is true when no sheet of the page holds Tailwind's reset.
+   */
+  window.ensureDocTailwind = function (page) {
     if (pending) return pending;
     pending = Promise.all([
       getScriptFailure(CONFIG_SRC, "TAILWIND_CONFIG"),
@@ -162,7 +166,7 @@
         return;
       }
       // the runtime builds on a config assignment, not when it starts → without the theme, an empty one draws its default at once
-      window.tailwind.config = getDocConfig(configFailure ? {} : window.TAILWIND_CONFIG);
+      window.tailwind.config = getDocConfig(configFailure ? {} : window.TAILWIND_CONFIG, page || VIEWER_PAGE);
       if (configFailure) warn(configFailure, "Tailwind's default theme, not the monitor's, now styles the document");
     });
     return pending;
