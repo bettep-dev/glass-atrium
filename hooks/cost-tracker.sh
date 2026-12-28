@@ -8,17 +8,22 @@
 # the hook owns advisory emission keyed on the loader's resolution label.
 #
 # Token-collection-completeness model:
-#   * MAIN turn row — the CURRENT turn only (this Stop back to the previous
-#     REAL-user boundary). Boundary = type=="user" with NO tool_result block
-#     (tool_result records are also type=="user" but carry a LIST content with
+#   * TURN rows — the CURRENT turn, plus every earlier turn with usage whose start
+#     lies in the read window: one Stop can follow several boundaries, so a row per
+#     Stop would lose turns. Boundary = REAL user: type=="user" with NO tool_result
+#     block (tool_result records are also type=="user" but carry a LIST content with
 #     {type:"tool_result"} → NOT boundaries). The boundary `uuid` is the stable
-#     dedup_key → re-firing the turn UPSERTs the same row (kind='turn').
+#     dedup_key → a turn sent again UPSERTs its own row (kind='turn').
+#   * COPIED turns — the key holds within one session only, and a forked session's
+#     transcript starts with its parent's turns → an earlier turn that ended before
+#     the transcript file was created is not sent.
 #   * SUBAGENT rows — agent tokens live in SEPARATE files under
 #     <session_dir>/subagents/**/agent-*.jsonl. One row per file keyed by agent
 #     id (kind='subagent', stop_reason NULL, num_turns 0 → no turn-stats
 #     pollution). Recursive glob mandatory — a flat glob misses nested workflows.
-#   * SUM-invariance: per-turn rows partition the same msg.id-dedup'd set → the
-#     SUM read recovers the full session total; subagent rows ADD on top.
+#   * SUM-invariance: the turn rows partition one msg.id-dedup'd set → their SUM
+#     is the session total, except a turn longer than the read cap (parse_error
+#     note, no sum); subagent rows ADD on top.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -56,6 +61,11 @@ if [[ -n "${HOOK_SESSION_ID}" ]]; then
   SESSION_ID="${HOOK_SESSION_ID}"
 fi
 
+# Creation time of the transcript in epoch seconds; empty or 0 → unknown. GNU form
+# first: GNU reads the BSD -f as --file-system and prints a block for it.
+TRANSCRIPT_BORN_AT="$(stat -c '%W' -- "${TRANSCRIPT_PATH}" 2>/dev/null \
+  || stat -f '%B' -- "${TRANSCRIPT_PATH}" 2>/dev/null || true)"
+
 # Per-session subagent mtime cache: agent-id → mtime of the file whose row is
 # stored, so an unchanged subagent file is skipped on re-fire. A finished agent
 # never changes its file again: an entry without a stored row would lose that row
@@ -80,10 +90,10 @@ trap 'delete_parser_stderr' EXIT INT TERM
 
 # Aggregate usage from transcript_path. Shell vars cross via os.environ — dodges
 # SC2259 (heredoc + -c stdin conflict) AND neutralises injection from
-# quote-bearing path strings. Parser emits ONE JSON object per line: exactly one
-# MAIN row (kind='turn', or a parse_error / zero row) + zero or more SUBAGENT
-# rows (kind='subagent', one per agent file); the dual-write loop below feeds
-# each to the PG writer.
+# quote-bearing path strings. Parser emits ONE JSON object per line: the earlier
+# turns (kind='turn', oldest first), exactly one MAIN row (the current turn, or a
+# parse_error / zero row), then the SUBAGENT rows (kind='subagent', one per agent
+# file); the dual-write loop below feeds each to the PG writer.
 # Guarded capture `|| PARSER_STATUS=$?`: a non-zero parser exit (reachable via an
 # uncaught PricingSotError on a corrupt/missing pricing.json SoT) inside a bare
 # command substitution would abort under set -e BEFORE the stderr relay, and the
@@ -98,6 +108,7 @@ PARSER_STATUS=0
 # shellcheck disable=SC2016
 PARSED=$(DATE="${DATE}" TIME="${TIME}" SESSION_ID="${SESSION_ID}" \
   TRANSCRIPT_PATH="${TRANSCRIPT_PATH}" \
+  TRANSCRIPT_BORN_AT="${TRANSCRIPT_BORN_AT}" \
   MTIME_CACHE_FILE="${MTIME_CACHE_FILE}" \
   COST_TRACKER_TODAY="${COST_TRACKER_TODAY:-}" \
   PRICING_LIB_DIR="${PRICING_LIB_DIR}" \
@@ -180,12 +191,15 @@ def get_today():
     return datetime.date.today()
 
 
-def calc_cost(it, ot, cr, cc, model_key):
+advised_models = set()  # one advisory per model and fire, however many rows it priced
+
+
+def calc_cost(it, ot, cr, cc, model_key, effective_date=None):
     """Compute USD cost from the per-MTok rate resolved by
-    pricing_loader.rate_for, keyed on the effective "today" (get_today, honors
-    COST_TRACKER_TODAY so the bats suite stays clock-independent). Windowed
-    tiers, where the SoT row for a model carries one, are selected inside
-    the loader by that date.
+    pricing_loader.rate_for, keyed on effective_date, else on the effective
+    "today" (get_today, honors COST_TRACKER_TODAY so the bats suite stays
+    clock-independent). Windowed tiers, where the SoT row for a model carries
+    one, are selected inside the loader by that date.
     Advisory contract (caller-owned): resolution label "sot" is silent; EVERY
     non-sot label (overlay / remote / family_latest / fallback) means the SoT
     lacks a row for this model — emit the stderr advisory so an operator adds
@@ -205,8 +219,11 @@ def calc_cost(it, ot, cr, cc, model_key):
     fallback-rate-times-zero math."""
     if not model_key or model_key == "<synthetic>":
         return 0.0
-    record = pricing_loader.rate_for(model_key, effective_date=get_today())
-    if record["resolution"] != "sot":
+    record = pricing_loader.rate_for(
+        model_key, effective_date=effective_date or get_today()
+    )
+    if record["resolution"] != "sot" and model_key not in advised_models:
+        advised_models.add(model_key)
         sys.stderr.write(
             "[cost-tracker] model=unknown:%s resolution=%s — priced via %s; "
             "add a models row to pricing.json\n"
@@ -257,10 +274,16 @@ def is_real_user(record):
 EFFORT_TOKEN_RE = re.compile(r"[a-z]{1,16}")
 
 
+def new_usage():
+    """Empty usage slots: [input, output, cache_read, cache_creation, count,
+    first-seen model, first-seen stop_reason, distinct models (set),
+    efforts (list, scan order)]."""
+    return [0, 0, 0, 0, 0, None, None, set(), []]
+
+
 def accumulate_usage(record, seen_ids, acc):
-    """Fold one assistant record with usage into acc (slot layout: the `acc =`
-    comment at the turn scan) using msg.id dedup against seen_ids. Returns True
-    if counted. The transcript replays the same assistant message across
+    """Fold one assistant record with usage into acc (slots: new_usage) using
+    msg.id dedup against seen_ids. Returns True if counted. The transcript replays the same assistant message across
     tool_use round-trips (one line per round-trip, IDENTICAL usage) — dedup by
     msg.id prevents 2-5x over-counting.
     The effort tier of every assistant record appends to acc[8] in scan order,
@@ -300,6 +323,91 @@ def accumulate_usage(record, seen_ids, acc):
     return True
 
 
+def get_records(lines):
+    """JSON objects of jsonl lines; a blank, broken or non-object line is skipped."""
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def new_turn():
+    return {"boundary": None, "usage": new_usage(), "ended_at": None}
+
+
+def get_turns(lines):
+    """Partition newest-first transcript lines into turns, newest turn first:
+    boundary = the REAL-user record that opened the turn, usage = new_usage
+    slots, ended_at = timestamp of its newest usage record.
+    - last entry: boundary None → what stands ahead of the first boundary read
+    - one msg.id set across all turns → a message replayed across a boundary
+      counts once, in the newer turn
+    - a tool_result record is no boundary → a multi-tool turn is summed in full"""
+    turns = []
+    seen_ids = set()
+    turn = new_turn()
+    for record in get_records(lines):
+        if is_real_user(record):
+            turn["boundary"] = record
+            turns.append(turn)
+            turn = new_turn()
+        elif accumulate_usage(record, seen_ids, turn["usage"]):
+            turn["ended_at"] = turn["ended_at"] or record.get("timestamp")
+    turns.append(turn)
+    return turns
+
+
+def get_local_time(stamp):
+    """Local datetime of a record timestamp (ISO 8601, UTC as "Z"); None when it
+    is absent or malformed."""
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
+    except (AttributeError, ValueError, OverflowError):
+        return None
+
+
+def get_born_at():
+    """Creation time of the transcript in epoch seconds; 0 when unknown."""
+    try:
+        return int(os.environ.get("TRANSCRIPT_BORN_AT", ""))
+    except ValueError:
+        return 0
+
+
+def emit_turn(turn, ended=None):
+    """Emit one turn row, dated and priced at ended (local datetime), else at
+    this Stop."""
+    it, ot, cr, cc, count, model, stop_reason, _, efforts = turn["usage"]
+    boundary = turn["boundary"] or {}
+    emit({
+        "date": ended.strftime("%Y-%m-%d") if ended else date_v,
+        "time": ended.strftime("%H:%M:%S") if ended else time_v,
+        "session_id": sid_v,
+        "kind": "turn",
+        # No uuid (a session-resume preamble has no boundary) → a key every Stop
+        # derives alike, so the row is overwritten, never added again.
+        "dedup_key": boundary.get("uuid")
+        or "turnsynthetic:%s@%s" % (sid_v, boundary.get("timestamp") or "start"),
+        "input_tokens": it,
+        "output_tokens": ot,
+        "cache_read_tokens": cr,
+        "cache_creation_tokens": cc,
+        "cost_usd": calc_cost(it, ot, cr, cc, model, ended.date() if ended else None),
+        "duration_ms": 0,
+        "num_turns": count,
+        # Literal "no_assistant_in_turn" — keeps alert thresholds meaningful when
+        # stop_reason is genuinely absent (Stop multi-fire on a no-LLM turn).
+        "stop_reason": stop_reason or "no_assistant_in_turn",
+        "model": model,
+        "effort": efforts[0] if efforts else None,  # backward scan → newest first
+        "has_mixed_effort": len(set(efforts)) > 1 if efforts else None,
+        "parse_error": False,
+    })
+
+
 # 1. transcript_path absent or non-existent → parse_error row.
 if not xpath:
     fail("transcript_path missing from Stop hook input")
@@ -312,34 +420,8 @@ if not os.path.isfile(xpath):
 read_cap = transcript_tail.get_env_bytes("COST_TRACKER_READ_CAP_BYTES")
 reader = transcript_tail.ReversedLines(xpath, read_cap)
 
-# 3. CURRENT-TURN aggregation. Walk BACKWARDS from EOF; accumulate every
-# assistant message with usage (msg.id dedup); STOP at the first REAL-user
-# boundary (is_real_user). Capture that boundary record top-level `uuid` as the
-# stable dedup_key. A tool_result record (type=="user", LIST content with a
-# tool_result block) is NOT a boundary — keep walking past it so a multi-tool
-# turn is summed in full, not truncated at its last assistant block.
-# acc = [input, output, cache_read, cache_creation, count, last_model,
-#        last_stop_reason, distinct_models(set), efforts(list, scan order)];
-# turn_seen = persistent msg.id dedup set spanning the whole turn (the
-# replay-dedup must not reset per line).
-acc = [0, 0, 0, 0, 0, None, None, set(), []]
-turn_uuid = None
-turn_seen = set()
 try:
-    for record_line in reader:
-        record_line = record_line.strip()
-        if not record_line:
-            continue
-        try:
-            record = json.loads(record_line)
-        except (ValueError, json.JSONDecodeError):
-            # Broken jsonl line — skip silently and continue scanning.
-            continue
-        if is_real_user(record):
-            # Boundary reached: start of the current turn. Its uuid keys the row.
-            turn_uuid = record.get("uuid")
-            break
-        accumulate_usage(record, turn_seen, acc)
+    turns = get_turns(reader)
 except OSError as exc:
     fail("transcript read failed", "transcript_read_error:%s" % exc)
     sys.exit(0)
@@ -347,84 +429,38 @@ except OSError as exc:
 if reader.size == 0:
     fail("empty transcript", "empty transcript: %s" % xpath)
     sys.exit(0)
-main_count = acc[4]
-last_model = acc[5]
-last_stop_reason = acc[6]
-distinct_models = acc[7]
-efforts = acc[8]
-last_effort = efforts[0] if efforts else None  # backward scan → newest first
-has_mixed_effort = len(set(efforts)) > 1 if efforts else None
-
-# A turn with no real-user boundary before EOF (e.g. a session-resume preamble)
-# still needs a stable key — synthesise one from session+date+time so the row is
-# representable and idempotent within the fire.
-if not turn_uuid:
-    turn_uuid = "turnsynthetic:%s@%sT%s" % (sid_v, date_v, time_v)
-
-# 4. No assistant usage in the current turn — legitimate "no LLM call". Emit a
-# clean zero-row (parse_error=false) so the row still fires for session-presence
-# tracking but reports no fake cost. Keyed by the boundary uuid so a multi-fire
-# on the same no-LLM turn UPSERTs one row instead of inserting duplicates.
-# A capped read covers only part of the turn → a parse_error note instead, no
-# row carrying a partial sum; the subagent scan below still runs (whole files).
 if reader.capped:
+    # The oldest turn starts beyond the window → never a row with its partial sum.
+    turns.pop()
+
+# 3. Earlier turns with usage. Oldest first → the current turn is inserted last
+# and stays the newest turn row by inserted_at.
+born_at = get_born_at()
+for turn in reversed(turns[1:]):
+    ended = get_local_time(turn["ended_at"])
+    is_copied = ended is not None and ended.timestamp() < born_at
+    if turn["usage"][4] and not is_copied:
+        emit_turn(turn, ended)
+
+# 4. Current turn. No assistant usage is a legitimate "no LLM call": the zero row
+# (parse_error=false) still fires for session-presence tracking. A turn start
+# beyond the cap → a parse_error note; the subagent scan below still runs (whole
+# files).
+if not turns:
     fail("turn start beyond read cap", "turn_start_beyond_read_cap:%d" % read_cap)
-elif main_count == 0:
-    emit({
-        "date": date_v,
-        "time": time_v,
-        "session_id": sid_v,
-        "kind": "turn",
-        "dedup_key": turn_uuid,
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cache_read_tokens": 0,
-        "cache_creation_tokens": 0,
-        "cost_usd": 0.0,
-        "duration_ms": 0,
-        "num_turns": 0,
-        # Literal "no_assistant_in_turn" — keeps alert thresholds meaningful when
-        # stop_reason is genuinely absent (Stop multi-fire on a no-LLM turn).
-        "stop_reason": last_stop_reason or "no_assistant_in_turn",
-        "model": None,
-        "effort": last_effort,
-        "has_mixed_effort": has_mixed_effort,
-        "parse_error": False,
-    })
 else:
+    current_usage = turns[0]["usage"]
     # 5. Multi-model warning. Rare but possible (model swapped mid-turn).
-    if len(distinct_models) > 1:
+    if len(current_usage[7]) > 1:
         sys.stderr.write(
             "[cost-tracker] multiple models in turn: %s — using last_model=%s\n"
-            % (sorted(distinct_models), last_model)
+            % (sorted(current_usage[7]), current_usage[5])
         )
-
-    # Staleness advisory fires only on a real priced turn (after the zero-row /
-    # parse-error early exits), so a stale baseline is surfaced exactly when the
-    # SoT rates are actually being applied. Advisory only.
-    warn_if_pricing_stale()
-
-    cost_usd = calc_cost(acc[0], acc[1], acc[2], acc[3], last_model)
-
-    emit({
-        "date": date_v,
-        "time": time_v,
-        "session_id": sid_v,
-        "kind": "turn",
-        "dedup_key": turn_uuid,
-        "input_tokens": acc[0],
-        "output_tokens": acc[1],
-        "cache_read_tokens": acc[2],
-        "cache_creation_tokens": acc[3],
-        "cost_usd": cost_usd,
-        "duration_ms": 0,
-        "num_turns": main_count,
-        "stop_reason": last_stop_reason or "no_assistant_in_turn",
-        "model": last_model,
-        "effort": last_effort,
-        "has_mixed_effort": has_mixed_effort,
-        "parse_error": False,
-    })
+    # Staleness advisory fires only on a real priced turn, so a stale baseline is
+    # surfaced exactly when the SoT rates are actually being applied.
+    if current_usage[4]:
+        warn_if_pricing_stale()
+    emit_turn(turns[0])
 
 # 6. SUBAGENT scan. Task/workflow agent tokens live in SEPARATE files under
 # the session dir: <session_dir>/subagents/**/agent-*.jsonl. The session dir is
@@ -475,18 +511,11 @@ if os.path.isdir(sub_root):
         # over-eager skip would at worst keep a correct prior row in place.
         if cached_mtime is not None and cur_mtime <= cached_mtime + 1e-6:
             continue
-        a = [0, 0, 0, 0, 0, None, None, set(), []]
+        a = new_usage()
         seen = set()
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as afh:
-                for aline in afh:
-                    aline = aline.strip()
-                    if not aline:
-                        continue
-                    try:
-                        arecord = json.loads(aline)
-                    except (ValueError, json.JSONDecodeError):
-                        continue
+                for arecord in get_records(afh):
                     accumulate_usage(arecord, seen, a)
         except OSError as exc:
             sys.stderr.write(
@@ -568,10 +597,10 @@ if [[ -n "${UNKNOWN_MODELS}" ]]; then
 fi
 
 # PG core.cost_events is the single sink; emit_error calls are observability
-# signals, not file sinks. The parser emits one JSON object per line (one main
-# turn row + N subagent rows); the parse-error / fallback advisory keys on the
-# FIRST line (the main row). DATA-181/182 key on a SUCCESSFUL run's output shape
-# — a crash is already classified DATA-184 above (never double-signaled here).
+# signals, not file sinks. The parse-error / fallback advisory keys on the FIRST
+# parser line: a parse_error main row comes with no earlier turn, so it is always
+# first. DATA-181/182 key on a SUCCESSFUL run's output shape — a crash is already
+# classified DATA-184 above (never double-signaled here).
 if [[ "${PARSER_STATUS}" -eq 0 ]]; then
   FIRST_LINE=""
   if [[ -n "${PARSED}" ]]; then
