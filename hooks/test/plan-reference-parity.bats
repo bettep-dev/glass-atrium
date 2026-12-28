@@ -124,7 +124,8 @@ scope_drift_verdict() {
     >"${SCOPE_DRIFT_TRANSCRIPTS}/agent-a1.jsonl"
   printf '%s\n' "$(date +%s)" 4242 hooks/a.sh >"${SCOPE_DRIFT_CACHE_DIR}/sess-test-001.cache"
   out="$(jq -n '{session_id:"sess-test-001",agent_id:"a1",tool_input:{file_path:"/repo/hooks/other.sh"}}' \
-    | env -u PLAN_FILE HOME="${SCOPE_DRIFT_HOME}" bash "${HOOKS_DIR}/validate-scope-drift.sh" 2>&1)" || rc=$?
+    | env -u PLAN_FILE HOME="${SCOPE_DRIFT_HOME}" GA_DATA_ROOT="${SCOPE_DRIFT_HOME}/.glass-atrium" \
+      bash "${HOOKS_DIR}/validate-scope-drift.sh" 2>&1)" || rc=$?
   case "${rc}:${out}" in
     0:*plan-doc*) printf 'ref' ;;
     0:) printf 'miss' ;;
