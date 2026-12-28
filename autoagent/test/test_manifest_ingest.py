@@ -2276,8 +2276,8 @@ class TestManifestIngestCycleWiring(unittest.TestCase):
 
 @unittest.skipIf(dc is None, f"daemon_cycle import failed: {_IMPORT_ERROR}")
 class TestSpawnManifestWriterLivePg(unittest.TestCase):
-    """The writer's, the binding reads' and the stored-rows read's real SQL on the ephemeral
-    cluster; skips anywhere else."""
+    """The writer's, the spool close's, the binding reads' and the stored-rows read's real SQL on
+    the ephemeral cluster; skips anywhere else."""
 
     _SPOOL = "inject-scope-rules.manifest.log.20261005T030000Z.4242.spool"
     # Built by live-pg-ephemeral.bats up to the migration adding the exposure columns.
@@ -2440,6 +2440,38 @@ class TestSpawnManifestWriterLivePg(unittest.TestCase):
         self.assertEqual(self.writer.write_spawn_manifest_rows(self._SPOOL, reread), 3)
         self.assertEqual(self.writer.write_spawn_manifest_rows(self._SPOOL, reread), 3)
         self.assertEqual(self.writer.get_spawn_manifest_row_count(self._SPOOL), 3)
+
+    def test_the_ingest_stores_one_close_row_with_the_spool_s_counts_and_removes_the_spool(
+        self,
+    ) -> None:
+        self._use_ledger()
+        set_install_tree(self)
+        log_root = tempfile.TemporaryDirectory()
+        self.addCleanup(log_root.cleanup)
+        live_log = Path(log_root.name) / dc.MANIFEST.LOG_NAME
+        live_log.write_text(
+            _get_line() + "not a manifest line\n" + _get_line("b77"), encoding="utf-8"
+        )
+        stderr = io.StringIO()
+
+        with (
+            mock.patch.object(self.writer, "_connect", self.ledger),
+            contextlib.redirect_stderr(stderr),
+        ):
+            spool = dc.ingest_manifest_log(live_log, now=_CYCLE_1).rotated_to
+            dc.ingest_manifest_log(live_log, now=_CYCLE_2)
+
+        with self.ledger() as conn:
+            stored = conn.execute(
+                "SELECT event_ts, eval_result, subject, lines_read, lines_without_row"
+                " FROM core.autoagent_loop_events"
+            ).fetchall()
+        self.assertEqual(
+            stored,
+            [(_CYCLE_2, dc.MANIFEST_SPOOL_CLOSED_EVAL_RESULT, spool, 3, 1)],
+            stderr.getvalue(),
+        )
+        self.assertFalse(live_log.with_name(spool).exists(), "the closed spool stayed")
 
     def test_exposure_fields_are_stored_and_a_pre_field_line_stores_nulls(self) -> None:
         rows = self._get_rows(
