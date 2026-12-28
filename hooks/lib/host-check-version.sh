@@ -8,7 +8,6 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 SECONDS=0

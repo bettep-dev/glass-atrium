@@ -4,7 +4,6 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 readonly REQUEST='Answer with the word done. Call no tool.'

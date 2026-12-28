@@ -13,7 +13,6 @@ umask 077
 trap 'exit 3' EXIT
 # the words of a failing command can name the home folder, and what this program says is kept in logs
 exec 2>/dev/null
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 
@@ -24,22 +23,14 @@ die() {
   exit 3
 }
 
-# get_switch_reason <what get_switch says> — why the check may not act then
-get_switch_reason() {
-  case "$1" in
-    changed) printf 'a file of it changed after it was switched on\n' ;;
-    *) printf 'its switch is off\n' ;;
-  esac
-}
-
 # another copy has the same bytes, but not the place the owner approved
 check_place() {
   local home="" switch
   [[ "${CHECK_HOME}" != /* ]] || home="$(cd -P -- "${CHECK_HOME}" && pwd -P)" || true
   [[ -n "${home}" ]] || die 'the home folder cannot be read'
   [[ "${CHECK_CODE}" == "${home}/.glass-atrium/hooks/lib" ]] || die 'this is not the installed copy'
-  switch="$(get_switch)" || true
-  [[ "${switch}" == on ]] || die "$(get_switch_reason "${switch}")"
+  switch="$(get_switch)" || switch=off
+  [[ "${switch}" == on ]] || die "$(get_reason "switch-${switch}")"
   if ! set_check_finding; then
     put_setup_state not-set-up || true
     die "${CHECK_FINDING}. ${CHECK_NEXT}"
@@ -64,7 +55,7 @@ delete_leftover() {
   fi
   IFS=' ' read -r _ _ _ kept _ <<<"$(get_runs | tail -n 1)"
   if [[ "${kept}" == open ]]; then
-    put_end '' none 'the check and its watcher were both gone' || die 'the end of an earlier run cannot be kept'
+    put_end '' none both-gone || die 'the end of an earlier run cannot be kept'
   fi
 }
 
@@ -153,7 +144,7 @@ open_session() {
     tool=(/usr/bin/script -q -f -c "${line}" "${CHECK_RUN}/screen")
   fi
   # shellcheck disable=SC2016  # perl's own variables
-  SHELL=/bin/bash /usr/bin/perl -MPOSIX=dup2 -e '
+  /usr/bin/env -i SHELL=/bin/bash /usr/bin/perl -MPOSIX=dup2 -e '
     my ($in, $hold) = POSIX::pipe();
     defined $hold && dup2($in, 0) && dup2($hold, 9) or exit 1;
     $_ > 2 && $_ != 9 && POSIX::close($_) for $in, $hold;
@@ -171,31 +162,31 @@ is_prompt_on_screen() {
     <"${CHECK_RUN}/screen"
 } 2>/dev/null
 
-# get_answered_end — how a run ends whose calls are all answered
+# get_answered_end — how a run ends whose calls are all answered, in the words of get_end
 get_answered_end() {
   if [[ "$(get_session_version "${CHECK_CALLS}")" == "${version}" ]]; then
-    printf 'passed every call was answered, and nothing different was seen\n'
+    printf 'passed answered\n'
   else
-    printf 'none the version of the host is not certain\n'
+    printf 'none version-unsure\n'
   fi
 }
 
-# get_end — how the run ends now, as "<result> <reason>"; nothing while it goes on
+# get_end — how the run ends now, as "<result> <word of CHECK_REASONS>"; nothing while it goes on
 get_end() {
   local difference switch
-  switch="$(get_switch)" || true
+  switch="$(get_switch)" || switch=off
   if difference="$(get_difference)"; then
     printf 'failed %s\n' "${difference}"
   elif [[ "${switch}" != on ]]; then
-    printf 'none %s\n' "$(get_switch_reason "${switch}")"
+    printf 'none switch-%s\n' "${switch}"
   elif is_prompt_on_screen; then
-    printf 'none a trust or sign-in prompt appeared, and nobody answered it. %s\n' "${CHECK_NEXT}"
+    printf 'none prompt\n'
   elif ! kill -0 "${terminal}" 2>/dev/null; then
-    printf 'none the session ended by itself\n'
+    printf 'none session-ended\n'
   elif ! is_watched; then
-    printf 'none the watcher was gone\n'
+    printf 'none watcher-gone\n'
   elif ! is_time_left "${CHECK_RUN_S}"; then
-    printf 'none the time was over\n'
+    printf 'none time-over\n'
   elif set_card && ((CARD_INDEX == CHECK_CALLS)); then
     get_answered_end
   fi
@@ -215,24 +206,25 @@ finish() {
   done
   if [[ -e "${CHECK_RUN}" ]] && ! end_run "$$"; then
     [[ "${result}" == failed ]] || result=none
-    reason="${reason:+${reason}; }something of the run is still there"
+    reason="${reason:-stopped} left"
   fi
-  if ! put_end "${steady}" "${result:-none}" "${reason:-it was stopped by an error or a signal}"; then
+  if ! put_end "${steady}" "${result:-none}" "${reason:-stopped}"; then
     [[ "${RUN_RESULT}" == failed ]] || RUN_RESULT=none
-    RUN_REASON="${RUN_REASON}; its end could not be kept"
+    RUN_REASON+=' not-kept'
   fi
   report
 }
 
 # shellcheck disable=SC2329  # called by finish
 report() {
-  local words='without a result' code=2
+  local words='without a result' code=2 reasons=()
   case "${RUN_RESULT}" in
     passed) words=passed code=0 ;;
     failed) words=failed code=1 ;;
     *) ;;
   esac
-  /usr/bin/printf 'host check %s on %s (run %s, %s s): %s\n' "${words}" "${version}" "${starts}" "${RUN_S}" "${RUN_REASON}" || true
+  IFS=' ' read -r -a reasons <<<"${RUN_REASON}"
+  /usr/bin/printf 'host check %s on %s (run %s, %s s): %s\n' "${words}" "${version}" "${starts}" "${RUN_S}" "$(get_reason "${reasons[@]}")" || true
   exit "${code}"
 }
 
@@ -264,5 +256,5 @@ if start_watcher; then
   # at once: the starter can be killed before the run is over
   [[ "${result}" != failed ]] || put_end "${steady}" failed "${reason}"
 else
-  reason='the watcher did not start, so no session was opened'
+  reason=no-watcher
 fi

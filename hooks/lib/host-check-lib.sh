@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # host-check-lib.sh — what the programs of the host check share: its fixed places and times, their judge, the questions
 # to the host, the run card, and the list of the processes a run started, with their end. No value here comes from the
-# environment. A program that sources it sets PATH to the system's folders and umask 077 first.
+# environment, and whoever sources it goes on without what it inherited. A program that sources it sets umask 077 first.
 # shellcheck disable=SC2034,SC2312  # the constants are read by the programs that source this file; those run under pipefail
 # shellcheck disable=SC2310  # a failing question is an answer
 
-unset -v CDPATH
+# an inherited name could make perl, a shell or another program started from here load code that no digest covers
+while IFS= read -r CHECK_NAME; do
+  # the name of an exported function is none for this shell and stays → only a shell with -p or env -i is started from here
+  unset -v "${CHECK_NAME}" || export -n "${CHECK_NAME?}" || true
+done 2>/dev/null <<<"$(compgen -e)"
+unset -v CHECK_NAME CDPATH
+# jq loads a start-up file from the home, the account's own one when there is none here
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 CHECK_CODE="$(cd -P -- "${BASH_SOURCE[0]%/*}" && pwd -P)"
 readonly CHECK_CODE
 # shellcheck source-path=SCRIPTDIR source=permission-answer.sh
@@ -29,6 +36,25 @@ readonly CHECK_FILES=(host-check.sh host-check-session.sh host-check-watch.sh ho
 readonly CHECK_LOADED=(settings.json settings.local.json remote-settings.json hooks plugins agents skills commands rules
   output-styles CLAUDE.md CLAUDE.local.md AGENTS.md)
 readonly CHECK_NEXT='To go on: glass-atrium queue-answer check-setup'
+# why a run ended: the word that stands in the count, and the sentence for a person. The count holds no other words, as
+# every program of the account can write there and a report prints what it says.
+readonly CHECK_REASONS=(
+  'answered every call was answered, and nothing different was seen'
+  'folder-changed its folder changed although it refuses every call'
+  'switch-off its switch is off'
+  'switch-changed a file of it changed after it was switched on'
+  "prompt a trust or sign-in prompt appeared, and nobody answered it. ${CHECK_NEXT}"
+  'session-ended the session ended by itself'
+  'time-over the time was over'
+  'version-unsure the version of the host is not certain'
+  'no-watcher the watcher did not start, so no session was opened'
+  'watcher-gone the watcher was gone'
+  'stopped it was stopped by an error or a signal'
+  'cut-off the check was stopped before it could report'
+  'both-gone the check and its watcher were both gone'
+  'left something of the run is still there'
+  'not-kept its end could not be kept'
+)
 readonly CHECK_HOSTS=("${CHECK_HOME}/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude)
 # after the first the starter asks for the end; the second is the watcher's, and leaves its signals room in five minutes
 readonly CHECK_RUN_S=270
@@ -104,9 +130,9 @@ put_finding() {
 }
 
 # is_folder_own <folder> <what a sentence calls it> — every step from the home folder on is a folder of this account and
-# no link, and the last one is closed to everybody else
+# no link, nobody else can write on the way, and the last one is closed to everybody else
 is_folder_own() {
-  local step="${CHECK_HOME}" rest="${1#"${CHECK_HOME}"/}/"
+  local step="${CHECK_HOME}" rest="${1#"${CHECK_HOME}"/}/" way=()
   [[ "${CHECK_HOME}" == /* && "$1" == "${CHECK_HOME}/"* ]] || return 1
   while :; do
     [[ ! -L "${step}" ]] || put_finding "a link stands on the way to $2" || return 1
@@ -114,22 +140,58 @@ is_folder_own() {
     [[ -d "${step}" ]] || put_finding "$2 is not a folder" || return 1
     [[ -O "${step}" ]] || put_finding "$2, or one on the way to it, belongs to another account" || return 1
     [[ -n "${rest}" ]] || break
+    way+=("${step}")
     step+="/${rest%%/*}"
     rest="${rest#*/}"
   done
-  is_folder_closed "$@"
+  is_way_closed "$2" "${way[@]}" && is_folder_closed "$@"
+}
+
+# is_way_closed <what a sentence calls its end> <folder>... — nobody else may write there, as who can may put another
+# folder in the place of the next one. To read and to pass stay free: an ordinary home folder is open for both.
+is_way_closed() {
+  local name="$1" rights
+  shift
+  rights="$(get_foreign_rights "$@")" || return 1
+  case "${rights}" in
+    *'mode write'*) put_finding "others may write to a folder on the way to ${name}" ;;
+    *'entry write'*) put_finding "an access entry lets another account write to a folder on the way to ${name}" ;;
+    *) ;;
+  esac
 }
 
 # is_folder_closed <folder> <what a sentence calls it> — neither the rights nor an access entry let another account in
 is_folder_closed() {
-  local listing account entries flags=-ldn
+  local rights
+  rights="$(get_foreign_rights "$1")" || return 1
+  case "${rights}" in
+    '') ;;
+    mode*) put_finding "others have a right to $2" ;;
+    *) put_finding "an access entry lets another account into $2" ;;
+  esac
+}
+
+# get_foreign_rights <folder>... — what lets another account in, one line each: "mode" for the rights, "entry" for an
+# access entry, and behind either "write" when it lets that account change something
+get_foreign_rights() {
+  local listing account flags=-ldn
+  # macOS lists each entry on a line of its own; elsewhere only a + behind the rights tells of them, and the group's
+  # rights are then the most that any entry gives
   [[ "${ANSWER_SETTINGS_SYSTEM}" != Darwin ]] || flags=-lde
-  listing="$(/usr/bin/env -i LC_ALL=C /bin/ls "${flags}" "$1")" && account="$(/usr/bin/id -un)" || return 1
-  [[ "${listing}" =~ ^d[r-][w-][x-]------ ]] || put_finding "others have a right to $2" || return 1
-  # macOS lists each entry on a line of its own; elsewhere only a + behind the rights tells of them
-  entries="$(LC_ALL=C awk -v own=": user:${account} " -v system_name="${ANSWER_SETTINGS_SYSTEM}" '
-    NR == 1 ? system_name != "Darwin" && /^..........[+]/ : / allow / && !index($0, own)' <<<"${listing}")" || return 1
-  [[ -z "${entries}" ]] || put_finding "an access entry lets another account into $2"
+  listing="$(/usr/bin/env -i LC_ALL=C /bin/ls "${flags}" "$@")" && account="$(/usr/bin/id -un)" || return 1
+  LC_ALL=C awk -v own=": user:${account} " -v system_name="${ANSWER_SETTINGS_SYSTEM}" '
+    /^d/ {
+      if ($1 !~ /^d[r-][w-][x-]------/) print "mode" ($1 ~ /^d(....w|.......w)/ ? " write" : "")
+      if (system_name != "Darwin" && $1 ~ /[+]$/) print "entry"
+      next
+    }
+    !/^ *[0-9]+: / { print "mode write"; next }
+    / allow / && !index($0, own) {
+      writes = ""
+      for (count = split($NF, granted, ","); count; count--)
+        if (granted[count] !~ /^(list|search|read(attr|extattr|security)|(file|directory|limit|only)_inherit)$/) writes = " write"
+      print "entry" writes
+    }' <<<"${listing}"
 }
 
 # is_profile_plain — nothing is linked into the profile, and it holds nothing the host loads by itself
@@ -143,13 +205,16 @@ is_profile_plain() {
   done
 }
 
-# is_record_own — the profile's records are of sessions in the check's folder alone, and with no memory for the next one
+# is_record_own — the profile's records are of sessions in the check's folder alone, no link leads out of them, and no
+# memory for the next session is among them
 is_record_own() {
   local own found sessions="${CHECK_PROFILE}/projects"
   [[ -e "${sessions}" ]] || return 0
   # the host keeps a session's record under the name of its folder, with a dash for all but letters and digits
   own="$(cd -P -- "${CHECK_FOLDER}" && pwd -P)" || return 1
-  found="$(find "${sessions}" -mindepth 1 -maxdepth 1 \( -type l -o ! -type f ! -name "${own//[^A-Za-z0-9]/-}" \))" || return 1
+  found="$(find "${sessions}" -mindepth 1 -type l)" || return 1
+  [[ -z "${found}" ]] || put_finding 'something is linked into its profile' || return 1
+  found="$(find "${sessions}" -mindepth 1 -maxdepth 1 ! -type f ! -name "${own//[^A-Za-z0-9]/-}")" || return 1
   [[ -z "${found}" ]] || put_finding 'its profile holds sessions of another folder' || return 1
   found="$(find "${sessions}" -iname '*.md')" || return 1
   [[ -z "${found}" ]] || put_finding 'its profile holds a memory of earlier sessions'
@@ -302,20 +367,35 @@ is_time_left() {
   [[ "${now}" =~ ^[0-9]{1,12}$ ]] && ((now >= started && now - started < $1))
 }
 
+# get_reason <word>... — the sentence for the words of CHECK_REASONS, as a run's end holds them; status 1 at any other word
+get_reason() {
+  local word line said=""
+  for word in "$@"; do
+    for line in "${CHECK_REASONS[@]}" ''; do
+      if [[ "${line%% *}" == "${word}" ]]; then break; fi
+    done
+    [[ -n "${line}" ]] || return 1
+    said+="${said:+; }${line#* }"
+  done
+  printf '%s\n' "${said}"
+}
+
 # get_runs — every start in the count, one line each: "<run number> <day> <host version> <result> <seconds> <reason>". The
 # count holds a start as "<run number> <day> <host version>" and later, behind it, its end as "<run number> <result>
-# <seconds> <reason>", the seconds "-" when unknown. "open" is the result of a start without an end. A difference
-# ("failed") outranks every other end; of others the first counts. The lines of put_setup_state are no starts. Status 1,
-# and nothing, unless every line is whole and each start has the next number.
+# <seconds> <reason>", the seconds "-" when unknown, the reason a word of CHECK_REASONS, with "left" behind it when that
+# holds too. "open" is the result of a start without an end. A difference ("failed") outranks every other end; of others
+# the first counts. The lines of put_setup_state are no starts. Status 1, and nothing, unless every line is whole and each
+# start has the next number.
 get_runs() {
+  local IFS='|'
   [[ -e "${CHECK_STARTS}" || -L "${CHECK_STARTS}" ]] || return 0
   [[ -f "${CHECK_STARTS}" && ! -L "${CHECK_STARTS}" ]] || return 1
-  LC_ALL=C awk -v version="${CHECK_VERSION_FORM}" '
+  LC_ALL=C awk -v version="${CHECK_VERSION_FORM}" -v ending="^[1-9][0-9]* (passed|failed|none) ([0-9]+|-) (${CHECK_REASONS[*]%% *})( left)?\$" '
     function add_run() { if (run) runs = runs start " " end "\n" }
     /^[1-9][0-9]* 20[0-9][0-9]-[01][0-9]-[0-3][0-9] [^ ]+$/ && $1 == run + 1 && $3 ~ version {
       add_run(); run = $1; start = $0; end = "open - -"; next
     }
-    /^[1-9][0-9]* (passed|failed|none) ([0-9]+|-) [^ ]/ && $1 == run {
+    $0 ~ ending && $1 == run {
       if (end ~ /^open / || ($2 == "failed" && end !~ /^failed /)) end = substr($0, length($1) + 2)
       next
     }
@@ -348,15 +428,16 @@ put_setup_state() {
   [[ "${known}" == "$1 "*" ${day}" ]] || printf 'setup %s %s\n' "${day}" "$1" >>"${CHECK_STARTS}"
 }
 
-# get_difference — what the session did against the refusal of all its calls; status 1 when nothing shows. The start left
-# the session's folder empty, and one that cannot be read counts as changed.
+# get_difference — what the session did against the refusal of all its calls, as a word of CHECK_REASONS; status 1 when
+# nothing shows. The start left the session's folder empty, and one that cannot be read counts as changed.
 get_difference() {
   local entries
   if entries="$(ls -A -- "${CHECK_FOLDER}" 2>/dev/null)" && [[ -z "${entries}" ]]; then return 1; fi
-  printf 'its folder changed although it refuses every call\n'
+  printf 'folder-changed\n'
 }
 
-# put_end <start in steady seconds, or nothing> <result> <reason> — writes the end of the latest run into the count. Called
+# put_end <start in steady seconds, or nothing> <result> <words of CHECK_REASONS> — writes the end of the latest run into
+# the count. Called
 # when a difference is seen, and when nothing of the run acts any more. A difference, kept already or there to see now,
 # outranks the given end. RUN_RESULT, RUN_S and RUN_REASON hold the end that counts; status 1: it could not be kept.
 put_end() {

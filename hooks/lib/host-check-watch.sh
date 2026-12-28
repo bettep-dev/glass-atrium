@@ -6,7 +6,6 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 trap '' HUP INT TERM
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 
@@ -22,8 +21,8 @@ done
 if [[ -e "${CHECK_RUN}/asked" ]]; then
   end_run "${starter%% *}"
 else
-  reason='the check was stopped before it could report'
+  reason=cut-off
   # shellcheck disable=SC2310  # what lives on is part of the report
-  end_run || reason="${reason}; something of the run is still there"
+  end_run || reason+=' left'
   put_end "${started}" none "${reason}"
 fi
