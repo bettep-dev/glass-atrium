@@ -305,7 +305,7 @@ GA_PG14_EOL_WARNED=""
 ga_warn_pg14_eol() {
   [[ -n "${GA_PG14_EOL_WARNED}" ]] && return 0
   GA_PG14_EOL_WARNED=1
-  printf 'NOTE: PostgreSQL 14 reaches end-of-life 2026-11-12 — migrate to PostgreSQL 15+ (pg_dumpall | psql, or pg_upgrade) before then.\n' >&2
+  printf 'NOTE: PostgreSQL 14 reached end-of-life on 2026-11-12 and gets no more security fixes — migrate to PostgreSQL 15+ (pg_dumpall | psql, or pg_upgrade).\n' >&2
 }
 
 # GA_PG_TOO_OLD_WARNED — module-global one-shot guard for the too-old-PG upgrade GUIDE (same
