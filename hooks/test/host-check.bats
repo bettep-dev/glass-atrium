@@ -701,7 +701,6 @@ is_difference_kept() { is_kept failed 'its folder changed although it refuses ev
   local row left want
   while IFS='|' read -r row left want; do
     set_home "${row// /-}"
-    mkdir -p "${DATA}/host-check"
     [ -z "${left}" ] || : >"${DATA}/host-check/${left}"
     printf '1 2026-01-02 2.1.354\n1 none 9 over\n2 %s 2.1.355\n' "$(date +%F)" >"${DATA}/host-check-starts"
     start_check quits

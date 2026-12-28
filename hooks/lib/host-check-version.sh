@@ -17,11 +17,8 @@ SECONDS=0
 # stands in the run's list, as the session program entered itself there before it became the host.
 get_session_start() {
   local host
-  host="$({ cat -- "${CHECK_RUN}/roots" && get_table; } | LC_ALL=C awk -v self="$$" '
-    NF == 3 { listed[$0]; next }
-    { parent[$1] = $2; line[$1] = $1 " " $3 " " $5 }
-    END { for (up = parent[self]; up + 0 > 1; up = parent[up]) if (line[up] in listed) { print up; exit 0 } exit 1 }')" || return 1
-  LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "${host}"
+  host="$(get_listed_above)" && [[ -n "${host}" ]] || return 1
+  LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "${host%% *}"
 }
 
 # get_call_version <record> <call> <start of the host> — status 1 without an entry of the call from a later second than the

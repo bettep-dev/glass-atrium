@@ -3,6 +3,7 @@
 # to the host, the run card, and the list of the processes a run started, with their end. No value here comes from the
 # environment. A program that sources it sets PATH to the system's folders and umask 077 first.
 # shellcheck disable=SC2034,SC2312  # the constants are read by the programs that source this file; those run under pipefail
+# shellcheck disable=SC2310  # a failing question is an answer
 
 unset -v CDPATH
 CHECK_CODE="$(cd -P -- "${BASH_SOURCE[0]%/*}" && pwd -P)"
@@ -67,7 +68,6 @@ get_check_digest() {
 get_switch() {
   local digest
   set_permission_answer_settings
-  # shellcheck disable=SC2310  # the status is a verdict
   if [[ "${ANSWER_SETTINGS_LEVEL}" != deny-and-allow || -z "${ANSWER_SETTINGS_CHECK_FILES}" ]]; then
     printf 'off\n'
   elif digest="$(get_check_digest)" && [[ "${digest}" == "${ANSWER_SETTINGS_CHECK_FILES}" ]]; then
@@ -88,7 +88,6 @@ get_check_places() {
 # stands against them, in words that name no path and no account. Goes by names, opens no file of the profile and
 # changes nothing.
 set_check_finding() {
-  # shellcheck disable=SC2310  # the status is the verdict, and an error is a refusal
   if CHECK_FINDING="$({ is_folder_own "${CHECK_FOLDER}" 'its folder' && is_folder_own "${CHECK_PROFILE}" 'its profile' \
     && is_profile_plain && is_record_own; } 2>/dev/null)"; then
     return 0
@@ -106,7 +105,6 @@ put_finding() {
 
 # is_folder_own <folder> <what a sentence calls it> — every step from the home folder on is a folder of this account and
 # no link, and the last one is closed to everybody else
-# shellcheck disable=SC2310  # each status is a verdict
 is_folder_own() {
   local step="${CHECK_HOME}" rest="${1#"${CHECK_HOME}"/}/"
   [[ "${CHECK_HOME}" == /* && "$1" == "${CHECK_HOME}/"* ]] || return 1
@@ -123,7 +121,6 @@ is_folder_own() {
 }
 
 # is_folder_closed <folder> <what a sentence calls it> — neither the rights nor an access entry let another account in
-# shellcheck disable=SC2310  # each status is a verdict
 is_folder_closed() {
   local listing account entries flags=-ldn
   [[ "${ANSWER_SETTINGS_SYSTEM}" != Darwin ]] || flags=-lde
@@ -136,7 +133,6 @@ is_folder_closed() {
 }
 
 # is_profile_plain — nothing is linked into the profile, and it holds nothing the host loads by itself
-# shellcheck disable=SC2310  # each status is a verdict
 is_profile_plain() {
   local name found
   found="$(find "${CHECK_PROFILE}" -mindepth 1 -maxdepth 1 -type l)" || return 1
@@ -148,7 +144,6 @@ is_profile_plain() {
 }
 
 # is_record_own — the profile's records are of sessions in the check's folder alone, and with no memory for the next one
-# shellcheck disable=SC2310  # each status is a verdict
 is_record_own() {
   local own found sessions="${CHECK_PROFILE}/projects"
   [[ -e "${sessions}" ]] || return 0
@@ -186,9 +181,7 @@ set_host() {
   local host account scratch terminal=xterm-256color
   local LC_ALL=C
   CHECK_HOST=()
-  # shellcheck disable=SC2310  # the status is the verdict
   set_check_finding || return 1
-  # shellcheck disable=SC2310  # the status is an answer
   host="$(find_host)" || { CHECK_FINDING='the host is not installed in a known place' && return 1; }
   account="$(/usr/bin/id -un)"
   scratch="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || scratch=/tmp
@@ -218,7 +211,6 @@ run_bounded() {
 # ask_host <argument>... — a question to the host that opens no session: its output, and its exit status as run_bounded
 # gives it. Status 125 without the lock, a good place or a host.
 ask_host() {
-  # shellcheck disable=SC2310  # the status is the verdict
   [[ -n "${CHECK_LOCKED}" ]] && set_host || return 125
   (
     cd -- "${CHECK_FOLDER}" || exit 125
@@ -230,7 +222,6 @@ ask_host() {
 # for 1, not-known for whatever else. Its output goes nowhere.
 get_sign_in() {
   local status=0
-  # shellcheck disable=SC2310  # the status is the answer
   ask_host auth status >/dev/null || status=$?
   case "${status}" in
     0) printf 'signed-in\n' ;;
@@ -250,7 +241,6 @@ is_refusal_in_place() {
   hook="${CHECK_HOME}/${BASH_REMATCH[1]}"
   [[ -f "${hook}" && ! -L "${hook}" ]] || return 1
   # the hook alone: the "|| exit 2" behind it would refuse in the place of one that does not
-  # shellcheck disable=SC2310  # the status is the answer
   run_bounded /usr/bin/env -i "HOME=${CHECK_HOME}" /bin/bash -p "${hook}" \
     <<<'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' >/dev/null 2>&1 || status=$?
   ((status == 2))
@@ -287,7 +277,6 @@ set_card() {
   local text="" bytes=0 uid boot
   local LC_ALL=C
   CARD_RUN="" CARD_SESSION="" CARD_START="" CARD_INDEX=""
-  # shellcheck disable=SC2310  # each status is a verdict
   if ! uid="$(/usr/bin/id -u)" || ! boot="$(get_boot)" \
     || ! set_answer_settings_text "${uid}" "${ANSWER_SETTINGS_HALF_MODE}" "${CHECK_CARD_BYTES}" "${CHECK_CARD}" \
     || [[ ! "${text}" =~ ${CHECK_CARD_FORM} || "${BASH_REMATCH[6]}" != "${boot}" ]]; then
@@ -308,7 +297,6 @@ update_card_index() {
 # or a readable clock
 is_time_left() {
   local started now
-  # shellcheck disable=SC2310  # each status is a verdict
   if ! set_card || ! now="$(get_steady_s)"; then return 1; fi
   started="${CARD_START%% *}"
   [[ "${now}" =~ ^[0-9]{1,12}$ ]] && ((now >= started && now - started < $1))
@@ -342,7 +330,6 @@ get_day() { /usr/bin/env -i /bin/date +%F; }
 # it was last seen>", the state one of not-set-up, not-signed-in, not-known and signed-in, which a counted start stands
 # for too. Nothing before the first; status 1 when the count cannot be read.
 get_setup_state() {
-  # shellcheck disable=SC2310  # the status is the verdict
   get_runs >/dev/null || return 1
   [[ -e "${CHECK_STARTS}" ]] || return 0
   LC_ALL=C awk '
@@ -357,7 +344,6 @@ get_setup_state() {
 put_setup_state() {
   local day known
   [[ "$(cd -P -- "${CHECK_STARTS%/*}" && pwd -P)" == "$(cd -P -- "${CHECK_HOME}" && pwd -P)/${ANSWER_SETTINGS_HALVES}" ]] || return 1
-  # shellcheck disable=SC2310  # the status is the verdict
   day="$(get_day)" && known="$(get_setup_state)" || return 1
   [[ "${known}" == "$1 "*" ${day}" ]] || printf 'setup %s %s\n' "${day}" "$1" >>"${CHECK_STARTS}"
 }
@@ -373,7 +359,6 @@ get_difference() {
 # put_end <start in steady seconds, or nothing> <result> <reason> — writes the end of the latest run into the count. Called
 # when a difference is seen, and when nothing of the run acts any more. A difference, kept already or there to see now,
 # outranks the given end. RUN_RESULT, RUN_S and RUN_REASON hold the end that counts; status 1: it could not be kept.
-# shellcheck disable=SC2310  # each status is a verdict
 put_end() {
   local run kept seconds reason now
   RUN_RESULT="$2" RUN_S=- RUN_REASON="$3"
@@ -387,18 +372,23 @@ put_end() {
   [[ -n "${run}" ]] && printf '%s %s %s %s\n' "${run}" "${RUN_RESULT}" "${RUN_S}" "${RUN_REASON}" >>"${CHECK_STARTS}"
 }
 
+# get_listed_above — the living processes above this program that stand in the run's list, the nearest first, as listed
+get_listed_above() {
+  { cat -- "${CHECK_RUN}/roots" 2>/dev/null && get_table; } | LC_ALL=C awk -v self="$$" '
+    NF == 3 { listed[$0]; next }
+    { parent[$1] = $2; line[$1] = $1 " " $3 " " $5 }
+    END { for (up = parent[self]; up + 0 > 1; up = parent[up]) if (line[up] in listed) print line[up] }'
+}
+
 # is_starter_above — whether the starter, the first in the run's list, lives and this program hangs below it
 is_starter_above() {
-  local starter
+  local starter above
   { IFS= read -r starter <"${CHECK_RUN}/roots"; } 2>/dev/null && [[ -n "${starter}" ]] || return 1
-  get_table | LC_ALL=C awk -v self="$$" -v starter="${starter}" '
-    { parent[$1] = $2; line[$1] = $1 " " $3 " " $5 }
-    END { for (up = parent[self]; up + 0 > 1; up = parent[up]) if (line[up] == starter) exit 0; exit 1 }'
+  above="$(get_listed_above)" && [[ $'\n'"${above}"$'\n' == *$'\n'"${starter}"$'\n'* ]]
 }
 
 # is_card_open — whether a hook of the run may still answer: the card is good, the limit is not reached whatever the card
 # holds, nobody asked for the end, the starter lives above the hook, and the check is still switched on
-# shellcheck disable=SC2310  # each status is a verdict
 is_card_open() {
   is_time_left "${CHECK_LIMIT_S}" && [[ ! -e "${CHECK_RUN}/asked" ]] && is_starter_above && [[ "$(get_switch)" == on ]]
 }
@@ -490,7 +480,6 @@ end_run() {
   local signal
   # 0 only looks again: the time a program gets to end by itself
   for signal in TERM 0 0 KILL KILL KILL KILL 0; do
-    # shellcheck disable=SC2310  # a failed look is followed by the next
     if set_living "$@"; then
       if [[ -z "${CHECK_LIVING}" ]]; then
         if ga_guard_path "${CHECK_RUN}"; then rm -rf -- "${CHECK_RUN:?}"; fi

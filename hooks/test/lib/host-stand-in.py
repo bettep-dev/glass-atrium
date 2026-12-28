@@ -103,7 +103,7 @@ if sys.argv[1:] == ["auth", "status"]:
     said = open(f"{HERE}/signed-in").read().strip()
     if said == "hangs":
         ignore_signals()
-        add_pids(os.getpid(), subprocess.Popen([sys.executable, os.path.realpath(__file__), "orphan"], stdin=subprocess.DEVNULL).pid)
+        add_pids(os.getpid(), start_helper("orphan").pid)
         stay()
     if said == "killed":
         os.kill(os.getpid(), signal.SIGKILL)

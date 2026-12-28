@@ -133,7 +133,7 @@ add_start() {
 # in a session of its own and no child of the starter, so that no end of the run ends it
 start_watcher() {
   /usr/bin/perl -MPOSIX=setsid -e 'defined(my $child = fork) or exit 1; exit 0 if $child; setsid() or exit 1; exec { $ARGV[0] } @ARGV; exit 1' \
-    /bin/bash -p "${CHECK_CODE}/host-check-watch.sh" </dev/null >"${CHECK_RUN}/watcher.log" 2>&1
+    /bin/bash -p "${CHECK_CODE}/host-check-watch.sh" </dev/null >/dev/null
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if is_watched; then return 0; fi
     sleep 0.5
@@ -155,9 +155,9 @@ open_session() {
   # shellcheck disable=SC2016  # perl's own variables
   SHELL=/bin/bash /usr/bin/perl -MPOSIX=dup2 -e '
     my ($in, $hold) = POSIX::pipe();
-    defined $hold && dup2($in, 0) && dup2($hold, 9) or die "no silent input: $!\n";
+    defined $hold && dup2($in, 0) && dup2($hold, 9) or exit 1;
     $_ > 2 && $_ != 9 && POSIX::close($_) for $in, $hold;
-    exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\n"' "${tool[@]}" </dev/null 8<&- >/dev/null 2>"${CHECK_RUN}/terminal.log" &
+    exec { $ARGV[0] } @ARGV; exit 1' "${tool[@]}" </dev/null 8<&- >/dev/null &
   terminal=$!
   # no message of the shell about its end
   disown "${terminal}"
