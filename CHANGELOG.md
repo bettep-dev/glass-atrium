@@ -420,6 +420,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An update of an install that recorded no base for its agent rosters takes the
+  release's values and keeps every name only that install holds, and the update
+  after it is a full three-way merge.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
