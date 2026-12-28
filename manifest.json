@@ -2916,7 +2916,7 @@
     "scripts/test/wiki-source-raw.bats": "4133e32da946b628317c93149704a51ecc9004b37c04bba694a57289b6e0fe5d",
     "scripts/test/wiki-staleness.bats": "237d45ec13d05f1ef21a4933807f3f8f329a1e1e56eb72494ab835e18d92a787",
     "scripts/test/wiki-sync.bats": "f4be1728e33cc738d29217a7b9486d73c4cae1b29ecbb63d0c0d7e92519063e4",
-    "scripts/update.sh": "cd21460a90a103581aa3cde1efe11aa7c05acd896f1066ee08d68b4047752ef5",
+    "scripts/update.sh": "56ddda8428d55adf8ea6c362ab3422ba5d1bd1ad009d15898000cd44842c4c31",
     "scripts/wiki-daemon-cycle.sh": "c6c50428af10c431eb830c8884b9ba3c03a9b72350e0d23dbf62f19f05d90b78",
     "scripts/wiki-daily-compile.sh": "b3ce1e913da4743cf6521b7f5312ee13ad39d892f8f5097738a926479a9869a4",
     "scripts/wiki-deadlinks.sh": "843e375f60f21e99f70a849a4319257ba7552190b28fa5d70f30226217ddafb8",
