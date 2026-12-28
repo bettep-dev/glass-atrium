@@ -28,14 +28,6 @@ source "${BASH_SOURCE%/*}/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/machine-state.sh
 source "${BASH_SOURCE%/*}/lib/machine-state.sh"
 
-# The state word and its reason, read now. The processor share stands as absent: not asked for, so not failed.
-get_state() {
-  local signs settings
-  signs="$(machine_get_signs)"
-  settings="$(machine_get_settings)"
-  machine_get_state "${settings}" <<<"cpu=absent ${signs}"
-}
-
 # Ends the call. The subshell owns no child, so no SIGCHLD cuts its write short (bash 3.2), and the exit status
 # never rests on that write. Args: $1=reason, $2=what was not done and the way out
 refuse_call() {
@@ -48,8 +40,12 @@ input="$(hook_read_input)"
 tool="$(hook_get_field "${input}" tool_name)"
 [[ "${tool}" == Agent || "${tool}" == Workflow ]] || exit 0
 
-# `trap - ERR` inside the $( ): a reading that fails is an answer there, not a fault to report
-IFS=' ' read -r state reason <<<"$(trap - ERR && get_state)"
+# `trap - ERR` inside the $( ): a reading that fails is an answer there, not a fault to report. The processor share
+# stands as absent: not asked for, so not failed.
+IFS=' ' read -r state reason <<<"$(
+  trap - ERR
+  machine_get_state "$(machine_get_settings)" <<<"cpu=absent $(machine_get_signs)"
+)"
 [[ "${state}" == strained || "${state}" == over-limit ]] || exit 0
 
 if [[ "${tool}" == Workflow ]]; then

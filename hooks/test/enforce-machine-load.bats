@@ -24,7 +24,6 @@ setup() {
   mkdir -p "${REGISTRY%/*}"
   printf '%s' '{"agents": {"builder-a": {"rules": {"scope": "scoped/scope-dev.md"}}, "reviewer-b": {"rules": {"scope": "scoped/scope-qa.md"}}}}' \
     >"${REGISTRY}"
-  stand_in_macos
   stand_in_tree
   GATE="${STAND_IN_TREE}/hooks/enforce-machine-load.sh"
 }
@@ -95,7 +94,7 @@ answers() {
   for row in "nothing read|sysctl vm_stat heat disk" "no known system|platform" "the memory not read|vm_stat" "the heat not read|heat"; do
     IFS='|' read -r name sources <<<"${row}"
     set_machine free
-    while IFS= read -r source; do : >"${STAND_IN}/${source}"; done < <(tr ' ' '\n' <<<"${sources}")
+    for source in ${sources}; do : >"${STAND_IN}/${source}"; done
     answers "${name}, an agent" "$(agent_call builder-a)" "" || return 1
     answers "${name}, a workflow" "${WORKFLOW_CALL}" "" || return 1
   done
