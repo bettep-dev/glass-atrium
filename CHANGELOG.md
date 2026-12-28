@@ -480,6 +480,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay you redacted no longer offers `Redact text` when you
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
+- On the Queue page, a relay to several sessions names every recipient and counts
+  how many received it while a copy is still on its way, and its open sheet stays
+  open when one of them receives it.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
