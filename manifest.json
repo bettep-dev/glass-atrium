@@ -1824,7 +1824,7 @@
     "autoagent/test/test_transient_backoff_polarity.py": "21c8bbcc7027c9c007f30db1c2edd46a7244ed95be6cac1c58ac61f7a32f40e6",
     "autoagent/test/test_trial_design.py": "3c49c083285dbc6a23490761be81d97681103b8b957b4a9133785cc6a0fbca6d",
     "autoagent/test/test_unadjudicated_backfill.py": "528dc2796506cf760faaa78438bfe149df4ec4e38c76aa377c22d8cb53b9f4ba",
-    "config.toml.example": "d6c2bc79c834be33d296626574ddcbc15eb20fe0560d693db08e1cb1fc2f6fc3",
+    "config.toml.example": "dfc95532dc992771669e7c542ee6f67f3e8ace16bd51950de59043e70b6f56c4",
     "docs/assets/bulldog-braille.txt": "af01b543354cb7dbd5e547043f24c2ebeed3b9d2c3a30683044779c01882ebcb",
     "glass-atrium": "d932e6f9dc8031ae04ffb5d829f6ecc17fb7f483473a6e3b789f2231eb4f5eac",
     "hooks/_learning_log_limits.py": "0eb7ef9c3a647962ca65349d929fbf7f5a8babe7a61fabedc31ce081ce389892",
