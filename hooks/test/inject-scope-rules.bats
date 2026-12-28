@@ -406,7 +406,7 @@ run_hook_full() {
   } >"${wiki_src}"
 
   mkdir -p "${agents_dir}"
-  printf 'maxTurns: 40\n' >"${agents_dir}/${agent}.md"
+  printf -- '---\nmaxTurns: 40\n---\n' >"${agents_dir}/${agent}.md"
 
   run bash -c '
     agent="$1"; hook="$2"; budget_src="$3"; wiki_src="$4"; agents_dir="$5"
@@ -504,12 +504,13 @@ ctx_bytes() {
 # blocks must lead within that budget). This is the ACTUAL constraint the emit/meter-first ordering
 # protects — no other @test asserts it numerically. Drive the meter ENABLED (maxTurns frontmatter)
 # with every block source absent, isolating ctx to EMIT + METER only, then bound its byte length.
+# MAX_TURNS_LINE replaces the frontmatter's maxTurns line; the body always holds one of its own.
 run_hook_emit_meter_only() {
   local agent="${1}"
   local agents_dir="${BATS_TEST_TMPDIR}/emit-meter-agents"
   shift
   mkdir -p "${agents_dir}"
-  printf 'maxTurns: 40\n' >"${agents_dir}/${agent}.md"
+  printf -- '---\nname: %s\n%s\n---\nmaxTurns: 90\n' "${agent}" "${MAX_TURNS_LINE:-maxTurns: 40}" >"${agents_dir}/${agent}.md"
   # the two variables the meter's checkpoint directory reads start unset; a row sets them after $1
   run bash -c '
     agent="$1"; hook="$2"; agents_dir="$3"
@@ -543,6 +544,33 @@ run_hook_emit_meter_only() {
     nbytes="$(printf '%s' "${ctx}" | wc -c | tr -cd '0-9')"
     [[ "${nbytes}" -lt 2048 ]] || { echo "${name}: expected EMIT+METER < 2048 bytes, got ${nbytes}"; return 1; }
     [[ "${ctx}" == *"in ${expected} (Bash-only"* ]] || { echo "${name}: expected [${expected:0:100}], got [$(meter_dir_of | cut -c1-100)]"; return 1; }
+  done
+}
+
+@test "the meter states the integer of the frontmatter's maxTurns line, and is left out when that line holds no plain integer" {
+  local row name expected MAX_TURNS_LINE ctx
+  # name | cap the meter states, or none | the frontmatter line
+  local rows=(
+    "a bare number|40|maxTurns: 40"
+    "a comment with a number behind it|40|maxTurns: 40 # was 25"
+    "a quoted number with blanks behind it|40|maxTurns: \"40\"  "
+    "a decimal|none|maxTurns: 12.5"
+    "an exponent|none|maxTurns: 8e1"
+    "two numbers|none|maxTurns: 40 25"
+    "no such line, one in the body|none|model: inherit"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name expected MAX_TURNS_LINE <<<"${row}"
+    run_hook_emit_meter_only "glass-atrium-dev-react"
+    assert_status 0 || { echo "${name}"; return 1; }
+    ctx="$(ctx_of)"
+    [[ "${ctx}" == *"${EMIT_NEEDLE}"* ]] || { echo "${name}: no emit block: ${ctx:0:300}"; return 1; }
+    if [[ "${expected}" == none ]]; then
+      [[ "${ctx}" != *"${METER_NEEDLE}"* ]] || { echo "${name}: a meter was given: ${ctx}"; return 1; }
+    else
+      [[ "${ctx}" == *"hard cap is ${expected} turns"*"Working ceiling = $((expected * 8 / 10)) turns"* ]] \
+        || { echo "${name}: expected ${expected}: ${ctx}"; return 1; }
+    fi
   done
 }
 

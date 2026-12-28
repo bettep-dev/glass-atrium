@@ -397,23 +397,27 @@ extract_scope_block() {
   printf '%s' "${block}"
 }
 
+# The whole maxTurns line: one integer, quoted or not, with at most a comment behind it.
+readonly MAX_TURNS_LINE_ERE="^maxTurns:[[:space:]]*[\"']?([0-9]+)[\"']?([[:space:]]+#.*)?[[:space:]]*\$"
+
 # Read the maxTurns integer from an agent's frontmatter. fail-open: un-derivable agent_type,
 # file absent, or field missing/non-integer → empty stdout (caller treats empty as "no meter").
 # agent_type is sanitized to a path-safe basename before interpolation (LLM01 — the SubagentStart
 # envelope is external payload; a forged agent_type must not escape AGENTS_DIR via "../").
 # Args: $1=agent_type · stdout: maxTurns integer (may be empty).
 read_max_turns() {
-  local agent_type="${1}" safe_type frontmatter_file raw
+  local agent_type="${1}" safe_type frontmatter_file line
   safe_type="$(hook_path_safe_key "${agent_type}")"
   [[ -z "${safe_type}" ]] && return 0
   # A name that only spells an agent once characters are cut from it is not that agent.
   [[ "${safe_type}" == "${agent_type}" ]] || return 0
   frontmatter_file="${AGENTS_DIR}/${safe_type}.md"
   [[ -f "${frontmatter_file}" ]] || return 0
-  # First maxTurns: line only; strip the value to digits (rejects a non-integer frontmatter value).
-  raw="$(grep -m1 '^maxTurns:' "${frontmatter_file}" 2>/dev/null | tr -cd '0-9' || true)"
-  [[ -z "${raw}" ]] && return 0
-  printf '%s\n' "${raw}"
+  # Between the two frontmatter fences only: a body line that starts the same way sets nothing.
+  line="$(awk '/^---[[:space:]]*$/ { if (++fence == 2) exit; next } !fence { exit } /^maxTurns:/ { print; exit }' \
+    "${frontmatter_file}" 2>/dev/null || true)"
+  [[ "${line}" =~ ${MAX_TURNS_LINE_ERE} ]] || return 0
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
@@ -471,8 +475,8 @@ get_meter_checkpoint_dir() {
 build_meter_block() {
   local max_turns="${1}" ceiling=0 checkpoint_dir
   checkpoint_dir="$(get_meter_checkpoint_dir)"
-  # 80% working ceiling, integer floor (e.g. 40→32, 25→20, 3→2). max_turns is already digit-
-  # stripped to a non-empty positive integer by read_max_turns; ceiling is default-initialized
+  # 80% working ceiling, integer floor (e.g. 40→32, 25→20, 3→2). max_turns is a non-empty
+  # digit string (read_max_turns); ceiling is default-initialized
   # above so no arithmetic edge leaves it unbound under set -u. Force base-10: a leading-zero
   # value like 040 re-reads as OCTAL under a bare $(( 040 )); 10# keeps it decimal (consistency
   # with advisory-subagent-budget.sh).
