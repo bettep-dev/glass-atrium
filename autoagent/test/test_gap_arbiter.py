@@ -16,6 +16,8 @@ Covered behaviors:
     orders fail the stale clause on that same driven fixture, both pass on the
     both-insert control whose base gap is empty, and a line both sides added is
     kept once rather than dropped or duplicated;
+  * the place clause -> a blank line, a rule or a fence stays beside the text it
+    stood beside, both sides' copies pass, and text stays under the clauses above;
   * the failure ladder -> each of the six classes lands the local run with a
     distinct named row, a timeout spends one escalated retry, an unparseable
     answer spends one strict retry, the other four spend none, and an
@@ -196,6 +198,32 @@ def _both_sides_request() -> ga.GapRequest:
     )
 
 
+def _merged_gap_request(
+    base: list[str], local: list[str], release: list[str]
+) -> ga.GapRequest:
+    """Build the one gap the real merge cuts out of three region texts."""
+    _merged, hunks = em.three_way_merge_hunks(base, local, release, arbitrate=True)
+    (hunk,) = hunks
+    return ga.GapRequest(
+        agent="glass-atrium-dev-python",
+        region_index=1,
+        region_count=1,
+        region_context="surrounding prose",
+        base_lines=hunk.base,
+        local_lines=hunk.local,
+        release_lines=hunk.release,
+    )
+
+
+def _shared_paragraph_request() -> ga.GapRequest:
+    """Build a gap where both sides add the same paragraph, then one of their own."""
+    return _merged_gap_request(
+        ["Rule A."],
+        ["Rule A.", "", "Shared rule.", "", "Local rule B."],
+        ["Rule A.", "", "Shared rule.", "", "Vendor rule D."],
+    )
+
+
 def _answer(choice: str, refs: tuple[tuple[str, int], ...] = ()) -> ga.Answer:
     return ga.Answer(
         choice=choice,
@@ -236,6 +264,11 @@ class PromptAssemblyTest(unittest.TestCase):
         prompt = ga.build_prompt(_adjacency_request())
         self.assertIn("must be in your list", prompt)
         self.assertIn("must NOT be listed", prompt)
+
+    def test_states_that_layout_lines_are_counted_by_their_place(self):
+        prompt = ga.build_prompt(_adjacency_request())
+        self.assertIn("counted by their place, not by their text", prompt)
+        self.assertIn("list both blank lines", prompt)
 
     def test_carves_compliance_out_and_forbids_authoring(self):
         prompt = ga.build_prompt(_adjacency_request())
@@ -542,6 +575,163 @@ class ProvenanceAssertionTest(unittest.TestCase):
 
 
 @unittest.skipIf(_IMPORT_ERROR is not None, f"module import failed: {_IMPORT_ERROR}")
+class LayoutPlaceTest(unittest.TestCase):
+    def test_an_answer_with_each_sides_layout_beside_its_text_passes(self):
+        paragraph = _merged_gap_request(
+            ["Rule A."],
+            ["Rule A.", "", "Local rule B."],
+            ["Rule A.", "", "Vendor rule D."],
+        )
+        cases = (
+            (
+                "a paragraph on each side, local first",
+                paragraph,
+                "L1 L2 R1 R2",
+                ("", "Local rule B.", "", "Vendor rule D."),
+            ),
+            (
+                "a paragraph on each side, release first",
+                paragraph,
+                "R1 R2 L1 L2",
+                ("", "Vendor rule D.", "", "Local rule B."),
+            ),
+            (
+                "two paragraphs on each side",
+                _merged_gap_request(
+                    ["Rule A."],
+                    ["Rule A.", "", "Local rule B.", "", "Local rule C."],
+                    ["Rule A.", "", "Vendor rule D.", "", "Vendor rule E."],
+                ),
+                "L1 L2 L3 L4 R1 R2 R3 R4",
+                (
+                    "", "Local rule B.", "", "Local rule C.",
+                    "", "Vendor rule D.", "", "Vendor rule E.",
+                ),
+            ),
+            (
+                "a paragraph on each side in front of a kept one",
+                _merged_gap_request(
+                    ["Rule A.", "", "Rule Z."],
+                    ["Rule A.", "", "Local rule B.", "", "Rule Z."],
+                    ["Rule A.", "", "Vendor rule D.", "", "Rule Z."],
+                ),
+                "L1 L2 R1 R2",
+                ("Local rule B.", "", "Vendor rule D.", ""),
+            ),
+            (
+                "blank lines the ancestor has as well",
+                ga.GapRequest(
+                    agent="a", region_index=1, region_count=1, region_context="c",
+                    base_lines=("Old rule B.", "", "Old rule C."),
+                    local_lines=("Local rule B.", "", "Local rule C."),
+                    release_lines=("Vendor rule D.", "", "Old rule C."),
+                ),
+                "R1 R2 L1 L2 L3",
+                ("Vendor rule D.", "", "Local rule B.", "", "Local rule C."),
+            ),
+            (
+                "a code block on each side",
+                _merged_gap_request(
+                    ["Rule A."],
+                    ["Rule A.", "```bash", "make local", "```"],
+                    ["Rule A.", "```bash", "make vendor", "```"],
+                ),
+                "L1 L2 L3 R1 R2 R3",
+                ("```bash", "make local", "```", "```bash", "make vendor", "```"),
+            ),
+            (
+                "a rule line on each side",
+                _merged_gap_request(
+                    ["Rule A."],
+                    ["Rule A.", "", "---", "", "Local rule B."],
+                    ["Rule A.", "", "---", "", "Vendor rule D."],
+                ),
+                "L1 L2 L3 L4 R1 R2 R3 R4",
+                ("", "---", "", "Local rule B.", "", "---", "", "Vendor rule D."),
+            ),
+            (
+                "a paragraph both sides added, kept once with its blank line",
+                _shared_paragraph_request(),
+                "L1 L2 L3 L4 R3 R4",
+                ("", "Shared rule.", "", "Local rule B.", "", "Vendor rule D."),
+            ),
+        )
+        for name, request, refs, expected in cases:
+            with self.subTest(name):
+                answer = _answer(
+                    ga.CHOICE_INTERLEAVE,
+                    tuple((ref[0], int(ref[1:])) for ref in refs.split()),
+                )
+                self.assertIsNone(ga.find_clause_failure(request, answer))
+                self.assertEqual(ga.build_gap_lines(request, answer), expected)
+
+    def test_an_answer_that_breaks_a_paragraph_or_its_text_names_the_clause(self):
+        paragraph = _merged_gap_request(
+            ["Rule A."],
+            ["Rule A.", "", "Local rule B."],
+            ["Rule A.", "", "Vendor rule D."],
+        )
+        shared_block_line = _merged_gap_request(
+            ["Rule A."],
+            ["Rule A.", "```bash", "make build", "```"],
+            ["Rule A.", "```bash", "make build", "make vendor", "```"],
+        )
+        cases = (
+            (
+                "a blank line left out",
+                paragraph, "L1 L2 R2", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "both blank lines listed ahead of both paragraphs",
+                paragraph, "L1 R1 L2 R2", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "a closing fence kept without its opening one",
+                shared_block_line, "L1 L2 L3 R3 R4", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "a sentence dropped, its blank line kept",
+                paragraph, "L1 L2 R1", ga.CLAUSE_NO_DROP_OF_NOVEL,
+            ),
+            (
+                "a sentence of both sides added twice",
+                _shared_paragraph_request(),
+                "L1 L2 L3 L4 R1 R2 R3 R4",
+                ga.CLAUSE_NO_DUPLICATE,
+            ),
+            (
+                "a line neither side has",
+                paragraph, "L1 L2 R1 R2 R3", ga.CLAUSE_RESOLVABLE,
+            ),
+        )
+        for name, request, refs, clause in cases:
+            with self.subTest(name):
+                answer = _answer(
+                    ga.CHOICE_INTERLEAVE,
+                    tuple((ref[0], int(ref[1:])) for ref in refs.split()),
+                )
+                self.assertEqual(ga.find_clause_failure(request, answer), clause)
+
+    def test_only_a_line_without_a_sentence_counts_as_layout(self):
+        layout = ("", "  \n", "---", "* * *\n", "```", "  ```bash\n", "~~~")
+        text = (
+            "- item",
+            "--",
+            "--- see below",
+            "***Never do this.***",
+            "``` never do this",
+            "```inline``` never do this",
+            "|---|---|",
+        )
+        for line in layout:
+            with self.subTest(line=line):
+                self.assertTrue(ga.is_layout_line(line))
+        for line in text:
+            with self.subTest(line=line):
+                self.assertFalse(ga.is_layout_line(line))
+
+
+@unittest.skipIf(_IMPORT_ERROR is not None, f"module import failed: {_IMPORT_ERROR}")
 class ResidualCountTest(unittest.TestCase):
     def test_a_whole_side_answer_counts_the_novel_lines_it_discards(self):
         request = _adjacency_request()
@@ -552,6 +742,15 @@ class ResidualCountTest(unittest.TestCase):
     def test_a_resolved_interleave_counts_the_base_present_lines_the_stale_clause_rejects(self):
         self.assertEqual(ga.count_rejected_stale(_adjacency_request()), 2)
         self.assertEqual(ga.count_rejected_stale(_both_insert_request()), 0)
+
+    def test_a_blank_line_the_ancestor_has_is_not_counted_as_stale(self):
+        request = ga.GapRequest(
+            agent="a", region_index=1, region_count=1, region_context="c",
+            base_lines=("Old rule B.", ""),
+            local_lines=("Local rule B.", ""),
+            release_lines=("Old rule B.", "", "Vendor rule D."),
+        )
+        self.assertEqual(ga.count_rejected_stale(request), 1)
 
 
 @unittest.skipIf(_IMPORT_ERROR is not None, f"module import failed: {_IMPORT_ERROR}")

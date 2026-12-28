@@ -2534,6 +2534,33 @@ class ArbiterRecordReplayTest(unittest.TestCase):
             replayed.resolution.candidate_text, planned.resolution.candidate_text
         )
 
+    def test_when_both_sides_add_a_paragraph_then_the_region_holds_both_apart(
+        self,
+    ) -> None:
+        def _region(*paragraphs: str) -> str:
+            return _doc(top="# A", region="\n\n".join(paragraphs), bottom="z")
+
+        base = _region("Rule A.")
+        local = _region("Rule A.", "Local rule B.")
+        release = _region("Rule A.", "Vendor rule D.")
+
+        with _stub_model(
+            "CHOICE: INTERLEAVE\nLINES: L1, L2, R1, R2\nRATIONALE: two rules"
+        ):
+            planned = em.build_merge_candidate(
+                self._TARGET, local, release,
+                base_text=base, agent="dev-android",
+                arbiter_mode=em.ARBITER_PLAN, state_dir=str(self.state),
+            )
+        replayed = em.build_merge_candidate(
+            self._TARGET, local, release,
+            base_text=base, agent="dev-android", state_dir=str(self.state),
+        )
+
+        both = _region("Rule A.", "Local rule B.", "Vendor rule D.")
+        self.assertEqual(planned.resolution.candidate_text, both)
+        self.assertEqual(replayed.resolution.candidate_text, both)
+
     def test_the_state_root_precedence_matches_the_spines(self) -> None:
         """Argument, then environment, then the home default — the spine's order.
 
