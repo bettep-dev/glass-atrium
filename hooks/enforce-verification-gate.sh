@@ -314,7 +314,10 @@ is_dev_agent() {
 # substring must NOT trip the gate (FP-storm guard), so
 # every alternation requires structure (a path separator, a .html doc shape, or digit-adjacency):
 #   1) clauded-docs/<id>      — the API id citation (original, unchanged).
-#   2) <name>plan<…>.html     — a plan-named HTML doc file (g7-plan.html, plan-6569-rev.html).
+#   2) <name>plan<…>.html     — a plan-named HTML doc file (g7-plan.html, plan-6569-rev.html). `plan`
+#      opens a word there, as in 4: workplan.html is no reference. Beside an [ENTRY-CLASS] simple-task
+#      token it counts anywhere in the name: that token waives every other check, so a doubtful name
+#      keeps the waiver shut.
 #   3) documents/<…>.html     — any HTML primary under a documents/ directory (monitor-internal root shape).
 #   4) plan-<digits> / <digits>-plan — an id-bearing topic-slug; the digit-adjacency is what makes
 #      it a structured REFERENCE rather than incidental hyphenated prose (cross-plan, well-planned).
@@ -325,10 +328,13 @@ is_dev_agent() {
 # hooks/test/plan-reference-parity.bats holds the two to one table. Both raw-scan these
 # self-attestation tokens, matching regardless of comment placement.
 references_plan() {
-  local text="${1}"
+  local text="${1}" word_start='(^|[^A-Za-z0-9_])'
+  local page_start="${word_start}"
   [[ -z "${text}" ]] && return 1
+  # shellcheck disable=SC2310  # pure predicate
+  if has_simple_task_token "${text}"; then page_start=''; fi
   printf '%s' "${text}" \
-    | drain_after grep -qE 'clauded-docs/[0-9]+|[A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html|documents/[A-Za-z0-9_./-]+\.html|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)|(^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)' 2>/dev/null
+    | drain_after grep -qE "clauded-docs/[0-9]+|${page_start}plan[A-Za-z0-9_-]*\\.html|documents/[A-Za-z0-9_./-]+\\.html|${word_start}plan-[0-9]+([^A-Za-z0-9]|\$)|${word_start}[0-9]+-plan([^A-Za-z0-9]|\$)" 2>/dev/null
 }
 
 # Shared attestation-token predicate: fixed-string (grep -qF) presence of an anchored bracketed

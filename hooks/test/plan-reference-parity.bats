@@ -36,7 +36,8 @@ ROWS=(
   'ref|open documents/x.html.html'
   'ref|open x.html.plan.html'
   'ref|open x.html/plan.html'
-  'ref|open workplan.html'
+  'ref|open workplan-plan.html'
+  'ref|open 계획plan.html'
   'ref|open plan.html_old'
   'ref|per plan-42'
   'ref|per docs/plan-42.'
@@ -55,6 +56,8 @@ ROWS=(
   'miss|open plan.v2.html'
   'miss|open plan/x.html'
   'miss|open Plan.html'
+  'miss|open workplan.html'
+  'miss|open my_plan.html'
   'miss|open plan계획.html'
   'miss|open documents/.html'
   'miss|open x.html'
@@ -77,6 +80,11 @@ agent_gate_verdict() {
   esac
 }
 
+# The verdict tag of the Workflow gate's trace line, empty when it evaluated nothing.
+get_workflow_trace_verdict() {
+  tr '\t' '\n' <"${WORKFLOW_GATE_FIRED_LOG}" | sed -n 's/^verdict=//p'
+}
+
 # The Workflow gate's verdict on $1, read from its trace line: a script it could not evaluate is
 # neither a reference nor a miss.
 workflow_gate_verdict() {
@@ -92,7 +100,7 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   : >"${WORKFLOW_GATE_FIRED_LOG}"
   jq -n --arg s "${script}" '{tool_name:"Workflow",tool_input:{script:$s}}' \
     | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1 || rc=$?
-  case "${rc}:$(tr '\t' '\n' <"${WORKFLOW_GATE_FIRED_LOG}" | sed -n 's/^verdict=//p')" in
+  case "${rc}:$(get_workflow_trace_verdict)" in
     0:block-entry) printf 'miss' ;;
     0:pass) printf 'ref' ;;
     *) printf 'status %s, no verdict' "${rc}" ;;
@@ -113,4 +121,55 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
     printf '%s' "${bad}"
     return 1
   }
+}
+
+# The simple-task token waives every other check, so a name that only holds the word keeps the waiver
+# shut. Each spawn below lacks what the waiver would excuse: a recorded reviewer, a declaration block.
+@test "beside a simple-task token a name that only holds the word plan keeps the other checks in both gates" {
+  local row page want_agent want_workflow got
+  for row in 'docs/workplan.html|ref|block-nodecl' 'docs/home.html|status 0, no verdict|pass'; do
+    IFS='|' read -r page want_agent want_workflow <<<"${row}"
+    got="$(agent_gate_verdict "[ENTRY-CLASS] simple-task: fix a typo in ${page}")"
+    [[ "${got}" == "${want_agent}" ]] || {
+      echo "Agent gate, ${page}: ${got}, expected ${want_agent}"
+      return 1
+    }
+    : >"${WORKFLOW_GATE_FIRED_LOG}"
+    jq -n --arg s "log('[ENTRY-CLASS] simple-task: fix a typo in ${page}. [SIZE-EST] bundles=1 tool_uses~=5');
+agent('glass-atrium-qa-code-reviewer',{goal:'judge'});agent('glass-atrium-dev-nestjs',{goal:'implement'})" \
+      '{tool_name:"Workflow",tool_input:{script:$s}}' \
+      | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1
+    got="$(get_workflow_trace_verdict)"
+    [[ "${got}" == "${want_workflow}" ]] || {
+      echo "Workflow gate, ${page}: ${got}, expected ${want_workflow}"
+      return 1
+    }
+  done
+}
+
+# An upstream clause names one document, so the body has to cite that id: another plan is no citation.
+@test "an upstream clause names the same document whatever the letter case of its address" {
+  local row clause cited want got
+  for row in \
+    'clauded-docs/12|clauded-docs/12|pass' \
+    'Clauded-Docs/12|clauded-docs/12|pass' \
+    'clauded-docs/12|clauded-docs/9|block-upstream' \
+    'Clauded-Docs/12|clauded-docs/9|block-upstream'; do
+    IFS='|' read -r clause cited want <<<"${row}"
+    : >"${WORKFLOW_GATE_FIRED_LOG}"
+    jq -n --arg s "/* [AGENT-COMPOSITION]
+verify: upstream ${clause}
+impl: glass-atrium-dev-nestjs
+[/AGENT-COMPOSITION] */
+log('[SIZE-EST] bundles=1 tool_uses~=10 — small.')
+log('plan-ref: ${cited}')
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-nestjs',{goal:'implement'})" \
+      '{tool_name:"Workflow",tool_input:{script:$s}}' \
+      | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1
+    got="$(get_workflow_trace_verdict)"
+    [[ "${got}" == "${want}" ]] || {
+      echo "clause ${clause}, body cites ${cited}: ${got}, expected ${want}"
+      return 1
+    }
+  done
 }
