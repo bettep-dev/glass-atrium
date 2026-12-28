@@ -24,8 +24,9 @@
 #     id (kind='subagent', stop_reason NULL, num_turns 0 → no turn-stats
 #     pollution). Recursive glob mandatory — a flat glob misses nested workflows.
 #   * SUM-invariance: the turn rows partition one msg.id-dedup'd set → their SUM
-#     is the session total, except a turn longer than the read cap (parse_error
-#     note, no sum); subagent rows ADD on top.
+#     is the session total, except every turn whose start was in the read window
+#     at no Stop (as the current turn: parse_error note; as an earlier turn: no
+#     note); subagent rows ADD on top.
 set -Eeuo pipefail
 IFS=$'\n\t'
 

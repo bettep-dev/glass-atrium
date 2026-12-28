@@ -422,11 +422,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
-- Every turn of a session reaches the cost table, also when two ended before one
-  stop. Such a turn is dated and priced at the day it ended. An earlier turn
-  whose time stamp is older than the session's transcript file is taken for a
-  forked session's copy of its parent's turn and is not counted again. Where
-  the file system reports no creation time, such a copy is counted twice.
+- Every turn that starts within the part of the transcript the stop hook reads
+  reaches the cost table, also when two ended before one stop. Such a turn is
+  dated and priced at the day it ended. An earlier turn whose time stamp is
+  older than the session's transcript file is taken for a forked session's copy
+  of its parent's turn and is not counted again. Where the file system reports
+  no creation time, such a copy is counted twice.
 - When an update and your own edit each add a paragraph at the same place in an
   agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
   and code fences are judged by the place they hold, not as text added twice; a
