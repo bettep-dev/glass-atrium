@@ -139,7 +139,7 @@ classify_step_log() {
   local log_file="$1"
   STEP_SUPPRESSED_COUNT=0
   [[ -f "${log_file}" ]] || return 0
-  local line trimmed
+  local line trimmed in_warning=false
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # GA_VERBOSE firehose: every line LIVE-DIM, no classification (current behavior).
     if [[ "${GA_VERBOSE:-}" == "1" ]]; then
@@ -156,6 +156,14 @@ classify_step_log() {
     # classify on a leading-whitespace-trimmed copy (wire_hooks indents its per-item
     # `  skip (already wired)` / `  wired:` lines, so prefix matches must ignore indent).
     trimmed="${line#"${line%%[![:space:]]*}"}"
+    # WARN: opens a warning; the indented lines right below it belong to it
+    if [[ "${trimmed}" == WARN:* ]]; then
+      in_warning=true
+    elif [[ "${in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
+      trimmed="WARN: ${trimmed}"
+    else
+      in_warning=false
+    fi
     case "${trimmed}" in
       # 1 LIVE-LOUD — errors (red glyph carrier, not color-alone).
       FATAL:* | *[Ee]rror* | *[Ff]ailed*)
@@ -163,7 +171,7 @@ classify_step_log() {
         _classify_reprint_live
         ;;
       # 1 LIVE-LOUD — warnings (literal `!` carrier).
-      warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*)
+      WARN:* | warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*)
         printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
         _classify_reprint_live
         ;;
