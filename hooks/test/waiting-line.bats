@@ -816,6 +816,25 @@ start_heavy() {
   [ "${count}" -ge 3 ] || { echo "notes: $(cat "${NOTES}")"; return 1; }
 }
 
+@test "while one call reads the machine the line stays open to others, and a slot one of them takes is not given a second time" {
+  local reader entry rc=0
+  make_machine 5
+  export READING="${BASE}/reading"
+  export -f until_true
+  # the first reading alone lasts until the test ends it
+  on_reading 'if mkdir "${READING}" 2>/dev/null; then until_true test -e "${READING}/over"; fi'
+  start "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+  reader="${STARTED_PID}"
+  until_true test -d "${READING}" || return 1
+  # a reading that lasts longer than its caller's sign of life holds
+  entry="$(find "${LINE}/entries" -name '[0-9]*')"
+  sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
+  start_heavy || { echo "no turn for another call during the reading"; return 1; }
+  touch "${READING}/over"
+  wait "${reader}" || rc=$?
+  [ "${rc}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "the slot was given twice: ${rc}: $(cat "${BASE}/started.out")"; return 1; }
+}
+
 @test "a heavy command gets the caller's input and environment, though the libraries that read the machine change theirs" {
   make_machine
   write_settings "${PROJECT}" '{"env":{"NODE_ENV":"test"}}'
