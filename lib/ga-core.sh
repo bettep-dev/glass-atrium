@@ -383,12 +383,12 @@ capture_base_agent_store() {
 # - at that hash an older entry is replaced: the store outlives an uninstall, a re-install lays a new release
 # - ADVISORY + loud: a file left out is named, never fatal; the merge handles a file with no entry
 capture_base_roster_store() {
-  local store rel src shipped live copied=0 left=""
+  local store rel src dst shipped live copied=0 left=""
   # shellcheck disable=SC2311
   store="$(spine_baseline_dir)/base-roster"
   # shellcheck disable=SC2311,SC2312
   while IFS= read -r rel; do
-    src="${GA_ROOT}/${rel}" live=""
+    src="${GA_ROOT}/${rel}" dst="${store}/${rel}" live=""
     # shellcheck disable=SC2310,SC2311  # an unreadable manifest or no hash tool → not provably shipped → left out
     shipped="$(spine_get_manifest_hash "${MANIFEST}" "${rel}")" || shipped=""
     # shellcheck disable=SC2310,SC2311
@@ -398,7 +398,7 @@ capture_base_roster_store() {
       continue
     fi
     # shellcheck disable=SC2310  # copy in a condition by design — one miss never aborts the install
-    if mkdir -p -- "$(dirname -- "${store}/${rel}")" && spine_atomic_swap "${src}" "${store}/${rel}"; then
+    if mkdir -p -- "${dst%/*}" && spine_atomic_swap "${src}" "${dst}"; then
       copied=$((copied + 1))
     else
       log "  warn : roster base-content copy failed for ${rel} — the next update merges it from the entry it had, or from the installed file"

@@ -60,10 +60,7 @@ def get_shape(roster_path: str) -> str:
 
 
 def roster_base_store_dir(state_dir: str | None = None) -> Path:
-    """Echo the roster base-content store dir, the agent base store's sibling.
-
-    Same layout as the write side, ``update.sh::update_roster_base_store_dir``.
-    """
+    """Echo the roster base-content store dir, the agent base store's sibling."""
     if not state_dir:
         # deferred: loads the daemon, which a caller naming its state dir never needs
         import editable_merge
@@ -386,8 +383,9 @@ def build_roster_candidate(
 
     ``roster_path`` is the manifest-relative path, which selects both the shape
     and the base entry's key. ``base_text`` overrides the store lookup. A path
-    with no entry takes the installed file as its base and writes it as the entry,
-    so a run declined after this point leaves the next one a real base.
+    with no entry takes what the installed file shares with the release as its base
+    and writes that as the entry, so a run declined after this point leaves the next
+    one a real base.
     """
     shape = get_shape(roster_path)
     notices: list[str] = []
