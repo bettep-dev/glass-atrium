@@ -7,8 +7,8 @@
 #   1. path ends in /.glass-atrium/data/outcomes/*.md (canonical) OR /memory/outcomes/*.md (deprecated
 #      legacy stray matches; primary sink is PG core.outcomes, not the file system).
 #   2. frontmatter contains `result: done`.
-#   3. slug (length >= 4) appears verbatim in the outcome body/frontmatter; short slugs ignored
-#      to avoid noise ("api"/"ui").
+#   3. slug (length >= 4) stands as a whole token in the outcome, outside its `agent:` line; short
+#      slugs ignored to avoid noise ("api"/"ui").
 # Always exits 0 — never blocks downstream PostToolUse hooks.
 
 set -Eeuo pipefail
@@ -79,8 +79,8 @@ mapfile_safe_open_progress
 
 [[ ${#OPEN_FILES[@]} -gt 0 ]] || exit 0
 
-# Read the outcome file once into a variable for substring scans.
-OUTCOME_TEXT="$(cat -- "${FILE_PATH}" 2>/dev/null || printf '%s' '')"
+# One read for every slug; an agent's name is not a task reference, so its line is left out.
+OUTCOME_TEXT="$(LC_ALL=C grep -av '^agent:' -- "${FILE_PATH}" 2>/dev/null || true)"
 [[ -n "${OUTCOME_TEXT}" ]] || exit 0
 
 MATCHED_COUNT=0
@@ -99,13 +99,13 @@ for progress_file in "${OPEN_FILES[@]}"; do
   )"
 
   # Conservative gating: skip empty/short slugs to avoid noisy matches
-  # against common substrings ("api", "ui", etc.).
+  # against common words ("api", "ui", etc.).
   [[ -n "${slug}" ]] || continue
   [[ ${#slug} -ge 4 ]] || continue
 
-  # Substring presence — case-sensitive. Slugs are lowercase ASCII.
-  case "${OUTCOME_TEXT}" in
-    *"${slug}"*)
+  # Whole token — the added newlines give a slug at the text's ends a neighbour.
+  case $'\n'"${OUTCOME_TEXT}"$'\n' in
+    *[!A-Za-z0-9_-]"${slug}"[!A-Za-z0-9_-]*)
       progress_complete "${slug}" || true
       MATCHED_COUNT=$((MATCHED_COUNT + 1))
       ;;

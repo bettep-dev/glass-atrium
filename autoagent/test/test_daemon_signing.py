@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,63 @@ class KeyTest(_DataRootCase):
             daemon_signing.get_key()
         self.assertFalse(daemon_signing.verify(daemon_signing.PURPOSE.CANARY_FILE, {}, "0" * 64))
         self.assertFalse(daemon_signing.get_key_path().exists())
+
+    def test_a_failed_write_leaves_no_key_file_and_the_next_start_makes_a_whole_key(self) -> None:
+        # a file size limit under the key's length: the system stores a part, then refuses the rest
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (10, hard))
+        try:
+            with self.assertRaises(OSError):
+                daemon_signing.get_key(should_create=True)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual([entry.name for entry in daemon_signing.get_secrets_dir().iterdir()], [])
+
+        self.assertEqual(len(daemon_signing.get_key(should_create=True)), 32)
+
+    def test_a_key_put_in_place_during_the_write_is_kept(self) -> None:
+        first = b"\xab" * 32
+        sync = os.fsync
+
+        def sync_after_the_other_writer(fd: int) -> None:
+            other = daemon_signing.get_secrets_dir() / "other.tmp"
+            other.write_text(first.hex() + "\n", encoding="ascii")
+            other.chmod(0o600)
+            other.replace(daemon_signing.get_key_path())
+            sync(fd)
+
+        with mock.patch.object(os, "fsync", sync_after_the_other_writer):
+            key = daemon_signing.get_key(should_create=True)
+
+        self.assertTrue(key == first, "the key of the first writer was replaced")
+        self.assertEqual(
+            [entry.name for entry in daemon_signing.get_secrets_dir().iterdir()],
+            [daemon_signing.KEY_FILE_NAME],
+        )
+
+    def test_every_name_the_key_is_written_under_is_a_key_file_name_to_the_hooks(self) -> None:
+        names: set[str] = set()
+        sync = os.fsync
+
+        def sync_after_noting_the_names(fd: int) -> None:
+            names.update(entry.name for entry in daemon_signing.get_secrets_dir().iterdir())
+            sync(fd)
+
+        with mock.patch.object(os, "fsync", sync_after_noting_the_names):
+            daemon_signing.get_key(should_create=True)
+        self.assertTrue(names, "no name was seen while the key was written")
+        names.add(daemon_signing.get_key_path().name)
+
+        for hook, rule in (
+            ("enforce-delegation.sh", "SENSITIVE_NAME_RE"),
+            ("detect-secret-file-write.sh", "SECRETS_FILE"),
+        ):
+            source = (_REPO_ROOT / "hooks" / hook).read_text(encoding="utf-8")
+            pattern = re.search(rf"^readonly {rule}='(.+)'$", source, re.M)
+            self.assertIsNotNone(pattern, f"{rule} not found in {hook}")
+            for name in sorted(names):
+                with self.subTest(hook=hook, name=name):
+                    self.assertIsNotNone(re.fullmatch(pattern.group(1), name))
 
     def test_an_unsafe_key_or_directory_is_refused_never_repaired(self) -> None:
         daemon_signing.get_key(should_create=True)
@@ -613,9 +671,11 @@ class RestatedCopyParityTest(unittest.TestCase):
 
 class HeldTokenTest(unittest.TestCase):
     def test_the_token_is_out_of_the_environment_and_only_in_the_claude_call(self) -> None:
+        # A container assertion over os.environ prints every variable with its value when it fails.
+        still_set = f"{dc.CLAUDE_OAUTH_TOKEN_ENV} is still set"
         with mock.patch.dict(os.environ, {dc.CLAUDE_OAUTH_TOKEN_ENV: "oauth-fixture"}):
             held = dc._hold_claude_oauth_token()
-            self.assertNotIn(dc.CLAUDE_OAUTH_TOKEN_ENV, os.environ)
+            self.assertFalse(dc.CLAUDE_OAUTH_TOKEN_ENV in os.environ, still_set)
         self.assertEqual(held, "oauth-fixture")
         with mock.patch.object(dc, "_CLAUDE_OAUTH_TOKEN", held), mock.patch.dict(
             os.environ, {}, clear=False
@@ -623,7 +683,7 @@ class HeldTokenTest(unittest.TestCase):
             os.environ.pop(dc.CLAUDE_OAUTH_TOKEN_ENV, None)
             _, env = dc._get_tier_call("worker")
             self.assertEqual(env[dc.CLAUDE_OAUTH_TOKEN_ENV], "oauth-fixture")
-            self.assertNotIn(dc.CLAUDE_OAUTH_TOKEN_ENV, os.environ)
+            self.assertFalse(dc.CLAUDE_OAUTH_TOKEN_ENV in os.environ, still_set)
 
 
 class RunNonceTest(unittest.TestCase):

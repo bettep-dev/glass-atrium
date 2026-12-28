@@ -338,6 +338,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
   with the command that stops the server.
+- The Korean README names the Queue page's `Remove` and `Send to another
+  session` buttons and the agents' effort setting on the Models page.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
@@ -435,6 +437,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/prune-worktrees.sh --apply` ends no program. A worktree that could be
   removed but has a process running inside is kept, and its line names the
   process.
+- The shell agent's script template ends with status 130 on an interrupt and 143
+  on a termination signal, and stops when its own folder cannot be entered. The
+  planner, the wiki curator and the spring reference say what the document
+  validator, the wiki sync and the spring formula do.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
@@ -602,6 +608,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
   the JSON line of a failed database write escapes it.
+- The nightly aggregator counts each outcome and each budget overage in one run
+  only, in any time zone: a row that arrives while it runs, or an outcome from
+  the minute before, waits for the next run. When it cannot read the stored
+  patterns it writes no count, keeps its place and ends with exit code 3
+  (`history-unreadable` in the nightly log), which marks the cycle as degraded.
+  Excluded outcomes the database did not store are sent again.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
@@ -1006,6 +1018,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- The nightly self-improvement cycle keeps a rotated spawn log until the record
+  of its close is stored and closes it on the next run otherwise, puts its
+  signing key in place only when the whole key is written, and counts the weeks
+  of the `done_with_concerns` watch in UTC, whatever zone the database uses.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
@@ -1083,11 +1099,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
   beside a save leaves no body file behind.
 - A document save whose row cannot be read, or whose new body file cannot be
   written, answers 503 at once, and the next save of that document goes through.
+- A document save that does not change the status leaves the stored one alone, so
+  a document replaced by a new one during the save stays done. A new document
+  whose predecessor cannot be read, and the HTML export of a document that
+  cannot be read, answer 503 at once.
 - `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
   target differ, names each pair and ends with exit status 3. On macOS it stops
   every Glass Atrium launchd job before it moves anything.
   `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
   first commit.
+- A finished task's outcome file completes only the progress files whose slug it
+  names as a whole word. A slug inside a longer word or in the `agent:` line
+  completes nothing, so another task's open file stays listed for the next
+  session.
 
 ### Security
 
@@ -1265,6 +1289,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   stop the plain call. They are not a boundary against a process that runs as
   the owner and hides what it is: the key is a 0600 file the owner's own
   processes can read.
+- `autoagent/autoagents-eval.sh` passes only an answer whose first line states
+  `RESULT: PASS`; any other first line, or an empty answer, is a FAIL. Its log is
+  `logs/autoagents-eval.log` in the data folder, readable by the owner only.
+  Without `scripts/lib/atrium-config.sh` it exits 6 and scans nothing.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
