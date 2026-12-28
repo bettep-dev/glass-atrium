@@ -4,7 +4,7 @@
   "type": "module",
   "description": "AutoAgent ultra-minimal experiment runner",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "lint": "echo 'no lint configured yet'"
