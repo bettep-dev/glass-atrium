@@ -431,7 +431,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
-  safely the run stops with exit 31, changes nothing and names what to do.
+  safely, or the log cannot take the record of an apply that did finish, the run
+  stops with exit 31, changes nothing and names what to do.
 - The two checks before a builder starts, and the one that compares an edit with the
   plan's file list, agree on what names a plan: `plan` has to begin a word of the
   page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
