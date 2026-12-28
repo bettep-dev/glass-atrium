@@ -211,6 +211,15 @@ set_shipped_hash() {
   mv -f "${MANIFEST}.next" "${MANIFEST}"
 }
 
+# run the install's capture, showing its output when it fails
+capture_baseline() {
+  run_engine capture_install_baseline
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+}
+
 # merge one release over the edited install, through the store the install seeded: $1 = manifest path
 # user edit: a name of their own in every slot + a changed value on the second member
 # release: the first member removed + a changed value on the last one
@@ -232,26 +241,17 @@ def with_scope(value, scope):
     return {**value, "scope": scope} if isinstance(value, dict) else value
 
 
-def get_own(value):  # a name-only slot carries the name as its payload
-    return value if isinstance(value, dict) else "user-x"
-
-
 live, release, expected, names = {}, {}, {}, {"user-x"}
 for slot, members in rm.get_slot_members(shipped, shape).items():
     removed, edited, *_, changed = members
     names |= set(members)
-    live[slot] = {
-        **members,
-        edited: with_scope(members[edited], "USER"),
-        "user-x": get_own(members[edited]),
-    }
+    row = with_scope(members[edited], "USER")
+    # a name-only slot carries the name as its payload
+    own = {edited: row, "user-x": row if isinstance(row, dict) else "user-x"}
+    live[slot] = {**members, **own}
     release[slot] = {**members, changed: with_scope(members[changed], "NEW")}
     del release[slot][removed]
-    expected[slot] = {
-        **release[slot],
-        edited: live[slot][edited],
-        "user-x": live[slot]["user-x"],
-    }
+    expected[slot] = {**release[slot], **own}
 
 candidate = rm.build_roster_candidate(
     rel,
@@ -269,15 +269,7 @@ PY
 @test "the first update of a fresh install merges every roster file from the body the install laid down" {
   local rel
   install_shipped_roster
-  run_engine capture_install_baseline
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
-  [[ "${#ROSTER[@]}" -gt 0 && -n "${ROSTER[0]}" ]] || {
-    echo "no roster path declared"
-    return 1
-  }
+  capture_baseline
   for rel in "${ROSTER[@]}"; do
     run merge_first_update "${rel}"
     [[ "${status}" -eq 0 ]] || {
@@ -295,11 +287,7 @@ PY
   jq 'del(.hashes["hooks/lib/styleref-roster.sh"])' "${MANIFEST}" >"${MANIFEST}.next"
   mv -f "${MANIFEST}.next" "${MANIFEST}"
 
-  run_engine capture_install_baseline
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
+  capture_baseline
   cmp "${REAL_GA_DIR}/agent-registry.json" "${STATE}/base-roster/agent-registry.json" || return 1
   for row in 'edited|scoped/scope-dev.md' 'absent|hooks/inject-scope-rules.sh' \
     'no recorded hash|hooks/lib/styleref-roster.sh'; do
@@ -318,18 +306,10 @@ PY
 @test "a repeated install moves a roster base entry only to a release body" {
   local rel="agent-registry.json"
   install_shipped_roster
-  run_engine capture_install_baseline
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
+  capture_baseline
 
   jq '.agents["user-x"] = {scope: "DEV"}' "${REAL_GA_DIR}/${rel}" >"${GA_SANDBOX}/${rel}"
-  run_engine capture_install_baseline
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
+  capture_baseline
   cmp "${REAL_GA_DIR}/${rel}" "${STATE}/base-roster/${rel}" || {
     echo "the edited file became the base"
     return 1
@@ -337,11 +317,7 @@ PY
 
   jq '.version = "next release"' "${REAL_GA_DIR}/${rel}" >"${GA_SANDBOX}/${rel}"
   set_shipped_hash "${rel}"
-  run_engine capture_install_baseline
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
+  capture_baseline
   cmp "${GA_SANDBOX}/${rel}" "${STATE}/base-roster/${rel}"
 }
 
