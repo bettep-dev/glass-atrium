@@ -1278,25 +1278,22 @@ def main(registry_path: str | None = None) -> int:
     a roster. Returns the process exit code (module docstring)."""
     started_at = _get_utc_now()
     read_until = (started_at - _OUTCOME_SETTLE).timestamp()
-    # Watermark + outcome discovery both from PG. Helper read failure → 0.0 / empty list (full
-    # scan / zero-record batch); the aggregator never dies.
+    # A failed watermark or outcome read → 0.0 / empty list (full scan / zero-record batch)
     since = 0.0
     stored: dict | None = {}
+    new_records: list[dict] = []
     if HAS_PG_DUALWRITE:
         since = _pg_read_aggregator_watermark("learning-aggregator")
         stored = _pg_read_learning_log_signatures()
-    if stored is None:  # every count below is added to a stored one
-        print(
-            "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
-            "read; no count is written and the position stays, so the next run reads the same rows",
-            file=sys.stderr,
-        )
-        return EXIT_HISTORY_UNREADABLE
-    status = EXIT_OK
-
-    new_records: list[dict] = []
-    if HAS_PG_DUALWRITE:
+        if stored is None:  # every count below is added to a stored one
+            print(
+                "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
+                "read; no count is written and the position stays, so the next run reads the same rows",
+                file=sys.stderr,
+            )
+            return EXIT_HISTORY_UNREADABLE
         new_records = _pg_read_outcomes_since(since)
+    status = EXIT_OK
 
     # input-filter exclusion counts accumulated by the pattern-aggregation loop below
     exclusion_counts: dict[str, int] = defaultdict(int)
@@ -1502,12 +1499,7 @@ def main(registry_path: str | None = None) -> int:
             _log_keyed_floors(floors, keyed_holds)
 
     _emit_exclusion_summary(aggregated_count, exclusion_counts)
-    if position <= since:
-        # mirror any audit-queue appends into PG; a run that took no record leaves the watermark alone
-        _sync_audit_queue_to_pg()
-        return status
-
-    if HAS_PG_DUALWRITE:
+    if HAS_PG_DUALWRITE and position > since:  # no record taken → the watermark stays
         try:
             state_dt = datetime.fromtimestamp(position, tz=timezone.utc)
             lag_secs = max(0, int(time.time() - position))  # how far behind the data the watermark is
