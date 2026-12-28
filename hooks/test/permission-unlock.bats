@@ -26,6 +26,8 @@ readonly OTHER_KEY_ID=AgkQFx4lLDM6QUhPVl1kaw
 setup() {
   # shellcheck source=hooks/lib/permission-unlock.sh
   source "${LIB}"
+  public="$(create_key owner)"
+  other_public="$(create_key other)"
 }
 
 # <row number> → the example in the variables name, call, random, encoded, challenge (none = null) and digest, its message in MESSAGE
@@ -136,9 +138,7 @@ assert_verdict() {
 }
 
 @test "an answer is the owner's unlock only when every part of it is, whatever the signature covers" {
-  local row name verdict part value second second_value public other_public
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local row name verdict part value second second_value
   local cases=(
     "the owner's unlock|valid|type|webauthn.get"
     "a key kept on several devices|valid|marks|1d"
@@ -183,9 +183,7 @@ assert_verdict() {
 }
 
 @test "the call of every shared example can be unlocked, whatever bytes its message holds" {
-  local row rows=0 public other_public signature
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local row rows=0 signature
   for row in $(jq '.challenges | to_entries[] | select(.value.challenge) | .key' "${EXAMPLES}"); do
     set_unlock "${row}"
     sign_unlock
@@ -196,9 +194,7 @@ assert_verdict() {
 }
 
 @test "a signature covers the parts it was made for, and only in its own form" {
-  local row part value public other_public signature own_signature
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local row part value signature own_signature
   set_unlock
   sign_unlock
   own_signature="${signature}"
@@ -231,10 +227,9 @@ assert_verdict() {
 # The signature below was made without a private key. A point (x, 0) beside the curve adds up to nothing wherever the
 # curve is not looked at, so ECDSA's arithmetic alone accepts it for these very bytes.
 @test "a key whose point is not on the curve is refused, though the signature fits it" {
-  local public other_public signature signed
+  local signature signed
   public="MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEirckHyUKxGBD8ChzJFhs2AF+wlivBvbnkqP+SCgpJnwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
   signature=MEQCIF7r5B_VWVXpY8QpZDHjozvDmrHFk8EmyTuUvsMLzgKnAiB6syfejbKKK7sXy21T_zF19oUCJosc3eoiOovNJUcblQ
-  other_public="$(create_key other)"
   set_unlock
   signed="$(get_signed_bytes | /usr/bin/openssl dgst -sha256)"
   [[ "${signed##* }" == 68ff320658ae6f4e5b2ad240c836a0febc768970af804da102bfd3ed2f190bde ]] || {
@@ -245,7 +240,7 @@ assert_verdict() {
 }
 
 @test "letter case counts for a caller that ignores it" {
-  local row rows=0 part value public other_public signature
+  local row rows=0 part value signature
   shopt -s nocasematch
   for row in $(jq '.challenges | to_entries[] | select(.value.name | endswith("in upper case")) | .key' "${EXAMPLES}"); do
     set_example "${row}"
@@ -253,8 +248,6 @@ assert_verdict() {
     rows=$((rows + 1))
   done
   [[ "${rows}" -gt 0 ]] || return 1
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
   for part in none type challenge origin address id; do
     set_unlock
     origin="${ADDRESS}"
@@ -324,9 +317,7 @@ create_planted() {
 }
 
 @test "tools, functions, start-up files and settings planted in the environment change no verdict, and the library needs no file beside it" {
-  local row verdict part value public other_public signature arguments planted="${BATS_TEST_TMPDIR}/planted" found
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local row verdict part value signature arguments planted="${BATS_TEST_TMPDIR}/planted" found
   create_planted "${planted}"
   # the planted start-up file does reach a jq that is given this home, and the planted function a shell without -p
   [[ "$(HOME="${planted}" /usr/bin/jq -nc '["four" | utf8bytelength, ({name: 1} | has("name"))]')" == "[1,false]" ]] || return 1
@@ -355,9 +346,7 @@ create_planted() {
 # No system starts a program with 2 MiB in one variable of its environment, so a program that is given the message there
 # fails, and the check with it.
 @test "no program is given the held call in its environment, whatever the caller exports" {
-  local message=planted public other_public signature
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local message=planted signature
   set_unlock
   jq -c '.tool_input.command = "x" * 2097152' "${MESSAGE}" >"${BATS_TEST_TMPDIR}/large"
   MESSAGE="${BATS_TEST_TMPDIR}/large"
@@ -375,9 +364,7 @@ create_planted() {
 }
 
 @test "a caller's trace of its commands does not show the held call" {
-  local public other_public signature arguments command printed
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local signature arguments command printed
   set_unlock
   command="$(jq -er .tool_input.command "${MESSAGE}")"
   sign_unlock
@@ -395,9 +382,7 @@ create_planted() {
 }
 
 @test "jq is started with the empty home the check names, also for a caller whose keyword option takes such words away" {
-  local public other_public signature arguments starts="${BATS_TEST_TMPDIR}/starts"
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local signature arguments starts="${BATS_TEST_TMPDIR}/starts"
   set_unlock
   sign_unlock
   set_arguments
@@ -436,9 +421,7 @@ assert_direct_call() {
 
 # Each way the check can refuse, since bash 3.2 runs an inherited ERR trap after some failing commands and not after others.
 @test "a refusal stays one for a hook whose traps end in exit 0" {
-  local row name part value expected public other_public signature arguments
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local row name part value expected signature arguments
   local cases=(
     "the owner's unlock|marks|05"
     "refused by the address|address|http://${SITE}:16145"
@@ -462,9 +445,7 @@ assert_direct_call() {
 }
 
 @test "every step called by itself refuses for such a hook as well" {
-  local step public other_public signature keys statement authenticator_data
-  public="$(create_key owner)"
-  other_public="$(create_key other)"
+  local step signature keys statement authenticator_data
   set_unlock
   sign_unlock
   keys="active ${KEY_ID} ${public}"$'\n'"pending ${OTHER_KEY_ID} ${other_public}"
