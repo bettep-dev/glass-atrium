@@ -405,6 +405,81 @@ describe("a relay to three sessions, received by some of them", () => {
       assert.doesNotMatch(getDrawn(), /This relay left the list|to 2 sessions/);
     });
   }
+
+  // the first page of a relay history whose newer sends push this one behind it → the open list's copies are all the page holds
+  const getReadShort: Read = (url) => {
+    const { items, refusals } = page.fixture.relays;
+    const newer = items.filter((copy) => copy.id < firstId);
+    return isRelayRead(url) ? { items: newer, refusals, nextCursor: `${Date.parse(newer[0]!.askedAt) * 1000}:${newer[0]!.id}` } : getRead(url);
+  };
+  // each opens the sheet and hands back what then changes the copies the page holds, and with them the first one it knows
+  const moves = [
+    {
+      name: "a tick reads a relay page that does not reach it", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage();
+        await press(RELAY);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that does not reach it, the sheet opened by the address of its first copy", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage(`#queue?item=${firstId}`);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that reaches it, the page it was opened under having missed it", shown: ALL_THREE,
+      open: async () => {
+        page.read = getReadShort;
+        await openPage();
+        await press(RELAY);
+        page.read = getRead;
+        return () => press("Select harbor");
+      },
+    },
+  ];
+  for (const move of moves) {
+    test(`its open sheet stays, with its focus and as the list's current row, when ${move.name}`, async () => {
+      page.fixture = getRelayRowFixture();
+      const change = await move.open();
+      const focused = document.activeElement;
+      const getDrawn = watchText();
+
+      await change();
+
+      assert.deepEqual(getRecipients(), move.shown);
+      assert.doesNotMatch(getDrawn(), /This relay left the list/);
+      assert.equal(document.activeElement, focused);
+      assert.equal(getControl(RELAY).getAttribute("aria-selected"), "true");
+    });
+  }
+
+  test("a reload opens its sheet again when the relay page read then does not reach it", async () => {
+    page.fixture = getRelayRowFixture();
+    await openPage();
+    await press(RELAY);
+    const { hash } = window.location;
+    await React.act(async () => page.root?.unmount());
+    page.read = getReadShort;
+
+    await openPage(hash);
+
+    assert.deepEqual(getRecipients(), ALL_THREE.slice(1));
+  });
+
+  test("the number of its last copy in the address opens its sheet", async () => {
+    page.fixture = getRelayRowFixture();
+    const land = holdReads(isListRead);
+    await openPage(`#queue?item=${firstId + 2}`);
+
+    await land();
+
+    assert.deepEqual(getRecipients(), ALL_THREE);
+  });
 });
 
 describe("a list of more open items than one read brings, every one of them loaded", () => {
