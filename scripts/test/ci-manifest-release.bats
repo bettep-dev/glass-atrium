@@ -79,9 +79,11 @@ make_manifest_lag() {
   git -C "${REPO}" commit -qam edit-alpha
 }
 
-# gh stub: `api .../releases/tags/<tag>` answers GH_API_MODE (count:<n> | 404 | error);
-# `release download` copies GH_ASSET to --output, or the staged assets to --dir; `release view`
-# finds a release when GH_RELEASE_EXISTS is 1; `api .../check-runs` serves the pages in GH_PAGES.
+# gh stub: `api .../releases/tags/<tag>` answers GH_API_MODE (count:<n> | 404 | error, one tag's
+# own as <tag>=<mode>); `release download` copies GH_ASSET to --output, or the staged assets to
+# --dir; `release view` finds a release when GH_RELEASE_EXISTS is 1, none when it is 0 and fails to
+# connect otherwise; `api .../commits/tags/<tag>` names GH_TAG_COMMIT (`none`: no such tag), or else
+# the commit of the run; `api .../check-runs` serves the pages in GH_PAGES.
 # Records every call in GH_LOG.
 write_gh_stub() {
   cat >"${WORK}/bin/gh" <<'STUB'
@@ -89,11 +91,25 @@ write_gh_stub() {
 printf '%s\n' "$*" >>"${GH_LOG:?}"
 case "$1 $2" in
   "api repos/owner/repo/releases/tags/"*)
-    case "${GH_API_MODE:?}" in
-      count:*) printf '%s\n' "${GH_API_MODE#count:}" ;;
+    mode=error
+    for entry in ${GH_API_MODE:?}; do
+      case "${entry}" in
+        "${2##*/}="*) mode="${entry#*=}"; break ;;
+        *=*) ;;
+        *) mode="${entry}" ;;
+      esac
+    done
+    case "${mode}" in
+      count:*) printf '%s\n' "${mode#count:}" ;;
       404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
       *) echo "gh: error connecting to api.github.com" >&2; exit 1 ;;
     esac
+    ;;
+  "api repos/owner/repo/commits/tags/${GITHUB_REF_NAME:?}")
+    commit="${GH_TAG_COMMIT:-${GITHUB_SHA:?}}"
+    [[ "${commit}" != none ]] || { echo "gh: No commit found for the ref (HTTP 422)" >&2; exit 1; }
+    [[ "$3 $4" == "--jq .sha" ]] || { echo "unexpected gh call: $*" >&2; exit 2; }
+    printf '%s\n' "${commit}"
     ;;
   "api repos/owner/repo/commits/${GITHUB_SHA:?}/check-runs")
     pages=("${GH_PAGES:?}/1.json") filter=.
@@ -118,7 +134,13 @@ case "$1 $2" in
     done
     exit 2
     ;;
-  "release view") [[ "${GH_RELEASE_EXISTS:-0}" == 1 ]] || { echo "release not found" >&2; exit 1; } ;;
+  "release view")
+    case "${GH_RELEASE_EXISTS:-0}" in
+      1) ;;
+      0) echo "release not found" >&2; exit 1 ;;
+      *) echo "error connecting to api.github.com" >&2; exit 1 ;;
+    esac
+    ;;
   "release create" | "release edit") exit 0 ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -341,6 +363,35 @@ get_uploaded_assets() {
   [[ ! -s "${WORK}/github.env" ]] || return 1
 }
 
+@test "release: the map comes from the last earlier version whose Release has a manifest asset" {
+  local row name tags answers want text tag
+  write_gh_stub
+  make_release_history
+  # <condition>|<earlier tags>|<GitHub's answers>|<exit>|<text>
+  local -a table=(
+    "a release after its own pre-release|v0.1.0 v0.1.0-rc.1|count:1|0|ok: carrying forward the v0.1.0 release asset"
+    "a pre-release after an older release|v0.1.0 v0.2.0-rc.1|count:1|0|ok: carrying forward the v0.2.0-rc.1 release asset"
+    "a tenth pre-release after the second|v0.1.0-rc.2 v0.1.0-rc.10|count:1|0|ok: carrying forward the v0.1.0-rc.10 release asset"
+    "the nearer tag has no Release|v0.1.0 v0.2.0|v0.2.0=404 count:1|0|ok: carrying forward the v0.1.0 release asset"
+    "the nearer tag's Release has no manifest asset|v0.1.0 v0.2.0|v0.2.0=count:0 count:1|0|ok: carrying forward the v0.1.0 release asset"
+    "the nearer tag has no Release, the older one is unreadable|v0.1.0 v0.2.0|v0.2.0=404 error|1|FATAL: could not read the v0.1.0 release"
+    "no tag has a Release|v0.1.0 v0.2.0|404|0|carrying forward the copy committed at v0.2.0"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name tags answers want text <<<"${row}"
+    git -C "${REPO}" tag --list | xargs git -C "${REPO}" tag -d >/dev/null
+    for tag in ${tags}; do git -C "${REPO}" tag "${tag}" HEAD^; done
+    : >"${GH_LOG}"
+    GH_API_MODE="${answers}" run_step "${RELEASE_YML}" last-release-manifest
+    [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
+    # the asset downloaded, when there is one, is the named tag's
+    tag="$(sed -n 's/^release download \([^ ]*\) .*/\1/p' "${GH_LOG}")"
+    [[ -z "${tag}" && "${text}" != ok:* || "${text}" == "ok: carrying forward the ${tag} release asset" ]] \
+      || { echo "${name}: downloaded the asset of '${tag}'"; return 1; }
+  done
+}
+
 @test "release: a first release regenerates and verifies with nothing to carry forward" {
   write_gh_stub
   make_manifest_lag
@@ -422,13 +473,60 @@ get_uploaded_assets() {
   done
 }
 
-@test "release: a release that already exists for the tag stops the job before a second one is drafted" {
+@test "release: a tag that no longer names the built commit is never published" {
   write_gh_stub
-  add_release_builder
-  GH_RELEASE_EXISTS=1 run_step "${RELEASE_YML}" draft-release
-  [[ "${status}" -eq 1 && "${output}" == *"FATAL: a release for v${VERSION} already exists"* ]] \
-    || { echo "exit ${status}: ${output}"; return 1; }
-  ! grep -qF 'release create' "${GH_LOG}" || return 1
+  stage_release_assets
+  local row name commit text
+  # <condition>|<commit GitHub says the tag names>|<text>
+  local -a table=(
+    "the tag was moved|$(git -C "${REPO}" rev-parse HEAD^)|FATAL: v${VERSION} now points at"
+    "the tag was deleted|none|HTTP 422"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name commit text <<<"${row}"
+    if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}/runner/draft"; fi
+    GH_TAG_COMMIT="${commit}" run_step "${RELEASE_YML}" publish-release
+    [[ "${status}" -eq 1 && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want 1 and '${text}': ${output}"; return 1; }
+    ! grep -qF 'release edit' "${GH_LOG}" || { echo "${name}: published"; return 1; }
+  done
+}
+
+@test "release: nothing is drafted unless GitHub says the tag has no release" {
+  write_gh_stub
+  VERSION="$(jq -r '.version' "${REPO}/manifest.json")"
+  local row name found text
+  # <condition>|<GH_RELEASE_EXISTS>|<text>
+  local -a table=(
+    "the tag has a release|1|FATAL: a release for v${VERSION} already exists"
+    "GitHub cannot be reached|unknown|FATAL: could not tell whether a release for v${VERSION} exists"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name found text <<<"${row}"
+    GH_RELEASE_EXISTS="${found}" run_step "${RELEASE_YML}" draft-release
+    [[ "${status}" -eq 1 && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want 1 and '${text}': ${output}"; return 1; }
+    ! grep -qF 'release create' "${GH_LOG}" || { echo "${name}: drafted"; return 1; }
+  done
+  # the reason gh gave reaches the log
+  [[ "${output}" == *"error connecting to api.github.com"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "release: every tag but a plain three-number version is drafted as a pre-release" {
+  write_gh_stub
+  local version want drafted
+  while read -r version want; do
+    : >"${GH_LOG}"
+    VERSION="${version}" run_step "${RELEASE_YML}" draft-release
+    [[ "${status}" -eq 0 ]] || { echo "v${version}: ${output}"; return 1; }
+    drafted="$(sed -n 's/^release create .* --prerelease=\([a-z]*\) .*/\1/p' "${GH_LOG}")"
+    [[ "${drafted}" == "${want}" ]] \
+      || { echo "v${version}: drafted with prerelease '${drafted}', want ${want}"; return 1; }
+  done <<'ROWS'
+1.10.0 false
+1.10.0-rc.1 true
+1.10.0rc1 true
+ROWS
 }
 
 @test "release: only the attestation job may sign, it runs no repository code, and publishing waits for it" {
