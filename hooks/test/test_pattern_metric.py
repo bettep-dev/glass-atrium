@@ -1078,6 +1078,7 @@ _PATTERN1_CORE = "repeated failure by same agent"
 _PATTERN5_CORE = "agent instruction-improvement candidate (failure rate)"
 _BUDGET_CORE = "budget-overage concentration"
 _EMIT_FAILURE_CORE = "emit-failure concentration"
+_SIZE_EST_CORE = agg._get_signature_core(f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)")
 
 
 def _get_outcome(agent: str, record_ts: datetime | None, result: str = "blocked") -> dict:
@@ -1578,14 +1579,13 @@ class TestAggregatorPairStatus(_AggregatorRun):
             self.assertEqual(self.log.get_status(signature), expected, name)
 
     def test_a_size_est_row_takes_its_status_from_both_windows(self) -> None:
-        core = agg._get_signature_core(f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)")
         detection, confirmation = _WINDOWS.start.detection, _WINDOWS.start.confirmation
         rows = [
             ("rule holds in detection and confirmation", _PYTHON, "identified"),
             ("rule holds in detection only", _SHELL, "dormant"),
         ]
         for _, agent, _ in rows:
-            self.log.put_row(f"{core}|{agent}", "identified")
+            self.log.put_row(f"{_SIZE_EST_CORE}|{agent}", "identified")
         self._run(
             window=[],
             size_est=_get_overrun_spike(_PYTHON, detection + _DAY)
@@ -1593,7 +1593,7 @@ class TestAggregatorPairStatus(_AggregatorRun):
             + _get_overrun_spike(_SHELL, detection + _DAY),
         )
         for name, agent, expected in rows:
-            self.assertEqual(self.log.get_status(f"{core}|{agent}"), expected, name)
+            self.assertEqual(self.log.get_status(f"{_SIZE_EST_CORE}|{agent}"), expected, name)
 
     def test_a_window_row_the_input_filter_excludes_contributes_to_no_pair(self) -> None:
         signature = f"{_PATTERN1_CORE}|{_PYTHON}"
@@ -1702,9 +1702,6 @@ def _get_overages(at: datetime, count: int) -> list[dict]:
 class _SignalDbRun(_AggregatorRun):
     """main() with its real side reads over one fake signal database, kept across runs."""
 
-    _SIZE_EST_CORE = agg._get_signature_core(
-        f"{agg.SIZE_EST_UNDER_LABEL} (avg overrun +20 tool_uses)"
-    )
     _READ_OVERAGES = staticmethod(agg._read_budget_overages)
     _READ_SIZE_EST = staticmethod(agg._read_size_est_pairs)
 
@@ -1784,7 +1781,7 @@ class TestAggregatorReadWindow(_SignalDbRun):
                 self._run_at(_NOW)
                 self.db.outcomes += _get_overruns(_NOW + timedelta(hours=1))
                 self._run_at(_NOW + _DAY)
-                counts = [self._get_count(core) for core in (_PATTERN1_CORE, self._SIZE_EST_CORE)]
+                counts = [self._get_count(core) for core in (_PATTERN1_CORE, _SIZE_EST_CORE)]
                 self.assertEqual(counts, [8, 8])
 
     def test_a_run_cut_short_leaves_every_row_it_did_not_take_to_the_next_run(self) -> None:
@@ -1925,10 +1922,8 @@ class TestPositionWrite(unittest.TestCase):
     """A stored position names one instant, so a time without a zone is refused."""
 
     def test_a_position_without_a_zone_is_refused_before_any_connect(self) -> None:
-        connect = mock.Mock()
         rows = [("a time without a zone", _NOW.replace(tzinfo=None)), ("no time", None)]
-        with mock.patch.object(pgdw, "psycopg", SimpleNamespace(connect=connect)), \
-                contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(pgdw.psycopg, "connect") as connect:
             for name, position in rows:
                 with self.subTest(name), self.assertRaisesRegex(ValueError, "last_processed_ts"):
                     pgdw.update_aggregator_state("learning-aggregator", position)
@@ -2504,7 +2499,6 @@ class TestPatternFloorReadLivePg(unittest.TestCase):
                 self.assertIsNotNone(evidence, "the evidence read failed — see stderr")
                 (spawn,) = evidence["budget_overage"].triggering
                 self.assertEqual(spawn.tool_use_actual, expected)
-
 
     def test_the_side_reads_take_the_rows_after_the_window_start_up_to_its_end(self) -> None:
         since, until = _NOW - _DAY, _NOW
