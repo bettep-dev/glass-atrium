@@ -14,6 +14,9 @@
 # scrub but WITHOUT a sandbox HOME (measured reason at the stage), and only when pytest
 # is importable. Every python stage runs on a dead PGHOST (reason at PG_ROUTING_SCRUB).
 #
+# The stages run in one of the machine's heavy slots: the script starts itself again behind
+# scripts/ga-wait.sh and passes that run's rc on (run_in_heavy_slot).
+#
 # TWO unittest roots because `unittest discover` takes a single -s — the same reason CI's
 # test-python job runs one matrix leg per root. They are separate STAGES rather than
 # one looping stage because their environments differ: each runs under its OWN sandbox
@@ -68,13 +71,19 @@ readonly HOOKS_TEST_ROOT=hooks/test
 readonly AUTOAGENT_TEST_ROOT=autoagent/test
 readonly SCRIPTS_TEST_ROOT=scripts/test
 
-# The exit code RESERVED for a toolchain precondition failure — a tool present but
-# UNUSABLE, which is neither an absent binary nor a red suite. Chosen outside every
+# The exit code RESERVED for a run that gives no verdict: a toolchain precondition
+# failure — a tool present but UNUSABLE, which is neither an absent binary nor a red
+# suite — or no heavy slot for the stages. Chosen outside every
 # rc a stage can fold into WORST_RC (pytest returns 1-5, bats and unittest 1) and
 # below the shell's 126+ band, so no suite can produce it. autoagent/daemon-apply.sh
 # mirrors the value to pick its abort clause, and scripts/test/run-bats-parallel.bats
 # pins it, so a probe later moved into a folding position cannot promote it silently.
 readonly TOOLCHAIN_PRECONDITION_RC=17
+# TUNE: the longest wait for a heavy slot. A whole run outlasts a session's foreground call anyway, so the bound is
+# set for the unattended one: long enough for a few whole runs ahead in the line, short beside the day between cycles.
+readonly HEAVY_WAIT_SECS=3600
+# Internal first argument of the run in the slot; the second is the sign it leaves (run_in_heavy_slot).
+readonly IN_SLOT_OPTION=--in-heavy-slot
 
 # The env autoagent/daemon-cycle.sh EXPORTS before daemon-apply.sh shells this runner,
 # scrubbed from every stage so the gate verifies each suite against its own fixture rather
@@ -118,6 +127,8 @@ SANDBOX_ROOT=""
 GIT_PROBE_DIR=""
 # Stage 1's cwd, declared here for the same EXIT-trap coverage.
 BATS_CWD_DIR=""
+# Where the run in the heavy slot leaves its sign, declared here for the same EXIT-trap coverage.
+SLOT_SIGN_DIR=""
 # The highest exit code any stage has returned so far, folded by run_stage itself. The
 # fold lives THERE rather than at each call site: a `run_stage … || rc=$?` site would
 # disable set -e for the whole call (SC2310), and the rc is data to be folded, not a
@@ -128,7 +139,7 @@ WORST_RC=0
 # shellcheck disable=SC2329
 cleanup() {
   local dir
-  for dir in "${SANDBOX_ROOT}" "${GIT_PROBE_DIR}" "${BATS_CWD_DIR}"; do
+  for dir in "${SANDBOX_ROOT}" "${GIT_PROBE_DIR}" "${BATS_CWD_DIR}" "${SLOT_SIGN_DIR}"; do
     # A dir the run never created is still empty, which the guard skips silently.
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${dir}"; then
@@ -206,6 +217,28 @@ probe_test_python() {
   exit "${TOOLCHAIN_PRECONDITION_RC}"
 }
 
+# run_in_heavy_slot — run this script again in a heavy slot of the machine and exit with that run's rc, or with
+# TOOLCHAIN_PRECONDITION_RC when no such run began. Returns only on an install without the helper: the stages then run
+# without a slot. The helper knows a caller that stands in a slot already and starts the command at once.
+# Its own statuses for "nothing started" can equal a stage's, so the sign of the inner run tells the two apart.
+run_in_heavy_slot() {
+  local wait_script="${SCRIPT_DIR}/ga-wait.sh" rc=0
+  if [[ ! -x "${wait_script}" ]]; then
+    printf 'run-bats-parallel: WARN — %s is not there or not executable; starting without a heavy slot\n' \
+      "${wait_script}" >&2
+    return 0
+  fi
+  SLOT_SIGN_DIR="$(mktemp -d -t run-bats-parallel-slot.XXXXXX)"
+  "${wait_script}" run --max-wait "${HEAVY_WAIT_SECS}" heavy -- \
+    "${BASH}" "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" "${IN_SLOT_OPTION}" "${SLOT_SIGN_DIR}/began" || rc=$?
+  if [[ ! -e "${SLOT_SIGN_DIR}/began" ]]; then
+    (printf 'run-bats-parallel: no heavy slot (ga-wait.sh exit %s, rc %s) — the suite never ran; this is NOT a red suite\n' \
+      "${rc}" "${TOOLCHAIN_PRECONDITION_RC}") >&2 || true
+    rc="${TOOLCHAIN_PRECONDITION_RC}"
+  fi
+  exit "${rc}"
+}
+
 # raise_open_file_limit — lift the soft open-file limit to the hard limit, capped at
 # kern.maxfilesperproc where sysctl reports it, so stage 1's --jobs fan-out does not run
 # out of descriptors. A soft limit already at or above that target is kept, never lowered.
@@ -232,6 +265,13 @@ raise_open_file_limit() {
 }
 
 main() {
+  local is_in_slot=0
+  if [[ "${1:-}" == "${IN_SLOT_OPTION}" ]]; then
+    # mkdir, not a redirect: a path given by hand is never emptied
+    mkdir -- "${2:?}"
+    is_in_slot=1
+  fi
+
   # Exported at main entry so EVERY child — bats, unittest, pytest and anything they
   # spawn — inherits it. Without it a child that imports a module drops __pycache__
   # into a corpus directory, which the live recovery-repo snapshot screen refuses as
@@ -260,6 +300,8 @@ main() {
   # in the same block so a toolchain verdict is reached before any stage costs time.
   probe_git_usable
   probe_test_python
+  # Behind the probes, so an unusable toolchain is refused without a wait.
+  if ((is_in_slot == 0)); then run_in_heavy_slot; fi
   raise_open_file_limit
 
   local job_count="${GA_HEAVY_JOBS:-}"
