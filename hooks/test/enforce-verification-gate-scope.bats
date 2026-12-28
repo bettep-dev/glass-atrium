@@ -150,6 +150,7 @@ plain_paths() {
     'settings.json|settings*.json' \
     '.claude/settings.json|settings*.json' \
     '~/.claude/settings.json|settings*.json' \
+    'settings/theme.json|settings*.json' \
     'src/webhooks/x.ts|none' \
     'src/settings/theme.json|none'; do
     IFS='|' read -r path want <<<"${row}"

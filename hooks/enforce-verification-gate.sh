@@ -159,7 +159,8 @@ readonly DEV_SET="glass-atrium-dev-front glass-atrium-dev-react glass-atrium-dev
 # these prefixes, outweighs the writer-reported confidence when the review is composed. The prose SoT
 # is skills/glass-atrium-ops-orchestrator.md → Quality Gates; these two constants are the code copy
 # of the same values, never a second policy. A folder counts as any part of a path, a file pattern as
-# the file name (scope_files_sensitive_prefix).
+# the file name. A path that begins with the pattern counts as well, folders in between included:
+# settings/theme.json does, src/settings/theme.json does not (scope_files_sensitive_prefix).
 readonly DEEP_REVIEW_FILE_THRESHOLD=10
 readonly DEEP_REVIEW_SENSITIVE_PREFIXES='hooks/ settings*.json rules/ agents/ autoagent/'
 
