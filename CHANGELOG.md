@@ -27,7 +27,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`; nothing is held or refused.
+  `config.toml`.
+- A full machine, one under strain or over a limit of `[load_limit]`, refuses a
+  new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading
+  refuses nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is
+  started with turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
