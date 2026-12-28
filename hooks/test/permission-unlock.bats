@@ -24,6 +24,7 @@ readonly KEY_ID=AQgPFh0kKzI5QEdOVVxjag
 readonly OTHER_KEY_ID=AgkQFx4lLDM6QUhPVl1kaw
 
 setup() {
+  export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data"
   # shellcheck source=hooks/lib/permission-unlock.sh
   source "${LIB}"
   public="$(create_key owner)"
