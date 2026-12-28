@@ -274,13 +274,9 @@ join_set() {
 
 # Merges branch number $1 into the new worktree, or takes the merge back and sets STOP.
 merge_branch() {
-  local said state status=0
-  said="$(git merge --no-ff -m "Merge ${NAMES[$1]} into ${BUNDLE}" "${SHAS[$1]}" 2>&1)" || status=$?
-  if [[ "${status}" != 0 && -n "${SETTLED}" ]]; then
-    status=0
-    said="$(commit_settled "$1" 2>&1)" || status=$?
-  fi
-  if ((status != 0)); then
+  local message="Merge ${NAMES[$1]} into ${BUNDLE}" said state
+  if ! said="$(git merge --no-ff -m "${message}" "${SHAS[$1]}" 2>&1)" \
+    && { [[ -z "${SETTLED}" ]] || ! said="$(commit_settled "${message}" 2>&1)"; }; then
     STOP="the merge was refused: ${said//$'\n'/; }"
     ! git rev-parse --verify --quiet MERGE_HEAD >/dev/null || git merge --abort || true
     state="$(git rev-parse HEAD && git status --porcelain --untracked-files=no)" || state=""
@@ -289,11 +285,11 @@ merge_branch() {
   TIP="$(git rev-parse HEAD)"
 }
 
-# Ends a merge that stopped at the files of the setting with the judged tree. git runs no pre-merge-commit hook then.
+# Ends a merge that stopped at the files of the setting with the judged tree and message $1. git runs no
+# pre-merge-commit hook then.
 commit_settled() {
   git rev-parse --verify --quiet MERGE_HEAD >/dev/null && git read-tree --reset -u "${JUDGED}" \
-    && git hook run --ignore-missing pre-merge-commit \
-    && git commit --quiet -m "Merge ${NAMES[$1]} into ${BUNDLE}"
+    && git hook run --ignore-missing pre-merge-commit && git commit --quiet -m "$1"
 }
 
 main "$@"
