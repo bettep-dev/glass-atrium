@@ -1120,6 +1120,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The monitor's background job starts without the variables that name a library,
+  a module, a code cache or OpenSSL settings from outside: its launchd plist
+  gives each an empty value, its systemd unit takes each away
+  (`MONITOR_EMPTY_VARIABLES` and `MONITOR_UNSET_VARIABLES` in the two renderers
+  hold the names). Run `glass-atrium reload-launchd` to load the new definition.
 - `scripts/pii-scan.sh` prints only the path and line number of each hit in a
   file, credential or machine pattern, in the tracked tree as in a directory. It
   reads file names and lines as bytes, whatever the locale. It uses this machine's
