@@ -280,8 +280,7 @@ get_uploaded_assets() {
 
 @test "release: the newest run of CI's required check decides, whichever page of check runs holds it" {
   local check row name first second want text
-  check="$(awk '/^  ci-pass:$/ { on = 1 } on && sub(/^    name: /, "") { print; exit }' "${CI_YML}")"
-  [[ -n "${check}" ]] || { echo "ci.yml: no name for job ci-pass"; return 1; }
+  check="$(get_job_name "${CI_YML}" ci-pass)"
   write_gh_stub
   printf '#!/usr/bin/env bash\n' >"${WORK}/bin/sleep"
   chmod +x "${WORK}/bin/sleep"
