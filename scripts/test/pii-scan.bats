@@ -69,6 +69,26 @@ install_scanner_copy() {
   cp "${BATS_TEST_DIRNAME}/../lib/path-guard.sh" "$1/scripts/lib/path-guard.sh"
 }
 
+# A repository at $1 with an identity of its own and a copy of the scanner.
+create_repo() {
+  mkdir -p "$1"
+  git -C "$1" init -q
+  git -C "$1" config user.email "test@example.invalid"
+  git -C "$1" config user.name "Test"
+  install_scanner_copy "$1"
+}
+
+# Puts a stand-in for tool $1 (real path $2) first on PATH: a call holding the word $3 prints an error line and
+#   exits $4, every other call reaches the real tool.
+set_failing_tool() {
+  cat >"${BATS_TEST_TMPDIR}/bin/$1" <<EOF
+#!/bin/sh
+case " \$* " in *" $3 "*) echo "error: made-up read failure" >&2; exit $4 ;; esac
+exec "$2" "\$@"
+EOF
+  chmod 755 "${BATS_TEST_TMPDIR}/bin/$1"
+}
+
 # Credential-shaped fixtures are assembled at runtime from split fragments, so no
 #   contiguous token shape sits in this tracked file (the tracked-mode tests scan it).
 fake_body() { printf "%${1}s" "" | tr ' ' "${2:-a}"; }
@@ -260,6 +280,99 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
 }
 
 # ---------------------------------------------------------------------------
+# a scan that could not read everything · settings around the scan
+# ---------------------------------------------------------------------------
+
+@test "unread input: a file or folder without read permission ends the scan with exit 2 and no verdict, in both modes" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  [[ "$(id -u)" -ne 0 ]] || skip "root reads every file"
+  local repo="${WORK}/locked-repo" row target locked
+  create_repo "${repo}"
+  mkdir -p "${repo}/src/inner"
+  printf 'port = 16145\n' | tee "${repo}/src/open.conf" "${repo}/src/locked.conf" >"${repo}/src/inner/app.conf"
+  git -C "${repo}" add src
+  # row = scan argument | path without permission
+  for row in "--worktree-only|src/locked.conf" "--worktree-only|src/inner" "${repo}/src|src/locked.conf" "${repo}/src|src/inner"; do
+    IFS='|' read -r target locked <<<"${row}"
+    chmod 000 "${repo}/${locked}"
+    run bash "${repo}/scripts/pii-scan.sh" "${target}"
+    chmod 755 "${repo}/${locked}"
+    [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"PASS"* && "${output}" != *"ALL CLEAN"* ]] \
+      || { echo "${row}: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "unread input: a tool that fails at any step of the scan ends it with exit 2 and no result" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/failing-repo" row step tool word code target real
+  create_repo "${repo}"
+  mkdir -p "${repo}/src"
+  printf 'owner: %s\n' "${USER}" >"${repo}/src/owner.md"
+  : >"${repo}/src/empty.txt"
+  git -C "${repo}" add src
+  git -C "${repo}" commit -qm "add owner"
+  # row = step | tool | word of the failing call | its exit status | scan argument, none = the full tracked scan
+  for row in "file list|git|ls-files|128|" "text guess|grep|-I|2|" "NUL byte count|tr|-dc|1|" \
+    "tracked search, failing status|git|grep|128|" "tracked search, error line with the no-match status|git|grep|1|" \
+    "directory search|grep|-n|2|${repo}/src" "public name filter|grep|-q|2|" "allow marker filter|grep|-v|2|" \
+    "history search|git|log|128|"; do
+    IFS='|' read -r step tool word code target <<<"${row}"
+    real="$(command -v "${tool}")"
+    set_failing_tool "${tool}" "${real}" "${word}" "${code}"
+    run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    rm -- "${BATS_TEST_TMPDIR}/bin/${tool}"
+    [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"GATE RESULT"* \
+      && "${output}" != *"ALL CLEAN"* && "${output}" != *"${USER}"* ]] \
+      || { echo "${step}: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "tracked mode: a deleted file, a dangling link and a submodule folder hold nothing to read, the scan stays clean" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/nothing-to-read-repo"
+  create_repo "${repo}"
+  printf 'port = 16145\n' | tee "${repo}/kept.conf" >"${repo}/deleted.conf"
+  ln -s nowhere "${repo}/dangling"
+  git -C "${repo}" add kept.conf deleted.conf dangling
+  git -C "${repo}" commit -qm "add files"
+  mkdir "${repo}/module"
+  git -C "${repo}" update-index --add --cacheinfo "160000,$(git -C "${repo}" rev-parse HEAD),module"
+  mv "${repo}/deleted.conf" "${WORK}/deleted.conf"
+  run bash "${repo}/scripts/pii-scan.sh"
+  [[ "${status}" -eq 0 && "${output}" == *"ALL CLEAN"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
+}
+
+@test "caller settings: a scan gives the same output and exit status with and without them" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/settings-repo" other="${WORK}/other-repo" cut="${WORK}/history-cut" row target setting plain want
+  create_repo "${repo}"
+  create_repo "${other}"
+  mkdir -p "${repo}/docs/Node_Modules"
+  printf 'log_root = "%s/logs"\n' "${HOME}" >"${repo}/docs/cfg.txt"
+  git -C "${repo}" add docs
+  git -C "${repo}" commit -qm "add cfg"
+  printf 'log_root = "/var/log/app"\n' >"${repo}/docs/cfg.txt"
+  printf 'owner: %s\n' "${USER}" | tee "${repo}/docs/owner.md" >"${repo}/docs/Node_Modules/owner.md"
+  git -C "${repo}" add docs
+  git -C "${repo}" commit -qm "name the owner"
+  git -C "${repo}" rev-parse HEAD >"${cut}"
+  # row = scan argument, none = the full tracked scan | setting (the Mac's grep reads GREP_OPTIONS, GNU grep from 3.6 on does not)
+  for row in "${repo}/docs|GREP_OPTIONS=--exclude=*.md" "|GIT_DIR=${other}/.git" "|GIT_COMMON_DIR=${other}/.git" \
+    "|GIT_WORK_TREE=${other}" "|GIT_INDEX_FILE=${WORK}/no-index" "|GIT_GRAFT_FILE=${cut}" "|GIT_SHALLOW_FILE=${cut}" \
+    "|GIT_LITERAL_PATHSPECS=1" "|GIT_GLOB_PATHSPECS=1" "|GIT_ICASE_PATHSPECS=1"; do
+    IFS='|' read -r target setting <<<"${row}"
+    want=5
+    [[ -z "${target}" ]] || want=1
+    run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    [[ "${status}" -eq "${want}" ]] || { echo "without ${setting%%=*}: status ${status}"; echo "${output}"; return 1; }
+    plain="${output}"
+    run env "${setting}" bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    [[ "${status}" -eq "${want}" && "${output}" == "${plain}" ]] \
+      || { echo "with ${setting%%=*}: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
+# ---------------------------------------------------------------------------
 # tracked mode (release gate — two independent checks)
 # ---------------------------------------------------------------------------
 
@@ -281,15 +394,13 @@ require_ga_repo() {
   require_ga_repo
   # The two checks are separate, so worktree cleanliness is asserted on its own — holds regardless of history state.
   run bash "${SCANNER}" --worktree-only
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"worktree-clean: PASS"* ]]
+  [[ "${status}" -eq 0 && "${output}" == *"worktree-clean: PASS"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "tracked mode: --worktree-only skips history and exits 0" {
   require_ga_repo
   run bash "${SCANNER}" --worktree-only
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"history-clean SKIPPED"* ]]
+  [[ "${status}" -eq 0 && "${output}" == *"history-clean SKIPPED"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "tracked mode: full scan of a clean repo reports both labeled checks, the clean line and exit 0" {
@@ -370,6 +481,31 @@ require_ga_repo() {
   [[ "${output}" == *"history-clean: FAIL"* ]]
   [[ $((status & 4)) -eq 4 ]]
   [[ $((status & 1)) -eq 0 ]]
+}
+
+@test "history scan: a hit prints the short hash of the commit and nothing of its text, a first and a signed commit included" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/subject-repo" text signed
+  create_repo "${repo}"
+  printf 'log_root = "%s/logs"\n' "${HOME}" >"${repo}/cfg.txt"
+  git -C "${repo}" add cfg.txt
+  git -C "${repo}" commit -qm "move logs to ${HOME}/logs"
+  # The one commit gets a signature block, and a stand-in for gpg names a made-up signer for it
+  signed="$(git -C "${repo}" cat-file commit HEAD \
+    | awk '{ print } /^committer / { print "gpgsig -----BEGIN PGP SIGNATURE-----\n \n bWFkZSB1cA==\n -----END PGP SIGNATURE-----" }' \
+    | git -C "${repo}" hash-object -t commit -w --stdin)"
+  git -C "${repo}" update-ref HEAD "${signed}"
+  printf '#!/bin/sh\necho "Good signature from made-up signer" >&2\necho "[GNUPG:] GOODSIG 0 made-up signer"\n' >"${WORK}/gpg"
+  chmod 755 "${WORK}/gpg"
+  git -C "${repo}" config gpg.program "${WORK}/gpg"
+  git -C "${repo}" config log.showSignature true
+  git -C "${repo}" config log.showRoot false
+  run bash "${repo}/scripts/pii-scan.sh"
+  for text in "${HOME}" "move logs" "made-up signer"; do
+    [[ "${output}" != *"${text}"* ]] || { echo "text of the commit was printed: status ${status}"; return 1; }
+  done
+  [[ "${status}" -eq 5 && "${output}" == *" 1 commit(s):"$'\n'"$(git -C "${repo}" rev-parse --short HEAD)"$'\n'"[pii-scan] "* ]] \
+    || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 # ---------------------------------------------------------------------------
