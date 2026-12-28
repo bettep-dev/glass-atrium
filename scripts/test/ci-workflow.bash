@@ -20,17 +20,19 @@ CI_RUN_BODY_AWK='
   }
 '
 
-# Emits the dedented `run: |` body of the step whose `id:` is <step_id>; stops at the next step.
+# Emits the dedented `run: |` body of the first step whose `id:` or `- name:` is <step>; stops at
+# the next step.
 # Returns: 1 with a stderr line naming the step when it has no `run: |` body.
 get_step_run_body() {
-  awk -v file="$1" -v step_id="$2" "${CI_RUN_BODY_AWK}"'
+  awk -v file="$1" -v step="$2" "${CI_RUN_BODY_AWK}"'
     in_run { if (read_run_line()) next; exit }
-    $1 == "id:" && $2 == step_id && NF == 2 { in_step = 1; next }
+    $1 == "id:" && $2 == step && NF == 2 { in_step = 1; next }
     in_step && /^[[:space:]]*- / { exit }
+    /^[[:space:]]*- name: / && substr($0, index($0, "name: ") + 6) == step { in_step = 1; next }
     in_step && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ { open_run_body(); next }
     END {
       if (!body_indent) {
-        print "no run body for the step with id: " step_id " in " file > "/dev/stderr"
+        print "no run body for the step with id or name: " step " in " file > "/dev/stderr"
         exit 1
       }
       printf "%s", body

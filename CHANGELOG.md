@@ -442,6 +442,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A queue session that returns before the monitor's next settlement pass is
   offered its missed answer too. It used to wait for a later pass, and an answer
   missed three times was not offered to it again.
+- The monitor never starts a queue session under its old id once another session
+  replaced it. An answer that session never took waits on the Queue page, where
+  `Send to another session` hands it on.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
@@ -641,6 +644,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.
+- Two saves of Models & budgets at once run one after the other, so both changes
+  are stored and `daemon-config.json` holds both; a save that names an unknown
+  settings group is refused with nothing written. The screen lists and writes
+  the agents of the install that `ATRIUM_ROOT` or `GA_ROOT` names.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
@@ -1056,7 +1063,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before, a call with neither flag applied the row unchecked.
 - On apt hosts the installer creates the PostgreSQL role for the OS user as
   `LOGIN CREATEDB NOSUPERUSER`, as it does elsewhere; before, it created a
-  superuser role there. A role that already exists is left as it is.
+  superuser role there. A login role that already exists without the right to
+  create databases is given `CREATEDB`, and the step says so; any other existing
+  role is left as it is. When PostgreSQL refuses the grant, the step prints the
+  statement a superuser has to run and goes on.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
@@ -1107,6 +1117,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   script under that address, and a machine with no `shasum` or `sha256sum` to
   check it, stop the Homebrew step. The addresses the installer downloads
   from can no longer be changed after `lib/ga-deps.sh` is loaded.
+- The installer downloads the claude CLI's install script to a file and runs it
+  only when the file has the recorded sha256. Another script under that
+  address, a failed download, and a machine with no `shasum` or `sha256sum`
+  install the version-pinned npm package instead, and the step says why.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
@@ -1268,13 +1282,21 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Install and update restrict the PostgreSQL cluster Glass Atrium manages to
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
-  it; `glass-atrium doctor` reports an exposed cluster).
+  it; `glass-atrium doctor` reports an exposed cluster). When the step fails to
+  change the settings or the server does not come back, `pg_hba.conf` and
+  `postgresql.auto.conf` are put back whole, the user's own values included, and
+  the step says that other local users can log in without a password.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
 - The monitor knows an API request by the route or decoded path it reaches, on
   the local and on the remote listener, so a read is refused the same way
   however its address is spelled.
+- The check that warns when a command has left a credential in a secrets file
+  finds the file by a quoted, a `~/` or a relative path too, also as the target
+  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
+  in the folders the command enters with `cd`. A path held in a variable stays
+  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 
