@@ -424,8 +424,7 @@ scope_files_sensitive_prefix() {
   for prefix in "${prefixes[@]}"; do
     while IFS= read -r path; do
       [[ -n "${path}" ]] || continue
-      # Three ways to match: the path opens with the prefix · a folder stands at any depth, quoted so
-      # that the star of settings*.json never crosses a slash · the file name matches the pattern.
+      # Quoted in the any-depth test: unquoted, the star of settings*.json would cross a slash there.
       if [[ "${path}/" == ${prefix}* || "${path}/" == */"${prefix}"* || "${path##*/}" == ${prefix}* ]]; then
         printf '%s' "${prefix}"
         return 0

@@ -920,24 +920,24 @@ def get_own_keys(keys):
     # with a lone brace in it, and brackets that do not pair up are no readable call.
     if "/" in keys:
         return keys
-    own, stack, value_start, value_depth = list(keys), [], -1, 0
+    # One frame per open bracket, under a base frame: the bracket, whether the item being read there
+    # has a key, whether the bracket stands inside a named key's object.
+    own, stack = list(keys), [("", False, False)]
     for k, c in enumerate(keys):
-        if c in CLOSER:
-            is_named = bool(stack) and stack[-1][1]
-            if c == "{":
-                if is_named and value_start < 0:
-                    value_start, value_depth = k, len(stack)
-                is_named = bool(ITEM_KEY_RE.match(keys, k + 1))
-            stack.append([c, is_named])
+        opener, is_named, is_value = stack[-1]
+        if c == "{":
+            stack.append((c, bool(ITEM_KEY_RE.match(keys, k + 1)), is_named or is_value))
+        elif c in CLOSER:
+            stack.append((c, is_named, is_value))
         elif c in CLOSER.values():
-            if not stack or CLOSER[stack.pop()[0]] != c:
+            if CLOSER.get(opener) != c:
                 return keys
-            if value_start >= 0 and len(stack) == value_depth:
-                own[value_start:k] = " " * (k - value_start)
-                value_start = -1
-        elif c == "," and stack and stack[-1][0] == "{":
-            stack[-1][1] = bool(ITEM_KEY_RE.match(keys, k + 1))
-    return "".join(own) if len(stack) == 1 else keys
+            stack.pop()
+        elif c == "," and opener == "{":
+            stack[-1] = (opener, bool(ITEM_KEY_RE.match(keys, k + 1)), is_value)
+        elif is_value:
+            own[k] = " "
+    return "".join(own) if len(stack) == 2 else keys
 
 def pin_of(agents_dir, agent):
     try:
