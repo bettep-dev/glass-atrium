@@ -72,13 +72,15 @@ teardown() {
   if ga_guard_path "${SANDBOX:-}"; then rm -rf -- "${SANDBOX:?}"; fi
 }
 
-# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates).
+# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates), each file
+# time equal to its name's stamp, as a real dump's is.
 seed_nightly_in() {
   local dir="$1" n="$2" i day
   mkdir -p -- "${dir}"
   for ((i = 1; i <= n; i++)); do
     day="$(printf '202601%02d' "${i}")"
     printf 'SEED\n' >"${dir}/glass_atrium-${day}-000000.dump"
+    touch -t "${day}0000" "${dir}/glass_atrium-${day}-000000.dump"
   done
 }
 
@@ -87,9 +89,12 @@ seed_nightly() {
   seed_nightly_in "${BACKUP_DIR}" "$1"
 }
 
-# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming).
+# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming), stamped between the two oldest
+# nightly seeds: a rotation that counted it and went by age would move it out.
+PREUNINSTALL_NAME="glass_atrium-pre-uninstall-20260101-120000.dump"
 seed_preuninstall() {
-  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump"
+  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/${PREUNINSTALL_NAME}"
+  touch -t 202601011200 "${BACKUP_DIR}/${PREUNINSTALL_NAME}"
 }
 
 # Count dated nightly dumps present (excludes the pre-uninstall dump, which
@@ -102,10 +107,19 @@ count_nightly() {
   count_nightly_in "${BACKUP_DIR}"
 }
 
+# run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
+# can move the backup dir unset or pinned: one left to the caller would rotate that caller's real dumps.
+# A library path that does not exist exercises the fallback arm.
+run_backup_with() {
+  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
+    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
+    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
+    bash "${REAL_SCRIPT}"
+}
+
+# run_backup — the same with no config file: the default location under FAKE_HOME.
 run_backup() {
-  # Unset GA_DATA_ROOT/GA_ROOT so the default-path seam resolves under FAKE_HOME
-  # (a leaked env var would otherwise redirect BACKUP_DIR off the sandbox).
-  run env -u GA_DATA_ROOT -u GA_ROOT HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" bash "${REAL_SCRIPT}"
+  run_backup_with "${SANDBOX}/no-config.toml" "${GA}/scripts/lib/atrium-config.sh"
 }
 
 @test "rotation retains 14 nightly dumps despite a keep-forever pre-uninstall dump" {
@@ -134,8 +148,62 @@ run_backup() {
     echo "script exit ${status}: ${output}"
     return 1
   }
-  [[ -f "${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump" ]] || {
+  [[ -f "${BACKUP_DIR}/${PREUNINSTALL_NAME}" ]] || {
     echo "pre-uninstall dump was rotated to trash (keep-forever violated)"
+    return 1
+  }
+}
+
+# --- a dump counts only once it is complete ----------------------------------
+
+# stub_failing_pg_dump <command> — a pg_dump that opens its -f target, then runs <command> as its last act.
+stub_failing_pg_dump() {
+  cat >"${FAKE_BIN}/pg_dump" <<STUB
+#!/usr/bin/env bash
+while [[ "\$1" != "-f" ]]; do shift; done
+exec 3>"\$2"
+$1
+STUB
+}
+
+@test "a failed dump leaves the backup dir as it was, so no older dump loses its slot" {
+  local row name before after
+  local -a rows=(
+    'fails half way|printf HALF >&3; exit 1'
+    'ends well but empty|exit 0'
+  )
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(ls -A "${BACKUP_DIR}")"
+  for row in "${rows[@]}"; do
+    name="${row%%|*}"
+    stub_failing_pg_dump "${row#*|}"
+    run_backup
+    [[ "${status}" -ne 0 ]] || {
+      echo "${name}: the run reported success: ${output}"
+      return 1
+    }
+    after="$(ls -A "${BACKUP_DIR}")"
+    [[ "${after}" == "${before}" ]] || {
+      echo "${name}: before: ${before} — after: ${after}; out=${output}"
+      return 1
+    }
+  done
+}
+
+@test "a dump whose script is killed half way takes no dump name" {
+  local before after
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(ls "${BACKUP_DIR}"/*.dump)"
+  # No cleanup runs after this kill → only the dump names are compared, not the whole dir.
+  stub_failing_pg_dump 'printf HALF >&3; kill -KILL "${PPID}"'
+  run_backup
+  [[ "${status}" -ne 0 ]] || {
+    echo "the run reported success: ${output}"
+    return 1
+  }
+  after="$(ls "${BACKUP_DIR}"/*.dump)"
+  [[ "${after}" == "${before}" ]] || {
+    echo "dumps before: ${before} — after: ${after}; out=${output}"
     return 1
   }
 }
@@ -144,16 +212,6 @@ run_backup() {
 #
 # NO LIVE PATH LITERAL: test/db-backup-path-consistency.bats greps every tracked
 # file for the stale backup path, so the fixture below uses sandbox paths only.
-
-# run_backup_with <config.toml path> <resolver library path> — drive the script with
-# the config seam and the library seam both pinned. A library path that does not
-# exist exercises the fallback arm.
-run_backup_with() {
-  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
-    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
-    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
-    bash "${REAL_SCRIPT}"
-}
 
 @test "a configured backup_dir carries BOTH the nightly dump and its rotation" {
   local relocated="${SANDBOX}/relocated" kept
