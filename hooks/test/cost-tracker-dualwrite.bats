@@ -10,6 +10,7 @@
 #   2. UPSERT idempotency — firing the same Stop event twice re-aggregates the
 #      SAME (session_id, dedup_key) rows (ON CONFLICT DO UPDATE), never doubling
 #      or accumulating. The refactor must preserve this arbiter identity.
+#      Two turns before one Stop land as two rows, and a re-fire adds none.
 #   3. Effort tier — turn and subagent rows carry the last non-null `effort` on an
 #      assistant record by transcript position, plus a mixed-tier flag; no
 #      assistant-carried tier → both NULL; a schema without the columns (hooks
@@ -117,10 +118,10 @@ _eph_apply_migration() {
     -f "${EPH_MIGRATION_SQL}"
 }
 
-# "<effort>|<has_mixed_effort>" of session $1's $2-kind row; NULL prints as <null>.
+# "<effort>|<has_mixed_effort>" of session $1's row under dedup_key $2; NULL prints as <null>.
 _eph_effort() {
   _eph_q "SELECT coalesce(effort, '<null>') || '|' || coalesce(has_mixed_effort::text, '<null>')
-          FROM core.cost_events WHERE session_id = '${1}' AND kind = '${2}';"
+          FROM core.cost_events WHERE session_id = '${1}' AND dedup_key = '${2}';"
 }
 
 # $1 = shape, $2 = session dir. transcript.jsonl = an earlier turn carrying `max`, then the shape
@@ -390,7 +391,8 @@ JSON
 
 @test "effort and the mixed-tier flag land beside model on turn and subagent rows" {
   _eph_q "TRUNCATE core.cost_events;" || return 1
-  # shape|want — want is the same on the turn (backward scan) and the subagent (forward scan) row.
+  # shape|want — want is the same on the current turn (backward scan) and the subagent (forward scan) row;
+  # the earlier turn keeps its own tier.
   local rows=(
     "mixed|xhigh|true"
     "single|high|false"
@@ -398,17 +400,18 @@ JSON
     "synthetic-only|<null>|<null>"
     "no-assistant|<null>|<null>"
   )
-  local row shape want sid sessdir turn sub
+  local row shape want sid sessdir earlier turn sub
   for row in "${rows[@]}"; do
     shape="${row%%|*}" want="${row#*|}"
     sid="${EPH_SID}-effort-${shape}"
     sessdir="${BATS_TEST_TMPDIR}/${shape}"
     _write_effort_session "${shape}" "${sessdir}" || return 1
     _fire_stop_on "${sid}" "${sessdir}/transcript.jsonl" || return 1
-    turn="$(_eph_effort "${sid}" turn)" || return 1
-    sub="$(_eph_effort "${sid}" subagent)" || return 1
-    [[ "${turn}" == "${want}" && "${sub}" == "${want}" ]] || {
-      echo "${shape}: want '${want}' on both rows, got turn='${turn}' subagent='${sub}'"
+    earlier="$(_eph_effort "${sid}" "earlier-${shape}")" || return 1
+    turn="$(_eph_effort "${sid}" "boundary-${shape}")" || return 1
+    sub="$(_eph_effort "${sid}" "${shape}")" || return 1
+    [[ "${earlier}" == "max|false" && "${turn}" == "${want}" && "${sub}" == "${want}" ]] || {
+      echo "${shape}: want 'max|false', then '${want}' twice, got earlier='${earlier}' turn='${turn}' subagent='${sub}'"
       return 1
     }
   done
@@ -428,10 +431,10 @@ JSON
   _fire_stop_on "${sid}" "${sessdir}/transcript.jsonl" || return 1
 
   n="$(_eph_q "SELECT count(*) FROM core.cost_events WHERE session_id = '${sid}';")" || return 1
-  turn="$(_eph_effort "${sid}" turn)" || return 1
-  sub="$(_eph_effort "${sid}" subagent)" || return 1
-  [[ "${n}" == "2" && "${turn}" == "xhigh|true" && "${sub}" == "xhigh|true" ]] || {
-    echo "want 2 rows at 'xhigh|true', got rows=${n} turn='${turn}' subagent='${sub}'"
+  turn="$(_eph_effort "${sid}" boundary-single)" || return 1
+  sub="$(_eph_effort "${sid}" single)" || return 1
+  [[ "${n}" == "3" && "${turn}" == "xhigh|true" && "${sub}" == "xhigh|true" ]] || {
+    echo "want 3 rows (two turns, one subagent), the last two at 'xhigh|true', got rows=${n} turn='${turn}' subagent='${sub}'"
     return 1
   }
 }
@@ -446,8 +449,8 @@ JSON
   _eph_apply_migration || return 1
 
   n="$(_eph_q "SELECT count(*) FROM core.cost_events WHERE session_id = '${sid}' AND input_tokens > 0;")" || return 1
-  [[ "${st}" -eq 0 && "${n}" == "2" ]] || {
-    echo "hook exit ${st}, token rows ${n} != 2:"
+  [[ "${st}" -eq 0 && "${n}" == "3" ]] || {
+    echo "hook exit ${st}, token rows ${n} != 3 (two turns, one subagent):"
     cat -- "${err}"
     return 1
   }

@@ -3,9 +3,9 @@
 Assembles the D1.5 prompt from the three gap anchors with numbered lines,
 invokes the model through the daemon cycle's own CLI helper, parses the strict
 two-part answer, and asserts the selection against the five line-provenance
-clauses of D1.4 — plus the duplicate guard those clauses imply — before the
-resolved lines are handed back. Every failure class terminates at the local run
-with a named row.
+clauses of D1.4 — plus the duplicate guard those clauses imply and the place
+clause for layout lines — before the resolved lines are handed back. Every
+failure class terminates at the local run with a named row.
 
 The module declares no model id and no per-call budget: both are imported from
 the daemon config loader, as is the config path the per-run call ceiling is read
@@ -18,7 +18,9 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 
 # The daemon cycle lives one directory up and pins the hooks dir itself, so this
@@ -55,6 +57,7 @@ CLAUSE_MONOTONE = "monotone"
 CLAUSE_NO_DROP_OF_NOVEL = "no-drop-of-novel"
 CLAUSE_NO_STALE = "no-stale"
 CLAUSE_NO_DUPLICATE = "no-duplicate"
+CLAUSE_NO_DROP_OF_LAYOUT = "no-drop-of-layout"
 
 # Per-run call ceiling. Read from the daemon config loader's own path so no
 # second configuration surface appears; the literal is the absent-key floor,
@@ -221,7 +224,9 @@ INTERLEAVE — the two edits are INDEPENDENT and both must survive. You then lis
 
 Choose INTERLEAVE whenever the two edits address different things and merely landed next to each other. That case is common, and discarding one of them is the failure this step exists to prevent. Do NOT choose INTERLEAVE where the two say the same thing twice, or where one contradicts the other — choose the side that should win instead.
 
-When you choose INTERLEAVE, every L line and every R line whose text does NOT also appear in the COMMON ANCESTOR must be in your list. Lines that DO also appear in the COMMON ANCESTOR are stale and must NOT be listed; list only lines that appear on one side and not in the ancestor. Never list the same line twice — a line that appears on BOTH sides is listed once, from either side — and keep each source's own lines in their original relative order.
+When you choose INTERLEAVE, every L line and every R line that holds text and whose text does NOT also appear in the COMMON ANCESTOR must be in your list. Text lines that DO also appear in the COMMON ANCESTOR are stale and must NOT be listed. A text line that appears on BOTH sides is listed once, from either side. Never list the same numbered line twice, and keep each source's own lines in their original relative order.
+
+Layout lines are counted by their place, not by their text, so it does not matter whether the COMMON ANCESTOR or the other side has the same line. A layout line is a blank line, a horizontal rule, or a code fence with at most one word after it. The layout lines that stand directly before or after a listed text line on its own side must stand directly before or after it in your list too, under their own numbers or as identical lines of the other side. So when each side adds a paragraph after a blank line, list both blank lines. Every listed text line must also stand inside a code block, or outside one, as it does on its own side, and so must the text after this passage. Never list a line of one side between the fences of the other side's block, and leave a code fence out only when every block still opens and closes without it.
 
 Do NOT evaluate rule compliance, safety, or whether either text is permitted. A separate compliance verifier owns that question and runs after you. Judge only which wording produces the better instruction file.
 
@@ -351,39 +356,110 @@ def find_clause_failure(request: GapRequest, answer: Answer) -> str | None:
             return CLAUSE_MONOTONE
 
     base = set(request.base_lines)
-    # The keep clauses read the answer by line VALUE, not by position. A line
+    # The keep clauses read the text lines by VALUE, not by position. A text line
     # both editors added exists at a position in each run, so a positional reading
     # of "kept" makes the two shapes wrong in opposite directions: listing it once
     # reads as a DROP of the copy left unnamed, and listing it from both runs — the
     # shape that reading forces — emits it twice into the candidate. Required count
     # per value is the largest count any single run holds, so a line genuinely
     # repeated within a run still has to be kept as often as it occurs, and a line
-    # kept more often than that is the duplicate the last clause rejects.
+    # kept more often than that is the duplicate the no-duplicate clause rejects.
     required: dict[str, int] = {}
     for run in runs.values():
         for line in run:
-            if line in base:
+            if line in base or is_layout_line(line):
                 continue
             required[line] = max(required.get(line, 0), run.count(line))
-    kept: dict[str, int] = {}
-    for ref in answer.refs:
-        line = runs[ref.source][ref.ordinal - 1]
-        kept[line] = kept.get(line, 0) + 1
+    resolved = build_gap_lines(request, answer)
+    kept = Counter(line for line in resolved if not is_layout_line(line))
     for line, count in required.items():
         if kept.get(line, 0) < count:
             return CLAUSE_NO_DROP_OF_NOVEL
 
-    for ref in answer.refs:
-        if runs[ref.source][ref.ordinal - 1] in base:
-            return CLAUSE_NO_STALE
+    if not base.isdisjoint(kept):
+        return CLAUSE_NO_STALE
 
-    # Last, so a stale reference is named as stale rather than as a surplus copy:
-    # a base-present line is required zero times, and every clause here reports the
-    # first thing wrong with the answer rather than the worst.
+    # After the stale clause, so a stale reference is named as stale rather than as
+    # a surplus copy: a base-present line is required zero times, and every clause
+    # here reports the first thing wrong with the answer rather than the worst.
     for line, count in kept.items():
         if count > required.get(line, 0):
             return CLAUSE_NO_DUPLICATE
+
+    if _has_dropped_layout(runs, answer.refs, resolved) or _has_crossed_fence(
+        runs, request.base_lines, answer.refs, resolved
+    ):
+        return CLAUSE_NO_DROP_OF_LAYOUT
     return None
+
+
+# Info words after a fence are text once there is more than one of them, so such a
+# fence stays under the text clauses. A table's rule row stays there too: rows both
+# sides add to one table need that row once.
+_LAYOUT_LINE_RE = re.compile(
+    r"(?:([-*_])(?:\s*\1){2,}|(?:`{3,}|~{3,})\s*[A-Za-z0-9_+#.-]*)?"
+)
+_FENCE_RE = re.compile(r"\s*(?:`{3,}[^`]*$|~{3,})")
+
+
+def is_layout_line(line: str) -> bool:
+    """Whether a line only lays out: blank, a horizontal rule, or a code fence."""
+    return _LAYOUT_LINE_RE.fullmatch(line.strip()) is not None
+
+
+def _has_dropped_layout(
+    runs: dict[str, tuple[str, ...]],
+    refs: tuple[LineRef, ...],
+    resolved: tuple[str, ...],
+) -> bool:
+    """Whether a kept text line lost the layout beside it.
+
+    Both sides repeat layout lines as a matter of course, so their text says
+    nothing about a copy too many or too few; their place beside a text line does.
+    An equal line of the other side fills the place as well as the side's own.
+    """
+    for place, ref in enumerate(refs):
+        if is_layout_line(resolved[place]):
+            continue
+        for step in (-1, 1):
+            own = _get_layout_beside(runs[ref.source], ref.ordinal - 1, step)
+            if _get_layout_beside(resolved, place, step)[: len(own)] != own:
+                return True
+    return False
+
+
+def _get_layout_beside(lines: tuple[str, ...], index: int, step: int) -> list[str]:
+    """The layout lines next to one line, nearest first: before (-1) or after (1)."""
+    beside = lines[index + 1 :] if step > 0 else lines[:index][::-1]
+    return list(takewhile(is_layout_line, beside))
+
+
+def _has_crossed_fence(
+    runs: dict[str, tuple[str, ...]],
+    base: tuple[str, ...],
+    refs: tuple[LineRef, ...],
+    resolved: tuple[str, ...],
+) -> bool:
+    """Whether a kept text line, or the text after the gap, moved into or out of code.
+
+    An opening and a closing fence can be the same text, so the fence beside a line
+    does not say which of the two it is; the number of fences ahead of it does.
+    """
+    for place, ref in enumerate(refs):
+        ahead = runs[ref.source][: ref.ordinal - 1]
+        if not is_layout_line(resolved[place]) and (
+            _has_open_fence(ahead) != _has_open_fence(resolved[:place])
+        ):
+            return True
+    local, release = map(_has_open_fence, runs.values())
+    # Sides that disagree → the one that left the ancestor's state, as in the merge.
+    after = local if local == release else not _has_open_fence(base)
+    return _has_open_fence(resolved) != after
+
+
+def _has_open_fence(lines: tuple[str, ...]) -> bool:
+    """Whether these lines leave a code block open, counted from their first line."""
+    return sum(_FENCE_RE.match(line) is not None for line in lines) % 2 == 1
 
 
 def build_gap_lines(request: GapRequest, answer: Answer) -> tuple[str, ...]:
@@ -409,10 +485,10 @@ def count_discarded_novel(request: GapRequest, choice: str) -> int:
 
 
 def count_rejected_stale(request: GapRequest) -> int:
-    """Count the base-present anchor lines the stale clause keeps out of an interleave."""
+    """Count the base-present text lines the stale clause keeps out of an interleave."""
     base = set(request.base_lines)
     both = request.local_lines + request.release_lines
-    return sum(1 for line in both if line in base)
+    return sum(1 for line in both if line in base and not is_layout_line(line))
 
 
 # -- failure ladder and loud rows (A5) ---------------------------------------

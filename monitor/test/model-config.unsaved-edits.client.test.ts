@@ -31,6 +31,7 @@ const PRE_VERIFY_CAP_FIELD = "Pre-verify per-call cap in USD";
 const EFFORT_FIELD = "Generation effort level";
 const SAVED_CAP = "0.50";
 const WRITE_FAILURE = "disk full, not written";
+const ARRIVED_ZONE = "America/New_York";
 
 // react-dom reads the global window (event priority) → each page's window stands in while its test runs
 const host = globalThis as Record<string, unknown>;
@@ -77,10 +78,12 @@ async function openModelsPage(t: TestContext) {
   const { createRoot } = require("react-dom/client") as { createRoot: (node: Element) => Root };
   let root: Root | null = null;
   const getAnswer = (config: ReturnType<typeof getConfig>) => ({ ok: true, status: 200, json: async () => config });
-  // saves in flight, each answered by its test; the shell's own polls never answer, no test here reads them
+  // saves and the shell's own reads in flight, each answered by its test
   const saves: Array<(answer: unknown) => void> = [];
+  const shellReads: Array<{ url: string; answer: (answer: unknown) => void }> = [];
+  const intervalTicks: Array<() => void> = [];
   const fetch = (url: string, init?: RequestInit) => {
-    if (url !== "/api/model-config") return new Promise(() => undefined);
+    if (url !== "/api/model-config") return new Promise((answer) => shellReads.push({ url, answer }));
     if (init?.method === "PUT") return new Promise((answer) => saves.push(answer));
     return Promise.resolve(getAnswer(getConfig()));
   };
@@ -92,7 +95,7 @@ async function openModelsPage(t: TestContext) {
     fetch,
     setTimeout: page.setTimeout.bind(page),
     clearTimeout: page.clearTimeout.bind(page),
-    setInterval: () => 0,
+    setInterval: (tick: () => void) => intervalTicks.push(tick),
     clearInterval: () => undefined,
     AbortController,
     URL,
@@ -139,12 +142,29 @@ async function openModelsPage(t: TestContext) {
       field.dispatchEvent(new page.Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
     });
   };
-  const pressButton = async (name: string) => {
+  // focused first, as a press does in a browser and click() does not
+  const pressButton = async (name: string, within: ParentNode = document) => {
     const button = await until(`the button ${name}`, () =>
-      Array.from(document.querySelectorAll("button")).find((candidate) => [candidate.title, candidate.textContent?.trim()].includes(name)),
+      Array.from(within.querySelectorAll("button")).find((candidate) => [candidate.title, candidate.textContent?.trim()].includes(name)),
     );
-    await React.act(async () => button.click());
+    await React.act(async () => {
+      button.focus();
+      button.click();
+    });
   };
+  const pickFromMenu = async (name: string) => {
+    await pressButton("Open the menu");
+    await pressButton(name, await until("the menu", () => document.querySelector('[role="dialog"]')));
+  };
+  /** Every shell read in flight answers: health with its zone, the others refused, as no test here reads them. */
+  const answerShellReads = async (timezone: string) => {
+    await React.act(async () => {
+      for (const { url, answer } of shellReads.splice(0)) answer(url === "/api/health" ? { ok: true, json: async () => ({ timezone }) } : { ok: false, status: 503 });
+    });
+    const { UI } = page as unknown as { UI: { getDisplayTimezone: () => string } };
+    await until(`the page in ${timezone}`, () => UI.getDisplayTimezone() === timezone);
+  };
+  const pollShell = () => React.act(async () => intervalTicks.forEach((tick) => tick()));
   const answerSave = async (config: ReturnType<typeof getConfig>) => {
     const answer = await until("a save in flight", () => saves.shift());
     await React.act(async () => answer(getAnswer(config)));
@@ -159,7 +179,9 @@ async function openModelsPage(t: TestContext) {
     page.location.hash = "#model-config";
   });
   await getField(CAP_FIELD);
-  return { page, document, until, findField, getField, setField, pressButton, answerSave, findQuestion, isFailureShown, getRoute };
+  return {
+    page, document, until, findField, getField, setField, pressButton, pickFromMenu, answerSave, answerShellReads, pollShell, findQuestion, isFailureShown, getRoute,
+  };
 }
 
 type ModelsPage = Awaited<ReturnType<typeof openModelsPage>>;
@@ -288,6 +310,101 @@ describe("leaving the screen with an unsaved edit", () => {
     await models.pressButton("Leave without saving");
 
     assert.equal(models.getRoute(), "wiki");
+  });
+});
+
+describe("the focus after Keep editing", () => {
+  const rows = [
+    { name: "goes back to the sidebar item that asked", ask: (models: ModelsPage) => models.pressButton("Wiki"), holder: "Wiki" },
+    { name: "goes to the menu button when a menu item asked, which closed with its menu", ask: (models: ModelsPage) => models.pickFromMenu("Wiki"), holder: "Open the menu" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+      await row.ask(models);
+      await models.pressButton("Keep editing", await models.until("the question", models.findQuestion));
+
+      assert.equal(models.document.activeElement?.getAttribute("title"), row.holder);
+    });
+  }
+});
+
+describe("a display time zone that arrives over an unsaved edit", () => {
+  test("leaves the edit in its field and asks nothing", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+
+    await models.answerShellReads(ARRIVED_ZONE);
+
+    assert.equal((await models.getField(CAP_FIELD)).value, "9.99");
+    assert.equal(models.findQuestion(), undefined);
+  });
+
+  test("does not take the later save's failure off the page at the shell's next read", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    await models.answerShellReads(ARRIVED_ZONE);
+    await models.pressButton("Save changes");
+    await models.answerSave(getFailedWriteConfig("9.99"));
+
+    await models.pollShell();
+    await models.answerShellReads(ARRIVED_ZONE);
+
+    assert.equal(models.isFailureShown(), true, "the owner still sees what was not written");
+  });
+});
+
+describe("the two questions before an unsaved edit is dropped", () => {
+  const rows = [
+    {
+      name: "leaving the screen",
+      opener: "Wiki",
+      title: "Leave without saving?",
+      body: "Models & budgets holds changes that are not saved. Leaving the screen drops them.",
+      buttons: ["Close details", "Keep editing", "Leave without saving"],
+    },
+    {
+      name: "discarding every edit",
+      opener: "Discard",
+      title: "Discard unsaved changes?",
+      body: "This reverts every field back to the last saved values. Any edits you have not saved will be lost — this cannot be undone.",
+      buttons: ["Close details", "Keep editing", "Discard all unsaved changes"],
+    },
+  ];
+  const askQuestion = async (models: ModelsPage, opener: string) => {
+    await models.pressButton(opener);
+    return models.until("the question", models.findQuestion);
+  };
+  const getButtons = (dialog: Element) => Array.from(dialog.querySelectorAll("button"));
+
+  for (const row of rows) {
+    test(`${row.name}: asks in its own words, the way back before the commit, and opens on no button`, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+
+      const dialog = await askQuestion(models, row.opener);
+
+      assert.equal(dialog.getAttribute("aria-label"), row.title);
+      assert.ok((dialog.textContent ?? "").replace(/\s+/g, " ").includes(row.body), dialog.textContent ?? "");
+      assert.deepEqual(getButtons(dialog).map((button) => button.getAttribute("aria-label") ?? button.textContent), row.buttons);
+      assert.equal(models.document.activeElement?.getAttribute("aria-label"), row.title, "Enter answers nothing by reflex");
+    });
+  }
+
+  test("both commits that drop the edit wear one look", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    const looks: string[] = [];
+
+    for (const row of rows) {
+      const commit = getButtons(await askQuestion(models, row.opener)).at(-1);
+      looks.push(`${commit?.className} | ${commit?.getAttribute("style")}`);
+      await models.pressButton("Keep editing");
+    }
+
+    assert.match(looks[0], /--crit/, "the red outline is drawn");
+    assert.equal(looks[0], looks[1]);
   });
 });
 

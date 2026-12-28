@@ -5,8 +5,10 @@
 #
 # Storage:   <atrium_backup_dir>/glass_atrium-YYYYMMDD-HHMMSS.dump (custom -F c) — the
 #            directory is resolved by the shared ADR-6 resolver, never derived here.
+#            A dump gets this name only once pg_dump has finished; until then it ends in .partial.
 # Retention: keep 14 newest dumps; older ones moved to ~/.Trash/ (NEVER rm —
 #            per feedback_delete_to_trash.md and global file-deletion policy).
+#            The .partial file of a failed run holds no usable dump and is deleted.
 # Auth:      peer authentication via Unix socket (/tmp). Socket-only absolute —
 #            NEVER use -h, -p, or any TCP form. listen_addresses='' by design.
 set -Eeuo pipefail
@@ -30,6 +32,12 @@ die() {
 }
 
 trap 'die "line ${LINENO}: ${BASH_COMMAND}"' ERR
+
+# Unattended job → a missing guard costs a leftover .partial file, never the dump.
+if [[ -r "${SCRIPT_DIR}/lib/path-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
+  source "${SCRIPT_DIR}/lib/path-guard.sh"
+fi
 
 # Resolve the backup directory through the shared ADR-6 resolver, which is the ONE
 # place that decides whether [paths].backup_dir is adopted. This script no longer
@@ -62,6 +70,14 @@ resolve_backup_dir() {
 BACKUP_DIR="$(resolve_backup_dir)"
 readonly BACKUP_DIR
 readonly DUMP_PATH="${BACKUP_DIR}/${FILENAME}"
+# Outside both the rotation glob and the resolver's `*.dump` census.
+readonly PARTIAL_PATH="${DUMP_PATH}.partial"
+
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+remove_partial() {
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${PARTIAL_PATH}"; then rm -f -- "${PARTIAL_PATH:?}"; fi
+}
 
 # 1. Ensure backup directory exists. mkdir -p is idempotent.
 #
@@ -91,15 +107,17 @@ fi
 
 # 3. Run the dump. Custom format (-F c) is compressed and supports parallel
 #    pg_restore + selective TOC restore. Peer auth via Unix socket — no -h.
-#    Dump file MUST exist with size > 0 after this step.
+#    The rename is last: a file under the final name is a finished dump, size > 0.
 log "starting pg_dump → ${DUMP_PATH}"
-if ! pg_dump -d glass_atrium -F c -f "${DUMP_PATH}"; then
+trap remove_partial EXIT
+if ! pg_dump -d glass_atrium -F c -f "${PARTIAL_PATH}"; then
   die "pg_dump failed (db=glass_atrium, target=${DUMP_PATH})"
 fi
 
-if [[ ! -s "${DUMP_PATH}" ]]; then
+if [[ ! -s "${PARTIAL_PATH}" ]]; then
   die "pg_dump produced empty file: ${DUMP_PATH}"
 fi
+mv "${PARTIAL_PATH}" "${DUMP_PATH}"
 
 # Creation-mask scope ends here — everything below only MOVES files that already
 # exist, so it runs under the operator's own mask.
