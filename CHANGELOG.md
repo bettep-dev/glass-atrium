@@ -431,8 +431,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
-  install that recorded no such base takes the release's values and keeps every
-  name only that install holds, and the update after it is a full three-way merge.
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
 - The two checks before a builder starts, and the one that compares an edit with the
   plan's file list, agree on what names a plan: `plan` has to begin a word of the
   page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
