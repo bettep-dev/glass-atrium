@@ -266,14 +266,21 @@ async function getFieldValues(settings: string, name: string): Promise<string[]>
   return lines.filter((line) => line.startsWith(`${name}=`)).map((line) => line.slice(name.length + 1));
 }
 
-/** Every variable a project could name the example by; the home folder they share holds the example's halves in their place. */
+/**
+ * Every word of the module as a variable that names the example, so that no name it spells out is left out; then the
+ * names with a meaning of their own, whose shared home folder holds the example's halves in their place.
+ */
 async function createSteering(source: AnswerSettingsSource): Promise<Record<string, string>> {
   const home = path.join(path.dirname(source.halves), "home");
   const root = path.join(home, ".glass-atrium");
   const halves = path.join(home, HALVES);
   await mkdir(path.dirname(halves), { recursive: true });
   await symlink(source.halves, halves);
-  return { HOME: home, USER: "nobody", LOGNAME: "nobody", GA_ROOT: root, GA_DATA_ROOT: root, ATRIUM_ROOT: root, ANSWER_SETTINGS_FILE: source.file };
+  const text = await readFile(path.join(MONITOR_ROOT, "src/server/queue/answer-settings.ts"), "utf8");
+  const words = Object.fromEntries(Array.from(text.matchAll(/[A-Za-z_]\w*/g), ([word]) => [word, source.file]));
+  // a path in LC_ALL ends Node itself, before the entry runs
+  const named = { LC_ALL: "C", HOME: home, USER: "nobody", LOGNAME: "nobody", GA_ROOT: root, GA_DATA_ROOT: root, ATRIUM_ROOT: root, ANSWER_SETTINGS_FILE: source.file };
+  return { ...words, ...named };
 }
 
 /** What the production entry gives in a process of its own; its answer as a digest, since a failed child's output is printed. */
