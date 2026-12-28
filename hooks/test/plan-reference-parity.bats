@@ -80,27 +80,29 @@ agent_gate_verdict() {
   esac
 }
 
-# The verdict tag of the Workflow gate's trace line, empty when it evaluated nothing.
+# The verdict tag of the trace line the Workflow gate writes for script $1, empty when it evaluated
+# nothing. The status is the gate's own.
 get_workflow_trace_verdict() {
+  local rc=0
+  : >"${WORKFLOW_GATE_FIRED_LOG}"
+  jq -n --arg s "$1" '{tool_name:"Workflow",tool_input:{script:$s}}' \
+    | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1 || rc=$?
   tr '\t' '\n' <"${WORKFLOW_GATE_FIRED_LOG}" | sed -n 's/^verdict=//p'
+  return "${rc}"
 }
 
-# The Workflow gate's verdict on $1, read from its trace line: a script it could not evaluate is
-# neither a reference nor a miss.
+# The Workflow gate's verdict on $1: a script it could not evaluate is neither a reference nor a miss.
 workflow_gate_verdict() {
-  local rc=0 script
-  script="/* [AGENT-COMPOSITION]
+  local rc=0 verdict
+  verdict="$(get_workflow_trace_verdict "/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
 impl: glass-atrium-dev-nestjs
 [/AGENT-COMPOSITION] */
 log('[SIZE-EST] bundles=1 tool_uses~=10 — small.')
 log('$1')
 parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  : >"${WORKFLOW_GATE_FIRED_LOG}"
-  jq -n --arg s "${script}" '{tool_name:"Workflow",tool_input:{script:$s}}' \
-    | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1 || rc=$?
-  case "${rc}:$(get_workflow_trace_verdict)" in
+agent('glass-atrium-dev-nestjs',{goal:'implement'})")" || rc=$?
+  case "${rc}:${verdict}" in
     0:block-entry) printf 'miss' ;;
     0:pass) printf 'ref' ;;
     *) printf 'status %s, no verdict' "${rc}" ;;
@@ -134,12 +136,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
       echo "Agent gate, ${page}: ${got}, expected ${want_agent}"
       return 1
     }
-    : >"${WORKFLOW_GATE_FIRED_LOG}"
-    jq -n --arg s "log('[ENTRY-CLASS] simple-task: fix a typo in ${page}. [SIZE-EST] bundles=1 tool_uses~=5');
-agent('glass-atrium-qa-code-reviewer',{goal:'judge'});agent('glass-atrium-dev-nestjs',{goal:'implement'})" \
-      '{tool_name:"Workflow",tool_input:{script:$s}}' \
-      | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1
-    got="$(get_workflow_trace_verdict)"
+    got="$(get_workflow_trace_verdict "log('[ENTRY-CLASS] simple-task: fix a typo in ${page}. [SIZE-EST] bundles=1 tool_uses~=5');
+agent('glass-atrium-qa-code-reviewer',{goal:'judge'});agent('glass-atrium-dev-nestjs',{goal:'implement'})")"
     [[ "${got}" == "${want_workflow}" ]] || {
       echo "Workflow gate, ${page}: ${got}, expected ${want_workflow}"
       return 1
@@ -156,17 +154,13 @@ agent('glass-atrium-qa-code-reviewer',{goal:'judge'});agent('glass-atrium-dev-ne
     'clauded-docs/12|clauded-docs/9|block-upstream' \
     'Clauded-Docs/12|clauded-docs/9|block-upstream'; do
     IFS='|' read -r clause cited want <<<"${row}"
-    : >"${WORKFLOW_GATE_FIRED_LOG}"
-    jq -n --arg s "/* [AGENT-COMPOSITION]
+    got="$(get_workflow_trace_verdict "/* [AGENT-COMPOSITION]
 verify: upstream ${clause}
 impl: glass-atrium-dev-nestjs
 [/AGENT-COMPOSITION] */
 log('[SIZE-EST] bundles=1 tool_uses~=10 — small.')
 log('plan-ref: ${cited}')
-agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-nestjs',{goal:'implement'})" \
-      '{tool_name:"Workflow",tool_input:{script:$s}}' \
-      | bash "${HOOKS_DIR}/enforce-workflow-verify-stage.sh" >/dev/null 2>&1
-    got="$(get_workflow_trace_verdict)"
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-nestjs',{goal:'implement'})")"
     [[ "${got}" == "${want}" ]] || {
       echo "clause ${clause}, body cites ${cited}: ${got}, expected ${want}"
       return 1
