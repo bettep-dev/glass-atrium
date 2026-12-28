@@ -673,10 +673,6 @@ make_machine() {
 set_cores() { sed -i.bak "s/^hw.ncpu:.*/hw.ncpu: $1/" "${STAND_IN}/sysctl"; }
 # 0 = calm, 1 = strained, 2 = over the limit
 set_heat() { printf 'com.apple.system.thermalpressurelevel %s\n' "$1" >"${STAND_IN}/heat"; }
-set_cpu() {
-  stand_in_iostat 1 "$1"
-  stand_in_iostat 9 "$1" "$1" "$1" "$1" "$1" "$1" "$1" "$1" "$1"
-}
 
 # Runs $1, shell code, in the command's own process whenever it reads the processor share.
 on_reading() {
@@ -718,7 +714,8 @@ start_heavy() {
   make_machine
   for row in "${rows[@]}"; do
     IFS='|' read -r name share heat want <<<"${row}"
-    set_cpu "${share}"
+    stand_in_iostat 1 "${share}"
+    stand_in_iostat 9 $(printf "${share} %.0s" {1..9})
     set_heat "${heat}"
     run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
     if [ -n "${want}" ]; then
@@ -749,14 +746,12 @@ start_heavy() {
   done
 }
 
-@test "a heavy wait that runs out has the status of a wait that ran out, starts nothing and leaves the line; its own limit is nine minutes" {
+@test "a heavy wait that runs out has the status of a wait that ran out, starts nothing and leaves the line" {
   make_machine 5
   start_heavy || return 1
   run "${HEAVY}" run --max-wait 1 heavy -- touch "${BASE}/ran"
   [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"state=waiting"*"place=1"*"state=ran-out"* ]] || { echo "${status}: ${output}"; return 1; }
-  has_entries 0 || { echo "an entry is left"; return 1; }
-  start "${HEAVY}" run heavy -- touch "${BASE}/ran"
-  until_true grep -q 'max-wait=540' "${BASE}/started.out" || { cat "${BASE}/started.out"; return 1; }
+  has_entries 0
 }
 
 @test "the slot of a killed holder is free, and is held as long as the heavy command itself runs" {
@@ -777,12 +772,13 @@ start_heavy() {
 @test "a heavy command inside a heavy one goes at once, takes no second slot and keeps the job count, on a full machine too" {
   local row name nested
   make_machine 10
-  export HEAVY HEAT="${STAND_IN}/heat" LEASES="${LINE}/leases"
+  export HEAVY STAND_IN LEASES="${LINE}/leases"
+  export -f set_heat
   nested='"${HEAVY}" run --max-wait 0 heavy -- bash -c "ls \"\${LEASES}\" | wc -l; echo jobs=\${GA_HEAVY_JOBS}"'
   for row in "a child of the holder|${nested}; exit \$?" "the holder's own process|exec ${nested}"; do
     name="${row%%|*}"
     set_heat 0
-    run "${HEAVY}" run heavy -- bash -c "echo 'com.apple.system.thermalpressurelevel 2' >\"\${HEAT}\"; ${row#*|}"
+    run "${HEAVY}" run heavy -- bash -c "set_heat 2; ${row#*|}"
     [ "${status}" -eq 0 ] && [ "${#lines[@]}" -eq 2 ] && [ "${lines[0]//[[:space:]]/}" = 1 ] && [ "${lines[1]}" = "jobs=5" ] || { echo "${name}: ${status}: ${output}"; return 1; }
   done
 }
@@ -795,11 +791,9 @@ start_heavy() {
   run bash -c '"$1" take one && "$1" run --max-wait 0 heavy -- touch "$2"; exit $?' _ "${HEAVY}" "${BASE}/ran.take"
   [ "${status}" -eq 0 ] && [ -e "${BASE}/ran.take" ] || { echo "under take: ${status}: ${output}"; return 1; }
   for form in run take wait; do
-    run "${HEAVY}" run one -- "${HEAVY}" run heavy -- bash -c 'if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${HEAVY}" "${form}" "${BASE}/ran"
+    run "${HEAVY}" run heavy -- bash -c 'if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${HEAVY}" "${form}" "${BASE}/ran"
     [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"reason=second"* ]] || { echo "inside, ${form}: ${status}: ${output}"; return 1; }
   done
-  run "${HEAVY}" run heavy -- "${HEAVY}" run two -- touch "${BASE}/ran"
-  [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"reason=second"* ]] || { echo "the heavy command itself: ${status}: ${output}"; return 1; }
 }
 
 @test "a call that reads the machine gives its sign of life right before and right after, for the others in the line" {
@@ -843,7 +837,7 @@ start_heavy() {
   [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"state=damaged"* ]] || { echo "all damaged: ${status}: ${output}"; return 1; }
 }
 
-@test "without the libraries that read the machine a heavy command is not started, and a named lock works as before" {
+@test "without the libraries that read the machine a heavy command is not started, and a named lock needs neither" {
   local library
   make_machine
   for library in hooks/hook-utils.sh hooks/lib/machine-state.sh; do

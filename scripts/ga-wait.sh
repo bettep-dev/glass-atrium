@@ -238,13 +238,11 @@ print_cores() (
 ) </dev/null
 
 load_machine() {
-  local hooks
-  hooks="$(dirname -- "${BASH_SOURCE[0]}")/../hooks"
-  [[ -r "${hooks}/hook-utils.sh" && -r "${hooks}/lib/machine-state.sh" ]] || exit 1
+  [[ -r "${_GA_LINE_LIB_DIR%/*}/hook-utils.sh" && -r "${_GA_LINE_LIB_DIR}/machine-state.sh" ]] || exit 1
   # shellcheck source-path=SCRIPTDIR source=../hooks/hook-utils.sh
-  source "${hooks}/hook-utils.sh" || exit 1
+  source "${_GA_LINE_LIB_DIR%/*}/hook-utils.sh" || exit 1
   # shellcheck source-path=SCRIPTDIR source=../hooks/lib/machine-state.sh
-  source "${hooks}/lib/machine-state.sh" || exit 1
+  source "${_GA_LINE_LIB_DIR}/machine-state.sh" || exit 1
 }
 
 # Sets how many heavy slots this machine has and how many jobs the command of one may run: its cores, those of one slot

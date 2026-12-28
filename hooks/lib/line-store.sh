@@ -326,10 +326,9 @@ line_set_standing() {
   _GA_LINE_VERDICT=""
   for file in "${_GA_LINE_DIR}"/leases/*; do
     lock="${file##*/}"
-    lock="${lock%.*}"
     line_record_load "${file}" && [[ "${holders}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || continue
-    if [[ "${lock}" == "$1" ]]; then
+    if [[ "${lock%.*}" == "$1" ]]; then
       _GA_LINE_VERDICT=inside
       return 0
     fi
