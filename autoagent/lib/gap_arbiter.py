@@ -18,7 +18,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby, takewhile
 from pathlib import Path
@@ -363,7 +363,7 @@ def find_clause_failure(request: GapRequest, answer: Answer) -> str | None:
     # shape that reading forces — emits it twice into the candidate. Required count
     # per value is the largest count any single run holds, so a line genuinely
     # repeated within a run still has to be kept as often as it occurs, and a line
-    # kept more often than that is the duplicate the last clause rejects.
+    # kept more often than that is the duplicate the no-duplicate clause rejects.
     required: dict[str, int] = {}
     for run in runs.values():
         for line in run:
@@ -371,10 +371,7 @@ def find_clause_failure(request: GapRequest, answer: Answer) -> str | None:
                 continue
             required[line] = max(required.get(line, 0), run.count(line))
     resolved = build_gap_lines(request, answer)
-    kept: dict[str, int] = {}
-    for line in resolved:
-        if not is_layout_line(line):
-            kept[line] = kept.get(line, 0) + 1
+    kept = Counter(line for line in resolved if not is_layout_line(line))
     for line, count in required.items():
         if kept.get(line, 0) < count:
             return CLAUSE_NO_DROP_OF_NOVEL
@@ -432,7 +429,7 @@ def _has_dropped_layout(
     )
 
 
-def _get_layout_beside(lines: Sequence[str], index: int, step: int) -> list[str]:
+def _get_layout_beside(lines: tuple[str, ...], index: int, step: int) -> list[str]:
     """The layout lines next to one line, nearest first: before (-1) or after (1)."""
     beside = lines[index + 1 :] if step > 0 else lines[:index][::-1]
     return list(takewhile(is_layout_line, beside))

@@ -2540,22 +2540,14 @@ class ArbiterRecordReplayTest(unittest.TestCase):
         def _region(*paragraphs: str) -> str:
             return _doc(top="# A", region="\n\n".join(paragraphs), bottom="z")
 
-        base = _region("Rule A.")
-        local = _region("Rule A.", "Local rule B.")
-        release = _region("Rule A.", "Vendor rule D.")
+        self._BASE = _region("Rule A.")
+        self._LOCAL = _region("Rule A.", "Local rule B.")
+        self._RELEASE = _region("Rule A.", "Vendor rule D.")
 
-        with _stub_model(
+        planned = self._plan(
             "CHOICE: INTERLEAVE\nLINES: L1, L2, R1, R2\nRATIONALE: two rules"
-        ):
-            planned = em.build_merge_candidate(
-                self._TARGET, local, release,
-                base_text=base, agent="dev-android",
-                arbiter_mode=em.ARBITER_PLAN, state_dir=str(self.state),
-            )
-        replayed = em.build_merge_candidate(
-            self._TARGET, local, release,
-            base_text=base, agent="dev-android", state_dir=str(self.state),
         )
+        replayed, _rows = self._replay()
 
         both = _region("Rule A.", "Local rule B.", "Vendor rule D.")
         self.assertEqual(planned.resolution.candidate_text, both)
