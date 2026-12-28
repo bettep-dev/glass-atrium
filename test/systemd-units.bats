@@ -85,11 +85,36 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   [[ "${start}" == *'/node" "--disable-sigusr1" "--no-inspect" "'*'/dist/server/main.js"' ]] || { echo "${start}"; return 1; }
 }
 
-@test "the monitor's unit gives Node an empty NODE_OPTIONS of its own" {
-  run bash "${RENDERER}"
+# What the monitor's unit does with its environment, sorted: NAME=given, NAME= for an empty value, "NAME taken away".
+get_unit_environment() {
+  local unit="${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
+  {
+    sed -nE -e 's/^Environment="([A-Z_]+)="$/\1=/p' -e 's/^Environment="([A-Z_]+)=.+"$/\1=given/p' "${unit}"
+    sed -n 's/^UnsetEnvironment=//p' "${unit}" | tr ' ' '\n' | sed -e 's/$/ taken away/'
+  } | sort
+}
+
+@test "the monitor's unit holds its own variables alone, and takes away each that names code to the loader, Node or OpenSSL" {
+  local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
+  local taken=(
+    LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD NODE_COMPILE_CACHE NODE_PATH
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES
+  )
+  for name in "${taken[@]}" DYLD_INSERT_LIBRARIES; do outside+=("${name}=/srv/outside"); done
+  run env "${outside[@]}" bash "${RENDERER}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  run grep NODE_OPTIONS "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
-  [[ "${output}" == 'Environment="NODE_OPTIONS="' ]] || { echo "${output:-no NODE_OPTIONS}"; return 1; }
+  expected="$({ printf '%s=given\n' "${given[@]}"; echo NODE_OPTIONS=; printf '%s taken away\n' "${taken[@]}"; } | sort)"
+  found="$(get_unit_environment)"
+  [[ "${found}" == "${expected}" ]] || { diff <(echo "${expected}") <(echo "${found}"); return 1; }
+}
+
+@test "the monitor's unit and its plist shut the same variables of Node and OpenSSL" {
+  local unit plist
+  bash "${RENDERER}" 2>/dev/null
+  bash "${GA}/scripts/render-launchd-plists.sh" 2>/dev/null
+  unit="$(get_unit_environment | grep -oE '^(NODE|OPENSSL)_[A-Z_]+' | sort)"
+  plist="$(grep -oE '<key>(NODE|OPENSSL)_[A-Z_]+' "${GA_PLIST_OUT}/com.glass-atrium.monitor.plist" | sed -e 's/^<key>//' | sort)"
+  [[ -n "${unit}" && "${unit}" == "${plist}" ]] || { diff <(echo "${unit}") <(echo "${plist}"); return 1; }
 }
 
 @test "the renderer roster mirrors LAUNCHD_JOBS" {

@@ -163,6 +163,26 @@ readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
 readonly DATA_LOG_DIR
 
+# Variables by which the system's loader, Node or OpenSSL takes code from a place named outside the plist. launchd cannot
+# leave out one that its own environment holds, so the monitor is given each of them empty.
+readonly -a MONITOR_EMPTY_VARIABLES=(
+  DYLD_FALLBACK_FRAMEWORK_PATH
+  DYLD_FALLBACK_LIBRARY_PATH
+  DYLD_FRAMEWORK_PATH
+  DYLD_IMAGE_SUFFIX
+  DYLD_INSERT_LIBRARIES
+  DYLD_LIBRARY_PATH
+  DYLD_VERSIONED_FRAMEWORK_PATH
+  DYLD_VERSIONED_LIBRARY_PATH
+  NODE_COMPILE_CACHE
+  NODE_OPTIONS
+  NODE_PATH
+  OPENSSL_CONF
+  OPENSSL_CONF_INCLUDE
+  OPENSSL_ENGINES
+  OPENSSL_MODULES
+)
+
 # XML escaping
 xml_escape() {
   local s="$1"
@@ -244,7 +264,7 @@ XML
 render_job() {
   local job="$1"
   local label="${LABEL_PREFIX}.${job}"
-  local args_xml env_xml workdir out_log err_log lifecycle cmd
+  local args_xml env_xml workdir out_log err_log lifecycle cmd name
   lifecycle="$(lifecycle_xml "${job}")"
 
   case "${job}" in
@@ -252,14 +272,13 @@ render_job() {
       # Node's debugger opens at SIGUSR1 or by launchd's own NODE_OPTIONS, both open to any process of the account → both shut
       args_xml="$(arg_xml "${E_NODE}" --disable-sigusr1 --no-inspect "${E_MONITOR}/dist/server/main.js")"
       # TZ/PGTZ=UTC pin the server clock; [meta].timezone applies to schedules
-      # NODE_OPTIONS: an empty one in place of launchd's, which could also load code into the monitor
       env_xml="$(
         env_kv HOME "${E_HOME}"
         env_kv NODE_ENV production
-        env_kv NODE_OPTIONS ""
         env_kv PATH "${E_PATH}"
         env_kv PGTZ UTC
         env_kv TZ UTC
+        for name in "${MONITOR_EMPTY_VARIABLES[@]}"; do env_kv "${name}" ""; done
       )"
       workdir="${E_MONITOR}"
       out_log="${E_LOGROOT}/monitor.out.log"

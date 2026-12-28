@@ -115,6 +115,10 @@ readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
 readonly DATA_LOG_DIR
 
+# Variables by which the system's loader, Node or OpenSSL takes code from a place named outside the unit. systemd drops
+# them last, whoever set them; NODE_OPTIONS is given empty instead, beside the monitor's other variables.
+readonly MONITOR_UNSET_VARIABLES="LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD NODE_COMPILE_CACHE NODE_PATH OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES"
+
 # Specifier escaping: systemd expands %X in every value below, so a literal % is written %%.
 esc_spec() { printf '%s\n' "${1//%/%%}"; }
 
@@ -200,6 +204,7 @@ render_job() {
     monitor)
       exec_start="$(exec_line "${NODE_BIN}" --disable-sigusr1 --no-inspect "${MONITOR_DIR}/dist/server/main.js")"
       env="$(env_lines "HOME=${RENDER_HOME}" "NODE_ENV=production" "NODE_OPTIONS=" "PATH=${PATH_VALUE}" "PGTZ=UTC" "TZ=UTC")"
+      env+=$'\n'"UnsetEnvironment=${MONITOR_UNSET_VARIABLES}"
       workdir="${MONITOR_DIR}"
       out_log="${LOG_ROOT}/monitor.out.log"
       err_log="${LOG_ROOT}/monitor.err.log"

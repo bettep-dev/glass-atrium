@@ -103,11 +103,28 @@ run_render() {
     && "${lines[3]:-}" == *"/dist/server/main.js</string>" ]] || { echo "${output}"; return 1; }
 }
 
-@test "the monitor's plist gives Node an empty NODE_OPTIONS of its own" {
-  run_render
+# The names of a plist's EnvironmentVariables, sorted: NAME= for an empty value, NAME=given for any other.
+get_plist_environment() {
+  awk '/<key>EnvironmentVariables<\/key>/ { inside = 1; next }
+       inside && /<\/dict>/ { exit }
+       inside && /<key>/ { gsub(/^[[:space:]]*<key>|<\/key>[[:space:]]*$/, ""); name = $0; getline
+         print name "=" (/<string><\/string>/ ? "" : "given") }' "$1" | sort
+}
+
+@test "the monitor's plist holds its own variables alone, with an empty one for each that names code to the loader, Node or OpenSSL" {
+  local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
+  local empty=(
+    DYLD_FALLBACK_FRAMEWORK_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_IMAGE_SUFFIX
+    DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_VERSIONED_FRAMEWORK_PATH DYLD_VERSIONED_LIBRARY_PATH
+    NODE_COMPILE_CACHE NODE_OPTIONS NODE_PATH
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES
+  )
+  for name in "${empty[@]}" LD_PRELOAD; do outside+=("${name}=/srv/outside"); done
+  run env "${outside[@]}" GA_CONFIG_TOML="${FAKE_CONFIG}" GA_PLIST_OUT="${OUT}" "${REAL_RENDERER}"
   [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
-  run grep -A1 '<key>NODE_OPTIONS</key>' "${OUT}/com.glass-atrium.monitor.plist"
-  [[ "${lines[1]:-}" == *"<string></string>" ]] || { echo "${output:-no NODE_OPTIONS}"; return 1; }
+  expected="$({ printf '%s=given\n' "${given[@]}"; printf '%s=\n' "${empty[@]}"; } | sort)"
+  found="$(get_plist_environment "${OUT}/com.glass-atrium.monitor.plist")"
+  [[ "${found}" == "${expected}" ]] || { diff <(echo "${expected}") <(echo "${found}"); return 1; }
 }
 
 @test "the renderer writes exactly the active roster's plists" {
