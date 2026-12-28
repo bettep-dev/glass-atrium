@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# ga-bundle.sh — shows which finished branches join a target without a conflict. usage() below is the contract. It
-# leaves nothing in the repository but objects that no name points to.
+# ga-bundle.sh — shows which finished branches join a target without a conflict and, on request, joins them in a new
+# worktree. usage() below is the contract. A look leaves nothing in the repository but objects that no name points to.
 # SC2310: the functions called in conditions answer by their status, and end the script where git has no answer.
 # shellcheck disable=SC2310
 set -Eeufo pipefail
 IFS=$'\n\t'
 
 readonly SETTING=.ga-bundle
-readonly EXIT_USAGE=64 EXIT_NO_ANSWER=69
+readonly EXIT_NONE=1 EXIT_USAGE=64 EXIT_NO_ANSWER=69 EXIT_STUCK=70 EXIT_REFUSED=77
 
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/path-guard.sh"
@@ -18,22 +18,27 @@ unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 NAMES=() SHAS=() BASES=() REASONS=() ALL="" TAKEN=""
 # The files the setting names, a line each.
 BOTH_SIDES=$'\n' MADE_ANEW=$'\n'
-SCRATCH=""
+FOLDER="" BUNDLE="" SCRATCH=""
 
 usage() {
   cat <<TEXT
 Usage, inside the repository of the branches:
   ga-bundle.sh look <target> <branch>...
+  ga-bundle.sh join <folder> <new-branch> <target> <branch>...
 
 look shows whether each branch joins the target and each other one, names the files that conflict, and proposes the set
-that fits, taken in the given order. It changes no branch, no index and no file.
+that fits, taken in the given order. It changes no branch, no index and no file. join does the same, then makes a
+worktree of the target in the new folder, on the new branch, and joins the set there, one merge commit per branch. The
+project's hooks run: a merge one refuses is taken back, and its branch is left out.
 
 A conflict keeps its branch out, except in a file that ${SETTING} in the target's own commit names, one per line:
   both-sides <file>   the lines of both sides are kept
   made-anew <file>    the target's side is kept, and the file is to be made anew after the join
 
-Exit status: 0 done, each branch left out is named · ${EXIT_USAGE} usage ·
-${EXIT_NO_ANSWER} a branch, the setting or git gives no answer.
+Exit status: 0 done, each branch left out is named · ${EXIT_NONE} join: no branch was joined · ${EXIT_USAGE} usage ·
+${EXIT_NO_ANSWER} a branch, the setting or git gives no answer · ${EXIT_STUCK} the new worktree stands as git left it ·
+${EXIT_REFUSED} the folder or the new branch exists already.
+It never pushes, opens or merges a pull request, or deletes a branch or a worktree.
 TEXT
 }
 
@@ -47,6 +52,11 @@ no_answer() { end "${EXIT_NO_ANSWER}" "$1"; }
 main() {
   case "${1:-}" in
     look) shift ;;
+    join)
+      FOLDER="${2:-}" BUNDLE="${3:-}"
+      require_free_place
+      shift 3
+      ;;
     -h | --help) usage && return ;;
     *) end "${EXIT_USAGE}" "unknown form (see --help)" ;;
   esac
@@ -58,6 +68,15 @@ main() {
   print_pairs
   build_set commit_scratch "${ALL}"
   print_set "proposed set"
+  [[ -z "${FOLDER}" ]] || join_set
+}
+
+require_free_place() {
+  if [[ -z "${FOLDER}" || "${BUNDLE}" == -* ]] || ! git check-ref-format "refs/heads/${BUNDLE}"; then
+    end "${EXIT_USAGE}" "not a folder and a new branch: '${FOLDER}' '${BUNDLE}' (see --help)"
+  fi
+  [[ ! -e "${FOLDER}" && ! -L "${FOLDER}" ]] || end "${EXIT_REFUSED}" "exists already: ${FOLDER}"
+  ! git show-ref --verify --quiet "refs/heads/${BUNDLE}" || end "${EXIT_REFUSED}" "the branch exists already: ${BUNDLE}"
 }
 
 load_commits() {
@@ -236,6 +255,41 @@ print_set() {
   printf 'to make anew after the join\n'
   [[ "${MADE_ANEW}" != $'\n' ]] || printf '  none is named in %s\n' "${SETTING}"
   for file in ${MADE_ANEW}; do printf '  %s\n' "${file}"; done
+}
+
+join_set() {
+  [[ "${TAKEN}" != $'0\n' ]] || end "${EXIT_NONE}" "no branch fits, nothing was made"
+  # detached first: a worktree git cannot make would leave its new branch behind
+  git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}" || no_answer "git cannot make ${FOLDER}"
+  CDPATH="" cd -- "${FOLDER}"
+  git switch --quiet --no-track -c "${BUNDLE}" || end "${EXIT_STUCK}" "git cannot make the branch in ${FOLDER}"
+  build_set merge_branch "${TAKEN}"
+  print_set "joined in ${FOLDER} on ${BUNDLE}"
+  [[ "${TAKEN}" != $'0\n' ]] || exit "${EXIT_NONE}"
+}
+
+# Merges branch number $1 into the new worktree, or takes the merge back and sets STOP.
+merge_branch() {
+  local said state status=0
+  said="$(git merge --no-ff -m "Merge ${NAMES[$1]} into ${BUNDLE}" "${SHAS[$1]}" 2>&1)" || status=$?
+  if [[ "${status}" != 0 && -n "${SETTLED}" ]]; then
+    status=0
+    said="$(commit_settled "$1" 2>&1)" || status=$?
+  fi
+  if ((status != 0)); then
+    STOP="the merge was refused: ${said//$'\n'/; }"
+    ! git rev-parse --verify --quiet MERGE_HEAD >/dev/null || git merge --abort || true
+    state="$(git rev-parse HEAD && git status --porcelain --untracked-files=no)" || state=""
+    [[ "${state}" == "${TIP}" ]] || end "${EXIT_STUCK}" "a refused merge cannot be taken back in ${FOLDER}"
+  fi
+  TIP="$(git rev-parse HEAD)"
+}
+
+# Ends a merge that stopped at the files of the setting with the judged tree. git runs no pre-merge-commit hook then.
+commit_settled() {
+  git rev-parse --verify --quiet MERGE_HEAD >/dev/null && git read-tree --reset -u "${JUDGED}" \
+    && git hook run --ignore-missing pre-merge-commit \
+    && git commit --quiet -m "Merge ${NAMES[$1]} into ${BUNDLE}"
 }
 
 main "$@"

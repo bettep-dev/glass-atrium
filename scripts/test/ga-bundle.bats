@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# ga-bundle.bats — which branches join a target and the set that fits. Scratch repositories only; after every run the
-# branches, the indexes, the files and the other worktrees are as before.
+# ga-bundle.bats — which branches join a target, the set that fits, and the join in a new worktree. Scratch
+# repositories only; after every run the branches, the indexes, the files and the other worktrees are as before.
 # shellcheck disable=SC2016,SC2154,SC2312  # inner scripts are literal; bats sets output and stderr; no test expects a failed git
 
 bats_require_minimum_version 1.5.0
 
 setup() {
-  REPO="${BATS_TEST_TMPDIR}/repo" OTHER="${BATS_TEST_TMPDIR}/other"
+  REPO="${BATS_TEST_TMPDIR}/repo" OTHER="${BATS_TEST_TMPDIR}/other" NEW="${BATS_TEST_TMPDIR}/new"
   git init -q -b main "${REPO}"
   git -C "${REPO}" config user.name t
   git -C "${REPO}" config user.email t@example.invalid
@@ -32,8 +32,8 @@ add_branch() {
 }
 
 get_state() {
-  git -C "${REPO}" for-each-ref
-  git -C "${REPO}" worktree list
+  git -C "${REPO}" for-each-ref | grep -v 'refs/heads/bundle$'
+  git -C "${REPO}" worktree list | grep -v '\[bundle\]$'
   git -C "${REPO}" status --porcelain && git -C "${REPO}" ls-files --stage
   git -C "${OTHER}" status --porcelain && git -C "${OTHER}" ls-files --stage
 }
@@ -135,4 +135,46 @@ has_lines() {
   [[ -z "${output}" && "${stderr}" == *'cannot read line 1 of .ga-bundle in odd'* ]] || return 1
   PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run_bundle 69 look main a
   [[ -z "${output}" && "${stderr}" == *'git 2.38 or later'* ]]
+}
+
+@test "a join makes one merge commit per branch of the set, on the new branch in the new worktree" {
+  put_commit .ga-bundle 'both-sides notes.md\nmade-anew made.json'
+  add_branch a main code.txt 'A\ntwo\nthree' notes.md '# Notes\nfrom a\nold' made.json '1'
+  add_branch c main code.txt 'C\ntwo\nthree'
+  add_branch b main code.txt 'one\ntwo\nB'
+  add_branch d main notes.md '# Notes\nfrom d\nold' made.json '2'
+  run_bundle 0 join "${NEW}" bundle main a c b d
+  has_lines "joined in ${NEW} on bundle" main a b d
+  [[ "$(git -C "${NEW}" log -3 --first-parent --format=%P)" == \
+    "$(git -C "${NEW}" rev-parse HEAD~1 d HEAD~2 b main a | paste -d ' ' - -)" ]] \
+    && [[ "$(git -C "${NEW}" branch --show-current)" == bundle && -z "$(git -C "${NEW}" status --porcelain)" ]] \
+    && [[ "$(<"${NEW}/code.txt")" == $'A\ntwo\nB' && "$(<"${NEW}/made.json")" == 1 ]] \
+    && [[ "$(<"${NEW}/notes.md")" == $'# Notes\nfrom a\nfrom d\nold' ]]
+}
+
+@test "a merge the project's hook refuses is taken back, its branch is named, and the rest is joined" {
+  put_commit .ga-bundle 'both-sides notes.md'
+  add_branch a main notes.md '# Notes\nfrom a\nold'
+  add_branch clean main bad.txt 'x'
+  add_branch settled main notes.md '# Notes\nfrom settled\nold' bad.txt 'x'
+  add_branch b main notes.md '# Notes\nfrom b\nold'
+  printf '#!/bin/sh\n[ ! -e bad.txt ] || { echo no bad file; exit 1; }\n' >"${REPO}/.git/hooks/pre-merge-commit"
+  chmod +x "${REPO}/.git/hooks/pre-merge-commit"
+  run_bundle 0 join "${NEW}" bundle main a clean settled b
+  has_lines "joined in ${NEW} on bundle" main a b
+  [[ "${output}" == *$'\n  clean: the merge was refused: no bad file'*$'\n  settled: the merge was refused: no bad file'* ]] \
+    && [[ ! -e "${NEW}/bad.txt" && -z "$(git -C "${NEW}" status --porcelain)" ]]
+}
+
+@test "a join makes nothing without an answer, a free place or a branch that fits" {
+  add_branch a main new.txt 'a'
+  add_branch late main code.txt 'LATE'
+  put_commit code.txt 'EARLY'
+  run_bundle 69 join "${NEW}" bundle main a missing
+  run_bundle 69 join "${REPO}/code.txt/new" bundle main a
+  run_bundle 77 join "${OTHER}" bundle main a
+  run_bundle 77 join "${NEW}" other main a
+  run_bundle 64 join "${NEW}" bundle main
+  run_bundle 1 join "${NEW}" bundle main late
+  [[ ! -e "${NEW}" && -z "$(git -C "${REPO}" branch --list bundle)" ]]
 }
