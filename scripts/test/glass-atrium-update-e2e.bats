@@ -362,3 +362,131 @@ STUB
 
   [[ ! -d "${STATE}/daemon-reports/.apply-lock" ]] # lock released by the trap
 }
+
+# Stand-ins for the tools the steps after the file swap start; each call is one line of
+# ${RUN}/calls.log. The first run stops once, at the point ${RUN}/stop-at names: `swap` kills
+# it between the two file swaps, `refresh` kills it in the first step after them, `migrate`
+# fails that step. A kill is SIGKILL, so no trap of the updater runs.
+write_step_stubs() {
+  mkdir -p "${RUN}/bin" "${GA_TARGET_HOME}" "${INSTALL}/monitor/prisma/migrations"
+  cat >"${RUN}/stop-once.sh" <<STUB
+stop_here() { [[ "\$(cat "${RUN}/stop-at")" == "\$1" ]] && : >"${RUN}/stop-at"; }
+kill_updater() { kill -KILL "\$(cat "${STATE}/daemon-reports/.apply-lock/pid")" "\${PPID}"; }
+STUB
+  cat >"${RUN}/bin/mv" <<STUB
+#!/usr/bin/env bash
+source "${RUN}/stop-once.sh"
+if [[ "\${!#}" == "${INSTALL}/scripts/tool.sh" ]] && stop_here swap; then
+  kill_updater
+  exit 1
+fi
+exec "$(command -v mv)" "\$@"
+STUB
+  cat >"${INSTALL}/glass-atrium" <<STUB
+#!/usr/bin/env bash
+source "${RUN}/stop-once.sh"
+printf 'launcher %s\n' "\$*" >>"${RUN}/calls.log"
+if [[ "\$1" == agents-only ]] && stop_here refresh; then kill_updater; fi
+STUB
+  cat >"${RUN}/npm" <<STUB
+#!/usr/bin/env bash
+printf 'npm %s\n' "\$*" >>"${RUN}/calls.log"
+STUB
+  cat >"${RUN}/prisma" <<STUB
+#!/usr/bin/env bash
+source "${RUN}/stop-once.sh"
+printf 'prisma %s\n' "\$*" >>"${RUN}/calls.log"
+if [[ "\$1" == migrate ]] && stop_here migrate; then exit 4; fi
+STUB
+  chmod +x "${RUN}/bin/mv" "${INSTALL}/glass-atrium" "${RUN}/npm" "${RUN}/prisma"
+}
+
+# One CLI update of the ${RUN} sandbox with every step's tool stubbed.
+run_stubbed_update() {
+  run env -u GA_SKIP_DB_SETUP -u DATABASE_URL -u ATRIUM_UPDATE_DB_NAME \
+    PATH="${RUN}/bin:${PATH}" \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+    ATRIUM_UPDATE_SRC_MANIFEST="${RUN}/manifest.json" \
+    ATRIUM_APPLY_LOCK_TTL_SECS=1 \
+    ATRIUM_UPDATE_BACKFILL_PY="${RUN}/absent-backfill.py" \
+    ATRIUM_UPDATE_NPM="${RUN}/npm" \
+    ATRIUM_UPDATE_PRISMA="${RUN}/prisma" \
+    ATRIUM_UPDATE_ONESHOT_PLIST="${RUN}/oneshot.plist" \
+    ATRIUM_UPDATE_RENDER_LAUNCHD="${RUN}/absent-render-launchd.sh" \
+    ATRIUM_UPDATE_RENDER_MONITOR_ENV="${RUN}/absent-render-env.sh" \
+    AUTOAGENT_CLAUDE_BIN="${RUN}/absent-claude" \
+    bash "${SKILL}"
+}
+
+# Seed the ${RUN} sandbox: the first file calls for the dependency install and the monitor
+# build, the second is a plain one, and both differ from the release.
+seed_two_file_release() {
+  local rel
+  INSTALL="${RUN}/install"
+  NEWSRC="${RUN}/newsrc"
+  STATE="${RUN}/state"
+  mkdir -p "${INSTALL}" "${NEWSRC}" "${STATE}"
+  for rel in monitor/package-lock.json scripts/tool.sh; do
+    seed_file "${INSTALL}" "${rel}" "old"
+    seed_file "${NEWSRC}" "${rel}" "new"
+  done
+  write_manifest "${RUN}/manifest.json" monitor/package-lock.json scripts/tool.sh
+  write_step_stubs
+}
+
+@test "an update stopped after its first file swap runs every remaining step on the next run" {
+  local point steps lock
+  local every_step='launcher agents-only|launcher wire-hooks|npm ci|prisma generate|prisma migrate deploy|npm run typecheck|npm run build|'
+  for point in swap refresh migrate; do
+    RUN="${WORK}/${point}"
+    seed_two_file_release
+    printf '%s' "${point}" >"${RUN}/stop-at"
+    run_stubbed_update
+    [[ "${status}" -ne 0 && "$(<"${INSTALL}/monitor/package-lock.json")" == "new" ]] || {
+      echo "${point}: the first run did not stop after its first swap (status ${status}): ${output}"
+      return 1
+    }
+    # The killed run's lock is aged past its TTL, as it is by the time an operator retries.
+    lock="${STATE}/daemon-reports/.apply-lock"
+    [[ ! -d "${lock}" ]] \
+      || python3 -c 'import os,sys,time; t=time.time()-3600; os.utime(sys.argv[1], (t, t))' "${lock}"
+    : >"${RUN}/calls.log"
+
+    run_stubbed_update
+    [[ "${status}" -eq 0 && "$(<"${INSTALL}/scripts/tool.sh")" == "new" ]] || {
+      echo "${point}: the next run did not finish the update (status ${status}): ${output}"
+      return 1
+    }
+    steps="$(grep -oE '^(launcher (agents-only|wire-hooks)|npm (ci|run typecheck|run build)|prisma (generate|migrate deploy))' \
+      "${RUN}/calls.log" | tr '\n' '|')"
+    [[ "${steps}" == "${every_step}" ]] || {
+      echo "${point}: the next run's steps were '${steps}': ${output}"
+      return 1
+    }
+    [[ ! -e "${STATE}/update-state/apply-in-flight.txt" ]] || {
+      echo "${point}: the in-flight marker outlived the finished update"
+      return 1
+    }
+  done
+}
+
+@test "an update that cannot write its in-flight marker refuses before any file is swapped" {
+  RUN="${WORK}/unwritable"
+  seed_two_file_release
+  : >"${RUN}/stop-at"
+  # A regular file where the state folder belongs, so the write fails for root too.
+  printf 'not a folder' >"${STATE}/update-state"
+
+  run_stubbed_update
+  [[ "${status}" -eq 1 && "${output}" == *"could not write the in-flight marker"* ]] || {
+    echo "status ${status}: ${output}"
+    return 1
+  }
+  [[ "$(<"${INSTALL}/monitor/package-lock.json")" == "old" && "$(<"${INSTALL}/scripts/tool.sh")" == "old" ]] || {
+    echo "a file was swapped without the marker: ${output}"
+    return 1
+  }
+}

@@ -428,6 +428,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
 - The two checks before a builder starts, and the one that compares an edit with the
   plan's file list, agree on what names a plan: `plan` has to begin a word of the
   page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
