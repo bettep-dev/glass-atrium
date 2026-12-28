@@ -289,6 +289,75 @@ run_install_with_pin() {
   done
 }
 
+# run_shown_step MODE STEP — one run_step around STEP with the real step-log classifier and only the
+# painters stubbed. MODE: install = the live row, empty = scrolling. SCREEN gets the text, STEP_RC the status.
+run_shown_step() {
+  local mode="$1" step="$2"
+  STEP_RC=0
+  SCREEN="$(
+    exec 3>&1 >/dev/null
+    for fn in run_step classify_step_log _classify_reprint_live _dump_step_log; do extract_launcher_fn "${fn}"; done
+    c() { printf '%s' "$2"; }
+    start_step_spinner() { :; }
+    stop_step_spinner() { :; }
+    build_install_progress_body() { :; }
+    redraw_install_progress() { :; }
+    delete_temp_file() { :; }
+    TTY=/dev/fd/3 TMPDIR="${SANDBOX}" RENDER_MODE="${mode}" GA_VERBOSE="" G_OK=ok G_FAIL=x G_DOT=.
+    run_step "a step" "${step}"
+  )" || STEP_RC=$?
+}
+
+@test "installer step: a refused download and a refused right are on the screen as warnings, whatever the step's status" {
+  installer_stubs
+  export STUB_NPM_RC
+  install_claude_without_sha256_tool() {
+    command() { [[ "$2" != sha* ]] && builtin command "$@"; }
+    ga_claude_install
+  }
+  # psql's \warn: the rest of the line on stderr, the variable filled in
+  psql() {
+    sed -n 's/^\\warn \(.*\):rolename /\1tester /p' >&2
+    return "${STUB_NPM_RC}"
+  }
+  local row name step said mode
+  # name | step | what the warning says
+  local rows=(
+    'another content under the address|ga_claude_install|claude CLI installer not run: the download from '
+    'no sha256 tool on the machine|install_claude_without_sha256_tool|claude CLI installer not run: no shasum or sha256sum'
+    'a grant PostgreSQL refuses|ga_pg_ensure_role|PostgreSQL role tester still may not create databases'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name step said <<<"${row}"
+    for mode in install ''; do
+      for STUB_NPM_RC in 0 1; do
+        run_shown_step "${mode}" "${step}"
+        [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"! WARN: ${said}"* ]] || {
+          printf '%s, mode "%s", status %s of %s: %s\n' "${name}" "${mode}" "${STEP_RC}" "${STUB_NPM_RC}" "${SCREEN}" >&2
+          return 1
+        }
+      done
+    done
+  done
+}
+
+@test "installer step: the indented lines below a warning are shown with it, and every other routine line is counted" {
+  ga_detect_pg_exposure() { printf 'exposed:socket-trust\n'; }
+  warn_between_routine_lines() {
+    printf '  reading package lists\n' >&2
+    ga_pg_harden_guide "GA_PG_HARDEN=0 is set"
+    printf 'changed 3 packages\n      audited 4 packages\n' >&2
+  }
+  local shown said
+  run_shown_step install warn_between_routine_lines
+  shown="$(sed -n 's/^.*      ! //p' <<<"${SCREEN}")"
+  said="$(ga_pg_harden_guide "GA_PG_HARDEN=0 is set" 2>&1)"
+  [[ "${said}" == "WARN: "* && "${shown}" == "${said}" && "${SCREEN}" == *". 3 items"* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
 @test "consent summary labels name each installer's source and the pinned claude CLI version" {
   run ga_label_homebrew_install
   [[ "${output}" == *"${GA_HOMEBREW_INSTALL_URL}"* ]] || return 1
