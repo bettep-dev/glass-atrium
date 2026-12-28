@@ -1029,6 +1029,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
