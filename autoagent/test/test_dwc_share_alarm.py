@@ -13,6 +13,8 @@ that decide whether the watch would have caught it:
   watch operators stop reading.
 * **Thin weeks are not rates.** A denominator below the floor is excluded from
   both the current test and the trailing mean.
+* **A week is one week in every session zone.** The database hands a row over in
+  the zone of its session; the row's week does not move with it.
 * **The verdict token is its own.** Reusing the post-apply token would route a
   detection-only channel observation into the proposal-application gate.
 
@@ -30,7 +32,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -118,6 +120,26 @@ class DwcShareAlarmTest(unittest.TestCase):
         alarms = dc.find_dwc_share_alarms(rows, now=_NOW)
 
         self.assertEqual([alarm.trigger for alarm in alarms], ["absolute"])
+
+    def test_a_row_late_on_sunday_counts_in_the_week_it_ends_in_every_session_zone(self):
+        # Four rows are one short of a rate: only the late row gives the past week its baseline.
+        late_sunday = datetime(2026, 8, 2, 23, 30, 0, tzinfo=UTC)
+        late_row = {**_week_rows(0, 1, total=1)[0], "record_ts": late_sunday}
+        rows = [*_week_rows(0, 8), *_week_rows(1, 0, total=4), late_row]
+        for name, zone in (
+            ("UTC", UTC),
+            ("nine hours ahead", timezone(timedelta(hours=9))),
+            ("seven hours behind", timezone(timedelta(hours=-7))),
+        ):
+            with self.subTest(name):
+                session = [{**row, "record_ts": row["record_ts"].astimezone(zone)} for row in rows]
+
+                alarms = dc.find_dwc_share_alarms(session, now=_NOW)
+
+                self.assertEqual(
+                    [(alarm.total, alarm.dwc, alarm.baseline) for alarm in alarms],
+                    [(_WEEK_TOTAL, 8, 0.2)],
+                )
 
     def test_verdict_token_is_distinct_from_the_regression_gate_token(self):
         self.assertNotEqual(
