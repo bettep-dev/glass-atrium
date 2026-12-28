@@ -294,14 +294,15 @@ line_lease_return() {
   ((state == 1)) || [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]]
 }
 
-# Sets _GA_LINE_VERDICT to `inside` when an ancestor of this call holds lock $1, to `second` when one holds another
-# lock: two callers that each wait for the other's lock would wait for good. Empty otherwise.
+# Sets _GA_LINE_VERDICT to `inside` when this process or an ancestor of it holds lock $1, to `second` when one holds
+# another lock: two callers that each wait for the other's lock would wait for good. Empty otherwise.
+# This process holds a lease itself when it is the command of an outer run form.
 line_set_standing() {
-  local file lock
+  local file lock holders=" $$ ${_GA_LINE_KIN_ANCESTORS}"
   _GA_LINE_VERDICT=""
   for file in "${_GA_LINE_DIR}"/leases/*; do
     lock="${file##*/}"
-    line_record_load "${file}" && [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
+    line_record_load "${file}" && [[ "${holders}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || continue
     _GA_LINE_VERDICT=second
     if [[ "${lock}" == "$1" ]]; then

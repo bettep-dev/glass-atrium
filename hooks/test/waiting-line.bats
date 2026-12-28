@@ -316,6 +316,9 @@ copy_command() {
     "$1" give build || exit 24
     "$1" ask build' _ "${CMD}"
   [ "${status}" -eq 1 ] && [[ "${output}" == *"state=held"* ]] || { echo "${status}: ${output}"; return 1; }
+  # the nested call is the holder's own process here, not a child of it
+  run "${CMD}" run build -- "${CMD}" run --max-wait 0 build -- "${CMD}" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=held"* ]] || { echo "as the command itself: ${status}: ${output}"; return 1; }
 }
 
 @test "a second lock beside a held one is refused at once, for the holder and for a child of it" {
@@ -326,6 +329,8 @@ copy_command() {
     run bash -c '"$1" take one || exit 9; if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${CMD}" "${form}" "${BASE}/ran"
     [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] || { echo "holder, ${form}: ${status}: ${output}"; return 1; }
   done
+  run "${CMD}" run one -- "${CMD}" run two -- touch "${BASE}/ran"
+  [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] || { echo "the command of run itself: ${status}: ${output}"; return 1; }
   has_entries 0
 }
 
