@@ -437,9 +437,9 @@ get_difference() {
 }
 
 # put_end <start in steady seconds, or nothing> <result> <words of CHECK_REASONS> — writes the end of the latest run into
-# the count. Called
-# when a difference is seen, and when nothing of the run acts any more. A difference, kept already or there to see now,
-# outranks the given end. RUN_RESULT, RUN_S and RUN_REASON hold the end that counts; status 1: it could not be kept.
+# the count. Called when a difference is seen, and when nothing of the run acts any more. A difference, kept already or
+# there to see now, outranks the given end. RUN_RESULT, RUN_S and RUN_REASON hold the end that counts; status 1: it could
+# not be kept.
 put_end() {
   local run kept seconds reason now
   RUN_RESULT="$2" RUN_S=- RUN_REASON="$3"

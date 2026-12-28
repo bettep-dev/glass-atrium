@@ -43,7 +43,7 @@ set_home() {
   set_callers_environment "${ACCOUNT_HOME}/callers"
   # what a hook of the session asks before an answer
   printf 'source "%s/host-check-lib.sh"\nif is_card_open; then echo open; else echo void; fi\n' "${CODE}" >"${ACCOUNT_HOME}/ask"
-  # what a hook of the session does that answers a call, without an answer, or sees a difference
+  # what a hook of the session does that answers a call or sees a difference, and what others do to the count meanwhile
   cat >"${ACCOUNT_HOME}/act" <<EOF
 umask 077
 source "${CODE}/host-check-lib.sh"

@@ -197,11 +197,11 @@ ROWS
   set_switch
   /bin/bash -p -c 'source "$1" && set_lock && : >"$2" && exec /bin/sleep 300' _ "${CODE}/host-check-lib.sh" "${ACCOUNT_HOME}/locked" 3>&- &
   holder=$!
+  # ended by the teardown should this test fail, as it holds the suite's output open
+  mkdir "${BATS_TEST_TMPDIR}/holder"
+  printf '%s\n' "${holder}" >"${BATS_TEST_TMPDIR}/holder/pids"
   wait_for 20 test -e "${ACCOUNT_HOME}/locked"
-  assert_refused "a held lock" 'another run of it, or its set-up, is under way' || {
-    kill -KILL "${holder}"
-    return 1
-  }
+  assert_refused "a held lock" 'another run of it, or its set-up, is under way' || return 1
   run ask_library get_sign_in
   [ "${output}" = not-known ] && [ ! -e "${ACCOUNT_HOME}/asked" ] || { echo "asked without the lock: ${output}"; return 1; }
   # as another program calls the library, from a person's shell
