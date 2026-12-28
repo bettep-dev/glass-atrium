@@ -330,8 +330,8 @@ get_longest_ci_path() {
   write_check_run_page 1 "$(get_job_name "${CI_YML}" ci-pass)" "58211461071@14:02:11="
   run_step "${RELEASE_YML}" require-ci-green
   [[ "${status}" -eq 1 && "${output}" == *"within the poll window"* ]] || { echo "${output}"; return 1; }
-  waited="$(awk '{ seconds += $1 } END { print seconds / 60 }' "${SLEEP_LOG}")"
-  awk -v waited="${waited}" -v limits="${limits}" 'BEGIN { exit !(waited > limits) }' \
+  waited="$(awk '{ seconds += $1 } END { print int(seconds / 60) }' "${SLEEP_LOG}")"
+  [[ "${waited}" -gt "${limits}" ]] \
     || { echo "waited ${waited} min, the job limits add up to ${limits} min"; return 1; }
 }
 
@@ -405,15 +405,6 @@ get_longest_ci_path() {
   cmp -s "${LAST_RELEASE_MANIFEST}" <(git -C "${REPO}" show v0.0.1:manifest.json) || return 1
 }
 
-@test "release: a Release without a manifest asset falls back to the committed copy" {
-  write_gh_stub
-  make_release_history
-  GH_API_MODE=count:0 run_step "${RELEASE_YML}" last-release-manifest
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"::warning title=no release manifest asset::"* ]] || return 1
-  ! grep -qF "release download" "${GH_LOG}" || return 1
-}
-
 @test "release: an unreadable Release stops the job instead of guessing the map" {
   write_gh_stub
   make_release_history
@@ -435,7 +426,7 @@ get_longest_ci_path() {
     "the nearer tag has no Release|v0.1.0 v0.2.0|v0.2.0=404 count:1|0|ok: carrying forward the v0.1.0 release asset"
     "the nearer tag's Release has no manifest asset|v0.1.0 v0.2.0|v0.2.0=count:0 count:1|0|ok: carrying forward the v0.1.0 release asset"
     "the nearer tag has no Release, the older one is unreadable|v0.1.0 v0.2.0|v0.2.0=404 error|1|FATAL: could not read the v0.1.0 release"
-    "no tag has a Release|v0.1.0 v0.2.0|404|0|carrying forward the copy committed at v0.2.0"
+    "no earlier Release has a manifest asset|v0.1.0 v0.2.0|v0.2.0=count:0 404|0|carrying forward the copy committed at v0.2.0"
   )
   for row in "${table[@]}"; do
     IFS='|' read -r name tags answers want text <<<"${row}"
