@@ -2734,7 +2734,7 @@
     "scripts/audit-pipe-drain.sh": "52ec47893061152f06acf7a51fa7c0863676e9547d53aafb26c55e6b7679df98",
     "scripts/audit-rm.sh": "77cb7bdcbf723435d5f47823d911d5058c5bcbfb7170eb6c28c94c06b5207d0b",
     "scripts/audit-test-smells.sh": "893e50912ec1e9e88bde6127741a737745915423b4461068a8229c7fb6a910f8",
-    "scripts/autoagent-status-backfill.py": "55a1584cfe7a9416d10ec91e0e4d1a79368b1a1234b20ecb504a83746caf3746",
+    "scripts/autoagent-status-backfill.py": "70e23708aa4b31ba1ce9b2b2f0cf1e5bb0294ff977e67b4f65195c1a93b6f244",
     "scripts/bench-hook-dispatch.sh": "eb42237388ebf733ed9f2b66a36134c65d1f4c3c103a8e3679625ba4c05e50c5",
     "scripts/bench-hook-parses.sh": "b4b4a81af6ecf94aa319457c7b12ba976ed48b596a37ecd9cfbb5ec20c06d6d7",
     "scripts/check-migration-contract.py": "3456ae5becf2ee1e5cc913430979e939f29fdc9056bf6b9fb21fcb373844ea63",
