@@ -46,7 +46,7 @@
 #      emitted from the merge step in every entry mode, best-effort.
 #   4b. IN-FLIGHT MARKER: written before step 4's first swap, removed after the last
 #      post-apply step; a run that finds it runs those steps even when no file differs
-#      (update_inflight_marker_path).
+#      (update_get_inflight_marker_path).
 #   5. BASELINE (T14 fns; T24 wiring seam): capture the applied manifest as the
 #      base@install anchor for the next update's 3-anchor merge.
 #   6. CLEANUP: a trap releases the lock on EVERY exit path (success, failure,
@@ -4490,14 +4490,14 @@ update_check_migration_contract() {
 # spine_rollback carries on past a failed restore, and every post-apply step is idempotent.
 
 # Echo the marker path, beside the baseline anchor (the file need not exist).
-update_inflight_marker_path() {
+update_get_inflight_marker_path() {
   printf '%s\n' "$(spine_baseline_dir)/apply-in-flight.txt"
 }
 
 # Echo the paths of the unfinished applies; nothing when no apply is unfinished.
 update_get_inflight_paths() {
   local marker
-  marker="$(update_inflight_marker_path)"
+  marker="$(update_get_inflight_marker_path)"
   [[ -f "${marker}" ]] || return 0
   cat -- "${marker}"
 }
@@ -4506,7 +4506,7 @@ update_get_inflight_paths() {
 # swap: an interruption after it would leave nothing for the next run to find.
 update_set_inflight_marker() {
   local marker staged="${_update_workdir}/inflight.paths"
-  marker="$(update_inflight_marker_path)"
+  marker="$(update_get_inflight_marker_path)"
   if ! { mkdir -p -- "${marker%/*}" \
     && { update_get_inflight_paths && printf '%s\n' "$1"; } | LC_ALL=C sort -u >"${staged}" \
     && spine_atomic_swap "${staged}" "${marker}"; }; then
@@ -4516,7 +4516,7 @@ update_set_inflight_marker() {
 
 update_delete_inflight_marker() {
   local marker
-  marker="$(update_inflight_marker_path)"
+  marker="$(update_get_inflight_marker_path)"
   update_delete_files "${marker}" \
     || update_log "WARN: could not remove the in-flight marker ${marker} — the next update repeats the post-apply steps"
 }
