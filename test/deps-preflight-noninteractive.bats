@@ -308,7 +308,7 @@ run_shown_step() {
   )" || STEP_RC=$?
 }
 
-@test "installer step: a refused download and a refused right are on the screen as warnings, whatever the step's status" {
+@test "installer step: the live row and the scrolling output show a refused download and a refused right as warnings, whatever the step's status" {
   installer_stubs
   export STUB_NPM_RC
   install_claude_without_sha256_tool() {
