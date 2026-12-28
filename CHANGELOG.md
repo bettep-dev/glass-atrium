@@ -981,6 +981,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
