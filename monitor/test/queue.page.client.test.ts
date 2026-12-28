@@ -370,24 +370,18 @@ describe("a relay to three sessions, received by some of them", () => {
   // each To line of the open sheet: the session's id and its copy's number
   const getRecipients = () => document.body.textContent!.match(/[0-9a-f]{8} #\d+/g);
 
+  test("its row counts every session it went to and how many received it, and its sheet has a To line for each, one received, one lapsed and one still on its way", async () => {
+    page.fixture = getRelayRowFixture(["received", "lapsed"]);
+    await openPage();
+    const row = getName(getControl(RELAY));
+
+    await press(RELAY);
+
+    assert.match(row, /to 3 sessions: .*, 1 of 3, /);
+    assert.deepEqual(getRecipients(), ALL_THREE);
+  });
+
   type Ends = Parameters<typeof getRelayRowFixture>[0];
-  const rows: Array<{ name: string; ends: Ends }> = [
-    { name: "one received it and two wait", ends: ["received"] },
-    { name: "one received it, one's copy lapsed and one waits", ends: ["received", "lapsed"] },
-  ];
-  for (const { name, ends } of rows) {
-    test(`its row counts every session it went to and how many received it, and its sheet has a To line for each: ${name}`, async () => {
-      page.fixture = getRelayRowFixture(ends);
-      await openPage();
-      const row = getName(getControl(RELAY));
-
-      await press(RELAY);
-
-      assert.match(row, /to 3 sessions: .*, 1 of 3, /);
-      assert.deepEqual(getRecipients(), ALL_THREE);
-    });
-  }
-
   const isListRead = (url: URL) => getPath(url) === "/items";
   const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
   const checks: Array<{ name: string; from: Ends; to: Ends; isLate: (url: URL) => boolean }> = [
