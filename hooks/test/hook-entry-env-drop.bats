@@ -9,8 +9,9 @@
 #
 # THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement is the hook-utils.sh source or the
 # project-env-drop.sh one. Ahead of it stand only lines that read nothing — `set`, a literal IFS, a trap, both
-# outputs closed, an export of literal folders — and OWN_PATH_LINE, which ends a hook whose environment names
-# the path its loads start from. A new hook that starts any other way fails here by name.
+# outputs closed or the error output alone, an export of literal folders, the lone `{` of the group the loads
+# stand in — and OWN_PATH_LINE, which ends a hook whose environment names the path its loads start from. A new
+# hook that starts any other way fails here by name.
 # THE EFFECT (b): three hooks that read a variable before hook-utils.sh loads, or never load it,
 # act on the user's own value and not on one a project's settings name. Each row has its control:
 # the same variable from the user's own environment is honoured.
@@ -56,7 +57,7 @@ first_statement() {
     [[ ! "${text}" =~ ^set\ [-+A-Za-z\ ]+$ ]] || continue
     [[ ! "${text}" =~ ^IFS=\$\'[^\']*\'$ ]] || continue
     [[ ! "${text}" =~ ^trap\ \'[^\']*\'\ [A-Z\ ]+$ ]] || continue
-    [[ "${text}" != 'exec >/dev/null 2>&1' ]] || continue
+    [[ "${text}" != 'exec >/dev/null 2>&1' && "${text}" != 'exec 2>/dev/null' && "${text}" != '{' ]] || continue
     [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
     [[ "${text}" != "${OWN_PATH_LINE}" ]] || continue
     printf '%s\n' "${text}"
@@ -110,8 +111,9 @@ run_hook_in_project() {
   [[ "${first}" == 'readonly DIR="${GA_DATA_ROOT:-x}"' ]] || { echo "got: ${first}" >&2; return 1; }
   local start
   for start in 'exec >"${SOME_LOG}" 2>&1' 'export PATH="${SOME_PATH}"' 'export PATH=/usr/bin:$SOME_PATH HOME=/var/empty' \
-    'export PATH=/usr/bin; . "${SOME_LIB}"'; do
-    printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'export PATH=/usr/bin:/bin HOME=/var/empty' "${start}" >"${hook}"
+    'export PATH=/usr/bin; . "${SOME_LIB}"' 'exec 2>"${SOME_LOG}"' '{ . "${SOME_LIB}"' '[[ -z "${SOME_SWITCH:-}" ]] || exit 0'; do
+    printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'exec 2>/dev/null' 'export PATH=/usr/bin:/bin HOME=/var/empty' '{' \
+      "  ${start}" >"${hook}"
     first="$(first_statement "${hook}")"
     [[ "${first}" == "${start}" ]] || { echo "'${start}' was passed over, got: ${first}" >&2; return 1; }
   done
