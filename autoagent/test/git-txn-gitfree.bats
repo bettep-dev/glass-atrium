@@ -116,6 +116,22 @@ _inode_of() {
   printf '%s\n' "${ino}"
 }
 
+# apply_twice SECOND_BODY — a landed transaction, then the target holding SECOND_BODY (or, empty, its
+# pre-apply bytes again), then a second transaction into the same backup dir.
+apply_twice() {
+  local pass
+  for pass in 1 2; do
+    git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+      "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+    [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]] || return 1
+    if [[ "${pass}" -eq 1 && -n "$1" ]]; then
+      printf '%s\n' "$1" >"${TARGET}"
+    elif [[ "${pass}" -eq 1 ]]; then
+      cp -- "${PRISTINE}" "${TARGET}"
+    fi
+  done
+}
+
 # ---------------------------------------------------------------------------
 # (1) success leaves the applied content, before-image captured
 # ---------------------------------------------------------------------------
@@ -491,6 +507,33 @@ SHIM
 #      captured path instead of re-deriving <backup_dir>/<basename>.bak by
 #      convention (a dual derivation that can silently drift).
 # ---------------------------------------------------------------------------
+@test "a second transaction into the same backup dir uses an equal before-image again and never copies over another one" {
+  # equal bytes: the one image stands for both
+  apply_twice ''
+  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
+  [ ! -e "${BACKUP_DIR}/probe.md.bak.1" ]
+
+  # other bytes: each image keeps its own, the current one under the name every reader uses
+  printf '%s\n' '# Third body' >"${TARGET}"
+  apply_twice '# Fourth body'
+  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak.1"
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.2")" = '# Third body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Fourth body' ]
+  [ "${GIT_TXN_BEFORE_IMAGE}" = "${BACKUP_DIR}/probe.md.bak" ]
+}
+
+@test "BACKUP_CAPTURE_FAIL: an earlier before-image that cannot be set aside aborts before apply" {
+  mkdir -p -- "${BACKUP_DIR}"
+  printf '%s\n' '# Earlier body' >"${BACKUP_DIR}/probe.md.bak"
+  printf '%s\n' '#!/bin/sh' 'exit 1' >"${WORK}/bin/mv"
+  chmod +x "${WORK}/bin/mv"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_BACKUP_CAPTURE_FAIL}" ]
+  cmp -- "${PRISTINE}" "${TARGET}"
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Earlier body' ]
+}
+
 @test "GIT_TXN_BEFORE_IMAGE: captured anchor published before verify runs" {
   GIT_TXN_RC=999
   GIT_TXN_BEFORE_IMAGE="stale-from-a-previous-txn"

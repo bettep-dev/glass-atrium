@@ -25,6 +25,9 @@
 #   decoy file header        → a stray leading `+++ b/<target>` line ahead of a header
 #                            pair naming a SIBLING → REJECT (foreign_target); target
 #                            and sibling both byte-unchanged
+#   cut-off apply            → a write whose status update never came is undone, by the
+#                            stopped run or the next one, before anything is applied;
+#                            one that cannot be undone safely → exit 31, unchanged
 #   containment              → the row's target and the agents folder are compared
 #                            resolved: a folder reached through a link still ACCEPTS
 #                            its own files; a target outside it → REJECT
@@ -94,11 +97,15 @@ build_psql_masked_stub() {
 # `git [-C <dir>] apply …` execs the REAL git; EVERY other subcommand hard-fails
 # to stderr + rc 97 (precedent: git-txn-gitfree.bats). This closes the runtime
 # gap the whole-PATH mirror left open — a suppressed non-apply git call inside
-# the daemon now breaks its test loudly instead of silently succeeding. The
-# LZ_GIT_APPLY_READY / LZ_GIT_APPLY_RESUME seam lets the SIGTERM test below hold
-# the daemon INSIDE an in-flight apply (both env vars unset → plain
-# pass-through; the RESUME wait is BOUNDED so an aborted test can never strand
-# a spinning shim).
+# the daemon now breaks its test loudly instead of silently succeeding.
+# LZ_AT names what happens at the one git call that writes the target (it alone
+# carries --include); unset → plain pass-through:
+#   before-write / after-write → hold there: LZ_READY appears, and the call goes on
+#     once LZ_RESUME does (a BOUNDED wait, so an aborted test strands no shim); a
+#     call held before its write does not write for a run that was killed
+#   torn          → cut the target short and fail
+#   break-restore → write it, change a protected line and lock the folder, so the
+#     verify fails and the restore after it fails too
 build_git_apply_shim() {
   local stub="$1" real_git
   real_git="$(command -v git)"
@@ -106,15 +113,31 @@ build_git_apply_shim() {
 #!/usr/bin/env bash
 sub="\${1:-}"
 [[ "\${sub}" == "-C" ]] && sub="\${3:-}"
+hold() {
+  : >"\${LZ_READY}"
+  j=0
+  while [[ ! -e "\${LZ_RESUME}" && "\${j}" -lt 300 ]]; do
+    sleep 0.1
+    j=\$((j + 1))
+  done
+}
 if [[ "\${sub}" == "apply" ]]; then
-  if [[ -n "\${LZ_GIT_APPLY_READY:-}" ]]; then
-    : >"\${LZ_GIT_APPLY_READY}"
-    j=0
-    while [[ ! -e "\${LZ_GIT_APPLY_RESUME:-}" && "\${j}" -lt 100 ]]; do
-      sleep 0.1
-      j=\$((j + 1))
-    done
-  fi
+  target=""
+  for arg in "\$@"; do
+    [[ "\${arg}" != --include=* ]] || target="\${2}/\${arg#--include=}"
+  done
+  [[ -n "\${target}" ]] || exec "${real_git}" "\$@"
+  case "\${LZ_AT:-}" in
+    before-write) hold; [[ "\$(cat "\${LZ_RESUME}")" != KILL ]] || exit 1 ;;
+    after-write) "${real_git}" "\$@" && hold; exit ;;
+    torn) printf '# Probe' >"\${target}"; exit 1 ;;
+    break-restore)
+      "${real_git}" "\$@" || exit
+      printf 'a protected line\n' >>"\${target}"
+      chmod a-w "\${target%/*}"
+      exit 0
+      ;;
+  esac
   exec "${real_git}" "\$@"
 fi
 printf 'git-shim: BLOCKED non-apply git subcommand: %s\n' "\${sub:-\${1:-}}" >&2
@@ -127,17 +150,39 @@ EOF
 # the per-test row file; the live-trial read answers the won trial that pre-registered the row's
 # diff (STUB_TRIAL); the status flip,
 # record-table probe, record insert and stale-drain step each answer as a healthy
-# database would.
+# database would. The proposal's status lives in the file STUB_STATUS names (`error`
+# there fails its read), and LZ_AT names what happens at the status update: flip →
+# hold, then fail · flipped → update, then hold · flip-error → fail.
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
+hold() {
+  local j=0
+  : >"${LZ_READY}"
+  while [[ ! -e "${LZ_RESUME}" && "${j}" -lt 300 ]]; do
+    sleep 0.1
+    j=$((j + 1))
+  done
+}
 sql="$(cat)"
 case "${sql}" in
+  *"SELECT status FROM"*)
+    [[ "$(cat "${STUB_STATUS:?}")" != error ]] || exit 2
+    cat "${STUB_STATUS}"
+    ;;
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
   *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
-  *"'applied'::core"*) printf '1\n' ;;
+  *"'applied'::core"*)
+    case "${LZ_AT:-}" in
+      flip) hold; exit 1 ;;
+      flip-error) exit 1 ;;
+    esac
+    printf 'applied' >"${STUB_STATUS:?}"
+    [[ "${LZ_AT:-}" != flipped ]] || hold
+    printf '1\n'
+    ;;
   *"to_regclass('core.autoagent_apply_records')"*) printf 't\n' ;;
   *"INSERT INTO core.autoagent_apply_records"*) printf '1\n' ;;
   *stale_attempt_count*) printf 'incremented\n' ;;
@@ -151,7 +196,8 @@ STUB
 
 # build_guard_passthrough PATH — Python stand-in for the AUTOAGENT_DAEMON_CYCLE_PY seam (run as
 # `python3 <seam>`): the parked-pattern guard answers "no guard fires" (stdin drained for the
-# piping printf); every other mode execs the real file.
+# piping printf); the stale regen, which reads the database, answers already_applied, as the real
+# one does for a target that holds the added lines; every other mode execs the real file.
 build_guard_passthrough() {
   local real_literal
   real_literal="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "${GA}/autoagent/daemon_cycle.py")"
@@ -162,6 +208,9 @@ import sys
 if "--parked-pattern-guard" in sys.argv[1:]:
     sys.stdin.buffer.read()
     sys.stdout.write('{"guarded": [], "rejected": []}\n')
+    sys.exit(0)
+if "--regenerate-stale" in sys.argv[1:]:
+    sys.stdout.write('{"action": "already_applied"}\n')
     sys.exit(0)
 os.execv(sys.executable, [sys.executable, ${real_literal}] + sys.argv[1:])
 PY
@@ -234,18 +283,30 @@ write_proposal_row() {
   set_graduation_evidence_from_row "$(cat "${WORK}/proposal.row")" "${WORK}/home/.glass-atrium"
 }
 
-# run_apply — apply the stored proposal through --proposal-id with the stub PATH,
+# set_apply_command — APPLY_COMMAND, the script against this test's folders with the stub PATH,
 # the guard stand-in and the plain agents dir (no git repo). HOME is throwaway: the
 # end-of-run status backfill is HOME-anchored, so a real HOME runs the live
 # install's backfill against the live data root.
 # AUTOAGENT_PREFLIGHT_ACTIVE=1: this suite exercises the landing-zone guard, not
 # the test-suite preflight, so the sentinel lets the apply path run directly.
+set_apply_command() {
+  APPLY_COMMAND=(env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}"
+    AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row"
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}"
+    STUB_STATUS="${WORK}/status"
+    bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}")
+}
+
+# run_apply [ARGS...] — apply the stored proposal through --proposal-id.
 run_apply() {
-  run env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
-    AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
-    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
-    "${GRADUATION_ARGS[@]}"
+  set_apply_command
+  run "${APPLY_COMMAND[@]}" --proposal-id "${PROPOSAL_ID}" "${GRADUATION_ARGS[@]}" "$@"
+}
+
+# run_batch — the run without a proposal, which applies nothing: the nightly one.
+run_batch() {
+  set_apply_command
+  run "${APPLY_COMMAND[@]}"
 }
 
 # applied_log_path — today's applied JSONL.
@@ -736,95 +797,298 @@ run_containment_row() {
 }
 
 # ---------------------------------------------------------------------------
-# (i) SIGTERM mid-apply → the TERM trap releases the .apply-lock AND terminates
-#     the daemon (exit 143, no post-signal mutations)
+# (i) an apply cut off before its status update → the stopped run undoes it on a signal it
+#     can handle, the next run undoes it on one it cannot
 # ---------------------------------------------------------------------------
 
-@test "SIGTERM mid-apply releases the .apply-lock and terminates (exit 143, no post-signal work)" {
+# build_cut_fixture NAME — a probe body, its proposal and its own agents, backup and reports
+# folders below ${WORK}/NAME, so no row meets another's files.
+build_cut_fixture() {
+  AGENTS="${WORK}/$1/agents"
+  REPORTS="${WORK}/$1/reports"
+  JOURNAL="${WORK}/$1/agents-bak/2026-06-26_p${PROPOSAL_ID}/apply.journal"
+  BEFORE_IMAGE="${JOURNAL%/*}/probe.md.bak"
+  mkdir -p -- "${AGENTS}" "${REPORTS}"
+  printf 'pending' >"${WORK}/status"
   printf '%s\n' \
     '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
     'editable goal line one' 'editable goal line two' \
     '<!-- EDITABLE:END -->' >"${AGENTS}/probe.md"
-
-  local diff='--- a/probe.md
+  snapshot_pristine "${AGENTS}/probe.md"
+  write_proposal_row "${AGENTS}/probe.md" "probe-cut" '--- a/probe.md
 +++ b/probe.md
 @@ -5,2 +5,3 @@
  editable goal line one
 +inserted editable line
  editable goal line two'
-  write_proposal_row "${AGENTS}/probe.md" "probe-sigterm" "${diff}"
+}
 
-  # Handshake seam (git shim): READY appears once the daemon is INSIDE the
-  # in-flight `git apply` — i.e. mid-run, .apply-lock held; RESUME lets the
-  # apply finish, because bash DEFERS a trapped signal until the foreground
-  # child exits (the TERM trap cannot run while git is still in flight).
-  local ready="${WORK}/git-apply.ready" resume="${WORK}/git-apply.resume"
-
-  env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
-    LZ_GIT_APPLY_READY="${ready}" LZ_GIT_APPLY_RESUME="${resume}" \
-    AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
-    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
-    "${GRADUATION_ARGS[@]}" \
+# cut_apply POINT SIGNAL — start the apply, hold it at POINT (the LZ_AT points of the git and psql
+# stand-ins), send SIGNAL to that one process, release the hold and reap it into CUT_STATUS.
+# The hold comes off after the signal: bash runs a trap only once its foreground child has ended.
+cut_apply() {
+  local ready="${WORK}/hold.ready" resume="${WORK}/hold.resume" i=0
+  if ga_guard_path "${ready}"; then rm -f -- "${ready:?}"; fi
+  if ga_guard_path "${resume}"; then rm -f -- "${resume:?}"; fi
+  set_apply_command
+  LZ_AT="$1" LZ_READY="${ready}" LZ_RESUME="${resume}" \
+    "${APPLY_COMMAND[@]}" --proposal-id "${PROPOSAL_ID}" "${GRADUATION_ARGS[@]}" \
     </dev/null >"${WORK}/daemon.log" 2>&1 3>&- &
   DAEMON_PID=$!
-
-  # Bounded wait for the mid-apply handshake (≤10s), then pin the mid-run state.
-  local i=0
-  while [[ ! -e "${ready}" && "${i}" -lt 100 ]]; do
+  while [[ ! -e "${ready}" && "${i}" -lt 300 ]]; do
     sleep 0.1
     i=$((i + 1))
   done
-  [[ -e "${ready}" ]] || {
-    echo "daemon never reached the apply (no handshake file)" >&2
-    cat "${WORK}/daemon.log" >&2
+  [[ -e "${ready}" && -d "${REPORTS}/.apply-lock" ]] || {
+    echo "$1: the apply never reached the hold with its lock held"
+    cat "${WORK}/daemon.log"
     return 1
   }
-  [[ -d "${REPORTS}/.apply-lock" ]] || {
-    echo "no .apply-lock held at SIGTERM-delivery time" >&2
-    return 1
-  }
-
-  kill -TERM "${DAEMON_PID}" # delivered NOW, pending while git is in flight
-  : >"${resume}"             # unblock the apply so the deferred trap can fire
-
-  # Bounded reap. Regression pin: if TERM ever drops out of the trap list the
-  # daemon dies trap-LESS (EXIT traps do NOT run on an untrapped fatal signal)
-  # and the lock-gone assertion below catches the stranded dir.
+  kill "-$2" "${DAEMON_PID}"
+  printf '%s' "$2" >"${resume}.tmp"
+  mv -- "${resume}.tmp" "${resume}"
   i=0
-  while kill -0 "${DAEMON_PID}" 2>/dev/null && [[ "${i}" -lt 100 ]]; do
+  while kill -0 "${DAEMON_PID}" 2>/dev/null && [[ "${i}" -lt 300 ]]; do
     sleep 0.1
     i=$((i + 1))
   done
   if kill -0 "${DAEMON_PID}" 2>/dev/null; then
-    kill -9 "${DAEMON_PID}" 2>/dev/null || true
-    wait "${DAEMON_PID}" 2>/dev/null || true
-    DAEMON_PID=""
-    false # daemon failed to exit after SIGTERM + resume
+    echo "$1: the apply did not end after SIG$2"
+    return 1
   fi
-  local daemon_rc=0
-  wait "${DAEMON_PID}" 2>/dev/null || daemon_rc=$?
+  CUT_STATUS=0
+  wait "${DAEMON_PID}" 2>/dev/null || CUT_STATUS=$?
   DAEMON_PID=""
+  # A killed run leaves its lock; the next one takes it over only past the lock's age limit.
+  if [[ -d "${REPORTS}/.apply-lock" ]]; then touch -t 202601010000 "${REPORTS}/.apply-lock"; fi
+}
 
-  [[ ! -d "${REPORTS}/.apply-lock" ]] || {
-    echo ".apply-lock stranded after SIGTERM — the trap did not release it" >&2
-    cat "${WORK}/daemon.log" >&2
+# repair_line_count — how many lines of the last run's output settle or refuse an unfinished apply.
+repair_line_count() {
+  grep -c 'unfinished apply of proposal\|unfinished apply was NOT repaired' <<<"${output}" || true
+}
+
+# applied_row_count — the applied rows of today's log.
+applied_row_count() {
+  cat -- "${REPORTS}"/autoagent-applied-*.jsonl 2>/dev/null | grep -c '"status":"applied"' || true
+}
+
+@test "an apply killed between its journal and its status update is undone by the next run, byte for byte, and lands on the one after" {
+  # name | where it is killed | is the target written by then | what the next run says
+  local rows=(
+    'before the write|before-write|0|the target was not changed, nothing to repair'
+    'right after the write|after-write|1|repaired, the before-image is back in place; the text it replaced is kept at'
+    'at the status update|flip|1|repaired, the before-image is back in place'
+  )
+  local row name point is_written outcome
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name point is_written outcome <<<"${row}"
+    build_cut_fixture "${point}"
+    cut_apply "${point}" KILL
+    if ((is_written)); then
+      grep -q 'inserted editable line' "${AGENTS}/probe.md" || {
+        echo "${name}: fixture: the target was not written before the kill"
+        return 1
+      }
+    fi
+
+    run_batch
+    [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 1 && "${output}" == *"${outcome}"* ]] || {
+      echo "${name}: status=${status}"
+      echo "${output}"
+      return 1
+    }
+    cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md" && [[ ! -e "${JOURNAL}" && "$(applied_row_count)" -eq 0 ]] || {
+      echo "${name}: not back at the before-image, a journal is left, or an applied row stands"
+      return 1
+    }
+
+    run_apply
+    [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 0 && "$(applied_row_count)" -eq 1 ]] \
+      && [[ "$(grep -c 'inserted editable line' "${AGENTS}/probe.md")" -eq 1 && ! -e "${JOURNAL}" ]] || {
+      echo "${name}: the run after the repair did not land the proposal once: status=${status}"
+      echo "${output}"
+      return 1
+    }
+  done
+}
+
+@test "an --auto-regen run undoes a killed apply first, so its text in the file is never read as already applied" {
+  build_cut_fixture regen
+  cut_apply flip KILL
+  run_apply --auto-regen
+  # 12 = the row marked applied on the regen answer alone, with nothing verified
+  [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 1 && "$(applied_row_count)" -eq 1 ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  [[ "$(cat "${WORK}/status")" == applied && "$(grep -c 'inserted editable line' "${AGENTS}/probe.md")" -eq 1 ]]
+}
+
+@test "SIGTERM mid-apply undoes the write, releases the .apply-lock and terminates (exit 143, no post-signal work)" {
+  local point
+  for point in before-write after-write flip; do
+    build_cut_fixture "${point}"
+    cut_apply "${point}" TERM
+    [[ "${CUT_STATUS}" -eq 143 && ! -d "${REPORTS}/.apply-lock" && "$(applied_row_count)" -eq 0 ]] || {
+      echo "${point}: exit ${CUT_STATUS}, want 143 with the lock released and no applied row"
+      cat "${WORK}/daemon.log"
+      return 1
+    }
+    cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md" && [[ ! -e "${JOURNAL}" ]] || {
+      echo "${point}: the stopped run left its write or its journal"
+      cat "${WORK}/daemon.log"
+      return 1
+    }
+  done
+}
+
+@test "an apply cut off after its status update stays as it landed, with its landed record once in the applied log" {
+  build_cut_fixture flipped
+  cut_apply flipped KILL
+  cp -p -- "${AGENTS}/probe.md" "${WORK}/landed.snapshot"
+  cp -p -- "${JOURNAL}" "${WORK}/journal.snapshot"
+  grep -q 'inserted editable line' "${WORK}/landed.snapshot"
+  run_batch
+  [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 1 && "${output}" == *'it had landed and its status is applied'* ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  cmp -- "${WORK}/landed.snapshot" "${AGENTS}/probe.md"
+  [[ ! -e "${JOURNAL}" && "$(applied_row_count)" -eq 1 ]] || {
+    echo "a journal is left, or the applied rows are not one: $(applied_row_count)"
     return 1
   }
 
-  # Regression pin (signal-exit defect): the TERM handler must TERMINATE the
-  # daemon with 128+SIGTERM=143. Pre-fix, bash RESUMED execution after the
-  # shared handler released the lock, so the daemon ran to natural completion
-  # (exit 0) — mutating agent files with NO mutual exclusion post-signal.
-  [[ "${daemon_rc}" -eq 143 ]] || {
-    echo "daemon exited ${daemon_rc} after SIGTERM, want 143" >&2
-    cat "${WORK}/daemon.log" >&2
+  # cut off again, between that row and the removal of the journal
+  cp -p -- "${WORK}/journal.snapshot" "${JOURNAL}"
+  run_batch
+  [[ "${status}" -eq 0 && ! -e "${JOURNAL}" && "$(applied_row_count)" -eq 1 ]]
+}
+
+@test "a status update that fails ends with exit 6 and no applied row, and the next run undoes the apply" {
+  build_cut_fixture flip-error
+  LZ_AT=flip-error run_apply
+  [[ "${status}" -eq 6 && "$(applied_row_count)" -eq 0 ]] \
+    && grep -q '"status":"abort","reason":"status_update_failed","exit_code":6' "$(applied_log_path)" || {
+    echo "status=${status}"
+    echo "${output}"
     return 1
   }
+  run_batch
+  [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 1 ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+}
 
-  # No post-signal mutations: the handler exits BEFORE verify/emit_log, so the
-  # applied log must NOT record an applied row for this run (SC2314-safe
-  # negative assertion: run grep + status check, not a bare `! grep`).
-  run grep -q '"status":"applied"' "$(applied_log_path)"
-  [[ "${status}" -ne 0 ]]
+@test "a git apply that fails after changing the file leaves the target as it was" {
+  build_cut_fixture torn
+  LZ_AT=torn run_apply
+  [[ "${status}" -eq 9 && "$(repair_line_count)" -eq 1 && ! -e "${JOURNAL}" ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+}
+
+@test "an unfinished apply that cannot be undone safely ends every run with exit 31 and changes nothing" {
+  # name | what happened since the kill | the cause the refusal names
+  local rows=(
+    'target edited since|edit_target|the target was changed after it'
+    'before-image damaged|damage_image|its before-image is missing or is not the text the target held'
+    'before-image gone|drop_image|its before-image is missing or is not the text the target held'
+    'status unreadable|hide_status|the status of its proposal cannot be read'
+    'journal cut short|cut_journal|the journal cannot be read, or names no agent file'
+    'journal names a file outside the agents folder|misdirect_journal|the journal cannot be read, or names no agent file'
+    'journal cannot be removed|lock_journal|its journal could not be removed'
+  )
+  local row name change cause
+  build_cut_fixture refused
+  cut_apply flip KILL
+  cp -Rp -- "${WORK}/refused" "${WORK}/killed"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change cause <<<"${row}"
+    cp -p -- "${WORK}/killed/agents/probe.md" "${AGENTS}/probe.md"
+    cp -p -- "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/"* "${JOURNAL%/*}/"
+    printf 'pending' >"${WORK}/status"
+    cp -p -- "${PRISTINE_SNAPSHOT}" "${WORK}/outside.md"
+    "${change}"
+    cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+
+    run_apply --auto-regen
+    [[ "${status}" -eq 31 && "$(repair_line_count)" -eq 1 && "${output}" == *"${cause}"* ]] \
+      && grep -q '"status":"abort","reason":"apply_unfinished","exit_code":31,"patch_source":"single"' "$(applied_log_path)" || {
+      echo "${name}: status=${status}"
+      echo "${output}"
+      return 1
+    }
+    cmp -- "${WORK}/target.snapshot" "${AGENTS}/probe.md" \
+      && cmp -- "${PRISTINE_SNAPSHOT}" "${WORK}/outside.md" && [[ -e "${JOURNAL}" ]] || {
+      echo "${name}: a file changed, or the journal is gone"
+      return 1
+    }
+  done
+}
+
+edit_target() { printf 'a later edit\n' >>"${AGENTS}/probe.md"; }
+damage_image() { printf 'x' >>"${BEFORE_IMAGE}"; }
+drop_image() { mv -- "${BEFORE_IMAGE}" "${WORK}/dropped-image"; }
+hide_status() { printf 'error' >"${WORK}/status"; }
+lock_journal() {
+  cp -p -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  chmod -- a-w "${JOURNAL%/*}"
+}
+cut_journal() { head -n 3 -- "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/apply.journal" >"${JOURNAL}"; }
+misdirect_journal() {
+  awk -v path="${WORK}/outside.md" 'NR == 2 { $0 = path } { print }' \
+    "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/apply.journal" >"${JOURNAL}"
+}
+
+@test "a restore that failed is not tried again by a later run; the before-image back in place settles it" {
+  local row
+  for row in 'the next run' 'the apply itself'; do
+    build_cut_fixture "${row##* }"
+    if [[ "${row}" == 'the next run' ]]; then
+      cut_apply flip KILL
+      chmod -- a-w "${AGENTS}"
+      run_batch
+      chmod -- u+w "${AGENTS}"
+      [[ "${status}" -eq 31 && "${output}" == *'putting its before-image back failed'* ]] || {
+        echo "${row}: status=${status}"
+        echo "${output}"
+        return 1
+      }
+    else
+      LZ_AT=break-restore run_apply
+      chmod -- u+w "${AGENTS}"
+      grep -q '"reason":"restore_failed"' "$(applied_log_path)" || {
+        echo "${row}: fixture: the restore did not fail"
+        echo "${output}"
+        return 1
+      }
+    fi
+    cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+
+    run_batch
+    [[ "${status}" -eq 31 && "${output}" == *'an earlier try to put its before-image back failed'* ]] \
+      && cmp -- "${WORK}/target.snapshot" "${AGENTS}/probe.md" || {
+      echo "${row}: a later run did not leave it alone: status=${status}"
+      echo "${output}"
+      return 1
+    }
+
+    cp -p -- "${BEFORE_IMAGE}" "${AGENTS}/probe.md"
+    run_batch
+    [[ "${status}" -eq 0 && ! -e "${JOURNAL}" ]] || {
+      echo "${row}: the before-image back in place did not settle it: status=${status}"
+      echo "${output}"
+      return 1
+    }
+  done
 }
