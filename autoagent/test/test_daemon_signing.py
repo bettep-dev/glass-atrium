@@ -120,6 +120,30 @@ class KeyTest(_DataRootCase):
             [daemon_signing.KEY_FILE_NAME],
         )
 
+    def test_every_name_the_key_is_written_under_is_a_key_file_name_to_the_hooks(self) -> None:
+        names: set[str] = set()
+        sync = os.fsync
+
+        def sync_after_noting_the_names(fd: int) -> None:
+            names.update(entry.name for entry in daemon_signing.get_secrets_dir().iterdir())
+            sync(fd)
+
+        with mock.patch.object(os, "fsync", sync_after_noting_the_names):
+            daemon_signing.get_key(should_create=True)
+        self.assertTrue(names, "no name was seen while the key was written")
+        names.add(daemon_signing.get_key_path().name)
+
+        for hook, rule in (
+            ("enforce-delegation.sh", "SENSITIVE_NAME_RE"),
+            ("detect-secret-file-write.sh", "SECRETS_FILE"),
+        ):
+            source = (_REPO_ROOT / "hooks" / hook).read_text(encoding="utf-8")
+            pattern = re.search(rf"^readonly {rule}='(.+)'$", source, re.M)
+            self.assertIsNotNone(pattern, f"{rule} not found in {hook}")
+            for name in sorted(names):
+                with self.subTest(hook=hook, name=name):
+                    self.assertIsNotNone(re.fullmatch(pattern.group(1), name))
+
     def test_an_unsafe_key_or_directory_is_refused_never_repaired(self) -> None:
         daemon_signing.get_key(should_create=True)
         key_path = daemon_signing.get_key_path()
