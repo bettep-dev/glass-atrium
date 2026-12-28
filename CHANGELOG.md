@@ -427,6 +427,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   whose time stamp is older than the session's transcript file is taken for a
   forked session's copy of its parent's turn and is not counted again. Where
   the file system reports no creation time, such a copy is counted twice.
+- When an update and your own edit each add a paragraph at the same place in an
+  agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
+  and code fences are judged by the place they hold, not as text added twice; a
+  sentence both sides added is still kept once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
