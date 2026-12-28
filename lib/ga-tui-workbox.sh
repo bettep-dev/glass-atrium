@@ -139,7 +139,7 @@ classify_step_log() {
   local log_file="$1"
   STEP_SUPPRESSED_COUNT=0
   [[ -f "${log_file}" ]] || return 0
-  local line trimmed in_warning=false
+  local line trimmed is_in_warning=false
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # GA_VERBOSE firehose: every line LIVE-DIM, no classification (current behavior).
     if [[ "${GA_VERBOSE:-}" == "1" ]]; then
@@ -158,11 +158,11 @@ classify_step_log() {
     trimmed="${line#"${line%%[![:space:]]*}"}"
     # WARN: opens a warning; the indented lines right below it belong to it
     if [[ "${trimmed}" == WARN:* ]]; then
-      in_warning=true
-    elif [[ "${in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
+      is_in_warning=true
+    elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
       trimmed="WARN: ${trimmed}"
     else
-      in_warning=false
+      is_in_warning=false
     fi
     case "${trimmed}" in
       # 1 LIVE-LOUD — errors (red glyph carrier, not color-alone).
