@@ -2871,7 +2871,7 @@
     "scripts/test/sync-registry-tools.bats": "36791aaf36082160739dacb05daecdb8cbd6b7848256ee2e89c6baa79af82440",
     "scripts/test/test_agent_lifecycle_overhaul.py": "5ee844cdd7f40e675d8a09454896dd29f17da3214fdba304fc1c6a80deee7c71",
     "scripts/test/test_agent_model_frontmatter.py": "2a8829798149002471054b755592e2d3a4ee9e696670e053198a383942140764",
-    "scripts/test/test_autoagent_status_backfill.py": "6a025edb4bece7b9dd5c83076a31b33eb98cc4028b6c09592731f62edbecae78",
+    "scripts/test/test_autoagent_status_backfill.py": "7f13ca504084a51af90066039c91b5b7d60914207884d32ea50dae241a562237",
     "scripts/test/test_extend_section_gate.py": "e74289a60be00dab10f2b52d0b8fa32df08fdeb46c9ce9347ccd4715999d1358",
     "scripts/test/test_gate_roster_sync.py": "b7f78f620600529d86664fa5a31090a95af398f506a72db343d36b95a21c581a",
     "scripts/test/test_generate_python_pins.py": "ef014d1c09dc11d52a7fb07d2ec2142b785415f6ab94b2ce6e933a79b94bdc31",
