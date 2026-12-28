@@ -1352,9 +1352,8 @@ def arm_time_limit(raw):
 
 # --- plan-ref / attestation literals (entry + size + docroute) ---
 # The plan-reference shapes, as enforce-verification-gate.sh → references_plan greps them
-# (hooks/test/plan-reference-parity.bats holds the two to one table): the id shapes of PLAN_ID_RE, and
+# (hooks/test/plan-reference-parity.bats holds them to one table): the id shapes of PLAN_ID_RE, and
 #   (^|[^A-Za-z0-9_])plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
-# where a simple-task token in the text drops the word start of the first, as references_plan states.
 # grep decides these two in one pass. A backtracking matcher retries them from every position of a
 # long run of path characters, so its time grows with the square of the run: has_plan_ref reads them
 # run by run instead.
@@ -1367,10 +1366,9 @@ PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 DOCUMENTS_LEAD = "documents/"
 HTML_TAIL = ".html"
 PLAN_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])plan")
-PLAN_ANYWHERE_RE = re.compile(r"plan")
 
 
-def has_html_plan_ref(run, plan_re):
+def has_html_plan_ref(run):
     # run = one maximal stretch of [A-Za-z0-9_./-]; both .html shapes lie inside one such stretch.
     # documents/<one or more run characters>.html: the first lead and the last tail are the widest pair.
     lead = run.find(DOCUMENTS_LEAD)
@@ -1383,7 +1381,7 @@ def has_html_plan_ref(run, plan_re):
     tail = run.find(HTML_TAIL)
     while tail >= 0:
         start = max(run.rfind(".", floor, tail), run.rfind("/", floor, tail)) + 1
-        if plan_re.search(run[start:tail]):
+        if PLAN_WORD_RE.search(run[start:tail]):
             return True
         floor = tail
         tail = run.find(HTML_TAIL, tail + 1)
@@ -1393,8 +1391,7 @@ def has_html_plan_ref(run, plan_re):
 def has_plan_ref(text):
     if PLAN_ID_RE.search(text):
         return True
-    plan_re = PLAN_ANYWHERE_RE if ENTRY_CLASS_LITERAL in text else PLAN_WORD_RE
-    return any(has_html_plan_ref(m.group(0), plan_re) for m in PATH_RUN_RE.finditer(text))
+    return any(has_html_plan_ref(m.group(0)) for m in PATH_RUN_RE.finditer(text))
 
 
 ENTRY_CLASS_LITERAL = "[ENTRY-CLASS] simple-task"

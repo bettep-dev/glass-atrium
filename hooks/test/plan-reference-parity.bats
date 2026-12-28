@@ -1,11 +1,12 @@
 #!/usr/bin/env bats
-# plan-reference-parity.bats — the one rule two gates share for "does this text name a plan":
+# plan-reference-parity.bats — the one rule three hooks share for "does this text name a plan":
 #   hooks/enforce-verification-gate.sh     → references_plan  (the prompt of an Agent spawn)
 #   hooks/enforce-workflow-verify-stage.sh → has_plan_ref     (the script of a Workflow)
-# One is a grep pattern, the other a one-pass reader, so they cannot be compared by eye. One table
-# drives both through their hooks: a DEV spawn whose only entry signal is the row's text passes the
-# entry check when the text is a reference, and draws the entry-miss warning when it only looks like
-# one. A shape added to one gate needs its row here, and the row fails until the other gate has it.
+#   hooks/validate-scope-drift.sh          → PLAN_REF_ERE     (the delegation behind an edit)
+# Two are grep patterns, one is a one-pass reader, so they cannot be compared by eye. One table drives
+# all three through their hooks. In the gates a DEV spawn whose only entry signal is the row's text
+# passes the entry check when the text is a reference, and draws the entry-miss warning when it only
+# looks like one. A shape added to one hook needs its row here, and the row fails until all have it.
 #
 # Hermetic: a refused loopback port for the monitor, data and trace files in the test's temp dir.
 
@@ -23,6 +24,11 @@ setup() {
   export WORKTREE_LOCK_DIR="${BATS_TEST_TMPDIR}/worktree-locks"
   export WORKFLOW_GATE_MONITOR_URL="http://127.0.0.1:9/api/clauded-docs"
   export WORKFLOW_GATE_FIRED_LOG="${BATS_TEST_TMPDIR}/workflow-gate-fired.log"
+  export SCOPE_DRIFT_MONITOR_URL="http://127.0.0.1:9/api/clauded-docs"
+  export SCOPE_DRIFT_CACHE_DIR="${BATS_TEST_TMPDIR}/scope-drift-cache"
+  SCOPE_DRIFT_HOME="${BATS_TEST_TMPDIR}/home"
+  SCOPE_DRIFT_TRANSCRIPTS="${SCOPE_DRIFT_HOME}/.claude/projects/p1/sess-test-001/subagents"
+  mkdir -p "${SCOPE_DRIFT_CACHE_DIR}" "${SCOPE_DRIFT_TRANSCRIPTS}"
 }
 
 # Rows: "<ref|miss>|<text>".
@@ -67,7 +73,7 @@ ROWS=(
 )
 
 # The Agent gate's verdict on $1: a reference moves the spawn on to the reviewer check, which warns
-# too, so a run that judged nothing is neither.
+# too, so a run that judged nothing is neither: it is silent.
 agent_gate_verdict() {
   local out rc=0
   out="$(jq -n --arg p "$1 [SIZE-EST] bundles=1 tool_uses~=10 — small" \
@@ -76,6 +82,7 @@ agent_gate_verdict() {
   case "${rc}:${out}" in
     0:*entry-miss*) printf 'miss' ;;
     0:*reviewer-miss*) printf 'ref' ;;
+    0:) printf 'silent' ;;
     *) printf 'status %s, no verdict' "${rc}" ;;
   esac
 }
@@ -109,7 +116,23 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})")" || rc=$?
   esac
 }
 
-@test "the Agent gate and the Workflow gate give the table's verdict for every row" {
+# The scope comparison's verdict on $1. It asks only beside a simple-task token: a reference there keeps
+# the edit compared with the plan's file list (here the session's cached one), a miss drops that.
+scope_drift_verdict() {
+  local out rc=0
+  jq -cn --arg t "[ENTRY-CLASS] simple-task: $1" '{type:"user",message:{role:"user",content:$t}}' \
+    >"${SCOPE_DRIFT_TRANSCRIPTS}/agent-a1.jsonl"
+  printf '%s\n' "$(date +%s)" 4242 hooks/a.sh >"${SCOPE_DRIFT_CACHE_DIR}/sess-test-001.cache"
+  out="$(jq -n '{session_id:"sess-test-001",agent_id:"a1",tool_input:{file_path:"/repo/hooks/other.sh"}}' \
+    | env -u PLAN_FILE HOME="${SCOPE_DRIFT_HOME}" bash "${HOOKS_DIR}/validate-scope-drift.sh" 2>&1)" || rc=$?
+  case "${rc}:${out}" in
+    0:*plan-doc*) printf 'ref' ;;
+    0:) printf 'miss' ;;
+    *) printf 'status %s, no verdict' "${rc}" ;;
+  esac
+}
+
+@test "both gates and the scope comparison give the table's verdict for every row" {
   local row want text got bad=""
   for row in "${ROWS[@]}"; do
     want="${row%%|*}"
@@ -118,6 +141,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})")" || rc=$?
     [[ "${got}" == "${want}" ]] || bad+="Agent gate:    [${text}] → ${got}, expected ${want}"$'\n'
     got="$(workflow_gate_verdict "${text}")"
     [[ "${got}" == "${want}" ]] || bad+="Workflow gate: [${text}] → ${got}, expected ${want}"$'\n'
+    got="$(scope_drift_verdict "${text}")"
+    [[ "${got}" == "${want}" ]] || bad+="Scope check:   [${text}] → ${got}, expected ${want}"$'\n'
   done
   [[ -z "${bad}" ]] || {
     printf '%s' "${bad}"
@@ -125,11 +150,19 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})")" || rc=$?
   }
 }
 
-# The simple-task token waives every other check, so a name that only holds the word keeps the waiver
-# shut. Each spawn below lacks what the waiver would excuse: a recorded reviewer, a declaration block.
-@test "beside a simple-task token a name that only holds the word plan keeps the other checks in both gates" {
+# A plan named beside a simple-task token takes back what the token waives. A page whose name only holds
+# the word is no plan, so a small fix to it is asked for nothing. Each spawn below lacks what the waiver
+# excuses: a recorded reviewer, a declaration block.
+@test "beside a simple-task token only a name in which plan opens a word keeps the other checks in both gates" {
   local row page want_agent want_workflow got
-  for row in 'docs/workplan.html|ref|block-nodecl' 'docs/home.html|status 0, no verdict|pass'; do
+  for row in \
+    'docs/workplan.html|silent|pass' \
+    'docs/explanation.html|silent|pass' \
+    'docs/airplane.html|silent|pass' \
+    'docs/floorplan-view.html|silent|pass' \
+    'docs/work-plan.html|ref|block-nodecl' \
+    'docs/plan-12.html|ref|block-nodecl' \
+    'clauded-docs/12|ref|block-nodecl'; do
     IFS='|' read -r page want_agent want_workflow <<<"${row}"
     got="$(agent_gate_verdict "[ENTRY-CLASS] simple-task: fix a typo in ${page}")"
     [[ "${got}" == "${want_agent}" ]] || {
