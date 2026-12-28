@@ -20,6 +20,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-wait.sh run heavy -- <command>` starts a heavy command once the
+  machine has room and one of its heavy slots is free: one slot for every five
+  processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
+  jobs it may run side by side. A wait of nine minutes, the default for every
+  form, ends with status 75 and nothing started.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
