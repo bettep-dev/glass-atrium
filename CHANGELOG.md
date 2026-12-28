@@ -25,6 +25,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
   jobs it may run side by side. A wait of nine minutes, the default for every
   form, ends with status 75 and nothing started.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
