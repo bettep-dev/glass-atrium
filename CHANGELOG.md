@@ -1006,6 +1006,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- A pre-release never becomes the latest release: the release workflow marks every
+  tag but a plain `vN.N.N` as a pre-release. It publishes only while the tag still
+  names the commit it built, and drafts only when GitHub says the tag has no
+  release. It waits up to an hour for the required check of the tagged commit, a
+  run that has not started yet included, and counts only the check GitHub Actions
+  sent. The retired-file map comes from the last earlier version whose release has
+  a manifest.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
