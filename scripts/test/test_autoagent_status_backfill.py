@@ -39,9 +39,7 @@ _TARGET = "agents/glass-atrium-dev-python.md"
 _STORED = {4198: ("2026-09-08", _LABEL, _TARGET), 4210: (_FILE_DAY, _LABEL, _TARGET)}
 _OLDER = {"proposal_id": "4198", "cycle_date": "2026-09-08"}
 
-_MODES = pytest.mark.parametrize(
-    "dry_run", [pytest.param(False, id="update"), pytest.param(True, id="dry-run")]
-)
+_MODES = pytest.mark.parametrize("dry_run", [False, True], ids=["update", "dry-run"])
 
 
 @pytest.fixture
@@ -66,16 +64,16 @@ def _seed_proposals(
 ) -> None:
     """Both stored proposals; the arguments shape the older one, 4210 is pending."""
     stub.create_proposals_table(db_path)
-    review = {4198: (older_status, reviewed_by, reviewed_at)}
+    rows = [
+        (4198, *_STORED[4198], older_status, reviewed_by, reviewed_at),
+        (4210, *_STORED[4210], "pending", None, None),
+    ]
     with closing(sqlite3.connect(db_path)) as db:
         db.executemany(
             "INSERT INTO autoagent_proposals (id, cycle_date, pattern_label, target_file,"
             " target_agent, status, reviewed_by, reviewed_at)"
             " VALUES (?, ?, ?, ?, 'glass-atrium-dev-python', ?, ?, ?)",
-            [
-                (row_id, *key, *review.get(row_id, ("pending", None, None)))
-                for row_id, key in _STORED.items()
-            ],
+            rows,
         )
         db.commit()
 
