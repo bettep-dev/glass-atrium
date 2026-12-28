@@ -421,11 +421,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Fixed
 
 - The two checks before a builder starts agree on what names a plan: `plan` has to
-  begin a word of the page's name, so `workplan.html` is no plan. A `[SCOPE]` that
-  lists a hook, rule, agent or autoagent folder, or a `settings*.json` file, asks
-  for a deep review wherever the folder or file stands in its path. The note on a
-  judging agent's `model` option reads the call's own options, not a field of a
-  schema or of other data in the call.
+  begin a word of the page's name, so `workplan.html` is no plan. One exception:
+  beside a simple-task token any `.html` name that holds the word still counts, so
+  the other checks stay on. A `[SCOPE]` that lists a hook, rule, agent or autoagent
+  folder, or a `settings*.json` file, asks for a deep review wherever the folder or
+  file stands in its path. The note on a judging agent's `model` option reads the
+  call's own options, not a field of a schema or of other data written in them.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
