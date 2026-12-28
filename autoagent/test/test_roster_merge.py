@@ -14,12 +14,12 @@ Covered behaviors:
     survive; a dropped name is gone; a governance array gains no name absent
     from both sides; each rewritten array declares its name exactly once on one
     physical line;
-  * the two-run bootstrap -> an empty store seeds from the release, keeps the
-    live-only member, emits a loud row and leaves a real base entry, and the
-    same fixture run again honours a release-side removal, and a first sight
-    that DECLINES on vocabulary still leaves that entry, so the re-run resolves
-    against a real base instead of seeding again;
+  * the two-run bootstrap -> with no base entry the installed file is the base:
+    the release's values land, everything only the installed file holds stays, a
+    loud row says so, and the entry left behind lets the next run honour a
+    release-side removal, after a DECLINED first run too;
   * the base entry's key -> the manifest-relative path under the sibling root;
+  * the base store's root -> the one the agent base store resolves;
   * the thin CLI -> a written candidate and a named vocabulary refusal.
 
 Run with either runner:
@@ -32,11 +32,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _AUTOAGENT_DIR = _REPO_ROOT / "autoagent"
@@ -402,6 +404,72 @@ class BootstrapTest(unittest.TestCase):
 
     PATH = "hooks/lib/styleref-roster.sh"
 
+    def test_a_first_merge_without_an_entry_takes_the_release_and_keeps_live_only_parts(
+        self,
+    ):
+        name = _VENDOR[0]
+        own_row = {"phase": "implementation", "domains": ["mine"]}
+        live = _registry_text(
+            {
+                name: {
+                    "phase": "implementation",
+                    "domains": ["shared", "live-token"],
+                    "rules": {"scope": "scoped/old.md", "live-field": "mine"},
+                },
+                _LIVE_ONLY: own_row,
+            }
+        )
+        release = _registry_text(
+            {
+                name: {
+                    "phase": "review",
+                    "domains": ["shared", "vendor-token"],
+                    "rules": {"scope": "scoped/new.md"},
+                }
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            got = rm.build_roster_candidate(
+                "agent-registry.json", live, release, [name, _LIVE_ONLY], state_dir=tmp
+            )
+        self.assertTrue(got.bootstrapped)
+        self.assertEqual(
+            json.loads(got.text)["agents"],
+            {
+                name: {
+                    "phase": "review",
+                    "domains": ["shared", "vendor-token", "live-token"],
+                    "rules": {"scope": "scoped/new.md", "live-field": "mine"},
+                },
+                _LIVE_ONLY: own_row,
+            },
+        )
+
+    def test_the_entry_of_a_declined_first_merge_resolves_as_a_first_merge_would(self):
+        # an entry holding the live-only name would turn the retry into its removal
+        for path, build, read, _ in _SHAPES:
+            with self.subTest(path=path):
+                live = build([_LIVE_ONLY, *_VENDOR])
+                release = build(_VENDOR).replace("implementation", "review")
+                names = [*_VENDOR, _LIVE_ONLY]
+                with (
+                    tempfile.TemporaryDirectory() as declined,
+                    tempfile.TemporaryDirectory() as fresh,
+                ):
+                    with self.assertRaises(rm.VocabularyError):
+                        rm.build_roster_candidate(
+                            path, live, release, _VENDOR, state_dir=declined
+                        )
+                    retried = rm.build_roster_candidate(
+                        path, live, release, names, state_dir=declined
+                    )
+                    first = rm.build_roster_candidate(
+                        path, live, release, names, state_dir=fresh
+                    )
+                self.assertFalse(retried.bootstrapped)
+                self.assertEqual(retried.text, first.text)
+                self.assertEqual(read(retried.text), names)
+
     def test_a_refused_first_run_writes_no_base_and_the_next_healthy_run_seeds(self):
         """A seed written ahead of the parse would wedge every later run: the store
         would hold the very text the refusal was about."""
@@ -447,10 +515,6 @@ class BootstrapTest(unittest.TestCase):
             self.assertTrue(any(self.PATH in row for row in first.notices))
             self.assertIn(_LIVE_ONLY, _shell_names(first.text))
 
-            entry = rm.roster_base_store_dir(tmp) / self.PATH
-            self.assertTrue(entry.is_file())
-            self.assertEqual(entry.read_text(encoding="utf-8"), release_one)
-
             release_two = _shell_of([_VENDOR[0]])
             second = rm.build_roster_candidate(
                 self.PATH, first.text, release_two, names, state_dir=tmp
@@ -473,10 +537,6 @@ class BootstrapTest(unittest.TestCase):
                     self.PATH, live, release_one, _VENDOR, state_dir=tmp
                 )
             self.assertIn(_LIVE_ONLY, str(caught.exception))
-
-            entry = rm.roster_base_store_dir(tmp) / self.PATH
-            self.assertTrue(entry.is_file())
-            self.assertEqual(entry.read_text(encoding="utf-8"), release_one)
 
             release_two = _shell_of([_VENDOR[0]])
             second = rm.build_roster_candidate(
@@ -511,6 +571,26 @@ class BaseStoreTest(unittest.TestCase):
     def test_an_absent_entry_reads_as_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(rm.load_roster_base_text("agent-registry.json", tmp))
+
+    def test_the_roster_store_sits_beside_the_agent_store_at_every_root(self):
+        import editable_merge as em
+
+        home_root = Path.home() / ".claude" / "data" / "update"
+        # name | environment | argument | root
+        rows = (
+            ("environment alone", "/env/root", None, Path("/env/root")),
+            ("argument over environment", "/env/root", "/arg/root", Path("/arg/root")),
+            ("blank environment", "", None, home_root),
+        )
+        for name, env_root, state_dir, root in rows:
+            with (
+                self.subTest(name),
+                mock.patch.dict(os.environ, {"ATRIUM_UPDATE_STATE_DIR": env_root}),
+            ):
+                self.assertEqual(
+                    rm.roster_base_store_dir(state_dir), root / "base-roster"
+                )
+                self.assertEqual(em.base_store_dir(state_dir), root / "base-agents")
 
     def test_an_unknown_suffix_refuses_rather_than_guessing_a_shape(self):
         with self.assertRaises(rm.ShapeError):
