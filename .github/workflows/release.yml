@@ -81,9 +81,10 @@ jobs:
       # keep the `on: push: tags` trigger and instead PROVE that CI already
       # concluded success for this exact commit (github.sha) — the tagged commit
       # is expected to be one already merged to main, which ci.yml gates. We poll
-      # the newest `ci-pass (required)` check-run of github.sha and refuse to
-      # publish unless it concluded success. gh's built-in --jq needs no jq
-      # install (this step runs before the jq install below).
+      # the newest `ci-pass (required)` check-run of github.sha that GitHub Actions
+      # sent — any app may send a check of that name — and refuse to publish unless
+      # it concluded success. gh's built-in --jq needs no jq install (this step runs
+      # before the jq install below).
       # STEP-SCOPED GH_TOKEN (audited-safe): the token is exposed only to this
       # step's env, not the workflow/job env — the manifest-verify / tag-assert /
       # build steps below run without it. `github.token` is the keyless ambient
@@ -97,8 +98,10 @@ jobs:
           required_check="ci-pass (required)"
           # Retry: the tag push may arrive before the main-branch CI run for the
           # same SHA has finished; poll a bounded number of times.
-          attempts=20
-          sleep_seconds=30
+          # an hour: ci.yml's job limits on the longest path to ci-pass, and room for runner queues
+          # one poll a minute: a poll is one request per page, and the job token has 1,000 an hour
+          attempts=60
+          sleep_seconds=60
           for ((i = 1; i <= attempts; i++)); do
             # gh applies --jq to one page at a time → list the runs here, judge them together below
             # no pipe on this call: this shell sets no pipefail → a failed page read would go unseen
@@ -106,10 +109,12 @@ jobs:
               gh api \
                 "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
                 --paginate \
-                --jq ".check_runs[] | select(.name == \"${required_check}\")
-                      | [.started_at, .id, .conclusion] | @tsv"
+                --jq ".check_runs[]
+                      | select(.name == \"${required_check}\" and .app.slug == \"github-actions\")
+                      | [(.started_at // if .conclusion then \"\" else \"not started\" end), .id, .conclusion]
+                      | @tsv"
             )"
-            # newest run of all pages; a run still in progress has an empty conclusion
+            # newest run of all pages: "not started" sorts after every time; no conclusion → unfinished
             newest="$(LC_ALL=C sort -t $'\t' -k 1,1 -k 2,2n <<<"${runs}" | tail -n 1)"
             conclusion="${newest##*$'\t'}"
             case "${conclusion}" in

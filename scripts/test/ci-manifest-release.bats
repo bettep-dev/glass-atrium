@@ -150,20 +150,39 @@ STUB
   : >"${GH_LOG}"
 }
 
+# sleep stub: logs the seconds to SLEEP_LOG and puts the pages of GH_PAGES/next in place.
+write_sleep_stub() {
+  cat >"${WORK}/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"${SLEEP_LOG:?}"
+for page in "${GH_PAGES:?}"/next/*.json; do
+  [[ ! -e "${page}" ]] || mv -f -- "${page}" "${GH_PAGES}/"
+done
+STUB
+  chmod +x "${WORK}/bin/sleep"
+  export SLEEP_LOG="${WORK}/sleep.log" GH_PAGES="${WORK}/pages"
+  : >"${SLEEP_LOG}"
+  mkdir -p -- "${GH_PAGES}/next"
+}
+
 # Write page <n> of the tagged commit's check runs: 29 of other checks, a red one started last among
-# them, and with <run> = `<id>@<time>=<conclusion>` one of check <name>. No conclusion: still running.
+# them, and with <run> = `<id>@<time>=<conclusion>` one of check <name>, sent by GitHub Actions or by
+# the app <run> ends in as `:<slug>`. No conclusion: still running; no time either: not started yet.
 # <run> `unreadable`: a page GitHub fails to serve.
 write_check_run_page() {
   local page="${GH_PAGES}/$1.json"
   if [[ "$3" == unreadable ]]; then : >"${page}"; return; fi
   jq -n --arg check "$2" --arg run "$3" '
-    def check_run($id; $name; $time; $conclusion): {id: $id, name: $name,
-      status: (if $conclusion then "completed" else "in_progress" end),
-      conclusion: $conclusion, started_at: "2026-12-27T\($time)Z"};
-    [range(1; 29) | check_run(58211460000 + .; "test: bats (\(.))"; "13:40:07"; "success")]
-    + [check_run(58211469999; "test: monitor"; "23:10:52"; "failure")]
-    + [$run | capture("^(?<id>[0-9]+)@(?<time>[0-9:]+)=(?<conclusion>[a-z_]*)$")
-        | check_run(.id | tonumber; $check; .time; if .conclusion == "" then null else .conclusion end)]
+    def check_run($id; $name; $time; $conclusion; $app): {id: $id, name: $name,
+      status: (if $conclusion then "completed" elif $time then "in_progress" else "queued" end),
+      conclusion: $conclusion, started_at: (if $time then "2026-12-27T\($time)Z" else null end),
+      app: {slug: $app}};
+    def text_or_null: if . == "" then null else . end;
+    [range(1; 29) | check_run(58211460000 + .; "test: bats (\(.))"; "13:40:07"; "success"; "github-actions")]
+    + [check_run(58211469999; "test: monitor"; "23:10:52"; "failure"; "github-actions")]
+    + [$run | capture("^(?<id>[0-9]+)@(?<time>[0-9:]*)=(?<conclusion>[a-z_]*)(:(?<app>[a-z-]+))?$")
+        | check_run(.id | tonumber; $check; .time | text_or_null; .conclusion | text_or_null;
+            .app // "github-actions")]
     | {check_runs: .}
   ' >"${page}"
 }
@@ -278,30 +297,72 @@ get_uploaded_assets() {
   done
 }
 
-@test "release: the newest run of CI's required check decides, whichever page of check runs holds it" {
-  local check row name first second want text
+# Minutes: the job limits on the longest `needs:` path of ci.yml that ends in ci-pass, GitHub's
+# default limit for a job that states none.
+# Returns: 1 when the ci-pass job names no needed job.
+get_longest_ci_path() {
+  awk '
+    function get_path(job,   i, n, needed, longest, minutes) {
+      n = split(needs[job], needed, " ")
+      for (i = 1; i <= n; i++) {
+        minutes = get_path(needed[i])
+        if (minutes > longest) longest = minutes
+      }
+      return (job in limit ? limit[job] : 360) + longest
+    }
+    /^jobs:$/ { in_jobs = 1 }
+    !in_jobs { next }
+    in_list && /^      - / { needs[job] = needs[job] " " $2; next }
+    { in_list = 0 }
+    /^  [a-z][a-z0-9-]*:$/ { job = $1; sub(/:$/, "", job) }
+    /^    timeout-minutes: / { limit[job] = $2 }
+    /^    needs:$/ { in_list = 1 }
+    /^    needs: / { gsub(/needs:|[][,]/, " "); needs[job] = $0 }
+    END { if (needs["ci-pass"] == "") exit 1; print get_path("ci-pass") }
+  ' "${CI_YML}"
+}
+
+@test "release: the wait for CI's required check outlasts the job limits on its longest path" {
+  local limits waited
+  limits="$(get_longest_ci_path)"
+  write_gh_stub
+  write_sleep_stub
+  write_check_run_page 1 "$(get_job_name "${CI_YML}" ci-pass)" "58211461071@14:02:11="
+  run_step "${RELEASE_YML}" require-ci-green
+  [[ "${status}" -eq 1 && "${output}" == *"within the poll window"* ]] || { echo "${output}"; return 1; }
+  waited="$(awk '{ seconds += $1 } END { print seconds / 60 }' "${SLEEP_LOG}")"
+  awk -v waited="${waited}" -v limits="${limits}" 'BEGIN { exit !(waited > limits) }' \
+    || { echo "waited ${waited} min, the job limits add up to ${limits} min"; return 1; }
+}
+
+@test "release: the newest run of CI's required check that GitHub Actions sent decides" {
+  local check row name first second later want text
   check="$(get_job_name "${CI_YML}" ci-pass)"
   write_gh_stub
-  printf '#!/usr/bin/env bash\n' >"${WORK}/bin/sleep"
-  chmod +x "${WORK}/bin/sleep"
-  export GH_PAGES="${WORK}/pages"
-  mkdir -- "${GH_PAGES}"
-  # <condition>|<run on page 1>|<run on page 2>|<exit>|<text>
+  write_sleep_stub
+  # <condition>|<run on page 1>|<run on page 2>|<run on page 2 after the first wait>|<exit>|<text>
   local -a table=(
-    "green on the second page||58211461071@14:02:11=success|0|ok: ${check} concluded success"
-    "red on the second page||58211461071@14:02:11=failure|1|concluded 'failure' (not success)"
-    "red on the second page, an older green on the first|58211461070@14:02:11=success|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
-    "green on the first page, an older red on the second|58211461071@15:20:43=success|58211461070@14:02:11=failure|0|ok: ${check} concluded success"
+    "green on the second page||58211461071@14:02:11=success||0|ok: ${check} concluded success"
+    "red on the second page||58211461071@14:02:11=failure||1|concluded 'failure' (not success)"
+    "red on the second page, an older green on the first|58211461070@14:02:11=success|58211461071@15:20:43=failure||1|concluded 'failure' (not success)"
+    "green on the first page, an older red on the second|58211461071@15:20:43=success|58211461070@14:02:11=failure||0|ok: ${check} concluded success"
     # one more digit in the later id
-    "a green and a later red of one start time|99999999999@14:02:11=success|100000000000@14:02:11=failure|1|concluded 'failure' (not success)"
-    "still running on the second page, an older green on the first|58211461070@14:02:11=success|58211461071@15:20:43=|1|within the poll window"
-    "no run of the check on either page|||1|within the poll window"
-    "green on the first page, the second one unreadable|58211461071@14:02:11=success|unreadable|1|HTTP 502"
+    "a green and a later red of one start time|99999999999@14:02:11=success|100000000000@14:02:11=failure||1|concluded 'failure' (not success)"
+    "still running beside an older green, then red|58211461070@14:02:11=success|58211461071@15:20:43=|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
+    "not started beside an older green, then red|58211461070@14:02:11=success|58211461071@=|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
+    "not started beside an older red, then green|58211461070@14:02:11=failure|58211461071@=|58211461071@15:20:43=success|0|ok: ${check} concluded success"
+    "a finished green without a start time beside a red|58211461070@14:02:11=failure|58211461071@=success||1|concluded 'failure' (not success)"
+    "no run of the check on either page||||1|within the poll window"
+    "green from another app alone, then red from GitHub Actions||58211461071@14:02:11=success:release-helper|58211461072@14:09:30=failure|1|concluded 'failure' (not success)"
+    "green from another app beside an older red|58211461070@14:02:11=failure|58211461071@15:20:43=success:release-helper||1|concluded 'failure' (not success)"
+    "red from another app beside an older green|58211461070@14:02:11=success|58211461071@15:20:43=failure:release-helper||0|ok: ${check} concluded success"
+    "green on the first page, the second one unreadable|58211461071@14:02:11=success|unreadable||1|HTTP 502"
   )
   for row in "${table[@]}"; do
-    IFS='|' read -r name first second want text <<<"${row}"
+    IFS='|' read -r name first second later want text <<<"${row}"
     write_check_run_page 1 "${check}" "${first}"
     write_check_run_page 2 "${check}" "${second}"
+    if [[ -n "${later}" ]]; then write_check_run_page next/2 "${check}" "${later}"; fi
     run_step "${RELEASE_YML}" require-ci-green
     [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
       || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
