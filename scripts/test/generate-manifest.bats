@@ -429,7 +429,7 @@ SHIM
 }
 
 # T1b — the four executable-suite roots must bundle so the daemon-apply preflight
-# can run the suite from the installed tree; of monitor/test only the answer-settings examples
+# can run the suite from the installed tree; of monitor/test only the shared examples
 # ship (SHIPPED_EXAMPLE_ROWS). Seeds one .bats per root (+ a test_*.py under autoagent) and a
 # monitor/test .test.ts decoy —
 # the .test.ts is the trap a blanket (^|/)test/ drop would leak.
@@ -518,12 +518,15 @@ CATCH_RATE_ROWS=(
   assert_rows_in_files "${CATCH_RATE_ROWS[@]}"
 }
 
-# Row = "<name>|<path>|<want>": of monitor/test only the answer-settings examples ship, at any depth,
-# and every other exclusion holds among them.
+# Row = "<name>|<path>|<want>": of monitor/test only the shared examples ship, the answer-settings folder at any depth
+# and two files by their whole name, and every other exclusion holds among them.
 SHIPPED_EXAMPLE_ROWS=(
   "example|monitor/test/fixtures/answer-settings/deny.txt|present"
   "example in a subfolder|monitor/test/fixtures/answer-settings/halves/own/switch|present"
   "folder sharing the examples' name prefix|monitor/test/fixtures/answer-settings-other/deny.txt|absent"
+  "digest examples|monitor/test/fixtures/held-call-digests.json|present"
+  "unlock examples|monitor/test/fixtures/unlock-challenges.json|present"
+  "file sharing an example file's name prefix|monitor/test/fixtures/unlock-challenges.json.orig|absent"
   "another fixture|monitor/test/fixtures/payloads.json|absent"
   "dashboard suite|monitor/test/dash.test.ts|absent"
   "archive among the examples|monitor/test/fixtures/answer-settings/archive/deny.txt|absent"
@@ -531,7 +534,7 @@ SHIPPED_EXAMPLE_ROWS=(
   "dashboard suite among the examples|monitor/test/fixtures/answer-settings/reader.test.ts|absent"
 )
 
-@test "generate: of monitor/test only the answer-settings examples enter files[]" {
+@test "generate: of monitor/test only the shared examples enter files[]" {
   assert_rows_in_files "${SHIPPED_EXAMPLE_ROWS[@]}"
 }
 

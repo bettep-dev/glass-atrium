@@ -249,11 +249,14 @@ render_job() {
 
   case "${job}" in
     monitor)
-      args_xml="$(arg_xml "${E_NODE}" "${E_MONITOR}/dist/server/main.js")"
+      # Node's debugger opens at SIGUSR1 or by launchd's own NODE_OPTIONS, both open to any process of the account → both shut
+      args_xml="$(arg_xml "${E_NODE}" --disable-sigusr1 --no-inspect "${E_MONITOR}/dist/server/main.js")"
       # TZ/PGTZ=UTC pin the server clock; [meta].timezone applies to schedules
+      # NODE_OPTIONS: an empty one in place of launchd's, which could also load code into the monitor
       env_xml="$(
         env_kv HOME "${E_HOME}"
         env_kv NODE_ENV production
+        env_kv NODE_OPTIONS ""
         env_kv PATH "${E_PATH}"
         env_kv PGTZ UTC
         env_kv TZ UTC
