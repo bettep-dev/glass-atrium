@@ -58,6 +58,8 @@ ANSWER_SETTINGS_SYSTEM="$(/usr/bin/env -i /usr/bin/uname -s 2>/dev/null)" || ANS
 readonly ANSWER_SETTINGS_SYSTEM
 
 # set_permission_answer_settings — reads the settings by their fixed path and sets the answer:
+#   ANSWER_SETTINGS_FAULT        why the level is off: file, the settings cannot be vouched for; half, the account's half is
+#                                missing or does not match; empty when the file itself says off, or the level is not off
 #   ANSWER_SETTINGS_LEVEL        off, deny or deny-and-allow; everything below is empty when off
 #   ANSWER_SETTINGS_PORT         the monitor's port
 #   ANSWER_SETTINGS_KEYS         one "<pending|active> <credential id> <public key>" line per key
@@ -70,6 +72,8 @@ set_permission_answer_settings() {
   local home uid
   delete_answer_settings
   [[ "${ANSWER_SETTINGS_SYSTEM}" == Darwin ]] || return 0
+  # without the account's home or number its half cannot be found
+  ANSWER_SETTINGS_FAULT=half
   home="$(get_answer_settings_home)"
   [[ "${home}" == /* ]] || return 0
   uid="$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null)" || return 0
@@ -86,6 +90,7 @@ get_answer_settings_home() {
 }
 
 delete_answer_settings() {
+  ANSWER_SETTINGS_FAULT=""
   ANSWER_SETTINGS_LEVEL=off
   ANSWER_SETTINGS_PORT=""
   ANSWER_SETTINGS_KEYS=""
@@ -112,13 +117,19 @@ set_answer_settings_from() {
 
 # set_answer_settings_judgment — the judgment itself, on the arguments of set_answer_settings_from
 set_answer_settings_judgment() {
-  local system_uid="$1" account_uid="$2" halves="$3" file="$4" switch_digest="" check_digest=""
+  local system_uid="$1" account_uid="$2" halves="$3" file="$4" fault="" switch_digest="" check_digest=""
   shift 4
   # shellcheck disable=SC2310  # each status is a verdict
-  if ! set_answer_settings_stored "${system_uid}" "${file}" "$@" \
-    || [[ "${ANSWER_SETTINGS_LEVEL}" == off ]] \
-    || ! is_answer_settings_half "${account_uid}" "${halves}/switch" "${switch_digest}"; then
+  if ! set_answer_settings_stored "${system_uid}" "${file}" "$@"; then
+    fault="file"
+  elif [[ "${ANSWER_SETTINGS_LEVEL}" != off ]] \
+    && ! is_answer_settings_half "${account_uid}" "${halves}/switch" "${switch_digest}"; then
+    fault="half"
+  fi
+  if [[ -n "${fault}" || "${ANSWER_SETTINGS_LEVEL}" == off ]]; then
     delete_answer_settings
+    # shellcheck disable=SC2034  # read by the sourcing hook
+    ANSWER_SETTINGS_FAULT="${fault}"
     return 0
   fi
   # shellcheck disable=SC2310  # each status is a verdict
