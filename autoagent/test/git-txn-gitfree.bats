@@ -116,20 +116,12 @@ _inode_of() {
   printf '%s\n' "${ino}"
 }
 
-# apply_twice SECOND_BODY — a landed transaction, then the target holding SECOND_BODY (or, empty, its
-# pre-apply bytes again), then a second transaction into the same backup dir.
-apply_twice() {
-  local pass
-  for pass in 1 2; do
-    git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
-      "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
-    [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]] || return 1
-    if [[ "${pass}" -eq 1 && -n "$1" ]]; then
-      printf '%s\n' "$1" >"${TARGET}"
-    elif [[ "${pass}" -eq 1 ]]; then
-      cp -- "${PRISTINE}" "${TARGET}"
-    fi
-  done
+# apply_to_body BODY — a target holding BODY, then one landed transaction into the shared backup dir.
+apply_to_body() {
+  printf '%s\n' "$1" >"${TARGET}"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -502,23 +494,21 @@ SHIM
 }
 
 # ---------------------------------------------------------------------------
-# (9b) output contract: GIT_TXN_BEFORE_IMAGE publishes the captured anchor path
-#      BEFORE the verify callback runs, so the verify predicate reads the exact
-#      captured path instead of re-deriving <backup_dir>/<basename>.bak by
-#      convention (a dual derivation that can silently drift).
+# (9a) a before-image an earlier transaction left there is never copied over
 # ---------------------------------------------------------------------------
 @test "a second transaction into the same backup dir uses an equal before-image again and never copies over another one" {
   # equal bytes: the one image stands for both
-  apply_twice ''
-  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
+  apply_to_body '# First body'
+  apply_to_body '# First body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# First body' ]
   [ ! -e "${BACKUP_DIR}/probe.md.bak.1" ]
 
   # other bytes: each image keeps its own, the current one under the name every reader uses
-  printf '%s\n' '# Third body' >"${TARGET}"
-  apply_twice '# Fourth body'
-  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak.1"
-  [ "$(cat "${BACKUP_DIR}/probe.md.bak.2")" = '# Third body' ]
-  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Fourth body' ]
+  apply_to_body '# Second body'
+  apply_to_body '# Third body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.1")" = '# First body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.2")" = '# Second body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Third body' ]
   [ "${GIT_TXN_BEFORE_IMAGE}" = "${BACKUP_DIR}/probe.md.bak" ]
 }
 
@@ -534,6 +524,12 @@ SHIM
   [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Earlier body' ]
 }
 
+# ---------------------------------------------------------------------------
+# (9b) output contract: GIT_TXN_BEFORE_IMAGE publishes the captured anchor path
+#      BEFORE the verify callback runs, so the verify predicate reads the exact
+#      captured path instead of re-deriving <backup_dir>/<basename>.bak by
+#      convention (a dual derivation that can silently drift).
+# ---------------------------------------------------------------------------
 @test "GIT_TXN_BEFORE_IMAGE: captured anchor published before verify runs" {
   GIT_TXN_RC=999
   GIT_TXN_BEFORE_IMAGE="stale-from-a-previous-txn"

@@ -1285,7 +1285,7 @@ repair_or_exit() {
 # trap is cleared so the lock is released once. An apply that cannot be undone here keeps its journal.
 stop_on_signal() {
     trap '' INT TERM
-    if [[ -n "${APPLY_JOURNAL}" && -e "${APPLY_JOURNAL}" ]]; then
+    if [[ -e "${APPLY_JOURNAL}" ]]; then
         # shellcheck disable=SC2310  # the helper reports; the next run settles what is left
         repair_unfinished_apply "${APPLY_JOURNAL}" || true # GA-ABSORB[handled@report_unrepaired]: named ERROR there, and the journal stays for the next run
     fi

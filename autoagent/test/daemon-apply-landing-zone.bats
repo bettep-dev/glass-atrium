@@ -93,6 +93,17 @@ build_psql_masked_stub() {
   done
 }
 
+# hold — stop a stand-in inside its call: LZ_READY appears, and the call goes on once LZ_RESUME does
+# (a BOUNDED wait, so an aborted test strands no stand-in). The git and psql stand-ins both carry it.
+hold() {
+  local j=0
+  : >"${LZ_READY}"
+  while [[ ! -e "${LZ_RESUME}" && "${j}" -lt 300 ]]; do
+    sleep 0.1
+    j=$((j + 1))
+  done
+}
+
 # build_git_apply_shim — write an allow-only-apply `git` into the stub dir:
 # `git [-C <dir>] apply …` execs the REAL git; EVERY other subcommand hard-fails
 # to stderr + rc 97 (precedent: git-txn-gitfree.bats). This closes the runtime
@@ -100,9 +111,8 @@ build_psql_masked_stub() {
 # the daemon now breaks its test loudly instead of silently succeeding.
 # LZ_AT names what happens at the one git call that writes the target (it alone
 # carries --include); unset → plain pass-through:
-#   before-write / after-write → hold there: LZ_READY appears, and the call goes on
-#     once LZ_RESUME does (a BOUNDED wait, so an aborted test strands no shim); a
-#     call held before its write does not write for a run that was killed
+#   before-write / after-write → hold there; a call held before its write does not
+#     write for a run that was killed
 #   torn          → cut the target short and fail
 #   break-restore → write it, change a protected line and lock the folder, so the
 #     verify fails and the restore after it fails too
@@ -113,14 +123,7 @@ build_git_apply_shim() {
 #!/usr/bin/env bash
 sub="\${1:-}"
 [[ "\${sub}" == "-C" ]] && sub="\${3:-}"
-hold() {
-  : >"\${LZ_READY}"
-  j=0
-  while [[ ! -e "\${LZ_RESUME}" && "\${j}" -lt 300 ]]; do
-    sleep 0.1
-    j=\$((j + 1))
-  done
-}
+$(declare -f hold)
 if [[ "\${sub}" == "apply" ]]; then
   target=""
   for arg in "\$@"; do
@@ -154,16 +157,10 @@ EOF
 # there fails its read), and LZ_AT names what happens at the status update: flip →
 # hold, then fail · flipped → update, then hold · flip-error → fail.
 install_psql_stub() {
-  cat >"$1/psql" <<'STUB'
-#!/usr/bin/env bash
-hold() {
-  local j=0
-  : >"${LZ_READY}"
-  while [[ ! -e "${LZ_RESUME}" && "${j}" -lt 300 ]]; do
-    sleep 0.1
-    j=$((j + 1))
-  done
-}
+  {
+    printf '#!/usr/bin/env bash\n'
+    declare -f hold
+    cat <<'STUB'
 sql="$(cat)"
 case "${sql}" in
   *"SELECT status FROM"*)
@@ -191,6 +188,7 @@ case "${sql}" in
 esac
 exit 0
 STUB
+  } >"$1/psql"
   chmod +x "$1/psql"
 }
 
@@ -243,8 +241,8 @@ setup() {
 }
 
 teardown() {
-  # Reap a straggler daemon from the SIGTERM test if an assertion aborted that
-  # test between spawn and its bounded reap (best-effort; pid is our own child).
+  # Reap a straggler daemon if a test was aborted between cut_apply's spawn and its
+  # bounded reap (best-effort; pid is our own child).
   [[ -n "${DAEMON_PID:-}" ]] && kill -9 "${DAEMON_PID}" 2>/dev/null || true
   DAEMON_PID=""
   # Restore traversable perms across the tree first: the read_error test chmod
@@ -827,9 +825,7 @@ build_cut_fixture() {
 # stand-ins), send SIGNAL to that one process, release the hold and reap it into CUT_STATUS.
 # The hold comes off after the signal: bash runs a trap only once its foreground child has ended.
 cut_apply() {
-  local ready="${WORK}/hold.ready" resume="${WORK}/hold.resume" i=0
-  if ga_guard_path "${ready}"; then rm -f -- "${ready:?}"; fi
-  if ga_guard_path "${resume}"; then rm -f -- "${resume:?}"; fi
+  local ready="${REPORTS%/*}/hold.ready" resume="${REPORTS%/*}/hold.resume" i=0
   set_apply_command
   LZ_AT="$1" LZ_READY="${ready}" LZ_RESUME="${resume}" \
     "${APPLY_COMMAND[@]}" --proposal-id "${PROPOSAL_ID}" "${GRADUATION_ARGS[@]}" \
@@ -885,12 +881,10 @@ applied_row_count() {
     IFS='|' read -r name point is_written outcome <<<"${row}"
     build_cut_fixture "${point}"
     cut_apply "${point}" KILL
-    if ((is_written)); then
-      grep -q 'inserted editable line' "${AGENTS}/probe.md" || {
-        echo "${name}: fixture: the target was not written before the kill"
-        return 1
-      }
-    fi
+    [[ "$(grep -c 'inserted editable line' "${AGENTS}/probe.md")" -eq "${is_written}" ]] || {
+      echo "${name}: fixture: the kill did not leave the target as the row says"
+      return 1
+    }
 
     run_batch
     [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 1 && "${output}" == *"${outcome}"* ]] || {
@@ -1012,10 +1006,11 @@ applied_row_count() {
   build_cut_fixture refused
   cut_apply flip KILL
   cp -Rp -- "${WORK}/refused" "${WORK}/killed"
+  KILLED_JOURNAL="${WORK}/killed/${JOURNAL#"${WORK}/refused/"}"
   for row in "${rows[@]}"; do
     IFS='|' read -r name change cause <<<"${row}"
     cp -p -- "${WORK}/killed/agents/probe.md" "${AGENTS}/probe.md"
-    cp -p -- "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/"* "${JOURNAL%/*}/"
+    cp -p -- "${KILLED_JOURNAL%/*}/"* "${JOURNAL%/*}/"
     printf 'pending' >"${WORK}/status"
     cp -p -- "${PRISTINE_SNAPSHOT}" "${WORK}/outside.md"
     "${change}"
@@ -1044,10 +1039,9 @@ lock_journal() {
   cp -p -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
   chmod -- a-w "${JOURNAL%/*}"
 }
-cut_journal() { head -n 3 -- "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/apply.journal" >"${JOURNAL}"; }
+cut_journal() { head -n 3 -- "${KILLED_JOURNAL}" >"${JOURNAL}"; }
 misdirect_journal() {
-  awk -v path="${WORK}/outside.md" 'NR == 2 { $0 = path } { print }' \
-    "${WORK}/killed/agents-bak/2026-06-26_p${PROPOSAL_ID}/apply.journal" >"${JOURNAL}"
+  awk -v path="${WORK}/outside.md" 'NR == 2 { $0 = path } { print }' "${KILLED_JOURNAL}" >"${JOURNAL}"
 }
 
 @test "a restore that failed is not tried again by a later run; the before-image back in place settles it" {
