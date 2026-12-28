@@ -107,10 +107,11 @@ function getPath(url: URL): string {
 }
 
 function getRead(url: URL): unknown {
-  const { items, sessions, orders, resumes } = page.fixture;
+  const { items, sessions, orders, resumes, relays } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
+  if (path === "/orders" && kind === "relay") return { ...relays, nextCursor: null };
   if (path === "/orders") {
     const ids = url.searchParams.get("sessionIds")?.split(",");
     return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
@@ -360,6 +361,49 @@ describe("Show more on a slow link, with the page's own check answered first", (
 
     assert.equal(getRefused().length, 2);
   });
+});
+
+describe("a relay to three sessions, received by some of them", () => {
+  const RELAY = /Relay from harbor/;
+  const firstId = RELAY_ROW_IDS.several;
+  const ALL_THREE = (["meadow", "atrium", "quartz"] as const).map((name, index) => `${FIXTURE_SESSION_IDS[name].slice(0, 8)} #${firstId + index}`);
+  // each To line of the open sheet: the session's id and its copy's number
+  const getRecipients = () => document.body.textContent!.match(/[0-9a-f]{8} #\d+/g);
+
+  test("its row counts every session it went to and how many received it, and its sheet has a To line for each", async () => {
+    page.fixture = getRelayRowFixture();
+    await openPage();
+    const row = getName(getControl(RELAY));
+
+    await press(RELAY);
+
+    assert.match(row, /to 3 sessions: .*, 1 of 3, /);
+    assert.deepEqual(getRecipients(), ALL_THREE);
+  });
+
+  const isListRead = (url: URL) => getPath(url) === "/items";
+  const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
+  const checks = [
+    { name: "its first session has received it, the list read landing first", from: 0, to: 1, isLate: isRelayRead },
+    { name: "its first session has received it, the relay read landing first", from: 0, to: 1, isLate: isListRead },
+    { name: "its last two sessions have received it, the relay read landing first", from: 1, to: 3, isLate: isListRead },
+  ];
+  for (const check of checks) {
+    test(`its open sheet stays and names all three throughout a check that finds ${check.name}`, async () => {
+      page.fixture = getRelayRowFixture(check.from);
+      await openPage(`#queue?item=${firstId}`);
+      const getDrawn = watchText();
+      page.fixture = getRelayRowFixture(check.to);
+      const land = holdReads(check.isLate);
+      await checkPage();
+      const whileLate = getRecipients();
+
+      await land();
+
+      assert.deepEqual({ whileLate, landed: getRecipients() }, { whileLate: ALL_THREE, landed: ALL_THREE });
+      assert.doesNotMatch(getDrawn(), /This relay left the list|to 2 sessions/);
+    });
+  }
 });
 
 describe("a list of more open items than one read brings, every one of them loaded", () => {

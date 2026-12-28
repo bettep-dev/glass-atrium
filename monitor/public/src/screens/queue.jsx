@@ -489,11 +489,17 @@ function getListGroupsQ(items, reads, filter, ids) {
 	return [...getGroupsQ(visible), ...getDoneGroupsQ(getDoneRowsQ(reads, visible, { filter, ids }))];
 }
 
-// the open list leaves a redacted copy out → a send on its way holding one takes its missing copies from the relay read (layout §1)
+// ponytail: a send older than the loaded relay pages shows the list's copies alone until Show more reads it; upgrade = the list read answers each send whole
+/**
+ * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
+ * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
+ */
 function getOpenItemsQ(items, relays) {
 	const ids = new Set(items.map((item) => item.id));
+	const listedSends = new Set(items.map(getFoldKeyQ));
+	const isRedactedOnWay = (copies) => copies.some((copy) => copy.relay.redaction !== null) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
 	const added = getFoldedRowsQ(relays)
-		.filter((row) => row.copies.some((copy) => copy.relay.redaction !== null) && row.copies.some((copy) => getRelayOutcomeQ(copy) === null))
+		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
 		.flatMap((row) => row.copies)
 		.filter((copy) => !ids.has(copy.id));
 	return [...items, ...added];
