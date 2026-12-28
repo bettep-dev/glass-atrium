@@ -35,7 +35,14 @@ class ShapeError(RosterMergeError):
 
 
 class VocabularyError(RosterMergeError):
-    """A resolved member lies outside the closed vocabulary."""
+    """A resolved member lies outside the closed vocabulary.
+
+    ``notices`` holds what the declined merge had to say: no candidate carries it.
+    """
+
+    def __init__(self, message: str, notices: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.notices = notices
 
 
 # -- shape selection ---------------------------------------------------------
@@ -339,6 +346,7 @@ def _assert_vocabulary(
     resolved: dict[str, dict[str, object]],
     release: dict[str, dict[str, object]],
     agent_names: object,
+    notices: tuple[str, ...],
 ) -> None:
     """Refuse a resolved member outside the release roster ∪ the on-disk bodies.
 
@@ -354,7 +362,8 @@ def _assert_vocabulary(
             if name not in allowed:
                 raise VocabularyError(
                     f"{slot}: resolved member {name!r} is outside the release "
-                    "roster united with the on-disk agent bodies"
+                    "roster united with the on-disk agent bodies",
+                    notices,
                 )
 
 
@@ -406,9 +415,10 @@ def build_roster_candidate(
         )
         notices.append(
             f"ROSTER BOOTSTRAP: {roster_path} had no base entry — the installed file "
-            "is the base for this run: a value that differs takes the release's, and "
-            "a name only the installed file carries is kept, even one the release "
-            "removed"
+            "stands in as the base: a value that differs takes the release's, and a "
+            "name only the installed file carries is kept, even one the release "
+            "removed. If this run declines the file, a later run merges it that way "
+            "without another notice"
         )
     resolved = {
         slot: _resolve_members(
@@ -416,7 +426,7 @@ def build_roster_candidate(
         )
         for slot, members in release_slots.items()
     }
-    _assert_vocabulary(resolved, release_slots, agent_names)
+    _assert_vocabulary(resolved, release_slots, agent_names, tuple(notices))
     return RosterCandidate(
         path=roster_path,
         text=set_slot_members(release_text, resolved, shape),
@@ -454,6 +464,11 @@ def _get_agent_names(agents_dir: str | None) -> list[str]:
     return sorted(path.stem for path in Path(agents_dir).glob("*.md"))
 
 
+def _print_notices(notices: tuple[str, ...]) -> None:
+    for notice in notices:
+        print(notice, file=sys.stderr)
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     try:
         candidate = build_roster_candidate(
@@ -467,13 +482,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             state_dir=args.state_dir,
         )
     except VocabularyError as exc:
+        _print_notices(exc.notices)
         print(f"ROSTER REFUSED: {args.target}: {exc}", file=sys.stderr)
         return EXIT_VOCABULARY
     except ShapeError as exc:
         print(f"ROSTER REFUSED: {args.target}: {exc}", file=sys.stderr)
         return EXIT_SHAPE
-    for notice in candidate.notices:
-        print(notice, file=sys.stderr)
+    _print_notices(candidate.notices)
     Path(args.out).write_text(candidate.text, encoding="utf-8")
     print(f"verdict=ok path={candidate.path} bootstrap={int(candidate.bootstrapped)}")
     return EXIT_OK

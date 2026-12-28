@@ -20,7 +20,8 @@ Covered behaviors:
     release-side removal, after a DECLINED first run too;
   * the base entry's key -> the manifest-relative path under the sibling root;
   * the base store's root -> the one the agent base store resolves;
-  * the thin CLI -> a written candidate and a named vocabulary refusal.
+  * the thin CLI -> a written candidate, a named vocabulary refusal, and the
+    missing base entry named on both.
 
 Run with either runner:
     uv run --with pytest pytest autoagent/test/test_roster_merge.py -v
@@ -607,7 +608,7 @@ class CliTest(unittest.TestCase):
             code = rm.main(argv)
         return code, out.getvalue(), err.getvalue()
 
-    def _plan(self, tmp, live_names, release_names, agent_names):
+    def _plan(self, tmp, live_names, release_names, agent_names, *, has_base=True):
         root = Path(tmp)
         (root / "agents").mkdir()
         for name in agent_names:
@@ -615,6 +616,7 @@ class CliTest(unittest.TestCase):
         (root / "live.sh").write_text(_shell_of(live_names), encoding="utf-8")
         (root / "release.sh").write_text(_shell_of(release_names), encoding="utf-8")
         (root / "base.sh").write_text(_shell_of(_VENDOR), encoding="utf-8")
+        base = ["--base", str(root / "base.sh")] if has_base else []
         return self._run(
             [
                 "plan",
@@ -624,8 +626,7 @@ class CliTest(unittest.TestCase):
                 str(root / "live.sh"),
                 "--release",
                 str(root / "release.sh"),
-                "--base",
-                str(root / "base.sh"),
+                *base,
                 "--out",
                 str(root / "candidate.sh"),
                 "--agents-dir",
@@ -651,6 +652,23 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, rm.EXIT_VOCABULARY)
             self.assertIn(_LIVE_ONLY, err)
             self.assertFalse((Path(tmp) / "candidate.sh").exists())
+
+    def test_plan_names_a_missing_base_entry_whether_it_merges_or_declines(self):
+        live = [*_VENDOR, _LIVE_ONLY]
+        for has_base in (True, False):
+            for agent_names, verdict in (
+                (live, rm.EXIT_OK),
+                (_VENDOR, rm.EXIT_VOCABULARY),
+            ):
+                with (
+                    self.subTest(has_base=has_base, verdict=verdict),
+                    tempfile.TemporaryDirectory() as tmp,
+                ):
+                    code, _, err = self._plan(
+                        tmp, live, _VENDOR, agent_names, has_base=has_base
+                    )
+                    self.assertEqual(code, verdict)
+                    self.assertEqual("had no base entry" in err, not has_base, err)
 
 
 @unittest.skipIf(rm is None, f"roster_merge import failed: {_IMPORT_ERROR}")
