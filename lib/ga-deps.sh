@@ -1240,8 +1240,7 @@ ga_detect_claude_cli() {
 # (→ ~/.local/bin/claude) only when the file has the recorded sha256 (GA_CLAUDE_INSTALL_SHA256). A
 # failed fetch, another script under the same address and a machine with no sha256 tool each print one
 # line and return non-zero with nothing run; otherwise the installer's own status.
-# WARN: at the start of a line → classify_step_log shows it whatever the step's status (the npm fallback
-# ends the step with success).
+# WARN: marks a line as a warning for classify_step_log; the npm fallback ends the step with success.
 ga_claude_native_install() {
   local version="$1" script digest rc=1
   script="$(mktemp)" || return 1
