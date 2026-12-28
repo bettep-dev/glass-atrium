@@ -48,7 +48,7 @@ type RegionState = Record<string, unknown>;
 // the state a Retry on a cold failure produces — putRegionRequest keeps the error and flips status to 'loading'
 function getColdRetryState(): RegionState {
   const initial = realUi.INITIAL_REGION_STATE as RegionState;
-  const down = { ...initial, status: "error", data: null, error: "HTTP 503 Service Unavailable — down", busy: false };
+  const down = { ...initial, status: "error", data: null, error: "HTTP 503 Service Unavailable — down", busy: false, key: "retry" };
   const putRegionRequest = realUi.putRegionRequest as (state: RegionState, key: string, request: object) => RegionState;
   return putRegionRequest(down, "retry", new AbortController());
 }

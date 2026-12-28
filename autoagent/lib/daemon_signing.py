@@ -146,21 +146,23 @@ def get_key(*, should_create: bool = False) -> bytes:
 
 
 def _create_key(dir_fd: int) -> None:
-    """A fresh key, exclusive-created → a racing writer keeps the first one."""
-    try:
-        fd = os.open(
-            KEY_FILE_NAME,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-            dir_fd=dir_fd,
-        )
-    except FileExistsError:
+    """A fresh key, written whole under a temporary name and then linked to its own: a failed write
+    leaves no key, and a link never replaces one → a racing writer keeps the first.
+    The temporary name ends in the key's own → the hooks' key-file rules hold for both."""
+    if KEY_FILE_NAME in os.listdir(dir_fd):
         return
+    temp = f".{os.urandom(6).hex()}.{KEY_FILE_NAME}"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
-        os.write(fd, (os.urandom(32).hex() + "\n").encode("ascii"))
-        os.fsync(fd)
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(os.urandom(32).hex() + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        with contextlib.suppress(FileExistsError):
+            os.link(temp, KEY_FILE_NAME, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     finally:
-        os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp, dir_fd=dir_fd)
 
 
 def _get_message(purpose: str, fields: Mapping[str, object]) -> bytes:
