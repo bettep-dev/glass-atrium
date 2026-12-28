@@ -6,9 +6,11 @@
 #       → emits RESULT: PASS|FAIL on stdout, exit 0/1
 #   (3) --post-commit <file>: legacy-compat alias
 # Exit codes (autoagents-eval.sh-scoped; daemon-apply.sh owns a different 4/5/6):
-#   0 = PASS or nothing to eval · 1 = FAIL (eval verdict, preflight, or claude run)
+#   0 = PASS or nothing to eval · 1 = FAIL (eval verdict, no verdict in the answer's first line,
+#   preflight, or claude run)
 #   4 = claude binary not found · 5 = git status failed on the default-mode scan
-#   6 = shared path guard (scripts/lib/path-guard.sh) missing — nothing is scanned
+#   6 = shared path guard (scripts/lib/path-guard.sh) or config accessors
+#   (scripts/lib/atrium-config.sh) missing — nothing is scanned
 #
 # why this arg combo (the headless `claude -p` eval invocation further below):
 #   --tools "Read,Glob,Grep" → Write-less by design: a read-only eval needs no write tool
@@ -32,6 +34,15 @@ if [[ ! -r "${PATH_GUARD}" ]]; then
 fi
 # shellcheck source=/dev/null
 source "${PATH_GUARD}"
+
+# The config accessors name the log folder and the eval model; checked the same way, before the first log line.
+CONFIG_LIB="${HOME}/.glass-atrium/scripts/lib/atrium-config.sh"
+if [[ ! -r "${CONFIG_LIB}" ]]; then
+  printf '%s\n' "[autoagents-eval] FATAL: cannot source the config accessors: ${CONFIG_LIB}" >&2
+  exit 6
+fi
+# shellcheck source=/dev/null
+source "${CONFIG_LIB}"
 
 # EXIT-trap teardown of the default-mode git-stderr scratch file (unset until that scan runs).
 # shellcheck disable=SC2329  # invoked from the EXIT trap string
@@ -59,9 +70,26 @@ else
   exit 4
 fi
 
-LOG_FILE="/tmp/autoagents-eval-$(date +%Y-%m-%d).log"
+# Owner-only, beside the apply script's own log: in /tmp any local account could read it or plant a symlink there.
+LOG_DIR="$(atrium_daemon_log_dir)"
+LOG_FILE="${LOG_DIR}/autoagents-eval.log"
+# absolute only: every append after the cd below would resolve a relative path against the agents dir
+if [[ "${LOG_DIR}" != /* || -L "${LOG_FILE}" ]] \
+  || ! (umask 077 && mkdir -p -- "${LOG_DIR}" && chmod -- 700 "${LOG_DIR}" && : >>"${LOG_FILE}"); then
+  printf '%s\n' "[autoagents-eval] WARN cannot use the log ${LOG_FILE} (relative path, symlink or not writable) — writing to stderr instead" >&2
+  LOG_FILE=""
+fi
 
-log() { echo "[$(date +%H:%M:%S)] $1" >> "$LOG_FILE"; }
+# Appends one timestamped line to the run log, or to stderr when the log cannot be used.
+log() {
+  local line
+  line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${1}"
+  if [[ -n "${LOG_FILE}" ]]; then
+    printf '%s\n' "${line}" >>"${LOG_FILE}"
+  else
+    printf '%s\n' "${line}" >&2
+  fi
+}
 
 diagnose_failure() {
   local file_list="$1" issues_text="$2"
@@ -92,6 +120,25 @@ diagnose_failure() {
   (shopt -s nocasematch && [[ "${issues_text}" == *frontmatter* || "${issues_text}" == *yaml* ]]) && echo "DIAG-FIX: YAML → Fix structure"
   [ "$delta_class" = "major_rewrite" ] && recommendation="ROLLBACK"
   echo "RECOMMENDATION: ${recommendation}"
+}
+
+# Verdict of an eval answer, from its first line alone: PASS, FAIL, or unreadable when that line states neither.
+# Exactly one blank after "RESULT:", the form the eval prompt asks for.
+get_verdict() (
+  shopt -s nocasematch
+  first_line="${1%%$'\n'*}"
+  if [[ "${first_line}" =~ ^RESULT:\ PASS[[:space:]]*$ ]]; then
+    echo "PASS"
+  elif [[ "${first_line}" =~ ^RESULT:\ FAIL[[:space:]]*$ ]]; then
+    echo "FAIL"
+  else
+    echo "unreadable"
+  fi
+)
+
+# First 15 issue lines of an eval answer; sed alone, since a grep without a match would end the run before its report.
+get_issues() {
+  printf '%s\n' "${1}" | sed -n '/^ISSUES:/,$p' | sed -e 1d -e '/^SUMMARY:/d' -e '/^FILES_CHECKED:/d' -e '/^RESULT:/d' | sed -n '1,15p'
 }
 
 POST_COMMIT_MODE=0
@@ -161,11 +208,8 @@ PREFLIGHT_REASON=$(llm_preflight 10.00) || {
 log "LLM preflight passed"
 
 # Background-worker model id from the daemon-config.json SoT, via atrium_resolve_worker_model
-# (lib/atrium-config.sh) — the same resolver every other daemon path uses. Sourced explicitly
-# rather than leaning on llm-preflight.sh's own source of it: that script's contract is a cost
-# gate, not a model provider. DAEMON_CONFIG override hook → canonical default when empty.
-# shellcheck source=/dev/null
-source "$HOME/.glass-atrium/scripts/lib/atrium-config.sh"
+# (lib/atrium-config.sh) — the same resolver every other daemon path uses.
+# DAEMON_CONFIG override hook → canonical default when empty.
 WORKER_MODEL="$(atrium_resolve_worker_model "${DAEMON_CONFIG:-}")"
 log "eval model resolved: ${WORKER_MODEL}"
 
@@ -229,6 +273,7 @@ EVAL_RESULT=$(OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none CLAUDE_CODE_ENA
   "$EVAL_PROMPT" 2>/dev/null | sed '/^{$/,/^}$/d' || echo "EVAL_ERROR") # GA-ABSORB[handled@EVAL_ERROR-sentinel-branch]: a failed run yields the sentinel that the branch below turns into RESULT: FAIL
 
 log "eval result: $(echo "$EVAL_RESULT" | sed -n '1,5p')"
+VERDICT="$(get_verdict "${EVAL_RESULT}")"
 
 # ── 3. post-commit mode: emit eval result on stdout then exit ─
 if [ "$POST_COMMIT_MODE" -eq 1 ]; then
@@ -238,25 +283,27 @@ if [ "$POST_COMMIT_MODE" -eq 1 ]; then
     log "post-commit FAIL (claude execution failed)"
     exit 1
   fi
-  ISSUES_LINES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:\|^$' | head -10 || true) # GA-ABSORB[handled@empty-ISSUES_LINES-PASS-branch]: on PASS grep -v filters everything → exit 1; the -z test on the next line is the real signal
-  if (shopt -s nocasematch && [[ "${EVAL_RESULT}" == *"RESULT: PASS"* ]]) || [ -z "$ISSUES_LINES" ]; then
+  if [[ "${VERDICT}" == "PASS" ]]; then
     echo "RESULT: PASS"
     SUMMARY=$(echo "$EVAL_RESULT" | sed -n 's/^SUMMARY:[[:space:]]*//p' | sed -n '1p')
     [ -n "$SUMMARY" ] && echo "SUMMARY: $SUMMARY"
     log "post-commit PASS"
     exit 0
   else
-    # sed -n '1,Np', not head: it reads to EOF, so the writer never takes SIGPIPE and errexit never aborts the report
-    ISSUES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:' | sed -n '1,15p')
+    ISSUES="$(get_issues "${EVAL_RESULT}")"
     DIAGNOSIS=$(diagnose_failure "$FILE_LIST" "$ISSUES")
     echo "RESULT: FAIL"
+    if [[ "${VERDICT}" == "unreadable" ]]; then
+      echo "REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL"
+    fi
+    # sed -n '1,Np', not head: it reads to EOF, so the writer never takes SIGPIPE and errexit never aborts the report
     echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | sed -n '1,20p'
     if [ -n "$DIAGNOSIS" ]; then
       echo ""
       echo "DIAGNOSIS:"
       echo "$DIAGNOSIS"
     fi
-    log "post-commit FAIL — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
+    log "post-commit FAIL (first line: ${VERDICT}) — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
     exit 1
   fi
 fi
@@ -268,17 +315,15 @@ if [[ "${EVAL_RESULT}" == *EVAL_ERROR* ]]; then
   exit 1
 fi
 
-# PASS when "RESULT: PASS" or ISSUES is effectively empty
-ISSUES_LINES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:\|^$' | head -10 || true) # GA-ABSORB[handled@empty-ISSUES_LINES-PASS-branch]: on PASS grep -v filters everything → exit 1; the -z test on the next line is the real signal
-if (shopt -s nocasematch && [[ "${EVAL_RESULT}" == *"RESULT: PASS"* ]]) || [ -z "$ISSUES_LINES" ]; then
+if [[ "${VERDICT}" == "PASS" ]]; then
   # pass → no commit (user manual-commit policy)
   log "PASS — awaiting commit (manual policy)"
   exit 0
 
 else
   # fail → diagnose + log, await approval
-  ISSUES=$(echo "$EVAL_RESULT" | sed -n '/^ISSUES:/,$p' | tail -n +2 | grep -v '^SUMMARY:\|^FILES_CHECKED:\|^RESULT:' | sed -n '1,15p')
+  ISSUES="$(get_issues "${EVAL_RESULT}")"
   DIAGNOSIS=$(diagnose_failure "$FILE_LIST" "$ISSUES")
-  log "FAIL — awaiting approval — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
+  log "FAIL — awaiting approval (first line: ${VERDICT}) — $(echo "$DIAGNOSIS" | grep RECOMMENDATION || true)" # GA-ABSORB[benign]: a missing RECOMMENDATION line degrades the message only — exit 1 fires regardless
   exit 1
 fi

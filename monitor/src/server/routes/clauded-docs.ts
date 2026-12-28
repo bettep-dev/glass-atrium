@@ -302,7 +302,7 @@ async function handleCreate(
  *
  * Returns:
  *   - bigint : validated predecessor id (CTE branch input)
- *   - null   : reply.code(400).send(...) already sent — caller does `return reply as never`
+ *   - null   : reply already sent (400 / 503) — caller does `return reply as never`
  */
 async function fetchAndValidatePredecessor(
   request: FastifyRequest,
@@ -315,7 +315,7 @@ async function fetchAndValidatePredecessor(
   try {
     predecessorId = await findDocId(prisma, targetId);
   } catch (error) {
-    failWithDb(request, reply, "/api/clauded-docs (POST supersedes_id probe)", error);
+    reply.send(failWithDb(request, reply, "/api/clauded-docs (POST supersedes_id probe)", error));
     return null;
   }
   if (predecessorId === undefined) {
@@ -820,7 +820,7 @@ async function handleGet(
   return rowToDetailResponse(row, format, body, supersededById);
 }
 
-/** Returns the doc row, OR null when reply already populated (404/503). */
+/** Returns the doc row, OR null when the reply is already sent (404 / 503). */
 async function getDocRowById(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -831,7 +831,7 @@ async function getDocRowById(
   try {
     row = await findDocRowById(prisma, id);
   } catch (error) {
-    failWithDb(request, reply, "/api/clauded-docs/:id/html-export", error);
+    reply.send(failWithDb(request, reply, "/api/clauded-docs/:id/html-export", error));
     return null;
   }
   if (row === undefined) {
