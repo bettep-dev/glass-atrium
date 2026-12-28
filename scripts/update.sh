@@ -143,7 +143,7 @@
 # after verify, before the swap, nothing applied; ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1 applies
 # past it with a WARN.
 # After an exit that leaves the files APPLIED (9, 11, 12, 15, 18) the next update repeats every
-# post-apply step: the in-flight marker stays until one run completes them all.
+# post-apply step (step 4b).
 # The record subcommand also exits 16, writing nothing, for a pending request, an
 # invalid or non-merge-claimed name, an absent body, or a body without EDITABLE
 # regions; the reset restore exits 10 (the restore code) on any missing, refused or
@@ -174,8 +174,7 @@
 # update_job row. That is scoped to update_job and is NOT a whole-path no-DB claim:
 # the resolved-gap accountability row (boundary note at the top) is written in EVERY
 # mode, so an interactive run does reach Postgres whenever a body's contested gaps
-# were answered. The update_job row opens right after the arguments are read, so every
-# later stop closes it failed. update_job rows are written via psql reusing the
+# were answered. update_job rows are written via psql reusing the
 # daemon-apply.sh idiom; single-active is the migration's partial UNIQUE INDEX
 # (update_job_single_active_uniq WHERE status='in-progress'). Seams (all default to
 # production): ATRIUM_UPDATE_PSQL (psql) · ATRIUM_UPDATE_DB_NAME (glass_atrium) ·
@@ -1484,13 +1483,6 @@ update_on_signal() {
   update_cleanup
   trap - EXIT "${sig}"
   kill -s "${sig}" "$$"
-}
-
-# EXIT handler while the libraries load. bash 3.2 hands the trap status 0 when `source` finds
-# no file, so under update_cleanup a broken install would end in success.
-update_on_failed_load() {
-  update_job_fail "aborted (exit=1)"
-  exit 1
 }
 
 # Acquire the daemon .apply-lock — the single atomic guard serializing this run
@@ -4513,13 +4505,11 @@ update_get_inflight_paths() {
 # Add the newline-separated paths in $1 to the marker. A failed write ends the run before any
 # swap: an interruption after it would leave nothing for the next run to find.
 update_set_inflight_marker() {
-  local marker tmp
+  local marker staged="${_update_workdir}/inflight.paths"
   marker="$(update_inflight_marker_path)"
-  tmp="${marker}.$$"
   if ! { mkdir -p -- "${marker%/*}" \
-    && { update_get_inflight_paths && printf '%s\n' "$1"; } | LC_ALL=C sort -u >"${tmp}" \
-    && mv -f -- "${tmp}" "${marker}"; }; then
-    update_delete_files "${tmp}" || true # GA-ABSORB[handled@the update_die below]: the write failure ends the run
+    && { update_get_inflight_paths && printf '%s\n' "$1"; } | LC_ALL=C sort -u >"${staged}" \
+    && spine_atomic_swap "${staged}" "${marker}"; }; then
     update_die "could not write the in-flight marker ${marker} — nothing applied; make its directory writable and retry"
   fi
 }
@@ -5290,8 +5280,7 @@ update_main() {
   fi
 
   # Register cleanup BEFORE any state is created so an early failure still unwinds.
-  # A signal takes the re-raising handler rather than the bare cleanup: sharing one
-  # handler across EXIT and the two signals is what let an interrupted run continue.
+  # A signal takes the re-raising handler rather than the bare cleanup (update_on_signal).
   trap update_cleanup EXIT
   trap 'update_on_signal INT 2' INT
   trap 'update_on_signal TERM 15' TERM
@@ -5317,7 +5306,9 @@ update_main() {
   # way; ATRIUM_UPDATE_MERGE_LIB_DIR overrides for non-standard layouts.
   merge_lib_dir="${ATRIUM_UPDATE_MERGE_LIB_DIR:-${script_dir}/../autoagent/lib}"
   _update_merge_lib_dir="${merge_lib_dir}"
-  trap update_on_failed_load EXIT
+  # bash 3.2 hands the EXIT trap status 0 when `source` finds no file: `false` seeds the
+  # failure, so a broken install never ends in success.
+  trap 'false || update_cleanup; exit 1' EXIT
   # shellcheck source=/dev/null
   source "${lib_dir}/atrium-config.sh"
   # The shared .apply-lock stale-reclaim guard — the SAME lib daemon-apply.sh
