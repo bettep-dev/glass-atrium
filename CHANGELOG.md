@@ -1053,6 +1053,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   every Glass Atrium launchd job before it moves anything.
   `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
   first commit.
+- A finished task's outcome file completes only the progress files whose slug it
+  names as a whole word. A slug inside a longer word or in the `agent:` line
+  completes nothing, so another task's open file stays listed for the next
+  session.
 
 ### Security
 
