@@ -3018,7 +3018,7 @@
     "test/deps-preflight-apt-flow.bats": "2a75b5e38d79a3500820e3a09febd1f9588863797b535bcff8ccd912d68ffbdd",
     "test/deps-preflight-exec-harness.bats": "6c90eeeda314a59d2239bfc2421f41420c0dfd021e328898af3dff789aa10ae0",
     "test/deps-preflight-exec-harness.sh": "953bc4ab13887c65ad4bd685fa27c1b0c2629036a972e8b3ecf838808d4f8d36",
-    "test/deps-preflight-noninteractive.bats": "dbceb07fef6566e7320b9c2640acac5664c8d5f4bc24702af98983e63c4685fb",
+    "test/deps-preflight-noninteractive.bats": "50118157d1d6d4c843924d834913c2a6f44059495c90fa64e08386c4b5037771",
     "test/doctor-apply-abort-rows.bats": "3867da8c0a90e9404a2eefa4e15c6740f63682c209603215ea5fd0eafdf948e0",
     "test/doctor-apply-abort-supersession.bats": "babbb887e968c7b94283a173514eda366217b5ca3d6e80a4ef822ee84dc20648",
     "test/doctor-arbiter-decision-surface.bats": "719bf0e7944d966ba4994d61da88d6fb1b46e2b02ba87fb732c947e3b3ee1223",
