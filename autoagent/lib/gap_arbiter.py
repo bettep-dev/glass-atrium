@@ -20,7 +20,7 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from itertools import groupby, takewhile
+from itertools import takewhile
 from pathlib import Path
 
 # The daemon cycle lives one directory up and pins the hooks dir itself, so this
@@ -226,7 +226,7 @@ Choose INTERLEAVE whenever the two edits address different things and merely lan
 
 When you choose INTERLEAVE, every L line and every R line that holds text and whose text does NOT also appear in the COMMON ANCESTOR must be in your list. Text lines that DO also appear in the COMMON ANCESTOR are stale and must NOT be listed. A text line that appears on BOTH sides is listed once, from either side. Never list the same numbered line twice, and keep each source's own lines in their original relative order.
 
-Layout lines are counted by their place, not by their text, so it does not matter whether the COMMON ANCESTOR or the other side has the same line. A layout line is a blank line, a horizontal rule, or a code fence with at most one word after it. The layout lines that stand directly before or after a listed text line on its own side must stand directly before or after it in your list too, under their own numbers or as identical lines of the other side. So when each side adds a paragraph after a blank line, list both blank lines. Leave a code fence out only together with the fence that opens or closes the same block.
+Layout lines are counted by their place, not by their text, so it does not matter whether the COMMON ANCESTOR or the other side has the same line. A layout line is a blank line, a horizontal rule, or a code fence with at most one word after it. The layout lines that stand directly before or after a listed text line on its own side must stand directly before or after it in your list too, under their own numbers or as identical lines of the other side. So when each side adds a paragraph after a blank line, list both blank lines. Every listed text line must also stand inside a code block, or outside one, as it does on its own side, and so must the text after this passage. Never list a line of one side between the fences of the other side's block, and leave a code fence out only when every block still opens and closes without it.
 
 Do NOT evaluate rule compliance, safety, or whether either text is permitted. A separate compliance verifier owns that question and runs after you. Judge only which wording produces the better instruction file.
 
@@ -386,7 +386,9 @@ def find_clause_failure(request: GapRequest, answer: Answer) -> str | None:
         if count > required.get(line, 0):
             return CLAUSE_NO_DUPLICATE
 
-    if _has_dropped_layout(runs, answer.refs, resolved):
+    if _has_dropped_layout(runs, answer.refs, resolved) or _has_crossed_fence(
+        runs, request.base_lines, answer.refs, resolved
+    ):
         return CLAUSE_NO_DROP_OF_LAYOUT
     return None
 
@@ -410,7 +412,7 @@ def _has_dropped_layout(
     refs: tuple[LineRef, ...],
     resolved: tuple[str, ...],
 ) -> bool:
-    """Whether a kept text line lost the layout beside it, or a fence its partner.
+    """Whether a kept text line lost the layout beside it.
 
     Both sides repeat layout lines as a matter of course, so their text says
     nothing about a copy too many or too few; their place beside a text line does.
@@ -423,10 +425,7 @@ def _has_dropped_layout(
             own = _get_layout_beside(runs[ref.source], ref.ordinal - 1, step)
             if _get_layout_beside(resolved, place, step)[: len(own)] != own:
                 return True
-    return any(
-        _has_split_fence(run, {ref.ordinal - 1 for ref in refs if ref.source == source})
-        for source, run in runs.items()
-    )
+    return False
 
 
 def _get_layout_beside(lines: tuple[str, ...], index: int, step: int) -> list[str]:
@@ -435,13 +434,32 @@ def _get_layout_beside(lines: tuple[str, ...], index: int, step: int) -> list[st
     return list(takewhile(is_layout_line, beside))
 
 
-def _has_split_fence(run: tuple[str, ...], listed: set[int]) -> bool:
-    """Whether a stretch left out of one side holds a fence without its partner."""
-    return any(
-        sum(_FENCE_RE.match(run[index]) is not None for index in stretch) % 2
-        for is_listed, stretch in groupby(range(len(run)), key=listed.__contains__)
-        if not is_listed
-    )
+def _has_crossed_fence(
+    runs: dict[str, tuple[str, ...]],
+    base: tuple[str, ...],
+    refs: tuple[LineRef, ...],
+    resolved: tuple[str, ...],
+) -> bool:
+    """Whether a kept text line, or the text after the gap, moved into or out of code.
+
+    An opening and a closing fence can be the same text, so the fence beside a line
+    does not say which of the two it is; the number of fences ahead of it does.
+    """
+    for place, ref in enumerate(refs):
+        ahead = runs[ref.source][: ref.ordinal - 1]
+        if not is_layout_line(resolved[place]) and (
+            _has_open_fence(ahead) != _has_open_fence(resolved[:place])
+        ):
+            return True
+    local, release = map(_has_open_fence, runs.values())
+    # Sides that disagree → the one that left the ancestor's state, as in the merge.
+    after = local if local == release else not _has_open_fence(base)
+    return _has_open_fence(resolved) != after
+
+
+def _has_open_fence(lines: tuple[str, ...]) -> bool:
+    """Whether these lines leave a code block open, counted from their first line."""
+    return sum(_FENCE_RE.match(line) is not None for line in lines) % 2 == 1
 
 
 def build_gap_lines(request: GapRequest, answer: Answer) -> tuple[str, ...]:

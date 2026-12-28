@@ -17,7 +17,8 @@ Covered behaviors:
     both-insert control whose base gap is empty, and a line both sides added is
     kept once rather than dropped or duplicated;
   * the place clause -> a blank line, a rule or a fence stays beside the text it
-    stood beside, both sides' copies pass, and text stays under the clauses above;
+    stood beside, both sides' copies pass, no line moves into or out of a code
+    block, and text stays under the clauses above;
   * the failure ladder -> each of the six classes lands the local run with a
     distinct named row, a timeout spends one escalated retry, an unparseable
     answer spends one strict retry, the other four spend none, and an
@@ -209,6 +210,24 @@ def _shared_paragraph_request() -> ga.GapRequest:
     )
 
 
+def _release_opens_block_request() -> ga.GapRequest:
+    """Build a gap where the release opens a code block and local adds a sentence."""
+    return _merged_gap_request(
+        ["Rule A.", "make all", "Rule Z."],
+        ["Rule A.", "Local rule B.", "make all", "Rule Z."],
+        ["Rule A.", "```", "make all", "```", "Rule Z."],
+    )
+
+
+def _both_open_block_request() -> ga.GapRequest:
+    """Build a gap where both sides open one code block, local behind a sentence."""
+    return _merged_gap_request(
+        ["Rule A.", "make all", "Rule Z."],
+        ["Rule A.", "Local rule B.", "```", "make all", "```", "Rule Z."],
+        ["Rule A.", "```", "make all", "```", "Rule Z."],
+    )
+
+
 def _answer(choice: str, refs: tuple[tuple[str, int], ...] = ()) -> ga.Answer:
     return ga.Answer(
         choice=choice,
@@ -254,6 +273,7 @@ class PromptAssemblyTest(unittest.TestCase):
         prompt = ga.build_prompt(_adjacency_request())
         self.assertIn("counted by their place, not by their text", prompt)
         self.assertIn("list both blank lines", prompt)
+        self.assertIn("inside a code block, or outside one", prompt)
 
     def test_carves_compliance_out_and_forbids_authoring(self):
         prompt = ga.build_prompt(_adjacency_request())
@@ -633,6 +653,18 @@ class LayoutPlaceTest(unittest.TestCase):
                 "L1, L2, L3, L4, R3, R4",
                 ("", "Shared rule.", "", "Local rule B.", "", "Vendor rule D."),
             ),
+            (
+                "a sentence ahead of a fence the other side opens",
+                _release_opens_block_request(),
+                "L1, R1",
+                ("Local rule B.", "```"),
+            ),
+            (
+                "a fence both sides open, kept once",
+                _both_open_block_request(),
+                "L1, L2",
+                ("Local rule B.", "```"),
+            ),
         )
         for name, request, refs, expected in cases:
             with self.subTest(name):
@@ -674,6 +706,25 @@ class LayoutPlaceTest(unittest.TestCase):
             (
                 "a closing fence kept without its opening one",
                 shared_block_line, "L1, L2, L3, R3, R4", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "a plain code block listed inside the other side's",
+                _merged_gap_request(
+                    ["Rule A."],
+                    ["Rule A.", "```", "make local", "```"],
+                    ["Rule A.", "```", "make vendor", "```"],
+                ),
+                "L1, L2, R1, R2, L3, R3", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "a sentence behind a fence the other side opens",
+                _release_opens_block_request(),
+                "R1, L1", ga.CLAUSE_NO_DROP_OF_LAYOUT,
+            ),
+            (
+                "a fence both sides open, kept twice",
+                _both_open_block_request(),
+                "L1, L2, R1", ga.CLAUSE_NO_DROP_OF_LAYOUT,
             ),
             (
                 "a sentence dropped, its blank line kept",
