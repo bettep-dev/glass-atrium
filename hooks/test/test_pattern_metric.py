@@ -40,6 +40,7 @@ for _path in (_HOOKS_DIR, _AUTOAGENT_DIR, _AUTOAGENT_TEST_DIR):
         sys.path.insert(0, str(_path))
 
 import _outcome_signal as sig  # noqa: E402
+from _pg_connect import HOOK_STALL_CEILING_SEC  # noqa: E402
 
 try:
     import _pg_learning_dualwrite as pgdw  # noqa: E402
@@ -1227,7 +1228,7 @@ class _AggregatorRun(unittest.TestCase):
             self.addCleanup(patcher.stop)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            self.status = module.main(registry_path=str(self.registry))
+            self.exit_code = module.main(registry_path=str(self.registry))
         return stderr.getvalue()
 
     def _get_keys(self) -> dict[str, object]:
@@ -1766,8 +1767,9 @@ class TestAggregatorReadWindow(_SignalDbRun):
                 self.assertEqual(self._get_count(_BUDGET_CORE), 4)
 
     def test_an_outcome_landing_during_the_run_is_counted_by_the_next_run_only(self) -> None:
+        slowest_write = timedelta(seconds=HOOK_STALL_CEILING_SEC)
         rows = [
-            ("stamped before the run, its write still under way", _NOW - timedelta(seconds=2)),
+            ("stamped before the run, its write still under way", _NOW - slowest_write),
             ("stamped during the run", _NOW + timedelta(seconds=1)),
         ]
         for name, stamped_at in rows:
@@ -1775,7 +1777,7 @@ class TestAggregatorReadWindow(_SignalDbRun):
                 self._reset()
                 self.db.outcomes = [
                     *_get_overruns(_NOW - timedelta(hours=2)),
-                    *_get_overruns(_NOW - timedelta(seconds=1))[:1],
+                    *_get_overruns(_NOW - slowest_write + timedelta(seconds=1))[:1],
                 ]
                 self.db.arriving["outcomes"] = _get_overruns(stamped_at)[:1]
                 self._run_at(_NOW)
@@ -1836,18 +1838,18 @@ class TestAggregatorUnreadableHistory(_SignalDbRun):
         position = self.db.position
         stderr = self._run_at(_NOW, _pg_read_learning_log_signatures=_read_unreachable_history)
         self.assertEqual((self._get_count(_PATTERN1_CORE), self.db.position), (40, position))
-        self.assertEqual((self.log.upserts, self.status), ([], agg.EXIT_HISTORY_UNREADABLE))
+        self.assertEqual((self.log.upserts, self.exit_code), ([], agg.EXIT_HISTORY_UNREADABLE))
         self.assertIn("history-unreadable", stderr)
         self._run_at(_NOW + timedelta(hours=1))
-        self.assertEqual((self._get_count(_PATTERN1_CORE), self.status), (43, agg.EXIT_OK))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.exit_code), (43, agg.EXIT_OK))
 
     def test_a_failed_read_ahead_of_the_status_sweep_moves_no_status_and_counts_once(self) -> None:
         reads = iter([self.log.read, _read_unreachable_history])
         self._run_at(_NOW, _pg_read_learning_log_signatures=lambda: next(reads)())
         self.assertEqual(self.log.get_status(self.signature), "identified")
-        self.assertEqual(self.status, agg.EXIT_HISTORY_UNREADABLE)
+        self.assertEqual(self.exit_code, agg.EXIT_HISTORY_UNREADABLE)
         self._run_at(_NOW + timedelta(hours=1))
-        self.assertEqual((self._get_count(_PATTERN1_CORE), self.status), (43, agg.EXIT_OK))
+        self.assertEqual((self._get_count(_PATTERN1_CORE), self.exit_code), (43, agg.EXIT_OK))
 
     def test_the_process_ends_with_that_status_when_no_database_answers(self) -> None:
         env = {

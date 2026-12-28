@@ -7,7 +7,7 @@ Read paths go through the _pg_learning_dualwrite.read_* helpers.
 Exit codes:
     0 — the run ended, a batch left to the next run included
     3 — history-unreadable: core.learning_log could not be read. Ahead of the counts → none
-        written, position left; ahead of the status sweep → counts stored, statuses left
+        written, position left; ahead of the status sweep → count writes attempted, statuses left
 """
 
 # daemon runs this on an install's python3 3.9 → no 3.10+ construct at import
@@ -49,6 +49,7 @@ from _outcome_signal import (  # noqa: E402 — sys.path insert above
     # the emit_failure metric's outcome leg — its batch rows are the pattern's frequency
     _EMIT_FAILURE_ATTRIBUTIONS,
 )
+from _pg_connect import HOOK_STALL_CEILING_SEC  # noqa: E402 — stdlib-only, needs no PG guard
 
 try:
     import yaml
@@ -232,9 +233,9 @@ _PAIR_STATUSES = frozenset({"identified", "dormant"})
 PAIR_REASON_PREFIX = "aggregator-pair"
 # `record_ts > since` reads → 1 s earlier keeps a detection-start row; Python re-applies bounds
 _WINDOW_READ_MARGIN = timedelta(seconds=1)
-# A recorder stamps record_ts, then writes the row (_pg_connect.HOOK_STALL_CEILING_SEC at worst) →
-# a batch ends this far behind the clock, so no outcome under write falls before the position.
-_OUTCOME_SETTLE = timedelta(seconds=60)
+# A recorder stamps record_ts, then writes the row within the stall ceiling → a batch ends a
+# multiple of it behind the clock, so no outcome under write falls before the position.
+_OUTCOME_SETTLE = timedelta(seconds=4 * HOOK_STALL_CEILING_SEC)
 
 
 # Signature-residue guard (D-F4). _NUMERIC_RE strips a label's dynamic numeric but not the
@@ -1293,7 +1294,7 @@ def main(registry_path: str | None = None) -> int:
             )
             return EXIT_HISTORY_UNREADABLE
         new_records = _pg_read_outcomes_since(since)
-    status = EXIT_OK
+    exit_code = EXIT_OK
 
     # input-filter exclusion counts accumulated by the pattern-aggregation loop below
     exclusion_counts: dict[str, int] = defaultdict(int)
@@ -1482,13 +1483,13 @@ def main(registry_path: str | None = None) -> int:
                 file=sys.stderr,
             )
         current = _pg_read_learning_log_signatures()
-        if current is None:  # this run's counts are stored → the position still moves below
+        if current is None:  # count writes already attempted → the position still moves below
             print(
                 "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
                 "read again after the counts; every row keeps its status this run",
                 file=sys.stderr,
             )
-            status = EXIT_HISTORY_UNREADABLE
+            exit_code = EXIT_HISTORY_UNREADABLE
         dormant_keys = _put_pair_statuses(
             current or {}, pair_keys, floors, windows, registry=registry
         )
@@ -1529,7 +1530,7 @@ def main(registry_path: str | None = None) -> int:
     # mirror this run's audit-queue appends (feedback + pattern stages) into core.audit_queue.
     # Last step so every append is captured; watermark-driven → idempotent (no duplicate rows).
     _sync_audit_queue_to_pg()
-    return status
+    return exit_code
 
 
 if __name__ == "__main__":
