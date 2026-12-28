@@ -420,6 +420,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A diagram stays drawn in the monitor's document viewer when an edit of the open
+  document leaves it alone.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
