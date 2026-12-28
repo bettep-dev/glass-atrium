@@ -97,6 +97,10 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "copy destination in double quotes#proj/leak.env#cp x \"${proj}/leak.env\""
     "move destination in single quotes#proj/leak.env#mv x '${proj}/leak.env'"
     "in-place edit of a quoted path after an empty argument#proj/leak.env#sed -i \"\" s/a/b/ \"${proj}/leak.env\""
+    "copy destination after a line break#proj/leak.env#cp x \\"$'\n'"  leak.env"
+    "install destination after a line break#proj/leak.env#install -m 600 x \\"$'\n'"  leak.env"
+    "quoted copy destination below a comment that ends in a backslash#proj/leak.env## x\\"$'\n'"cp x 'leak.env'"
+    "after a cd below a comment that ends in a backslash#other/leak.env## x\\"$'\n'"cd ${other} && cp x leak.env"
     "copy source named cd#proj/leak.env#cp cd ${proj}/leak.env"
     "copy source named cd before a relative destination#proj/leak.env#cp cd leak.env"
     "inline open call#proj/leak.env#python3 -c \"open('${proj}/leak.env','w').write(k)\""
@@ -120,6 +124,8 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd to a name that the last of forty folders shares with the rest#proj/pkg/40/src/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})cd src; echo x > leak.env"
     "back in an earlier folder after forty subshells in one other#proj/app/leak.env#cd app; $(printf '(cd ../docs && ls %d); ' {1..40})echo x > leak.env"
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
+    "copy destination after a cd and a line break#proj/app/leak.env#cd app && cp x \\"$'\n'"  leak.env"
+    "install destination after a line break behind the cd#other/leak.env#cd ${other} && \\"$'\n'"  install x \\"$'\n'"  leak.env"
     "moved out of its folder by a later step#proj/leak.env#cd app && echo x > leak.env && mv leak.env .."
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
     "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
@@ -170,6 +176,7 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "folder left by a cd#proj/app/leak.env#proj/leak.env#cd app && echo x > leak.env"
     "folder left by a cd to an absolute folder#other/leak.env#proj/leak.env#cd ${SANDBOX}/other; echo x > leak.env"
     "folder left by a cd on an earlier line#proj/app/leak.env#proj/leak.env#cd app"$'\n'"echo x > leak.env"
+    "folder left by a cd before a line break#proj/app/leak.env#proj/leak.env#cd app && \\"$'\n'"  echo x > leak.env"
     "folder left by the second of two cd steps#proj/app/conf/leak.env#proj/app/leak.env#cd app; cd conf; echo x > leak.env"
     "folder left by a cd after another command#proj/app/leak.env#proj/leak.env#mkdir -p app && cd app && echo x > leak.env"
     "folder of a closed subshell#proj/leak.env#proj/app/leak.env#(cd app && ls); echo x > leak.env"
@@ -264,10 +271,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 @test "scope gate: read-only mention of a credential-bearing .env → silent, exit 0" {
   # No WRITE channel on the command → stage-1 gate exits before any content scan,
   # even though the named file DOES contain a credential pattern.
+  local gap
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
-  run_hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat ${SANDBOX}/leak.env\"}}"
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ -z "${output}" ]] || return 1
+  for gap in ' ' ' \\\n  '; do
+    run_hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat${gap}${SANDBOX}/leak.env\"}}"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "gap '${gap}': status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "trigger gate: non-Bash tool envelope → silent, exit 0" {

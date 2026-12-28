@@ -16,8 +16,9 @@
 #      tee/dd of=/cp/mv/sed -i/install/ed dest, or inline open(...,'w'|'a')), NOT a
 #      bare path mention — a read-only cat/source/grep/--env-file exits 0 (no scan,
 #      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT). Read on the
-#      command as written and on its words, without the quote or `)` glued to a name;
-#      quoted text that reads as such a write (`git commit -m "cp a .env"`) counts as one.
+#      command as written, on the same with its continued lines joined, and on the words of
+#      both, without the quote or `)` glued to a name; quoted text that reads as such a write
+#      (`git commit -m "cp a .env"`) counts as one.
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
@@ -350,7 +351,7 @@ get_target_paths() (
 )
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD input
+export -n INPUT CMD SPELLINGS JOINED input
 INPUT="$(hook_read_input)"
 TOOL_NAME="$(hook_get_field "${INPUT}" "tool_name")"
 
@@ -367,10 +368,16 @@ CMD="$(hook_get_tool_input "${INPUT}" "command")"
 if [[ -z "${CMD}" ]]; then
   exit 0
 fi
+# The command as typed, and with its continued lines joined: a comment's last backslash joins nothing.
+SPELLINGS="${CMD}"
+# shellcheck disable=SC2310  # the join's status is the verdict; a failed one leaves the typed command alone
+if [[ "${CMD}" == *\\$'\n'* ]] && JOINED="$(hook_join_continued_lines "${CMD}")"; then
+  SPELLINGS+=$'\n'"${JOINED}"
+fi
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
 if ! {
-  printf '%s\n' "${CMD}"
-  printf '%s\n' "${CMD}" | get_command_words
+  printf '%s\n' "${SPELLINGS}"
+  printf '%s\n' "${SPELLINGS}" | get_command_words
 } | drain_after grep -qiE -- "${WRITE_TARGET}"; then
   exit 0
 fi
