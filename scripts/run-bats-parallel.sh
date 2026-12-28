@@ -5,7 +5,8 @@
 # in its OWN `bats --jobs <N> --no-parallelize-within-files` call: files of a root run
 # concurrently while tests WITHIN a file stay sequential, preserving setup_file-once and
 # ordered-side-effect semantics. One call per root because bats runs ONE setup_suite.bash
-# per call (rationale at run_bats_roots). The job count derives from the host core count at
+# per call (rationale at run_bats_roots). The job count is GA_HEAVY_JOBS, which
+# scripts/ga-wait.sh hands to a command in a heavy slot; without it, the host core count at
 # runtime (macOS sysctl first, GNU nproc fallback for Linux).
 # Stages 2 and 3 run the TWO unittest roots — hooks/test and autoagent/test — each in
 # its OWN sandbox HOME with the data-root env scrubbed alongside it (see the stages
@@ -261,9 +262,13 @@ main() {
   probe_test_python
   raise_open_file_limit
 
+  local job_count="${GA_HEAVY_JOBS:-}"
+  if [[ -n "${job_count}" && ! "${job_count}" =~ ^[1-9][0-9]{0,4}$ ]]; then
+    printf 'run-bats-parallel: WARN — GA_HEAVY_JOBS is not a job count; using the host core count\n' >&2
+    job_count=""
+  fi
   # macOS ships no nproc (GNU coreutils only); sysctl hw.ncpu is the BSD core source.
-  local job_count=""
-  if command -v sysctl >/dev/null 2>&1; then
+  if [[ -z "${job_count}" ]] && command -v sysctl >/dev/null 2>&1; then
     job_count="$(sysctl -n hw.ncpu 2>/dev/null || true)"
   fi
   if [[ -z "${job_count}" ]] && command -v nproc >/dev/null 2>&1; then

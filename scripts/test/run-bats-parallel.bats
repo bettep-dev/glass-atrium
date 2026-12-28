@@ -305,6 +305,8 @@ STUB
   # A suppression value inherited from the ambient shell would make the export
   # assertions pass without the runner exporting anything.
   unset PYTHONDONTWRITEBYTECODE
+  # a run in a heavy slot hands its job count to this suite as well
+  unset GA_HEAVY_JOBS
 }
 
 teardown() {
@@ -791,4 +793,36 @@ STUB
     cat -- "${STUB_LOG_DIR}/bats-nofile.log" >&2 || true
     return 1
   }
+}
+
+@test "(17) stage 1 runs with the job count handed over in GA_HEAVY_JOBS, and with the host's core count when none or a broken one is" {
+  write_stub sysctl <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *hw.ncpu* ]] || exit 1
+echo 7
+STUB
+  local row name handed want warns seen
+  local rows=("fewer than the cores|3|3|0" "more than the cores|12|12|0" "none|-|7|0" "empty||7|0"
+    "zero|0|7|1" "negative|-2|7|1" "a word|all|7|1" "a fraction|2.5|7|1" "a second argument|3 --version|7|1")
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name handed want warns <<<"${row}"
+    unset GA_HEAVY_JOBS
+    [[ "${handed}" == - ]] || export GA_HEAVY_JOBS="${handed}"
+    : >"${STUB_LOG_DIR}/bats-args.log"
+    run_runner_expecting 0 || {
+      echo "${name}"
+      return 1
+    }
+    # one distinct value over the calls of all four roots
+    seen="$(sed -n 's/^--jobs \(.*\) --no-parallelize-within-files .*/\1/p' "${STUB_LOG_DIR}/bats-args.log" | sort | uniq -c | tr -s ' ')"
+    [[ "${seen}" == " 4 ${want}" ]] || {
+      echo "${name}: calls and job count${seen} (want 4 ${want})"
+      return 1
+    }
+    seen="$(grep -c 'WARN.*GA_HEAVY_JOBS' <<<"${stderr}" || true)"
+    [[ "${seen}" == "${warns}" ]] || {
+      echo "${name}: ${seen} WARN lines (want ${warns}): ${stderr}"
+      return 1
+    }
+  done
 }
