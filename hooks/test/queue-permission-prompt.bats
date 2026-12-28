@@ -28,8 +28,10 @@ setup() {
   export HOME CLAUDE_CODE_ENTRYPOINT=cli
   # never ROOT: a mark the hook kept here, not in its own install, fails the planted-root row
   export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data-root"
-  unset CLAUDE_JOB_DIR CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR ATRIUM_MONITOR_PORT
-  mkdir -p "${ROOT}"
+  unset CLAUDE_JOB_DIR CLAUDE_CONFIG_DIR ATRIUM_MONITOR_PORT
+  # as the host names it to every hook; never the folder the hook runs in, where the guard looks without it
+  export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
+  mkdir -p "${ROOT}" "${CLAUDE_PROJECT_DIR}"
   cd -- "${HOME}" || return 1
 }
 
@@ -974,7 +976,7 @@ ROWS
 }
 
 @test "another's hook on the prompt in a settings file the session may read holds nothing, and neither does a project's reach for the harness" {
-  local name word file text variable project place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
+  local name word file text variable project folder place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
   local mac="${BATS_TEST_TMPDIR}/system/Application Support" linux="${BATS_TEST_TMPDIR}/system/etc"
   local own='{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"~/.glass-atrium/hooks/queue-permission-prompt.sh"},
     {"type":"command","command":"'"${ROOT}"'/hooks/queue-permission-prompt.sh"}]}]}}'
@@ -999,9 +1001,12 @@ ROWS
       printf '%s\n' "${text}" >"${file}"
     fi
     variable="${variable/PROFILE/${profile}}"
-    project="${project/HOME/${HOME}}"
-    assert_checked "${name}" "${word}" "$(build_event Bash '{"command":"make"}')" \
-      CLAUDE_PROJECT_DIR="${project:-${shop}}" "${variable:-SHOP=1}" || return 1
+    case "${project}" in
+      unset) folder=(-u CLAUDE_PROJECT_DIR) ;;
+      HOME) folder=(CLAUDE_PROJECT_DIR="${HOME}") ;;
+      *) folder=(CLAUDE_PROJECT_DIR="${project:-${shop}}") ;;
+    esac
+    assert_checked "${name}" "${word}" "$(build_event Bash '{"command":"make"}')" "${folder[@]}" "${variable:-SHOP=1}" || return 1
   done <<'ROWS'
 this install's hook alone|hold|||
 a profile that links to the user's file|hold|||CLAUDE_CONFIG_DIR=PROFILE
@@ -1013,6 +1018,8 @@ another's in the user's file, under a profile in the home folder|foreign_hook|US
 the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}||HOME
 a user's file that does not parse|unchecked|USER/settings.json|{"hooks":|
 a profile named by no whole path|unchecked|||CLAUDE_CONFIG_DIR=.claude-shop
+a project the host does not name|unchecked||||unset
+a project named by no whole path|unchecked||||shop
 this install's own in an administrator's file|hold|MAC/managed-settings.json|OWN|
 another's in an administrator's file|foreign_hook|MAC/managed-settings.json|FOREIGN|
 another's in a part of an administrator's settings|foreign_hook|MAC/managed-settings.d/10-shop.json|FOREIGN|
@@ -1438,7 +1445,7 @@ ROWS
 # A child of its own notes what the program beside it is handed: of the environment names alone, never a value. The names a row
 # plants are those the hook's own variables carry.
 @test "during a hold no program is told the call, its id or its one-time value by argument or environment" {
-  local seen="${BATS_TEST_TMPDIR}/arguments" leaks="${BATS_TEST_TMPDIR}/leaks" noter="${BATS_TEST_TMPDIR}/noter" event
+  local seen="${BATS_TEST_TMPDIR}/arguments" leaks="${BATS_TEST_TMPDIR}/leaks" noter="${BATS_TEST_TMPDIR}/noter" event program
   start_holding || return 1
   : >"${seen}"
   : >"${leaks}"
@@ -1453,9 +1460,11 @@ done
 NOTER
   } >"${noter}"
   chmod +x "${noter}"
-  # shellcheck disable=SC2016  # functions of the copy
-  printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' curl "${noter}" curl curl jq "${noter}" jq jq \
-    >>"${ROOT}/scripts/lib/queue-session.sh"
+  # one that env starts is noted among env's own arguments
+  for program in curl jq /usr/bin/{env,jq,perl,python3,shasum,sha256sum}; do
+    # shellcheck disable=SC2016  # functions of the copy
+    printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' "${program}" "${noter}" "${program}" "${program}"
+  done >>"${ROOT}/scripts/lib/queue-session.sh"
   event="$(build_event Bash '{"command":"echo call-sentinel"}')"
   start_held_stub claim "held;answered;$(build_release "${event}" "${RELEASE}")"
   run_hook "${event}" PLANTED=call-sentinel message=x held_call=x claim=x event=x report=x state=x reply=x digest=x clock=x \
@@ -1467,6 +1476,12 @@ NOTER
     echo "$(grep -c '^curl ' "${seen}") requests noted; in a child's environment: $(sort -u "${leaks}")"
     return 1
   }
+  for program in curl env jq perl python3 'sha(256)?sum'; do
+    grep -qE "(^|/)${program} " "${seen}" || {
+      echo "${program} was never noted"
+      return 1
+    }
+  done
   if grep -F -e call-sentinel -e 5e0c9a47 -e Zq3-vN8 "${seen}"; then
     echo "stood in an argument list"
     return 1
@@ -1532,7 +1547,6 @@ run_planted() {
   local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up"
   local foreign="${BATS_TEST_TMPDIR}/foreign" name settings variable sent count=0
   start_monitor
-  export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
   mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
   put_planted "${mark}" "${start_up}" "${bin}" "${foreign}"
   while IFS='|' read -r name settings variable sent; do
@@ -1573,7 +1587,6 @@ ROWS
   local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up"
   local foreign="${BATS_TEST_TMPDIR}/foreign" event
   start_bounded || return 1
-  export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
   mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
   printf '{}\n' >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
   put_planted "${mark}" "${start_up}" "${bin}" "${foreign}"

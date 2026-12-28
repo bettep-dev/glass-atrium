@@ -149,7 +149,7 @@ is_answering_off() {
 # nothing.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
-  local message="" event kind session agent mark session_kind verdict=off
+  local message="" event kind session agent mark session_kind
   # shellcheck disable=SC2310  # the status is the verdict
   set_event || return 1
   IFS=$'\x1f' read -r kind session agent <<<"${event%%$'\n'*}"
@@ -164,14 +164,22 @@ report_event() {
     send_ended "${event#*$'\n'}" "${mark}"
     return 1
   fi
-  if [[ -n "${message}" ]]; then
+  report_prompt "${event#*$'\n'}" "${mark}" "${message}"
+}
+
+# <report> <mark> <message, empty with answering off> → the prompt's report goes out behind the check of its call; the status
+# and the output of report_event
+# shellcheck disable=SC2329  # invoked through report_event
+report_prompt() {
+  local verdict=off
+  if [[ -n "$3" ]]; then
     # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
-    verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "${message}" "${QUEUE_PINNED_PORT}")" || verdict=""
+    verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "$3" "${QUEUE_PINNED_PORT}")" || verdict=""
   fi
-  send_opened "${event#*$'\n'}" "${mark}" >/dev/null
+  send_opened "$1" "$2" >/dev/null
   [[ "${verdict}" == hold ]] || return 1
   # a shell without a child of its own → no signal of one cuts the write short
-  (printf '%s\n%s.' "${QUEUE_PINNED_PORT}" "${message}")
+  (printf '%s\n%s.' "${QUEUE_PINNED_PORT}" "$3")
 }
 
 # stdin → the caller's `event`, what EVENT_JQ makes of the whole message, and with answering on the caller's `message`, its
@@ -251,27 +259,28 @@ is_message_clear() {
     && printf '%s' "$1" | /usr/bin/jq -ne --stream "${SINGLE_FIELDS_JQ}" >/dev/null
 }
 
-# [argument…] → the system's python3, for the settings guard too, which calls it by this name. A Mac's is a stand-in that
-# finds the real program through its environment → none but the home folder the guard judges by.
+# -I -S -c <program text> [argument…] → the system's python3, for the settings guard too, which calls it by this name. A
+# Mac's is a stand-in that finds the real program through its environment → none but the home folder the guard judges by.
 # shellcheck disable=SC2329  # invoked through is_message_clear and the settings guard
 python3() {
-  /usr/bin/env -i HOME="${HOME}" /usr/bin/python3 -I -S "$@"
+  # the options written out, not handed on → who follows the code sees that no program file is run
+  shift 3
+  /usr/bin/env -i HOME="${HOME}" /usr/bin/python3 -I -S -c "$@"
 }
 
 # → "hold", or what a settings file speaks against it with. Another's hook on this event may answer first, and its answer
 # would stand. Which hook is another's: project-settings-guard.sh, by the home folder → the account's, given to it alone.
 # shellcheck disable=SC2329  # invoked through get_hold_verdict
 get_settings_verdict() {
-  local home files findings file count
+  local home verdict files file count
   home="$(get_answer_settings_home)"
   if [[ "${home}" != /* || "${CLAUDE_CONFIG_DIR:-/}" != /* ]]; then
     printf 'unchecked\n'
     return 0
   fi
-  # shellcheck disable=SC2310  # a failed look is no finding of none
-  findings="$(HOME="${home}" project_guard_findings)" || findings=unchecked
-  if [[ -n "${findings}" ]]; then
-    if [[ "${findings}" == *foreignPermissionRequestHook* ]]; then printf 'foreign_hook\n'; else printf 'project\n'; fi
+  verdict="$(get_project_verdict "${home}")"
+  if [[ "${verdict}" != hold ]]; then
+    printf '%s\n' "${verdict}"
     return 0
   fi
   files="$(get_settings_files "${home}")"
@@ -284,6 +293,26 @@ get_settings_verdict() {
     return 0
   done <<<"${files}"
   printf 'hold\n'
+}
+
+# <the account's home> → "hold", or what the project's own settings speak against it with
+# shellcheck disable=SC2329  # invoked through get_settings_verdict
+get_project_verdict() {
+  local findings
+  # without a whole path the guard looks in the folder the hook runs in, which need not be the project's
+  if [[ "${CLAUDE_PROJECT_DIR:-}" != /* ]]; then
+    printf 'unchecked\n'
+    return 0
+  fi
+  # shellcheck disable=SC2310  # a failed look is no finding of none
+  findings="$(HOME="$1" project_guard_findings)" || findings=unchecked
+  if [[ -z "${findings}" ]]; then
+    printf 'hold\n'
+  elif [[ "${findings}" == *foreignPermissionRequestHook* ]]; then
+    printf 'foreign_hook\n'
+  else
+    printf 'project\n'
+  fi
 }
 
 # <the account's home> → each settings file of the user's and of an administrator's this session may read, one per line, a
