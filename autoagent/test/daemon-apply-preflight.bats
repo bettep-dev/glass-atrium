@@ -149,11 +149,12 @@ EOF
 }
 
 # make_counting_runner — runner STUB that appends one line per invocation (with
-# the sentinel value it saw) to ${RUNNER_LOG}, exiting 1 for the first $2 calls
-# and 0 after. red_calls=1 simulates a transient flake (red once, green on the
-# retry); a large red_calls simulates a deterministic red; 0 is always green.
+# the sentinel value it saw) to ${RUNNER_LOG}, exiting $3 (default 1) for the first
+# $2 calls and $4 (default 0) after. red_calls=1 simulates a transient flake (red
+# once, green on the retry); a large red_calls simulates a deterministic red; 0 is
+# always green.
 make_counting_runner() {
-  local dest="$1" red_calls="$2"
+  local dest="$1" red_calls="$2" first_rc="${3:-1}" later_rc="${4:-0}"
   # never redirect onto an inherited symlink (it truncates the far end)
   if ga_guard_path "${dest}"; then
     rm -f -- "${dest:?}"
@@ -163,8 +164,8 @@ make_counting_runner() {
   cat >"${dest}" <<EOF
 #!/usr/bin/env bash
 printf 'call sentinel=%s\n' "\${AUTOAGENT_PREFLIGHT_ACTIVE:-unset}" >>"${RUNNER_LOG}"
-[[ "\$(wc -l <"${RUNNER_LOG}")" -gt ${red_calls} ]] || exit 1
-exit 0
+[[ "\$(wc -l <"${RUNNER_LOG}")" -gt ${red_calls} ]] || exit ${first_rc}
+exit ${later_rc}
 EOF
   chmod +x "${dest}"
 }
@@ -641,6 +642,49 @@ PY
   assert_single_past_gate || return 1
   [[ "${output}" != *"green_gate_flaky_retry"* ]] || return 1
   [[ "$(wc -l <"${RUNNER_LOG}")" -eq 1 ]] || return 1
+}
+
+# The runner's reserved rc says that no suite ran, so it can neither use up the retry nor
+# pass, and a suite that ran red stays the reason whatever its second run says.
+@test "single: a run without a verdict ends the gate at once, and behind a red run the red one stays the reason" {
+  local reserved row name first later calls says never n=0
+  reserved="$(reserved_toolchain_rc)"
+  [[ -n "${reserved}" ]] || return 1
+  make_sandbox roots
+  local rows=(
+    "no verdict, then green|${reserved}|0|1|no heavy slot|test suite FAILED"
+    "no verdict, then red|${reserved}|1|1|no heavy slot|test suite FAILED"
+    "red, then no verdict|1|${reserved}|2|test suite FAILED|no heavy slot"
+  )
+  for row in "${rows[@]}"; do
+    n=$((n + 1))
+    IFS='|' read -r name first later calls says never <<<"${row}"
+    RUNNER_LOG="${WORK}/runner.calls.${n}"
+    make_counting_runner "${WORK}/runner-${n}.sh" 1 "${first}" "${later}"
+    run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-${n}.sh"
+    [[ "${status}" -eq 16 && "${output}" == *"${says}"* && "${output}" != *"${never}"* ]] || {
+      echo "${name}: want exit 16 saying '${says}' and not '${never}', got rc=${status}: ${output}" >&2
+      return 1
+    }
+    [[ "$(wc -l <"${RUNNER_LOG}" | tr -d ' ')" -eq "${calls}" ]] || {
+      echo "${name}: $(wc -l <"${RUNNER_LOG}") runner calls (want ${calls}): ${output}" >&2
+      return 1
+    }
+    # the retry line counts a failed suite, so it belongs to the red first run alone
+    [[ "$(grep -c 'green_gate_flaky_retry' <<<"${output}" || true)" -eq $((calls - 1)) ]] || {
+      echo "${name}: wrong count of retry lines: ${output}" >&2
+      return 1
+    }
+    [[ "$(count_rows "${ABORT_ROW}")" -eq "${n}" && "$(tail -n 1 "$(applied_log_path)")" == *'"clause":"'*"${says}"* ]] || {
+      echo "${name}: no abort row of its own naming the reason" >&2
+      cat -- "$(applied_log_path)" >&2
+      return 1
+    }
+    [[ ! -d "${REPORTS}/.apply-lock" ]] || {
+      echo "${name}: the apply lock was taken" >&2
+      return 1
+    }
+  done
 }
 
 # ---------------------------------------------------------------------------

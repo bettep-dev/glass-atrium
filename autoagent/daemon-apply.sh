@@ -1010,9 +1010,9 @@ verify_test_harness() {
 # then a fatal clause picked by the runner's exit VALUE.
 verify_green_suite() {
     # bats and GNU parallel are probed HERE rather than read off the runner's rc, so
-    # their ABSENCE aborts on its own stderr line. The runner separately probes what
-    # only it can see — a tool present but unusable — and reports that through the
-    # reserved BATS_RUNNER_TOOLCHAIN_RC, so a non-zero runner exit is disambiguated
+    # their ABSENCE aborts on its own stderr line. The runner separately reports what
+    # only it can see — a tool present but unusable, or no heavy slot in time — through
+    # the reserved BATS_RUNNER_TOOLCHAIN_RC, so a non-zero runner exit is disambiguated
     # BY VALUE below rather than assumed to mean a RED suite.
     local tool
     for tool in bats parallel; do
@@ -1033,18 +1033,18 @@ verify_green_suite() {
     # (not scoped): no target→suite mapping exists and a scoped run would weaken
     # the harness-green invariant.
     # The rc is CAPTURED rather than tested, because the clause below is chosen by its
-    # VALUE: a boolean test collapses a toolchain refusal into the red-suite clause,
-    # which is the mislabel this branch exists to prevent. The retry still fires on any
-    # non-zero: a toolchain refusal fails before stage 1, so its second run is as cheap.
+    # VALUE: a boolean test collapses a suite that never ran into the red-suite clause.
+    # That VALUE is judged before the retry, which is for a suite that ran red: a run
+    # without a verdict ends the gate, and behind a red first run the red one is the reason.
     local suite_rc=0
     AUTOAGENT_PREFLIGHT_ACTIVE=1 "${BATS_RUNNER}" >&2 || suite_rc=$?
+    if [[ "${suite_rc}" -eq "${BATS_RUNNER_TOOLCHAIN_RC}" ]]; then
+        preflight_fatal "test-suite toolchain precondition FAILED or no heavy slot came free in time (runner exit ${suite_rc}) — the suite never ran, so there is no verdict; the runner's stderr line names the cause; refusing to apply onto an unverified harness."
+    fi
     if [[ "${suite_rc}" -ne 0 ]]; then
         printf '[daemon-apply] WARN: green_gate_flaky_retry — test suite failed once; re-running the full suite once to rule out a flake\n' >&2
         suite_rc=0
         AUTOAGENT_PREFLIGHT_ACTIVE=1 "${BATS_RUNNER}" >&2 || suite_rc=$?
-    fi
-    if [[ "${suite_rc}" -eq "${BATS_RUNNER_TOOLCHAIN_RC}" ]]; then
-        preflight_fatal "test-suite toolchain precondition FAILED (runner exit ${suite_rc}) — a required tool is present but unusable, so the suite never ran; refusing to apply onto an unverified harness."
     fi
     if [[ "${suite_rc}" -ne 0 ]]; then
         preflight_fatal "test suite FAILED — refusing to apply onto an unverified harness (green-suite gate)."
