@@ -266,6 +266,7 @@ PY
   }
 }
 
+# fixture-only: hand-written records → not shown that a fork's copied records keep their time stamps
 @test "the hook hands the writer every turn of this session and none from before its transcript was created" {
   local tree="${CT_TMP}/tree/hooks" tx="${CT_TMP}/fork.jsonl" born stdin_json got
   mkdir -p "${tree}"

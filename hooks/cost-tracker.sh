@@ -16,7 +16,9 @@
 #     dedup_key → a turn sent again UPSERTs its own row (kind='turn').
 #   * COPIED turns — the key holds within one session only, and a forked session's
 #     transcript starts with its parent's turns → an earlier turn that ended before
-#     the transcript file was created is not sent.
+#     the transcript file was created is not sent. Needs copied records that
+#     keep their time stamps (assumed, no recorded fork checked) and a creation time
+#     from the file system, else the parent's turns are stored a second time.
 #   * SUBAGENT rows — agent tokens live in SEPARATE files under
 #     <session_dir>/subagents/**/agent-*.jsonl. One row per file keyed by agent
 #     id (kind='subagent', stop_reason NULL, num_turns 0 → no turn-stats
@@ -274,7 +276,7 @@ def is_real_user(record):
 EFFORT_TOKEN_RE = re.compile(r"[a-z]{1,16}")
 
 
-def new_usage():
+def build_usage():
     """Empty usage slots: [input, output, cache_read, cache_creation, count,
     first-seen model, first-seen stop_reason, distinct models (set),
     efforts (list, scan order)]."""
@@ -282,7 +284,7 @@ def new_usage():
 
 
 def accumulate_usage(record, seen_ids, acc):
-    """Fold one assistant record with usage into acc (slots: new_usage) using
+    """Fold one assistant record with usage into acc (slots: build_usage) using
     msg.id dedup against seen_ids. Returns True for a record with usage, an
     already seen one included. The transcript replays the same assistant message
     across tool_use round-trips (one line per round-trip, IDENTICAL usage) —
@@ -335,25 +337,25 @@ def get_records(lines):
             yield record
 
 
-def new_turn():
-    return {"boundary": None, "usage": new_usage(), "ended_at": None}
+def build_turn():
+    return {"boundary": None, "usage": build_usage(), "ended_at": None}
 
 
 def get_turns(lines):
     """Partition newest-first transcript lines into turns, newest turn first:
-    boundary = the REAL-user record that opened the turn, usage = new_usage
+    boundary = the REAL-user record that opened the turn, usage = build_usage
     slots, ended_at = timestamp of its newest usage record.
     - last entry: boundary None → what stands ahead of the first boundary read
     - one msg.id set across all turns → a message replayed across a boundary
       counts once, in the newer turn
     - a tool_result record is no boundary → a multi-tool turn is summed in full"""
-    turns = [new_turn()]
+    turns = [build_turn()]
     seen_ids = set()
     for record in get_records(lines):
         turn = turns[-1]
         if is_real_user(record):
             turn["boundary"] = record
-            turns.append(new_turn())
+            turns.append(build_turn())
         elif accumulate_usage(record, seen_ids, turn["usage"]):
             turn["ended_at"] = turn["ended_at"] or record.get("timestamp")
     return turns
@@ -505,7 +507,7 @@ if os.path.isdir(sub_root):
         # over-eager skip would at worst keep a correct prior row in place.
         if cached_mtime is not None and cur_mtime <= cached_mtime + 1e-6:
             continue
-        a = new_usage()
+        a = build_usage()
         seen = set()
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as afh:
