@@ -423,6 +423,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
+- The shell agent's script template ends with status 130 on an interrupt and 143
+  on a termination signal, and stops when its own folder cannot be entered. The
+  planner, the wiki curator and the spring reference say what the document
+  validator, the wiki sync and the spring formula do.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
