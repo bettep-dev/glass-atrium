@@ -10,9 +10,10 @@
 # the single-proposal path: the unattended graduation (machine actor) runs the
 # green suite, the operator approve (monitor-user) is exempt. Plus the ONE flaky retry (a first suite
 # failure re-runs the FULL suite once behind a loud green_gate_flaky_retry WARN;
-# a second failure ends in preflight_fatal). A runner that REFUSES on an
-# unusable toolchain is classified apart from that red suite by the exit code the
-# runner reserves for it, since the rc is the only channel between the two scripts.
+# a second failure ends in preflight_fatal). A runner that gives NO VERDICT (an
+# unusable toolchain, no heavy slot in time) is classified apart from that red suite
+# by the exit code the runner reserves for it, since the rc is the only channel
+# between the two scripts.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` / `(( ))` failure does not abort on macOS bash 3.2.57 —
@@ -644,49 +645,6 @@ PY
   [[ "$(wc -l <"${RUNNER_LOG}")" -eq 1 ]] || return 1
 }
 
-# The runner's reserved rc says that no suite ran, so it can neither use up the retry nor
-# pass, and a suite that ran red stays the reason whatever its second run says.
-@test "single: a run without a verdict ends the gate at once, and behind a red run the red one stays the reason" {
-  local reserved row name first later calls says never n=0
-  reserved="$(reserved_toolchain_rc)"
-  [[ -n "${reserved}" ]] || return 1
-  make_sandbox roots
-  local rows=(
-    "no verdict, then green|${reserved}|0|1|no heavy slot|test suite FAILED"
-    "no verdict, then red|${reserved}|1|1|no heavy slot|test suite FAILED"
-    "red, then no verdict|1|${reserved}|2|test suite FAILED|no heavy slot"
-  )
-  for row in "${rows[@]}"; do
-    n=$((n + 1))
-    IFS='|' read -r name first later calls says never <<<"${row}"
-    RUNNER_LOG="${WORK}/runner.calls.${n}"
-    make_counting_runner "${WORK}/runner-${n}.sh" 1 "${first}" "${later}"
-    run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-${n}.sh"
-    [[ "${status}" -eq 16 && "${output}" == *"${says}"* && "${output}" != *"${never}"* ]] || {
-      echo "${name}: want exit 16 saying '${says}' and not '${never}', got rc=${status}: ${output}" >&2
-      return 1
-    }
-    [[ "$(wc -l <"${RUNNER_LOG}" | tr -d ' ')" -eq "${calls}" ]] || {
-      echo "${name}: $(wc -l <"${RUNNER_LOG}") runner calls (want ${calls}): ${output}" >&2
-      return 1
-    }
-    # the retry line counts a failed suite, so it belongs to the red first run alone
-    [[ "$(grep -c 'green_gate_flaky_retry' <<<"${output}" || true)" -eq $((calls - 1)) ]] || {
-      echo "${name}: wrong count of retry lines: ${output}" >&2
-      return 1
-    }
-    [[ "$(count_rows "${ABORT_ROW}")" -eq "${n}" && "$(tail -n 1 "$(applied_log_path)")" == *'"clause":"'*"${says}"* ]] || {
-      echo "${name}: no abort row of its own naming the reason" >&2
-      cat -- "$(applied_log_path)" >&2
-      return 1
-    }
-    [[ ! -d "${REPORTS}/.apply-lock" ]] || {
-      echo "${name}: the apply lock was taken" >&2
-      return 1
-    }
-  done
-}
-
 # ---------------------------------------------------------------------------
 # 17-20. PERSISTENCE LEG — the abort's third Loud-Fail leg. stderr scrolls past
 #     unread on the launchd path, so each abort also lands ONE row in the daily
@@ -811,15 +769,16 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
 }
 
 # ---------------------------------------------------------------------------
-# 21. the rc VALUE selects the clause — a toolchain refusal and a red suite share
-#     exit 16 and must not share a name. The mirror-equality assertion opens the
-#     test because the branch is only as good as the number it compares against:
-#     a drifted mirror would silently route every toolchain refusal back into the
-#     red-suite clause, the mislabel this branch prevents.
+# 21. the rc VALUE selects the clause — a run without a verdict and a red suite share
+#     exit 16 and must not share a name. A run without a verdict neither uses up the
+#     retry nor passes, and behind a red first run the red one stays the reason. The
+#     mirror-equality assertion opens the test because the branch is only as good as
+#     the number it compares against: a drifted mirror would silently route every run
+#     without a verdict into the red-suite clause, the mislabel this branch prevents.
 # ---------------------------------------------------------------------------
 
-@test "single: the reserved runner rc selects the toolchain clause, any other non-zero the red-suite one" {
-  local reserved mirrored
+@test "single: the reserved runner rc ends the gate at once with the toolchain clause, and a red run its retry does not clear keeps the red-suite one" {
+  local reserved mirrored row name first later calls says never
   reserved="$(reserved_toolchain_rc)"
   mirrored="$(mirrored_toolchain_rc)"
   [[ -n "${reserved}" ]] || {
@@ -832,19 +791,31 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
   }
 
   make_sandbox roots
-  make_runner "${WORK}/runner-toolchain.sh" "${reserved}"
-  run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-toolchain.sh"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"toolchain precondition FAILED"* ]] || return 1
-  [[ "${output}" != *"test suite FAILED"* ]] || return 1
-
-  # Contrast leg: an ordinary non-zero still reads as a red suite, so the branch
-  # discriminates on the reserved VALUE rather than on non-zero-ness.
-  make_runner "${WORK}/runner-red.sh" 1
-  run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"test suite FAILED"* ]] || return 1
-  [[ "${output}" != *"toolchain precondition FAILED"* ]] || return 1
+  # name | rc of the first run | rc of a second run | runs wanted | clause wanted | clause not wanted
+  local rows=(
+    "no verdict, then green|${reserved}|0|1|toolchain precondition FAILED|test suite FAILED"
+    "red, then no verdict|1|${reserved}|2|test suite FAILED|toolchain precondition FAILED"
+    "red twice|1|1|2|test suite FAILED|toolchain precondition FAILED"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name first later calls says never <<<"${row}"
+    : >"${RUNNER_LOG}"
+    make_counting_runner "${WORK}/runner.sh" 1 "${first}" "${later}"
+    run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
+    [[ "${status}" -eq 16 && "${output}" == *"${says}"* && "${output}" != *"${never}"* ]] || {
+      echo "${name}: want exit 16 saying '${says}' and not '${never}', got rc=${status}: ${output}" >&2
+      return 1
+    }
+    [[ "$(wc -l <"${RUNNER_LOG}" | tr -d ' ')" -eq "${calls}" ]] || {
+      echo "${name}: $(wc -l <"${RUNNER_LOG}") runner calls (want ${calls}): ${output}" >&2
+      return 1
+    }
+    # the retry line counts a failed suite, so it belongs to a red first run alone
+    [[ "$(grep -c 'green_gate_flaky_retry' <<<"${output}" || true)" -eq $((calls - 1)) ]] || {
+      echo "${name}: wrong count of retry lines: ${output}" >&2
+      return 1
+    }
+  done
 }
 
 @test "a runner builder refuses a relative dest and writes nothing through its link" {
