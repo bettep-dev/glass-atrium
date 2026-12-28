@@ -12,7 +12,7 @@ import type {
   UpdateClaudedDocBody,
 } from "../types/clauded-docs.js";
 import { CLAUDED_DOC_SELECT_COLUMNS, type ClaudedDocDbRow } from "./row.js";
-import { getLastStatusModel } from "./stages.js";
+import { getLastStatusModel, isStatusAction } from "./stages.js";
 
 // What a body yields for its row: the hash that identifies the content and the text the
 // search index reads.
@@ -160,7 +160,10 @@ export type UpdateRowResult =
  * newBodyPath / newAudience branches:
  *   - newBodyPath !== null → also update html_path (audience change → `.html`↔`.md` swap)
  *   - newAudience !== null → update audience column (reclassify)
- *   - both null → plain PUT (title / content_hash / indexable_text / doc_status)
+ *   - both null → plain PUT (title / content_hash / indexable_text)
+ *
+ * doc_status + last_status_model are written by a status action alone (isStatusAction). The guard
+ * covers the content, not the status → any other save leaves both columns out, never `existing`'s copy.
  *
  * RETURNING must include audience — omitting it forces audience=null in the
  * response; column set matches SELECT/INSERT.
@@ -171,20 +174,18 @@ export async function updateClaudedDocRow(
 ): Promise<UpdateRowResult> {
   const { id, parsed, existing, conversion, newBodyPath, newAudience } = args;
   const titleNew = parsed.title ?? existing.title;
-  // Resolve values here (no SQL-side branching) to keep Prisma
-  // binding safe — every branch SETs the same column set.
   const htmlPathNew = newBodyPath ?? existing.html_path;
   const audienceNew = newAudience ?? existing.audience;
-  // doc_status unspecified → keep existing. This function handles body+meta only;
-  // group cascade fires separately via cascadeUpdateDocStatus.
-  const docStatusNew = parsed.doc_status ?? (existing.doc_status as DocStatusLiteral);
-  const lastStatusModelNew = getLastStatusModel(parsed, existing);
+  // this row alone — the group cascade fires separately via cascadeUpdateDocStatus
+  const statusColumns = isStatusAction(parsed.doc_status, existing)
+    ? Prisma.sql`doc_status = ${parsed.doc_status}::monitor."DocStatus",
+      last_status_model = ${getLastStatusModel(parsed, existing)},`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
     UPDATE monitor.documents
     SET
       title = ${titleNew},
-      doc_status = ${docStatusNew}::monitor."DocStatus",
-      last_status_model = ${lastStatusModelNew},
+      ${statusColumns}
       content_hash = ${conversion.contentHash},
       indexable_text = ${conversion.indexableText},
       html_path = ${htmlPathNew},

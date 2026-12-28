@@ -3,10 +3,10 @@
 # SC2310: the functions here answer by their status, so nothing in them relies on errexit.
 # shellcheck disable=SC2034,SC2310
 #
-# line-store.sh — the waiting line behind named locks: its folder, the entry of each waiting call, the lease of each
-# holder and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns strict mode. Agents cannot write the
-# folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh refuse every file-tool write and shell
-# command that names its last part, _GA_LINE_DIR_NAME, wherever it lies.
+# line-store.sh — the waiting line behind named locks and heavy slots: its folder, the entry of each waiting call, the
+# lease of each holder and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns strict mode. Agents cannot
+# write the folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh refuse every file-tool write and
+# shell command that names its last part, _GA_LINE_DIR_NAME, wherever it lies.
 
 readonly _GA_LINE_DIR_NAME="ga-waiting-line"
 readonly _GA_LINE_LIB_DIR="${BASH_SOURCE[0]%/*}"
@@ -70,9 +70,10 @@ line_is_usable() {
 }
 
 # ── records ──
-# An entry (entries/<arrival>-<process>) is one waiting call, a lease (leases/<lock>) one holder. Both are key=value
-# lines, saved whole by a rename. No command text is ever part of one. session, project and agent_type are what the
-# caller said about itself: shown, never judged.
+# An entry (entries/<arrival>-<process>) is one waiting call, a lease (leases/<lock>) one holder. The name heavy has a
+# lease for each slot, leases/heavy.<number>: a lock's own name has no dot in it. Both are key=value lines, saved whole
+# by a rename. No command text is ever part of one. session, project and agent_type are what the caller said about
+# itself: shown, never judged.
 
 # TUNE: a waiting call renews its sign every round; one without a new sign for longer stands before nobody.
 readonly _GA_LINE_ROUND_SECS=3
@@ -95,6 +96,9 @@ _GA_LINE_STATED_SESSION=""
 _GA_LINE_STATED_PROJECT=""
 _GA_LINE_STATED_AGENT_TYPE=""
 _GA_LINE_VERDICT=""
+# How many heavy commands may run at once: set by the caller before it waits for a slot.
+_GA_LINE_SLOTS=1
+_GA_LINE_LEASE=""
 
 # A lock's name: lower-case letters, digits and inner hyphens, 64 at most.
 line_is_name() {
@@ -247,14 +251,14 @@ line_entry_set_place() {
 
 # ── leases ──
 
-# Status 0 = lock $1 is held, its record in _GA_LINE_RECORD_* · 1 = free: no record, or one whose holder is gone ·
+# Status 0 = lease $1 is held, its record in _GA_LINE_RECORD_* · 1 = free: no record, or one whose holder is gone ·
 # 2 = the holder's state is unknown, which counts as held · 3 = the record is damaged, which counts as held too.
 line_lease_check() {
   local file="${_GA_LINE_DIR}/leases/$1" try
   _GA_LINE_RECORD_PID="" _GA_LINE_RECORD_START=""
   for try in 1 2; do
     [[ -e "${file}" || -L "${file}" ]] || return 1
-    if line_record_load "${file}" && [[ "${_GA_LINE_RECORD_LOCK}" == "$1" ]]; then
+    if line_record_load "${file}" && [[ "${_GA_LINE_RECORD_LOCK}" == "${1%.*}" ]]; then
       line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"
       return
     fi
@@ -263,7 +267,26 @@ line_lease_check() {
   return 3
 }
 
-# Removes the record of lock $1 if it still names process $2 with start $3: read once more right before.
+# Sets _GA_LINE_LEASE to the lease a caller who wants lock $1 would take: the lock's own, or the first free slot of
+# heavy. Status as line_lease_check. With no slot free it is the one that leaves most to wait for: a damaged slot ends
+# the wait only when every slot is damaged.
+line_lease_find() {
+  local slot state least=3
+  _GA_LINE_LEASE="$1"
+  if [[ "$1" != heavy ]]; then
+    line_lease_check "$1"
+    return
+  fi
+  for ((slot = 1; slot <= _GA_LINE_SLOTS; slot++)); do
+    _GA_LINE_LEASE="heavy.${slot}" state=0
+    line_lease_check "${_GA_LINE_LEASE}" || state=$?
+    ((state != 1)) || return 1
+    ((state >= least)) || least="${state}"
+  done
+  return "${least}"
+}
+
+# Removes the record of lease $1 if it still names process $2 with start $3: read once more right before.
 line_lease_clear() {
   local file="${_GA_LINE_DIR}/leases/$1"
   [[ -e "${file}" || -L "${file}" ]] || return 0
@@ -271,9 +294,9 @@ line_lease_clear() {
   line_record_delete "${file}"
 }
 
-# Gives lock $1 to process $2 with start $3 in form $4 (run or take) and takes this call's entry out of the line.
+# Gives lease $1 to process $2 with start $3 in form $4 (run or take) and takes this call's entry out of the line.
 line_lease_give() {
-  line_record_save "${_GA_LINE_DIR}/leases/$1" "$1" "$2" "$3" "${_GA_LINE_NOW_UTC}" "$4" || return 1
+  line_record_save "${_GA_LINE_DIR}/leases/$1" "${1%.*}" "$2" "$3" "${_GA_LINE_NOW_UTC}" "$4" || return 1
   line_entry_leave
 }
 
@@ -294,20 +317,22 @@ line_lease_return() {
   ((state == 1)) || [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]]
 }
 
-# Sets _GA_LINE_VERDICT to `inside` when an ancestor of this call holds lock $1, to `second` when one holds another
-# lock: two callers that each wait for the other's lock would wait for good. Empty otherwise.
+# Sets _GA_LINE_VERDICT to `inside` when this process or an ancestor of it holds lock $1, to `second` when one holds
+# another lock: two callers that each wait for the other's lock would wait for good. Empty otherwise, and for a heavy
+# slot beside a held lock: that is the one order the two are taken in, since a call inside a heavy slot gets no lock.
+# This process holds a lease itself when it is the command of an outer run form.
 line_set_standing() {
-  local file lock
+  local file lock holders=" $$ ${_GA_LINE_KIN_ANCESTORS}"
   _GA_LINE_VERDICT=""
   for file in "${_GA_LINE_DIR}"/leases/*; do
     lock="${file##*/}"
-    line_record_load "${file}" && [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
+    line_record_load "${file}" && [[ "${holders}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || continue
-    _GA_LINE_VERDICT=second
-    if [[ "${lock}" == "$1" ]]; then
+    if [[ "${lock%.*}" == "$1" ]]; then
       _GA_LINE_VERDICT=inside
       return 0
     fi
+    [[ "$1" == heavy ]] || _GA_LINE_VERDICT=second
   done
 }
 
@@ -331,10 +356,13 @@ line_settle() {
   line_set_standing "$1"
   [[ -z "${_GA_LINE_VERDICT}" ]] || return 0
   state=0
-  line_lease_check "$1" || state=$?
+  line_lease_find "$1" || state=$?
   _GA_LINE_VERDICT=damaged
   ((state != 3)) || return 0
-  if ((state == 1)) && ! line_lease_clear "$1" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"; then state=2; fi
+  if ((state == 1)) \
+    && ! line_lease_clear "${_GA_LINE_LEASE}" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"; then
+    state=2
+  fi
   [[ -n "${_GA_LINE_ENTRY}" ]] || line_entry_join "$1" || return 0
   line_entry_set_place "$1"
   _GA_LINE_VERDICT=held
