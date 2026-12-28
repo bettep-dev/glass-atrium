@@ -420,6 +420,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Every turn of a session reaches the cost table, also when two ended before one
+  stop. Such a turn is dated and priced at the day it ended, and the turns a
+  forked session copied from its parent are not counted a second time.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
