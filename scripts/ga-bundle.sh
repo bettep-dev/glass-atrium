@@ -49,6 +49,10 @@ end() {
 
 no_answer() { end "${EXIT_NO_ANSWER}" "$1"; }
 
+cleanup() {
+  if ga_guard_path "${SCRATCH}"; then rm -rf -- "${SCRATCH:?}"; fi
+}
+
 main() {
   case "${1:-}" in
     look) shift ;;
@@ -62,7 +66,7 @@ main() {
   esac
   (($# > 1)) || end "${EXIT_USAGE}" "a target and at least one branch are needed (see --help)"
   SCRATCH="$(ga_mktemp_dir_resolved -t ga-bundle.XXXXXX)" || no_answer "no scratch folder"
-  trap 'if ga_guard_path "${SCRATCH}"; then rm -rf -- "${SCRATCH:?}"; fi' EXIT
+  trap cleanup EXIT
   load_commits "$@"
   load_setting
   print_pairs
