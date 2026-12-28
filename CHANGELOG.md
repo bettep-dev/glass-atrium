@@ -1053,6 +1053,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   every Glass Atrium launchd job before it moves anything.
   `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
   first commit.
+- The wiki lock and the apply lock are taken over only from a holder that is
+  really gone. Each records its holder's start time and reads it alike in every
+  time zone and locale; a new process with the old holder's number is no holder.
 
 ### Security
 
