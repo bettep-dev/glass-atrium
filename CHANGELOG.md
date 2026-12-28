@@ -420,6 +420,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
