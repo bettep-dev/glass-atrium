@@ -303,25 +303,25 @@ line_entry_leave() {
 # Clears what ended calls left and sets _GA_LINE_PLACE, this call's place among those who want its lock. 0 = its entry
 # cannot be found, which gives no turn.
 line_entry_set_place() {
-  local file name place
+  local file name place _
   line_order_load
   for file in ${_GA_LINE_GONE[@]+"${_GA_LINE_GONE[@]}"}; do line_record_delete "${file}"; done
   line_raise_clear
   _GA_LINE_PLACE=0
-  while IFS=' ' read -r name place; do
+  while IFS=' ' read -r name place _; do
     [[ "${name}" != "${_GA_LINE_ENTRY##*/}" ]] || _GA_LINE_PLACE="${place}"
   done <<<"${_GA_LINE_ORDER}"
 }
 
 # ── the order ──
 
-# Sets _GA_LINE_ORDER to the waiting calls as they will be served, "<entry's name> <place among those who want its lock>"
-# a line: a raised one first and the latest raise ahead, then by the project order, then by arrival. One without a
-# fresh sign of life comes last, before nobody. An entry that cannot be read has no place, nor has one whose process is
-# gone: those are in _GA_LINE_GONE.
+# Sets _GA_LINE_ORDER to the waiting calls as they will be served, one a line: "<entry's name> <place among those who
+# want its lock> <when it was raised, 0 = it was not>". A raised one first and the latest raise ahead, then by the
+# project order, then by arrival. One without a fresh sign of life comes last, before nobody. An entry that cannot be
+# read has no place, nor has one whose process is gone: those are in _GA_LINE_GONE.
 line_order_load() {
   local file state is_silent keys=""
-  _GA_LINE_ORDER="" _GA_LINE_GONE=()
+  _GA_LINE_GONE=()
   for file in "${_GA_LINE_DIR}"/entries/[0-9]*; do
     line_record_load "${file}" || continue
     state=0
@@ -337,7 +337,7 @@ line_order_load() {
   done
   # shellcheck disable=SC2312  # pipefail passes a failed sort on
   _GA_LINE_ORDER="$(LC_ALL=C sort -k1,1n -k2,2nr -k3,3n -k4,4 <<<"${keys}" \
-    | LC_ALL=C awk 'NF { print $4, ++place[$5] }')" || _GA_LINE_ORDER=""
+    | LC_ALL=C awk 'NF { print $4, ++place[$5], $2 }')" || _GA_LINE_ORDER=""
 }
 
 # Sets _GA_LINE_WORD to the first word of the project order that stands in path $1, in any case, and _GA_LINE_RANK to

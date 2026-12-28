@@ -346,14 +346,13 @@ list_line() {
 }
 
 print_waiting() {
-  local name place file
+  local name place raised file
   line_order_load
-  while IFS=' ' read -r name place; do
+  while IFS=' ' read -r name place raised; do
     file="${_GA_LINE_DIR}/entries/${name}"
     # it may have left by now, and an empty line has none
     line_record_load "${file}" || continue
-    line_raise_load "${file}"
-    print_listed waiting "place=${place}" "raised=${_GA_LINE_RAISED}" "entry=${name}"
+    print_listed waiting "place=${place}" "raised=${raised}" "entry=${name}"
   done <<<"${_GA_LINE_ORDER}"
 }
 
