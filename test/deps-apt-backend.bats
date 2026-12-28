@@ -7,8 +7,9 @@
 # Hermetic: the lib is sourced in a child bash whose PATH holds ONLY this suite's stubs plus a
 # handful of symlinked coreutils, so no real apt-get, dpkg-query, sudo, systemctl, service, runuser
 # or psql can resolve — every one of those is a recording stub. The stubs keep a tiny host model in
-# ${STATE}: `pg_up` (the server accepts connections) and `role` (the invoking user's role
-# exists); the apt-get stub "installs" a package by copying its staged commands onto PATH.
+# ${STATE}: `pg_up` (the server accepts connections), `role` (the invoking user's role exists) and
+# `role_lacks_createdb` (non-empty: that role may not create databases); the apt-get stub "installs"
+# a package by copying its staged commands onto PATH.
 #
 # Run via: bats test/deps-apt-backend.bats
 
@@ -67,7 +68,8 @@ stub_uname() {
 # the psql model. $1 = target dir (STUB_BIN = installed now, STAGED/<pkg> = arrives with apt).
 #   --version            → a PostgreSQL 16 client
 #   SELECT 1 / catalog   → needs pg_up, and a role (the invoking user's, or the postgres system user)
-#   CREATE ROLE (stdin)  → only as the postgres system user; creates the role
+#   CREATE ROLE (stdin)  → only as the postgres system user; creates the role, and an ALTER ROLE …
+#                          CREATEDB in the same script gives an existing one that right
 stub_psql() {
   stub psql '
     if [[ "$1" == "--version" ]]; then
@@ -87,12 +89,13 @@ stub_psql() {
       *"CREATE ROLE"*)
         printf "%s\n" "${sql}" >"${STATE}/role_sql"
         [[ "${who}" == "postgres" ]] || exit 2
+        [[ ! -e "${STATE}/role" || "${sql}" == *"ALTER ROLE"*" CREATEDB"* ]] && : >"${STATE}/role_lacks_createdb"
         touch "${STATE}/role"
         exit 0
         ;;
       *"FROM pg_roles"*)
         [[ "${who}" == "postgres" || -e "${STATE}/role" ]] || exit 2
-        [[ -e "${STATE}/role" ]] && printf "1\n"
+        [[ -e "${STATE}/role" && ! -s "${STATE}/role_lacks_createdb" ]] && printf "1\n"
         exit 0
         ;;
       *) ;;
@@ -357,7 +360,7 @@ calls() { cat "${CALLS}"; }
   }
   [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]] || return 1
   [[ "${lines[1]}" == *"(sudo systemctl start postgresql)" ]] || return 1
-  [[ "${lines[2]}" == "create the PostgreSQL role tester if it is missing (as the postgres system user)" ]]
+  [[ "${lines[2]}" == "create the PostgreSQL role tester if it is missing (as the postgres system user); give it CREATEDB if it exists without that right" ]]
 }
 
 @test "label: root gets no sudo prefix" {
@@ -376,7 +379,7 @@ calls() { cat "${CALLS}"; }
   rm "${STATE}/role"
   # the invoking user cannot connect without a role, so the server probe is run as a user who can.
   deps 'ga_detect_postgres() { printf "present\n"; }; ga_detect_postgres_role() { printf "absent\n"; }; ga_label_apt_bootstrap'
-  [[ "${output}" == "create the PostgreSQL role tester (as the postgres system user)" ]] || {
+  [[ "${output}" == "create the PostgreSQL role tester if it is missing (as the postgres system user); give it CREATEDB if it exists without that right" ]] || {
     echo "${output}"
     return 1
   }
@@ -500,6 +503,20 @@ stage_postgresql() {
   run calls
   [[ "${output}" != *"apt-get"* ]] || return 1
   [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql"* ]]
+}
+
+@test "step: a role that may not create databases gets that right, and the step has no work left" {
+  stub_uname Linux
+  stub_apt_host
+  provisioned_host
+  printf 'yes\n' >"${STATE}/role_lacks_createdb"
+  deps 'ga_apt_bootstrap_needed; ga_apt_bootstrap; ga_apt_bootstrap_needed'
+  [[ "${status}" -eq 0 && "${output}" == $'yes\nno' ]] || {
+    echo "status=${status}: ${output}"
+    return 1
+  }
+  run calls
+  [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql"* && "${output}" != *"apt-get"* ]]
 }
 
 @test "step: a provisioned host calls neither sudo nor apt-get" {

@@ -542,8 +542,6 @@ async function loadMcScreens(
       ),
     SectionLabel: (p: Record<string, unknown>) =>
       hMc(p.level === 3 ? "h3" : "h2", { className: "section-label" }, p.children),
-    DetailSurface: (p: Record<string, unknown>) =>
-      hMc("div", { role: "dialog" }, p.title, p.children, p.footer),
     titleOf: (v: unknown) => v,
     FreshnessStamp: () => null,
     RefreshButton: (p: Record<string, unknown>) => hMc("button", { ...p, "data-atom": "RefreshButton" }, "Refresh"),

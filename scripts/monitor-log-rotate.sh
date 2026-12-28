@@ -7,13 +7,13 @@
 #   and the named data-root logs (retiring any pre-move /tmp copy of those first);
 #   (2) rotate a log
 #   only when size exceeds the threshold (default 50 MiB), else skip silently;
-#   (3) copy to a timestamped sibling, gzip it, then truncate the original in place
-#      (`: > "${log}"`). Truncation (NOT unlink + recreate) is mandatory: launchd
+#   (3) copy to a timestamped sibling, add what the log gained meanwhile and truncate the
+#      original in place, then gzip the sibling. Truncation (NOT unlink + recreate) is mandatory: launchd
 #      opens the StandardOutPath/StandardErrorPath fds at launch and never reopens
 #      them — replacing the inode orphans the daemon's fd, silently swallowing log
 #      output until restart.
-#   (4) prune .gz archives older than 30 days via `find -delete` — the one place
-#      files are removed; glob-bounded in a known dir, build-artifact exception.
+#   (4) prune this script's own .gz archives older than 30 days via `find -delete`;
+#      glob-bounded in a known dir, build-artifact exception. Any other .gz stays.
 #
 # Rationale: monitor.out.log can accumulate 4 MiB+ in 3 days, masking the err.log
 # stale-mtime diagnostic. Daily size-triggered rotation keeps the active log small
@@ -80,9 +80,11 @@ readonly DATA_SINK_NAMES="${TMP_LOG_NAMES}"
 # 50 MiB threshold — keeps the active log under a single grep buffer, batching
 # rotations to ~weekly cadence at observed write rates.
 readonly MAX_SIZE_BYTES=$((50 * 1024 * 1024))
-# 30 days — compressed archive retention; older .gz files are pruned. Adjust
-# only if regulatory retention requirements change.
+# 30 days — compressed archive retention. Adjust only if regulatory retention requirements change.
 readonly ARCHIVE_RETENTION_DAYS=30
+# The stamp every archive name carries, and the glob the prune knows it by.
+readonly STAMP_FORMAT="%Y-%m-%d_%H%M%S"
+readonly STAMP_GLOB="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]"
 
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
@@ -106,18 +108,36 @@ rotate_one() {
 
   # 1. snapshot the live log to a timestamped sibling
   local stamp
-  stamp="$(date +"%Y-%m-%d_%H%M%S")"
+  stamp="$(date +"${STAMP_FORMAT}")"
   local rotated="${log_path}.${stamp}"
 
   cp "${log_path}" "${rotated}"
 
-  # 2. compress the snapshot — gzip removes the source on success
+  # 2. finish the snapshot and empty the original in place; preserves the daemon's open fd
+  cut_log "${log_path}" "${rotated}"
+
+  # 3. compress the snapshot — gzip removes the source on success
   gzip "${rotated}"
 
-  # 3. truncate the original in place; preserves the daemon's open fd
-  : >"${log_path}"
-
   echo "rotated: ${rotated}.gz (size=${size})"
+}
+
+# cut_log <log> <snapshot> — append what the log holds past the snapshot's end, then truncate the log.
+# One process does both → no command start between the last read and the cut.
+# ponytail: a line landing between that empty read and the truncate is lost, as no call reads and cuts
+# at once; closing it takes a writer that reopens its log on request.
+cut_log() {
+  perl -e '
+    use strict; use warnings;
+    my ($log_path, $snapshot_path) = @ARGV;
+    open(my $log, "+<:raw", $log_path) or die "open $log_path: $!\n";
+    open(my $snapshot, ">>:raw", $snapshot_path) or die "open $snapshot_path: $!\n";
+    sysseek($log, -s $snapshot, 0) or die "seek $log_path: $!\n";
+    while (my $length = sysread($log, my $chunk, 1 << 20) // die "read $log_path: $!\n") {
+      (syswrite($snapshot, $chunk) // 0) == $length or die "write $snapshot_path: $!\n";
+    }
+    truncate($log, 0) or die "truncate $log_path: $!\n";
+  ' -- "$1" "$2"
 }
 
 # Archive a pre-move /tmp copy of a data-root log into DATA_LOG_ROOT, then remove it.
@@ -127,26 +147,27 @@ retire_legacy_tmp_log() {
   [[ -f "${legacy}" && ! -L "${legacy}" && -O "${legacy}" ]] || return 0 # GA-ABSORB[benign]: no legacy copy, or a symlink or foreign file we must never read or remove — nothing to retire
   (umask 077 && mkdir -p -- "${DATA_LOG_ROOT}")
   local dest
-  dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"%Y-%m-%d_%H%M%S").gz"
+  dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"${STAMP_FORMAT}").gz"
   gzip -c -- "${legacy}" >"${dest}"
   if ga_guard_path "${legacy}"; then rm -f -- "${legacy:?}"; fi
   echo "retired legacy /tmp log: ${legacy} -> ${dest}"
 }
 
+# prune_archives <dir> <log name> — the stamp keeps an archive someone else made of the same log out.
 prune_archives() {
-  local dir="$1" pattern="$2"
+  local dir="$1" name="$2"
   # `|| true` justified: find exits non-zero on an empty dir or a concurrent-delete
   # race — a no-op here that MUST NOT fail the rotation cycle.
   # GA-ABSORB[benign]: find exits non-zero on an empty dir or a concurrent-delete race — a prune no-op, never a failure
-  find "${dir}" -maxdepth 1 -name "${pattern}" -mtime +"${ARCHIVE_RETENTION_DAYS}" -delete 2>/dev/null || true
+  find "${dir}" -maxdepth 1 -name "${name}.*${STAMP_GLOB}.gz" -mtime +"${ARCHIVE_RETENTION_DAYS}" -delete 2>/dev/null || true
 }
 
 main() {
-  local log name
-  for log in "${LOG_ROOT}/monitor.out.log" "${LOG_ROOT}/monitor.err.log"; do
-    rotate_one "${log}"
+  local name
+  for name in monitor.out.log monitor.err.log; do
+    rotate_one "${LOG_ROOT}/${name}"
+    prune_archives "${LOG_ROOT}" "${name}"
   done
-  prune_archives "${LOG_ROOT}" "*.gz"
 
   # Intentional split of the newline-separated member list (IFS=$'\n\t').
   # shellcheck disable=SC2086
@@ -155,14 +176,14 @@ main() {
     if [[ -f "${TMP_LOG_ROOT}/${name}" && ! -L "${TMP_LOG_ROOT}/${name}" && -O "${TMP_LOG_ROOT}/${name}" ]]; then
       rotate_one "${TMP_LOG_ROOT}/${name}"
     fi
-    prune_archives "${TMP_LOG_ROOT}" "${name}.*.gz"
+    prune_archives "${TMP_LOG_ROOT}" "${name}"
   done
 
   # shellcheck disable=SC2086
   for name in ${DATA_SINK_NAMES}; do
     rotate_one "${DATA_LOG_ROOT}/${name}"
     if [[ -d "${DATA_LOG_ROOT}" ]]; then
-      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+      prune_archives "${DATA_LOG_ROOT}" "${name}"
     fi
   done
 
@@ -171,7 +192,7 @@ main() {
     retire_legacy_tmp_log "${name}"
     rotate_one "${DATA_LOG_ROOT}/${name}"
     if [[ -d "${DATA_LOG_ROOT}" ]]; then
-      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+      prune_archives "${DATA_LOG_ROOT}" "${name}"
     fi
   done
 }

@@ -3,7 +3,8 @@
 # built from the tagged tree. Runs the real `run:` bodies of the workflow steps that carry that
 # policy against a sandbox repo holding a copy of the generator: gate-doctor fails on drift, and
 # the release's build job regenerates the manifest carrying forward the last published asset, then
-# verifies it. A release needs the newest run of CI's required check on the tagged commit green.
+# verifies it. A release needs the tagged commit on main, the newest run of CI's required check on it
+# green, and a tag that names the manifest's version.
 # The release rows also hold the asset set together: what the build stages and drafts, what the
 # attestation job signs and what gets published are the same three files, install.sh among them, and
 # the READMEs point the one-line install at that asset. Only the attestation job may sign.
@@ -52,7 +53,7 @@ teardown() {
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
-# Run the dedented body of step <id> from <workflow> in the sandbox repo under the runner's
+# Run the dedented body of step <id or name> of <workflow> in the sandbox repo under the runner's
 # default `bash -e`, with the Actions variables the release steps read.
 run_step() {
   local body="${WORK}/step.sh"
@@ -234,6 +235,27 @@ get_uploaded_assets() {
   [[ "${output}" != *"manifest.json not current"* ]] || return 1
 }
 
+@test "release: only a commit that main already holds may ship" {
+  local tagged later row name main want text
+  write_gh_stub
+  tagged="$(git -C "${REPO}" rev-parse HEAD)"
+  later="$(git -C "${REPO}" commit-tree -p HEAD -m later 'HEAD^{tree}')"
+  # <condition>|<commit origin/main points at>|<exit>|<text>
+  local -a table=(
+    "main has no fetched ref||1|FATAL: ${tagged} is not reachable from origin/main"
+    "the tagged commit is main's tip|${tagged}|0|ok: ${tagged} is reachable from origin/main"
+    "main has moved past the tagged commit|${later}|0|ok: ${tagged} is reachable from origin/main"
+    "the tagged commit is one ahead of main|${tagged}^|1|FATAL: ${tagged} is not reachable from origin/main"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name main want text <<<"${row}"
+    if [[ -n "${main}" ]]; then git -C "${REPO}" update-ref refs/remotes/origin/main "${main}"; fi
+    run_step "${RELEASE_YML}" "Require the tagged commit on main"
+    [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
+  done
+}
+
 @test "release: the newest run of CI's required check decides, whichever page of check runs holds it" {
   local check row name first second want text
   check="$(awk '/^  ci-pass:$/ { on = 1 } on && sub(/^    name: /, "") { print; exit }' "${CI_YML}")"
@@ -330,6 +352,24 @@ get_uploaded_assets() {
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   run_step "${RELEASE_YML}" verify-manifest
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "release: a tag that does not name the manifest's version stops the job" {
+  local version row name tagged want text
+  write_gh_stub
+  version="$(jq -r '.version' "${REPO}/manifest.json")"
+  # <condition>|<version the tag names>|<exit>|<text>
+  local -a table=(
+    "the manifest's version|${version}|0|ok: v${version} == v${version}"
+    "another version|0.0.1|1|tag v0.0.1 != manifest version tag v${version}"
+    "a pre-release of the manifest's version|${version}-rc.1|1|tag v${version}-rc.1 != manifest version tag v${version}"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name tagged want text <<<"${row}"
+    VERSION="${tagged}" run_step "${RELEASE_YML}" "Assert tag matches manifest version"
+    [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
+  done
 }
 
 @test "release: the staged, drafted and attested assets are the same three, and publishing follows" {

@@ -15,17 +15,23 @@
 #   1. Scope gate: require a WRITE CHANNEL to a .env-class target (redirect/heredoc/
 #      tee/dd of=/cp/mv/sed -i/install/ed dest, or inline open(...,'w'|'a')), NOT a
 #      bare path mention — a read-only cat/source/grep/--env-file exits 0 (no scan,
-#      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT).
+#      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT). Read on the
+#      command as written and on its words, without the quote or `)` glued to a name;
+#      quoted text that reads as such a write (`git commit -m "cp a .env"`) counts as one.
 #   2. Content scan: for each .env-class path token that now exists + is readable,
-#      scan its CONTENT for credential-VALUE patterns.
+#      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
+#      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
+#      in the payload folder and in every folder an earlier literal `cd` of the command names.
 #   3. Alert (never the value): on a match emit a SEC-017 stderr WARNING with FILE
 #      PATH + pattern-TYPE label ONLY — NEVER the value (core-security: secrets
 #      must never be logged). Exit 0.
 #
-# DOCUMENTED RESIDUAL (coverage boundary): a variable-indirected PATH
-# (`F=.env; echo "$SECRET" > "$F"`) whose literal `.env` never appears in the
-# command is NOT caught (path known only at runtime) — bounded, and it is a
-# DETECTOR (post-write), not a preventer.
+# DOCUMENTED RESIDUAL (coverage boundary): a path or a `cd` folder that holds a
+# variable (`> "$F"`, `> $DIR/.env`, `cd "$DIR"`) is known only at runtime and is NOT
+# looked for; neither is a path with a space or a quoted shell operator in it, nor a
+# folder entered by anything but `cd`. A cp, mv, sed -i, install or ed can be missed when its
+# secrets file is not its last word (`cp x .env 2>/dev/null`) or an argument before that file
+# holds a quoted operator (`sed -i 's|a|b|' .env`). Bounded: a DETECTOR (post-write), not a preventer.
 #
 # Fail-safe: any parse error / no command / unreadable file / ERR trap → exit 0
 # silently. Never blocks, never crashes a tool.
@@ -65,6 +71,9 @@ trap '_hook_flush_advisory_on_exit PostToolUse' EXIT
 # file names (validate-secret-scan gates those via content PEM patterns) so a
 # key-file write is in scope for the content scan.
 readonly SECRETS_FILE='[^ ]*(\.env(\.[a-zA-Z0-9]+)?|\.envrc|secrets?(\.[a-zA-Z0-9]+)?|credentials?(\.[a-zA-Z0-9]+)?|id_rsa|[^ ]*\.pem|[^ ]*\.key)'
+
+# CD_STEP — a `cd <folder>` with its flags; Stage 2 reads the last word.
+readonly CD_STEP='(^| )cd( +-[^ ]*)* +[^ ]+'
 
 # WRITE_TARGET — Stage-1 scope-gate discriminator. A bare .env-class PATH MENTION
 # is NOT enough (fired a false SEC-017 on read-only cat/source/grep/--env-file
@@ -137,6 +146,46 @@ scan_file_content() {
   return 0
 }
 
+# Command text without quotes, every operator a line end, so nothing stays glued to a path.
+# Args: $1 = command text
+get_command_words() {
+  printf '%s\n' "${1}" | LC_ALL=C tr '<>|&;()`\t' '[\n*]' | LC_ALL=C tr -d "\"'"
+}
+
+# `cd` steps and .env-class words in the order written, one per line; only a `cd` line holds a space.
+# Args: $1 = command text
+get_command_steps() {
+  get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
+}
+
+# Existing files the command's .env-class words may name, one path per line.
+# Relative word or `cd` → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
+# ponytail: newest 32 folders only, so a command of thousands of steps stays bounded; raise the cap for a longer one.
+# Word splitting, never a here-string: a matched word can hold a value, and bash 3.2 spills a here-string to a file.
+# Args: $1 = command text, $2 = payload folder
+get_target_paths() (
+  entered=""
+  set -f
+  IFS=$'\n'
+  for step in $(get_command_steps "${1}"); do
+    path="${step##* }"
+    path="${path#of=}"
+    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}" # not ${HOME}: it may be unset
+    # shellcheck disable=SC2206  # split into one folder per line, globbing off
+    bases=(${entered} "${2%/}/")
+    [[ "${path}" == /* ]] && bases=("")
+    found=""
+    for base in "${bases[@]}"; do
+      if [[ "${step}" != *' '* ]]; then
+        [[ ! -f "${base}${path}" ]] || printf '%s\n' "${base}${path}"
+      elif cd -- "${base}${path}" 2>/dev/null; then
+        found+="${PWD%/}/"$'\n'
+      fi
+    done
+    [[ -z "${found}" ]] || entered="$(printf '%s' "${found}${entered}" | LC_ALL=C awk '!seen[$0]++ && kept++ < 32')"
+  done
+)
+
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
 export -n INPUT CMD input
 INPUT="$(hook_read_input)"
@@ -156,25 +205,30 @@ if [[ -z "${CMD}" ]]; then
   exit 0
 fi
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-if ! printf '%s\n' "${CMD}" | drain_after grep -qiE -- "${WRITE_TARGET}"; then
+if ! {
+  printf '%s\n' "${CMD}"
+  get_command_words "${CMD}"
+} | drain_after grep -qiE -- "${WRITE_TARGET}"; then
   exit 0
 fi
 
-# Stage 2 — extract each .env-class path token, content-scan it IF it exists + is
+# Stage 2 — content-scan each .env-class path the command names IF it exists + is
 # readable. `< <(...)` process substitution keeps the loop in the current shell
-# (a pipe would subshell-scope it). De-dup so a path appearing twice
-# (`cp a.env b.env`) is scanned once.
+# (a pipe would subshell-scope it). The words as matched go first: the lookup after them
+# reads the file in `cp cd /x/.env` as a folder to enter, and no failure in it can stop them.
+CALL_DIR="$(hook_get_field "${INPUT}" "cwd")"
+[[ "${CALL_DIR}" == /* ]] || CALL_DIR="${PWD}"
 declare -a scanned=()
 while IFS= read -r token; do
   [[ -z "${token}" ]] && continue
   # Skip if the token is not a regular, readable file (e.g. `cat .env` of a
   # non-existent path).
   [[ -f "${token}" && -r "${token}" ]] || continue
-  # De-dup inline (no predicate function — avoids SC2310 set -e disabling); `dup`
-  # resets per iteration, matched entries set it and skip.
+  # De-dup inline (no predicate function — avoids SC2310 set -e disabling) by file, not
+  # by spelling; `dup` resets per iteration, matched entries set it and skip.
   dup=0
   for seen in "${scanned[@]:-}"; do
-    if [[ "${seen}" == "${token}" ]]; then
+    if [[ "${seen}" -ef "${token}" ]]; then
       dup=1
       break
     fi
@@ -182,7 +236,11 @@ while IFS= read -r token; do
   [[ "${dup}" -eq 1 ]] && continue
   scanned+=("${token}")
   scan_file_content "${token}"
-done < <(printf '%s\n' "${CMD}" | grep -oiE -- "${SECRETS_FILE}" 2>/dev/null || true)
+done < <(
+  printf '%s\n' "${CMD}" | grep -oiE -- "${SECRETS_FILE}" 2>/dev/null || true
+  # shellcheck disable=SC2312  # last in the list: a failure here has nothing left to stop
+  get_target_paths "${CMD}" "${CALL_DIR}"
+)
 
 # Stage 3 alerts (if any) already emitted to stderr inside scan_file_content.
 # Always advisory — PostToolUse cannot block.
