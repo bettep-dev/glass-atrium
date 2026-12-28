@@ -18,6 +18,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 [[ "$(declare -p BASH_SOURCE)" == 'declare -a'* ]] || exit 0
 # Nothing a loaded file prints reaches the host, and neither does a word of the last group, where all the work is done. A
 # group keeps the host's stream where no program can reach it; a descriptor opened by hand would be handed to every one.
+# And no program of a load reads the call.
 {
   # No variable from a project's settings env reaches this hook: dropped before any other is read.
   # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
@@ -30,15 +31,13 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
   source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
   # shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
   source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
-  # shellcheck source-path=SCRIPTDIR source=lib/permission-answer.sh
-  source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh"
   # shellcheck source-path=SCRIPTDIR source=lib/session-entrypoint.sh
   source "${BASH_SOURCE[0]%/*}/lib/session-entrypoint.sh"
   # shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
   source "${BASH_SOURCE[0]%/*}/lib/session-kind.sh"
   # shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
   source "${BASH_SOURCE[0]%/*}/../scripts/lib/queue-session.sh"
-} >/dev/null
+} </dev/null >/dev/null
 
 readonly SCANNER="${BASH_SOURCE[0]%/*}/../scripts/lib/secret-scan.sh"
 readonly OPENED_ROUTE=/api/queue/permission-prompts
@@ -55,6 +54,10 @@ readonly CHECK_DEADLINE_S=2
 # the largest call the monitor holds: monitor/src/server/queue/held-calls.ts → HELD_CALL_LIMIT.CALL_BYTES;
 # queue-permission-prompt.bats compares the two
 readonly CALL_MAX_BYTES=1048576
+# the settings of answering: lib/permission-answer.sh → ANSWER_SETTINGS_FILE; queue-permission-prompt.bats compares the two
+readonly ANSWER_FILE=/private/etc/glass-atrium/answer-settings
+# where the host reads an administrator's settings on macOS and on Linux
+readonly MANAGED_FOLDERS=('/Library/Application Support/ClaudeCode' /etc/claude-code)
 # The longest hold a host was seen to wait out is twelve hours; the five minutes less are for this hook's steps ahead of the
 # hold and for its last questions.
 readonly HOLD_MAX_S=42900
@@ -128,6 +131,15 @@ elif .tool_name | IN("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit") | not
 elif .tool_input | type != "object" then "unclear"
 else "hold" end'
 
+# → 0 when the settings file alone says off: there is none, or it holds the switched-off form's line, which stands in no form
+# that is on. Builtins alone, as every event asks; 1 is no yes, which only the settings' own reader gives.
+is_answering_off() {
+  local text=""
+  [[ -f "${ANSWER_FILE}" ]] || return 0
+  IFS= read -r -d '' text <"${ANSWER_FILE}" || true
+  [[ "${text}" == *$'\nlevel=off\n'* ]]
+}
+
 # The host's event on stdin → one report to the monitor; nothing without a recorded port, as queue_send would then look for
 # one itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
 # for an agent whose prompt was reported: a mark in the session's awaiting set says so → the other batches of a session
@@ -137,10 +149,9 @@ else "hold" end'
 # nothing.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
-  local message event kind session agent mark session_kind verdict
-  message="$(get_message)"
-  message="${message%.}"
-  event="$(printf '%s' "${message}" | /usr/bin/jq -sre "${EVENT_JQ}")" || return 1
+  local message="" event kind session agent mark session_kind verdict=off
+  # shellcheck disable=SC2310  # the status is the verdict
+  set_event || return 1
   IFS=$'\x1f' read -r kind session agent <<<"${event%%$'\n'*}"
   # shellcheck disable=SC2310  # the status is the verdict
   mark="$(queue_get_awaiting_dir "${session}")/.prompt.${agent}" || return 1
@@ -153,25 +164,55 @@ report_event() {
     send_ended "${event#*$'\n'}" "${mark}"
     return 1
   fi
-  # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
-  verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "${message}" "${QUEUE_PINNED_PORT}")" || verdict=""
+  if [[ -n "${message}" ]]; then
+    # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
+    verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "${message}" "${QUEUE_PINNED_PORT}")" || verdict=""
+  fi
   send_opened "${event#*$'\n'}" "${mark}" >/dev/null
   [[ "${verdict}" == hold ]] || return 1
   # a shell without a child of its own → no signal of one cuts the write short
   (printf '%s\n%s.' "${QUEUE_PINNED_PORT}" "${message}")
 }
 
-# stdin → every byte of it and one dot behind them, as a shell drops line ends from the end. A NUL, which a shell drops
-# anywhere, comes as a byte no text holds → such a message never reads as a clear one.
+# stdin → the caller's `event`, what EVENT_JQ makes of the whole message, and with answering on the caller's `message`, its
+# bytes up to one past the largest call the monitor holds. A shell is slow with long text → the rest of a longer message,
+# which is never held, goes to jq alone, and with answering off all of it. The dot keeps the line ends a shell drops from the
+# end.
 # shellcheck disable=SC2329  # invoked through report_event
-get_message() {
-  LC_ALL=C /usr/bin/tr '\000' '\377' && printf .
+set_event() {
+  if [[ "${answering}" == off ]]; then
+    event="$(/usr/bin/jq -sre "${EVENT_JQ}")"
+    return
+  fi
+  # the sizes count in bytes
+  local LC_ALL=C
+  # shellcheck disable=SC2310  # a read that fails leaves no message, and jq then no event
+  message="$(get_bytes "$((CALL_MAX_BYTES + 1))" && printf .)"
+  message="${message%.}"
+  event="$({
+    printf '%s' "${message}"
+    ((${#message} <= CALL_MAX_BYTES)) || get_bytes
+  } | /usr/bin/jq -sre "${EVENT_JQ}")"
+}
+
+# [count] → that many bytes of stdin, or all of them, and none read beyond, where `head` may read on. A NUL, which a shell
+# drops, comes as a byte no text holds → such a message never reads as a clear one.
+# shellcheck disable=SC2329  # invoked through set_event
+get_bytes() {
+  # shellcheck disable=SC2016  # variables of perl
+  /usr/bin/env -i /usr/bin/perl -e 'my $left = shift // 9**9**9;
+    while ($left > 0) {
+      my $got = sysread(STDIN, my $bytes, $left < 65536 ? $left : 65536) || last;
+      $bytes =~ tr/\0/\377/;
+      print $bytes;
+      $left -= $got;
+    }' "$@"
 }
 
 # <message> <recorded port> → "hold" for a call the monitor may be asked to hold, else one word why not:
 #   off · port · too_large · unclear · mode · tool · project · foreign_hook · unchecked
-# Only the word "hold" says yes → a check that fails, says nothing or never ends holds nothing. The settings first, as they
-# are off on most installs; a held call goes to the port they name, so the recorded one has to be the same.
+# Only the word "hold" says yes → a check that fails, says nothing or never ends holds nothing. A held call goes to the port the
+# settings name, so the recorded one has to be the same.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 get_hold_verdict() {
   local verdict
@@ -205,8 +246,16 @@ get_message_verdict() {
 # <message> → 0 for whole UTF-8 text, read as strictly as the monitor reads it, with every field of the message given once
 # shellcheck disable=SC2329  # invoked through get_message_verdict
 is_message_clear() {
-  printf '%s' "$1" | /usr/bin/python3 -I -S -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' \
+  # shellcheck disable=SC2310  # the status is the verdict
+  printf '%s' "$1" | python3 -I -S -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' \
     && printf '%s' "$1" | /usr/bin/jq -ne --stream "${SINGLE_FIELDS_JQ}" >/dev/null
+}
+
+# [argument…] → the system's python3, for the settings guard too, which calls it by this name. A Mac's is a stand-in that
+# finds the real program through its environment → none but the home folder the guard judges by.
+# shellcheck disable=SC2329  # invoked through is_message_clear and the settings guard
+python3() {
+  /usr/bin/env -i HOME="${HOME}" /usr/bin/python3 -I -S "$@"
 }
 
 # → "hold", or what a settings file speaks against it with. Another's hook on this event may answer first, and its answer
@@ -225,7 +274,7 @@ get_settings_verdict() {
     if [[ "${findings}" == *foreignPermissionRequestHook* ]]; then printf 'foreign_hook\n'; else printf 'project\n'; fi
     return 0
   fi
-  files="$(get_user_settings_files "${home}")"
+  files="$(get_settings_files "${home}")"
   while IFS= read -r file; do
     [[ -n "${file}" ]] || continue
     # shellcheck disable=SC2310  # the status is the verdict
@@ -237,14 +286,19 @@ get_settings_verdict() {
   printf 'hold\n'
 }
 
-# <the account's home> → each settings file of the user's this session may read, one per line, a linked one once. The home's
-# own under another profile too: a session started in the home folder reads those as its project's.
+# <the account's home> → each settings file of the user's and of an administrator's this session may read, one per line, a
+# linked one once. The home's own under another profile too: a session started in the home folder reads those as its project's.
 # shellcheck disable=SC2329  # invoked through get_settings_verdict
-get_user_settings_files() {
-  local own="$1/.claude" profile="${CLAUDE_CONFIG_DIR:-$1/.claude}" name
+get_settings_files() {
+  local own="$1/.claude" profile="${CLAUDE_CONFIG_DIR:-$1/.claude}" name folder
   for name in settings.json settings.local.json; do
     [[ ! -e "${own}/${name}" ]] || printf '%s\n' "${own}/${name}"
     [[ ! -e "${profile}/${name}" || "${profile}/${name}" -ef "${own}/${name}" ]] || printf '%s\n' "${profile}/${name}"
+  done
+  for folder in "${MANAGED_FOLDERS[@]}"; do
+    for name in "${folder}/managed-settings.json" "${folder}"/managed-settings.d/*.json; do
+      [[ ! -e "${name}" ]] || printf '%s\n' "${name}"
+    done
   done
 }
 
@@ -353,6 +407,13 @@ is_hold_in_time() {
 
 # shellcheck disable=SC2310  # a report cut off or refused, and a hold that ends without a deny, decide nothing
 {
+  answering=off
+  # its reader starts a program of its own → loaded only where it has something to read
+  if ! is_answering_off; then
+    answering=on
+    # shellcheck source-path=SCRIPTDIR source=lib/permission-answer.sh
+    source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh" </dev/null
+  fi
   held_call="$(run_with_deadline "${REPORT_DEADLINE_S}" report_event)" || exit 0
   hold_call "${held_call%%$'\n'*}" "${held_call#*$'\n'}" || exit 0
 } >/dev/null

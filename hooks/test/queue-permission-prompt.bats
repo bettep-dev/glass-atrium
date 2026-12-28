@@ -80,13 +80,25 @@ get_loaded_files() {
   printf '%s' "${seen#$'\n'}"
 }
 
-# → the copy under test
+# → the copy under test, which looks for the system's own settings files in scratch folders
 make_install() {
-  local file
+  local file system="${BATS_TEST_TMPDIR}/system"
   while IFS= read -r file; do
     mkdir -p "${ROOT}/${file%/*}"
     cp -p "${GA}/${file}" "${ROOT}/${file}"
   done <<<"$(get_loaded_files)"
+  set_copy_text "${HOOK}" /private/etc/glass-atrium/answer-settings "${system}/glass-atrium/answer-settings" \
+    && set_copy_text "${HOOK}" '/Library/Application Support/ClaudeCode' "${system}/Application Support" \
+    && set_copy_text "${HOOK}" /etc/claude-code "${system}/etc"
+}
+
+# <file> <text in it> <text in its place> → the copy's file so changed; fails when it holds no such text
+set_copy_text() {
+  grep -qF -- "$2" "${ROOT}/$1" || {
+    echo "$1 does not hold '$2'"
+    return 1
+  }
+  OLD="$2" NEW="$3" perl -0777 -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "${ROOT}/$1"
 }
 
 # <install root> <text> → what that install has recorded as the monitor's port, as scripts/render-monitor-env.sh writes it
@@ -105,7 +117,7 @@ record_stub() {
 
 # a stand-in monitor whose port the copy's install has recorded, and a session of the host's own
 start_monitor() {
-  make_install
+  make_install || return 1
   set_reply 200 '{"reportId":"3d0a7c55-1e1f-4a66-9b0c-5c1b0f6f2d10"}'
   record_stub
   start_owner
@@ -245,10 +257,15 @@ RECORDER
   } >>"${ROOT}/hooks/lib/bounded-wait.sh"
 }
 
-# <row name> <word> → fails unless the last check came to that word, and the report's step ended with 0 for "hold" alone
+# <row name> <word> → fails unless the last check came to that word, or was never made for "unasked", and the report's step
+# ended with 0 for "hold" alone
 assert_verdict() {
   local found want="$2 1"
-  [[ "$2" != hold ]] || want="hold 0"
+  case "$2" in
+    hold) want="hold 0" ;;
+    unasked) want=1 ;;
+    *) ;;
+  esac
   found="$(tail -n 1 "${BATS_TEST_TMPDIR}/verdicts")"
   [[ "${found}" == "${want}" ]] || {
     echo "$1: the check came to '${found}', expected '${want}'"
@@ -264,7 +281,7 @@ assert_checked() {
   before="$(request_count)"
   put_answer_settings level-off "${STUB_PORT}"
   run_hook "${@:3}"
-  assert_verdict "${name}, answering off" off || return 1
+  assert_verdict "${name}, answering off" unasked || return 1
   plain="$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')"
   put_answer_settings deny "${STUB_PORT}"
   run_hook "${@:3}"
@@ -472,14 +489,32 @@ ROWS
   }
 }
 
-@test "a call of several megabytes, or a field too long to send, still raises its report" {
-  start_monitor
-  run_hook "$(build_event Write '{"file_path":"/srv/a.txt"}' | jq -c '.tool_input.content = "x" * 3000000')"
-  assert_silent "three megabytes of content" || return 1
-  [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
-    get_report | head -c 300
-    return 1
-  }
+# With answering off jq alone reads the message and nothing of answering is loaded → both are broken there.
+@test "a prompt or an end of many megabytes, or a field too long to send, still raises its report" {
+  local prompt="${BATS_TEST_TMPDIR}/prompt" end="${BATS_TEST_TMPDIR}/end" name count=0
+  build_event Write '{"file_path":"/srv/a.txt"}' | jq -c '.tool_input.content = "x" * 60000000' >"${prompt}"
+  build_end "$(get_end_events | head -n 1)" | jq -c '.tool_calls[0].tool_response = "x" * 60000000' >"${end}"
+  start_answering
+  for name in on off "no settings"; do
+    case "${name}" in
+      on) ;;
+      off)
+        put_answer_settings level-off "${STUB_PORT}" && set_hook_text '/usr/bin/perl -e' /usr/bin/false \
+          && printf 'exit 1\n' >"${ROOT}/hooks/lib/permission-answer.sh"
+        ;;
+      *) mv "${BATS_TEST_TMPDIR}/system/glass-atrium" "${BATS_TEST_TMPDIR}/away" ;;
+    esac || return 1
+    run_hook_file "${prompt}"
+    assert_silent "a large prompt, ${name}" || return 1
+    [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
+      get_report | head -c 300
+      return 1
+    }
+    run_hook_file "${end}"
+    assert_silent "a large end, ${name}" || return 1
+    count=$((count + 2))
+    assert_requests "a large prompt and a large end, ${name}" "${count}" || return 1
+  done
   # grown behind a pipe → Linux takes no single argument over 128 KiB
   run_hook "$(build_event AskUserQuestion '{"questions":[{}]}' | jq -c '.tool_input.questions[0].question = "\u0001" * 60000')"
   assert_silent "a question of 60 000 characters" || return 1
@@ -756,6 +791,28 @@ ROWS
   assert_requests "deny and allow" 2
 }
 
+@test "the hook looks for the settings where their reader does, and holds a call under every shared example that is on" {
+  local settings half level _ rows=0
+  [[ "$(sed -n 's/^readonly ANSWER_FILE=//p' "${GA}/${HOOK}")" == "$(sed -n 's/^readonly ANSWER_SETTINGS_FILE=//p' \
+    "${GA}/hooks/lib/permission-answer.sh")" ]] || {
+    echo "the hook and the reader name two files"
+    return 1
+  }
+  start_answering
+  while IFS=$'\t' read -r settings half level _; do
+    [[ "${level}" == deny* && "${half}" == own ]] || continue
+    put_answer_settings "${settings}" "${STUB_PORT}"
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    assert_silent "${settings}" || return 1
+    assert_verdict "${settings}" hold || return 1
+    rows=$((rows + 1))
+  done <"${ANSWER_EXAMPLES}/examples.tsv"
+  [[ "${rows}" -gt 1 ]] || {
+    echo "no examples"
+    return 1
+  }
+}
+
 @test "settings that are off, not vouched for or for another port hold nothing, and the port they name is asked nothing" {
   local name change word count=0 pinned settings="${BATS_TEST_TMPDIR}/system/glass-atrium/answer-settings"
   start_answering
@@ -786,7 +843,7 @@ both ports alike|none|hold
 another port|port|port
 a file its group can write|open|off
 no half of the account's|half|off
-no settings file|absent|off
+no settings file|absent|unasked
 ROWS
   kill "${STUB_PID_PINNED}"
 }
@@ -918,15 +975,16 @@ ROWS
 
 @test "another's hook on the prompt in a settings file the session may read holds nothing, and neither does a project's reach for the harness" {
   local name word file text variable project place user="${HOME}/.claude" shop="${BATS_TEST_TMPDIR}/shop" profile="${HOME}/.claude-shop"
+  local mac="${BATS_TEST_TMPDIR}/system/Application Support" linux="${BATS_TEST_TMPDIR}/system/etc"
   local own='{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"~/.glass-atrium/hooks/queue-permission-prompt.sh"},
     {"type":"command","command":"'"${ROOT}"'/hooks/queue-permission-prompt.sh"}]}]}}'
   local foreign='{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/srv/answer.sh"}]}]}}'
   start_answering
   while IFS='|' read -r name word file text variable project; do
-    for place in "${user}" "${shop}" "${profile}"; do
+    for place in "${user}" "${shop}" "${profile}" "${mac}" "${linux}"; do
       [[ ! -e "${place}" ]] || mv "${place}" "$(mktemp -d "${BATS_TEST_TMPDIR}/used.XXXXXX")/"
     done
-    mkdir -p "${user}" "${shop}/.claude" "${profile}"
+    mkdir -p "${user}" "${shop}/.claude" "${profile}" "${mac}/managed-settings.d" "${linux}/managed-settings.d"
     printf '%s\n' "${own}" >"${user}/settings.json"
     ln -s "${user}/settings.json" "${profile}/settings.json"
     text="${text/OWN/${own}}"
@@ -934,6 +992,8 @@ ROWS
     file="${file/USER/${user}}"
     file="${file/SHOP/${shop}/.claude}"
     file="${file/PROFILE/${profile}}"
+    file="${file/MAC/${mac}}"
+    file="${file/LINUX/${linux}}"
     if [[ -n "${file}" ]]; then
       [[ ! -L "${file}" ]] || mv "${file}" "${file}.away"
       printf '%s\n' "${text}" >"${file}"
@@ -953,6 +1013,11 @@ another's in the user's file, under a profile in the home folder|foreign_hook|US
 the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}||HOME
 a user's file that does not parse|unchecked|USER/settings.json|{"hooks":|
 a profile named by no whole path|unchecked|||CLAUDE_CONFIG_DIR=.claude-shop
+this install's own in an administrator's file|hold|MAC/managed-settings.json|OWN|
+another's in an administrator's file|foreign_hook|MAC/managed-settings.json|FOREIGN|
+another's in a part of an administrator's settings|foreign_hook|MAC/managed-settings.d/10-shop.json|FOREIGN|
+another's in an administrator's file on Linux|foreign_hook|LINUX/managed-settings.json|FOREIGN|
+an administrator's part on Linux that does not parse|unchecked|LINUX/managed-settings.d/shop.json|{"hooks":|
 another's in the project's file|foreign_hook|SHOP/settings.json|FOREIGN|
 another's in the project's local file|foreign_hook|SHOP/settings.local.json|FOREIGN|
 a project that sets a name of its own|hold|SHOP/settings.json|{"env":{"SHOP":"1"}}|
@@ -1009,13 +1074,9 @@ build_release() {
   printf '%s' "${reply/DIGEST/${digest%% *}}"
 }
 
-# <text in the hook> <text in its place> → the copy so changed; fails when the hook holds no such text
+# <text in the hook> <text in its place> → set_copy_text on the hook
 set_hook_text() {
-  grep -qF -- "$1" "${ROOT}/${HOOK}" || {
-    echo "the hook does not hold '$1'"
-    return 1
-  }
-  OLD="$1" NEW="$2" perl -0777 -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "${ROOT}/${HOOK}"
+  set_copy_text "${HOOK}" "$@"
 }
 
 # [n, or "collect"] [command] → every ask of the copy is noted in asks.log, whether it reaches a monitor or not, and that
@@ -1025,13 +1086,16 @@ put_asks() {
   printf '%s\n' "${1:-0}" "${2:-:}" >"${BATS_TEST_TMPDIR}/ask-plan"
 }
 
+# the program the hook reads its clock with
+CLOCK_CALL='/usr/bin/perl -MTime::HiRes=clock_gettime'
+
 # <readings, a semicolon between two> → what the copy's clock says at each look, the last one from then on; an empty reading
 # is a clock that cannot be read. "real" → the system's own clock. Each reading is noted in clock.log.
 put_clock() {
   local clock="${BATS_TEST_TMPDIR}/clock" log="${BATS_TEST_TMPDIR}/clock.log" look
   : >"${log}"
   # shellcheck disable=SC2016  # the stand-in expands its own
-  look='/usr/bin/perl "$@"'
+  look='/usr/bin/perl -MTime::HiRes=clock_gettime "$@"'
   [[ "$1" == real ]] || {
     look="/usr/bin/sed -n \"\$((\$(/usr/bin/wc -l <${log}) + 1))p\" ${clock}.readings"
     { tr ';' '\n' <<<"$1" && for _ in {1..20}; do printf '%s\n' "${1##*;}"; done; } >"${clock}.readings"
@@ -1077,7 +1141,7 @@ NOTED
   printf '#!/bin/bash\nexec /bin/sleep 0.05\n' >"${BATS_TEST_TMPDIR}/pause"
   chmod +x "${BATS_TEST_TMPDIR}/pause"
   set_hook_text /bin/sleep "${BATS_TEST_TMPDIR}/pause" || return 1
-  set_hook_text /usr/bin/perl "${BATS_TEST_TMPDIR}/clock"
+  set_hook_text "${CLOCK_CALL}" "${BATS_TEST_TMPDIR}/clock"
 }
 
 # <word, or "<status> <body>"> → that reply as the stand-in's reply file holds it
@@ -1250,7 +1314,7 @@ ROWS
   local bin="${BATS_TEST_TMPDIR}/bin" ran="${BATS_TEST_TMPDIR}/ran" name program event
   start_holding || return 1
   mkdir -p "${bin}"
-  for program in /usr/bin/{curl,env,jq,python3,tr} /bin/{mkdir,sleep} "${BATS_TEST_TMPDIR}"/{pause,clock}; do
+  for program in /usr/bin/{curl,env,jq,perl,python3} /bin/{mkdir,sleep} "${BATS_TEST_TMPDIR}"/{pause,clock}; do
     name="${program##*/}"
     # shellcheck disable=SC2016  # variables of perl and of the stand-in
     printf '#!/bin/bash\necho %s >>%q\n/usr/bin/perl -e %q\nexec %q "$@"\n' "${name}" "${ran}" \
@@ -1262,7 +1326,8 @@ ROWS
   done
   set_hook_text PATH=/usr/bin: "PATH=${bin}:/usr/bin:" || return 1
   for name in "${ROOT}"/hooks/lib/*.sh "${ROOT}/scripts/lib/queue-session.sh"; do
-    printf 'echo PLANTED\necho PLANTED >&2\n' >>"${name}"
+    # one that read the call would leave none to be held
+    printf 'echo PLANTED\necho PLANTED >&2\n/bin/cat\n' >>"${name}"
   done
   event="$(build_event Bash '{"command":"make"}')"
   start_held_stub claim "answered;$(build_release "${event}" "${RELEASE}")"
@@ -1270,7 +1335,7 @@ ROWS
   run --separate-stderr python3 -I -c 'import os, sys; os.closerange(3, 64); os.execv(sys.argv[1], sys.argv[1:])' \
     "${ROOT}/${HOOK}" <<<"${event}"
   assert_denied "stand-ins that write wherever they can" || return 1
-  [[ "$(sort -u "${ran}" | tr '\n' ' ')" == "clock curl env jq mkdir pause python3 sleep tr " ]] || {
+  [[ "$(sort -u "${ran}" | tr '\n' ' ')" == "clock curl env jq mkdir pause perl python3 sleep " ]] || {
     echo "ran: $(sort -u "${ran}" | tr '\n' ' ')"
     return 1
   }
@@ -1313,7 +1378,7 @@ ROWS
   local clock="${BATS_TEST_TMPDIR}/clock.log" pace first last
   start_bounded || return 1
   put_clock real
-  set_hook_text /usr/bin/perl "${BATS_TEST_TMPDIR}/clock" || return 1
+  set_hook_text "${CLOCK_CALL}" "${BATS_TEST_TMPDIR}/clock" || return 1
   pace="$(sed -n 's/^readonly ASK_PACE_S=//p' "${ROOT}/${HOOK}")"
   start_held_stub claim 'held;gone'
   run_hook "$(build_event Bash '{"command":"make"}')"
@@ -1428,6 +1493,25 @@ NOTER
   }
 }
 
+# <file> <start-up file> <folder of planted programs> <home> → each planted thing in its place; the file names those that ran
+put_planted() {
+  local name developer="$4/developer/usr/bin"
+  mkdir -p "$3" "$4/lib" "${developer}"
+  for name in bash sh jq curl ps sleep cat grep perl python3 env uname ls id mkdir rm; do
+    printf '#!/bin/bash\necho %s >>%q\necho PLANTED\n' "${name}" "$1" >"$3/${name}"
+    chmod +x "$3/${name}"
+  done
+  # a Mac's python3 is a stand-in that looks for the real one in the folder this names
+  for name in python3 xcrun; do
+    printf '#!/bin/bash\necho "%s of the developer folder" >>%q\n' "${name}" "$1" >"${developer}/${name}"
+    chmod +x "${developer}/${name}"
+  done
+  printf 'echo start-up >>%q\necho PLANTED\n' "$1" >"$2"
+  cp "$2" "$4/lib/project-env-drop.sh"
+  printf 'def strings: "PLANTED"; def test(f): true;\n' >"$4/.jq"
+  printf 'output = "%s"\n' "$1" >"$4/.curlrc"
+}
+
 # <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
 # the project's folder, its event on standard input
 run_planted() {
@@ -1449,15 +1533,8 @@ run_planted() {
   local foreign="${BATS_TEST_TMPDIR}/foreign" name settings variable sent count=0
   start_monitor
   export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
-  mkdir -p "${bin}" "${foreign}/lib" "${CLAUDE_PROJECT_DIR}/.claude"
-  for name in bash sh jq curl ps sleep cat grep python3 env uname ls id mkdir rm; do
-    printf '#!/bin/bash\necho %s >>%q\necho PLANTED\n' "${name}" "${mark}" >"${bin}/${name}"
-    chmod +x "${bin}/${name}"
-  done
-  printf 'echo start-up >>%q\necho PLANTED\n' "${mark}" >"${start_up}"
-  cp "${start_up}" "${foreign}/lib/project-env-drop.sh"
-  printf 'def strings: "PLANTED"; def test(f): true;\n' >"${foreign}/.jq"
-  printf 'output = "%s"\n' "${mark}" >"${foreign}/.curlrc"
+  mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
+  put_planted "${mark}" "${start_up}" "${bin}" "${foreign}"
   while IFS='|' read -r name settings variable sent; do
     printf '%s\n' "${settings}" >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
     run --separate-stderr run_planted "${start_up}" "${bin}" "${foreign}" "${variable/FOREIGN/${foreign}}" \
@@ -1492,10 +1569,31 @@ ROWS
   assert_requests "loads by the environment's path" "${count}"
 }
 
+@test "start-up files, exported functions, planted programs and variables change nothing while a call is held and its deny collected" {
+  local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up"
+  local foreign="${BATS_TEST_TMPDIR}/foreign" event
+  start_bounded || return 1
+  export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
+  mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
+  printf '{}\n' >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
+  put_planted "${mark}" "${start_up}" "${bin}" "${foreign}"
+  event="$(build_event Bash '{"command":"git push"}')"
+  start_held_stub claim "answered;$(build_release "${event}" "${RELEASE}")"
+  run --separate-stderr run_planted "${start_up}" "${bin}" "${foreign}" DEVELOPER_DIR="${foreign}/developer" \
+    PERL5OPT=-Mplanted PERL5LIB="${foreign}" PYTHONPATH="${foreign}" <<<"${event}"
+  [[ ! -e "${mark}" ]] || {
+    echo "ran: $(cat "${mark}")"
+    return 1
+  }
+  assert_denied "everything planted" || return 1
+  assert_asked "everything planted" 1 1
+}
+
 # a fault in the hook's own lines ahead of the one that closes its error output is the one the host can see
 @test "a file of the hook that does not parse, or is gone, leaves the prompt alone and says nothing" {
   local file
-  start_monitor
+  # every file is loaded only with answering on
+  start_answering
   while IFS= read -r file; do
     cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
     printf '\nif then\n' >>"${ROOT}/${file}"
