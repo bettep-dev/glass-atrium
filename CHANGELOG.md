@@ -428,6 +428,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Every turn that starts within the part of the transcript the stop hook reads
+  reaches the cost table, also when two ended before one stop. Such a turn is
+  dated and priced at the day it ended. An earlier turn whose time stamp is
+  older than the session's transcript file is taken for a forked session's copy
+  of its parent's turn and is not counted again. Where the file system reports
+  no creation time, such a copy is counted twice.
+- When an update and your own edit each add a paragraph at the same place in an
+  agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
+  and code fences are judged by the place they hold, not as text added twice; a
+  sentence both sides added is still kept once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
@@ -1035,6 +1045,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
@@ -1151,6 +1164,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   only when the file has the recorded sha256. Another script under that
   address, a failed download, and a machine with no `shasum` or `sha256sum`
   install the version-pinned npm package instead, and the step says why.
+- `glass-atrium bootstrap` shows a line marked `WARN:` as a warning whatever
+  the status of its step: that the claude CLI's install script was not run,
+  that a PostgreSQL role still may not create databases, and that other local
+  users can log in to PostgreSQL without a password. SECURITY.md names the kept
+  `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
+  says that its support has ended.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
