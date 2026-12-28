@@ -83,6 +83,29 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
   }
 }
 
+@test "an option handed to the call by any route draws the advisory, whatever stands beside it" {
+  local row name script
+  local -a rows=(
+    "after a schema that has a model field|await agent('glass-atrium-qa-code-reviewer', {schema: {properties: {model: 'string'}}, model: 'tier-light'});"
+    "spread in by a condition|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', ...(light ? {model: 'tier-light'} : {})});"
+    "merged in by a call|await agent('glass-atrium-qa-code-reviewer', Object.assign({goal: 'judge'}, {model: 'tier-light'}));"
+    "picked from a table that is spread in|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', ...{light: {model: 'tier-light'}}[tier]});"
+    "picked from a table that is the argument|await agent('glass-atrium-qa-code-reviewer', {light: {model: 'tier-light'}}[tier]);"
+    "picked from a table by a call|await agent('glass-atrium-qa-code-reviewer', getOptions({light: {model: 'tier-light'}}, tier));"
+    "inherited from an object under __proto__|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', __proto__: {model: 'tier-light'}});"
+    "inherited from a quoted key that spells __proto__ with an escape|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', '\\x5f_proto__': {model: 'tier-light'}});"
+    "between patterns that hold a lone brace|await agent('glass-atrium-qa-code-reviewer', {open: /{/, model: 'tier-light', close: /}/});"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name script <<<"${row}"
+    run_hook "${script}"
+    [[ "${status}" -eq 0 && "$(get_note)" == *"with model 'tier-light'"* && "${stderr}" != *"with model 'string'"* ]] || {
+      echo "${name}: exit ${status}; stderr: ${stderr}"
+      return 1
+    }
+  done
+}
+
 @test "spawns the advisory does not cover stay silent on stderr and in the model's context" {
   local row name script
   local -a rows=(
@@ -90,6 +113,8 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
     "light stage on a research type|await agent('collect', {agentType: 'glass-atrium-intel-researcher', model: 'tier-light'});"
     "reviewer with no model option|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge'});"
     "schema property named model|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', schema: {properties: {model: {type: 'string'}}}});"
+    "schema field named model with a plain value|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', schema: {type: 'object', properties: {model: 'string', verdict: 'string'}}});"
+    "data key named model inside a list|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', context: [{data: {model: cfg.name}}]});"
     "commented-out spawn|// await agent('glass-atrium-qa-code-reviewer', {model: 'tier-light'});"
     "spawn quoted inside a string|log(\"agent('glass-atrium-qa-code-reviewer', {model: 'tier-light'})\");"
   )

@@ -20,6 +20,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-wait.sh run heavy -- <command>` starts a heavy command once the
+  machine has room and one of its heavy slots is free: one slot for every five
+  processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
+  jobs it may run side by side. A wait of nine minutes, the default for every
+  form, ends with status 75 and nothing started.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -27,7 +32,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`.
+  `config.toml`; the script itself holds nothing back, but a heavy command of
+  `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
 - A full machine, one under strain or over a limit of `[load_limit]`, refuses a
   new agent that builds and a workflow submission, with the reason and when to
   try again; an agent that only reads still starts, and a missing reading
@@ -427,6 +433,23 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The two checks before a builder starts, and the one that compares an edit with the
+  plan's file list, agree on what names a plan: `plan` has to begin a word of the
+  page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
+  agent or autoagent folder, or a `settings*.json` file, asks for a deep review
+  wherever the folder or file stands in its path. The note on a judging agent's
+  `model` option reads the call's own options where they are written directly in the
+  call, not a field of a schema or of other data written in them.
+- Every turn that starts within the part of the transcript the stop hook reads
+  reaches the cost table, also when two ended before one stop. Such a turn is
+  dated and priced at the day it ended. An earlier turn whose time stamp is
+  older than the session's transcript file is taken for a forked session's copy
+  of its parent's turn and is not counted again. Where the file system reports
+  no creation time, such a copy is counted twice.
+- When an update and your own edit each add a paragraph at the same place in an
+  agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
+  and code fences are judged by the place they hold, not as text added twice; a
+  sentence both sides added is still kept once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
@@ -1034,6 +1057,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
@@ -1150,6 +1176,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   only when the file has the recorded sha256. Another script under that
   address, a failed download, and a machine with no `shasum` or `sha256sum`
   install the version-pinned npm package instead, and the step says why.
+- `glass-atrium bootstrap` shows a line marked `WARN:` as a warning whatever
+  the status of its step: that the claude CLI's install script was not run,
+  that a PostgreSQL role still may not create databases, and that other local
+  users can log in to PostgreSQL without a password. SECURITY.md names the kept
+  `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
+  says that its support has ended.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
