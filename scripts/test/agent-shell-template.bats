@@ -5,6 +5,8 @@
 # Run via: bats scripts/test/agent-shell-template.bats
 # Requires: bats >= 1.5.0, bash 3.2+
 
+# shellcheck disable=SC2154  # bats sets BATS_TEST_DIRNAME, BATS_TEST_TMPDIR, status and output
+
 bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
@@ -36,7 +38,9 @@ setup() {
   for row in "${rows[@]}"; do
     IFS='|' read -r label line expected <<<"${row}"
     printf '%s\n' "${TEMPLATE}" "${line}" >"${script}"
-    run bash "${script}"
+    # a background bats passes INT on as ignored, and bash cannot trap a signal ignored at its start
+    # shellcheck disable=SC2016  # perl's own variables
+    run perl -e '$SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV' bash "${script}"
     [[ "${status}" -eq "${expected}" ]] || {
       echo "${label}: expected exit ${expected}, got ${status}: ${output}"
       return 1
