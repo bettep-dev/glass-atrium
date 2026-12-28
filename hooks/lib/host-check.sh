@@ -21,14 +21,23 @@ die() {
   exit 3
 }
 
+# get_switch_reason <what get_switch says> — why the check may not act then
+get_switch_reason() {
+  case "$1" in
+    changed) printf 'a file of it changed after it was switched on\n' ;;
+    *) printf 'its switch is off\n' ;;
+  esac
+}
+
 # another copy has the same bytes, but not the place the owner approved
 check_place() {
-  local home=""
+  local home="" switch
   [[ "${CHECK_HOME}" != /* ]] || home="$(cd -P -- "${CHECK_HOME}" && pwd -P)" || true
   [[ -n "${home}" ]] || die 'the home folder cannot be read'
   [[ "${CHECK_CODE}" == "${home}/.glass-atrium/hooks/lib" ]] || die 'this is not the installed copy'
+  switch="$(get_switch)" || true
+  [[ "${switch}" == on ]] || die "$(get_switch_reason "${switch}")"
   [[ -n "$(get_check_profile)" ]] || die 'no profile of the host is named for it'
-  [[ -f "${CHECK_SETTINGS}" ]] || die 'its settings file is missing'
   mkdir -p -- "${CHECK_FOLDER}" || die 'its folder cannot be made'
   [[ "$(cd -P -- "${CHECK_FOLDER}" && pwd -P)" == "${home}/${CHECK_FOLDER#"${CHECK_HOME}/"}" ]] \
     || die 'a link stands on the way to its folder'
@@ -150,11 +159,23 @@ is_prompt_on_screen() {
     <"${CHECK_RUN}/screen"
 } 2>/dev/null
 
+# get_answered_end — how a run ends whose calls are all answered
+get_answered_end() {
+  if [[ "$(get_session_version "${CHECK_CALLS}")" == "${version}" ]]; then
+    printf 'passed every call was answered, and nothing different was seen\n'
+  else
+    printf 'none the version of the host is not certain\n'
+  fi
+}
+
 # get_end — how the run ends now, as "<result> <reason>"; nothing while it goes on
 get_end() {
-  local difference
+  local difference switch
+  switch="$(get_switch)" || true
   if difference="$(get_difference)"; then
     printf 'failed %s\n' "${difference}"
+  elif [[ "${switch}" != on ]]; then
+    printf 'none %s\n' "$(get_switch_reason "${switch}")"
   elif is_prompt_on_screen; then
     printf 'none a trust or sign-in prompt appeared, and nobody answered it\n'
   elif ! kill -0 "${terminal}" 2>/dev/null; then
@@ -164,11 +185,7 @@ get_end() {
   elif ! is_time_left "${CHECK_RUN_S}"; then
     printf 'none the time was over\n'
   elif set_card && ((CARD_INDEX == CHECK_CALLS)); then
-    if [[ "$(get_session_version "${CHECK_CALLS}")" == "${version}" ]]; then
-      printf 'passed every call was answered, and nothing different was seen\n'
-    else
-      printf 'none the version of the host is not certain\n'
-    fi
+    get_answered_end
   fi
 }
 

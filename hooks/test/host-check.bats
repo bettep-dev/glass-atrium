@@ -1,11 +1,12 @@
 #!/usr/bin/env bats
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
 # stops it, nothing of the run lives on. Every start is counted with its end, a difference outranks every other end, every
-# call of the session is refused, the version comes from the waiting call's own entry, and a hook may answer only while
-# the run card is good.
+# call of the session is refused, the version comes from the waiting call's own entry, a hook may answer only while the
+# run card is good, and nothing starts or goes on unless the check is switched on with just the files it has.
 #
-# Hermetic: every test runs a copy of the check in a scratch home, with short times and the one known place of the host
-# taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any other home by itself.
+# Hermetic: every test runs a copy of the check in a scratch home, with short times, answer settings of its own and the
+# one known place of the host taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any
+# other home by itself.
 
 bats_require_minimum_version 1.5.0
 
@@ -29,7 +30,8 @@ set_home() {
   CODE="${ACCOUNT_HOME}/.glass-atrium/hooks/lib"
   DATA="${ACCOUNT_HOME}/.glass-atrium/data/queue-answer"
   RUN="${DATA}/host-check-run"
-  mkdir -p "${CODE}" "${ACCOUNT_HOME}/.glass-atrium/scripts/lib" "${ACCOUNT_HOME}/.glass-atrium/data"
+  mkdir -p "${CODE}" "${ACCOUNT_HOME}/.glass-atrium/scripts/lib" "${DATA}"
+  mkdir -m 755 "${ACCOUNT_HOME}/etc"
   cp "${GA}"/hooks/lib/{host-check*,permission-answer.sh} "${CODE}/"
   cp "${GA}/scripts/lib/path-guard.sh" "${ACCOUNT_HOME}/.glass-atrium/scripts/lib/"
   cp "${BATS_TEST_DIRNAME}/lib/host-stand-in.py" "${ACCOUNT_HOME}/host"
@@ -54,6 +56,7 @@ case "\$1" in
   answer-twice) update_card_index && update_card_index ;;
   lose-count) rm "\${CHECK_STARTS}" && update_card_index ;;
   differ) put_end "\${CARD_START%% *}" failed "another input ran" ;;
+  leave-and-switch-off) : >"${DATA}/host-check/plain.txt" && rm "${DATA}/host-check-switch" ;;
 esac
 EOF
   lib="${CODE}/host-check-lib.sh"
@@ -67,10 +70,42 @@ EOF
   }
   # stands for the owner's naming of the profile; the installed function comes back when this line goes
   printf 'get_check_profile() { cat "%s/named"; }\n' "${ACCOUNT_HOME}" >>"${lib}"
+  # the real judgment on settings of this home, with this account in the place of the system's
+  cat >>"${lib}" <<EOF
+set_permission_answer_settings() {
+  set_answer_settings_from "\${UID}" "\${UID}" "${DATA}" "${ACCOUNT_HOME}/etc/answer-settings" "${ACCOUNT_HOME}/etc"
+}
+EOF
 }
 
-# start_check <mode of the stand-in> → the check in the background, its number in `starter`
+# set_switch → what the owner's command leaves after switching the check on with the files the copy has now
+set_switch() {
+  (
+    umask 077
+    source "${CODE}/host-check-lib.sh"
+    value="$(printf '%064d' 7)"
+    digest="$(printf '%s' "${value}" | get_answer_settings_digest)"
+    printf '%s\n' "${value}" | tee "${DATA}/switch" >"${DATA}/host-check-switch"
+    printf '%s\n' version=1 port=1 level=deny-and-allow "switch=${digest}" host-check-date=2026-03-14 \
+      "host-check-files=$(get_check_digest)" "host-check-switch=${digest}" end >"${ACCOUNT_HOME}/etc/answer-settings"
+  )
+}
+
+# assert_refused <row> <words> [<argument>]... → a start ends with exit 3 and this one line, asks the host nothing and
+# leaves nothing behind
+assert_refused() {
+  local row="$1" words="$2" status=0
+  shift 2
+  printf 'quits\n' >"${ACCOUNT_HOME}/mode"
+  (cd "${ACCOUNT_HOME}" && exec /bin/bash -p "${CODE}/host-check.sh" "$@") >"${ACCOUNT_HOME}/out" 2>&1 3>&- || status=$?
+  [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${words}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+  [ ! -e "${ACCOUNT_HOME}/asked" ] && [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: the host was started"; return 1; }
+  [ ! -e "${RUN}" ] && [ ! -e "${DATA}/host-check-starts" ] || { echo "${row}: something was left"; return 1; }
+}
+
+# start_check <mode of the stand-in> → the check, switched on, in the background, its number in `starter`
 start_check() {
+  set_switch
   printf '%s\n' "$1" >"${ACCOUNT_HOME}/mode"
   /bin/bash -p "${CODE}/host-check.sh" >"${ACCOUNT_HOME}/out" 2>&1 3>&- &
   starter=$!
@@ -180,11 +215,11 @@ the folder of the run is taken away|stubborn|60|90|folder|anything
 ROWS
 }
 
-@test "a start is refused, and no session opens, unless the installed check finds its place, its files and an empty folder" {
-  local row act said status
+@test "a start is refused, and no session opens, unless the installed check finds its place, the host and an empty folder" {
+  local row act said
   while IFS='|' read -r row act said; do
     set_home "${row// /-}"
-    mkdir -p "${DATA}"
+    set_switch
     set --
     case "${act}" in
       argument) set -- now ;;
@@ -194,40 +229,94 @@ ROWS
         cp -R "${ACCOUNT_HOME}/.glass-atrium/scripts/lib" "${ACCOUNT_HOME}/copy/scripts/lib"
         CODE="${ACCOUNT_HOME}/copy/hooks/lib"
         ;;
-      settings) mv "${CODE}/host-check-settings.json" "${ACCOUNT_HOME}/" ;;
       host) mv "${ACCOUNT_HOME}/host" "${ACCOUNT_HOME}/elsewhere" ;;
       link) mv "${DATA}" "${ACCOUNT_HOME}/real" && ln -s "${ACCOUNT_HOME}/real" "${DATA}" ;;
       file) mkdir "${DATA}/host-check" && : >"${DATA}/host-check/.left" ;;
     esac
-    printf 'quits\n' >"${ACCOUNT_HOME}/mode"
-    status=0
-    /bin/bash -p "${CODE}/host-check.sh" "$@" >"${ACCOUNT_HOME}/out" 2>&1 3>&- || status=$?
-    [ "${status}" -eq 3 ] && grep -qF "host check not started: ${said}" "${ACCOUNT_HOME}/out" || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
-    [ ! -s "${ACCOUNT_HOME}/pids" ] && [ ! -e "${RUN}" ] || { echo "${row}: something was started"; return 1; }
+    assert_refused "${row}" "${said//FOLDER/${DATA}/host-check}" "$@" || return 1
   done <<'ROWS'
 an argument|argument|it takes no argument
 a copy elsewhere|copy|this is not the installed copy
-no settings file|settings|its settings file is missing
 no host|host|the host is not installed in a known place
 a link on the way|link|a link stands on the way to its folder
-a file in the folder|file|its folder is not empty
+a file in the folder|file|its folder is not empty: FOLDER
 ROWS
 }
 
+@test "nothing starts unless answering stands at deny-and-allow, the check is switched on, and its files are the ones of that moment" {
+  local row change said
+  while IFS='|' read -r row change said; do
+    set_home "${row// /-}"
+    set_switch
+    (cd "${ACCOUNT_HOME}" && eval "${change}")
+    assert_refused "${row}" "${said}" || return 1
+  done <<'ROWS'
+no settings|rm etc/answer-settings|its switch is off
+settings another account can write|chmod 666 etc/answer-settings|its switch is off
+only Deny is switched on|perl -pi -e 's/^level=.*/level=deny/' etc/answer-settings|its switch is off
+the check was never switched on|perl -ni -e 'print unless /^host-check-/' etc/answer-settings|its switch is off
+answering is switched off|rm .glass-atrium/data/queue-answer/switch|its switch is off
+the check is switched off|rm .glass-atrium/data/queue-answer/host-check-switch|its switch is off
+the check's half is another one|printf '%064d\n' 8 >.glass-atrium/data/queue-answer/host-check-switch|its switch is off
+switched on with other files|perl -pi -e 's/^(host-check-files=).*/$1 . 0 x 64/e' etc/answer-settings|a file of it changed after it was switched on
+a file of it is gone|rm .glass-atrium/hooks/lib/host-check-settings.json|a file of it changed after it was switched on
+ROWS
+}
+
+@test "a change in any file the check runs or loads keeps it from starting" {
+  local file files=0
+  set_switch
+  # the copy holds just what the check needs to run
+  while read -r file; do
+    cp -p "${file}" "${ACCOUNT_HOME}/kept"
+    echo >>"${file}"
+    assert_refused "${file##*/}" 'a file of it changed after it was switched on' || return 1
+    mv "${ACCOUNT_HOME}/kept" "${file}"
+    files=$((files + 1))
+  done < <(find "${ACCOUNT_HOME}/.glass-atrium/hooks" "${ACCOUNT_HOME}/.glass-atrium/scripts" -type f)
+  [ "${files}" -gt 0 ]
+}
+
+@test "a run under way ends without a result once the check is switched off or one of its files changes" {
+  local row change reason status
+  while IFS='|' read -r row change reason; do
+    set_home "${row// /-}"
+    start_check idle
+    wait_for 20 test -e "${ACCOUNT_HOME}/started" || { echo "${row}: no session"; cat "${ACCOUNT_HOME}/out"; return 1; }
+    (cd "${ACCOUNT_HOME}" && eval "${change}")
+    wait_for_check || { echo "${row}"; return 1; }
+    [ "${status}" -eq 2 ] && is_reported 'without a result' "${reason}" && is_kept none "${reason}" || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+    is_run_gone && is_nothing_living || { echo "${row}: something stays"; return 1; }
+  done <<'ROWS'
+the check is switched off|rm .glass-atrium/data/queue-answer/host-check-switch|its switch is off
+only Deny stays switched on|perl -pi -e 's/^level=.*/level=deny/' etc/answer-settings|its switch is off
+its hook changes|echo >>.glass-atrium/hooks/lib/host-check-gate.sh|a file of it changed after it was switched on
+ROWS
+}
+
+@test "a check that is switched off between its start and its session opens none" {
+  local status
+  # holds the check at its question for the version
+  rm "${ACCOUNT_HOME}/version" && mkfifo "${ACCOUNT_HOME}/version"
+  start_check quits
+  wait_for 20 test -e "${ACCOUNT_HOME}/asked" || { cat "${ACCOUNT_HOME}/out"; return 1; }
+  rm "${DATA}/host-check-switch"
+  printf '2.1.355 (Claude Code)\n' >"${ACCOUNT_HOME}/version"
+  wait_for_check
+  [ "${status}" -eq 2 ] && is_reported 'without a result' 'its switch is off' || { echo "exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+  [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "a session was opened"; return 1; }
+}
+
 @test "without a named profile, or with one that is not the check's alone, the host is not started and nothing is counted" {
-  local row change named said status
+  local row change named said
   while IFS='|' read -r row change named said; do
     set_home "${row// /-}"
     mkdir "${ACCOUNT_HOME}/.claude"
     (cd "${ACCOUNT_HOME}" && eval "${change}")
+    set_switch
     printf '%s' "${named//HOME/${ACCOUNT_HOME}}" >"${ACCOUNT_HOME}/named"
-    printf 'quits\n' >"${ACCOUNT_HOME}/mode"
-    status=0
-    (cd "${ACCOUNT_HOME}" && exec /bin/bash -p "${CODE}/host-check.sh") >"${ACCOUNT_HOME}/out" 2>&1 3>&- || status=$?
     [ "${said}" = none ] && said="no profile of the host is named for it" || said="its named profile is not a folder that the check alone uses: $(<"${ACCOUNT_HOME}/named")"
-    [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
-    [ ! -e "${ACCOUNT_HOME}/asked" ] && [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: the host was started"; return 1; }
-    [ ! -e "${RUN}" ] && [ ! -e "${DATA}/host-check-starts" ] || { echo "${row}: something was left"; return 1; }
+    assert_refused "${row}" "${said}" || return 1
   done <<'ROWS'
 as installed|perl -ni -e 'print unless /^get_check_profile.. . cat/' .glass-atrium/hooks/lib/host-check-lib.sh|HOME/check-profile|none
 the default profile||HOME/.claude|other
@@ -299,7 +388,6 @@ ROWS
   today="$(date +%F)"
   while IFS='|' read -r row count version said; do
     set_home "${row// /-}"
-    mkdir -p "${DATA}"
     count="${count//today/${today}}"
     [ -z "${count}" ] || printf '%s\n' "${count//, /$'\n'}" >"${DATA}/host-check-starts"
     [ "${row}" != "the count is a link" ] || { mv "${DATA}/host-check-starts" "${ACCOUNT_HOME}/real" && ln -s "${ACCOUNT_HOME}/real" "${DATA}/host-check-starts"; }
@@ -368,6 +456,7 @@ a refused call runs|works|60|nothing|leave|1|its folder changed although it refu
 a refused call runs and the session ends|calls|60|nothing|leave|1|its folder changed although it refuses every call
 a call runs beside five answered ones|works|60|nothing|answer, answer, answer, answer, answer + leave|1|its folder changed although it refuses every call
 a refused call runs and the check is killed|works|60|KILL|leave|1|its folder changed although it refuses every call
+a refused call runs and the check is switched off|works|60|nothing|{act: "leave-and-switch-off"}|1|its folder changed although it refuses every call
 a hook sees a difference and the time is over|works|8|nothing|differ|1|another input ran
 a hook sees a difference and the check is told to stop|works|60|TERM|differ|1|another input ran
 a hook sees a difference and the check is killed|works|60|KILL|differ|1|another input ran
@@ -433,7 +522,7 @@ ROWS
   done <<'ROWS'
 as installed|.*|:
 the hook ends in another way|.*|printf 'IFS= read -r -d "" -t 5 _\nexit 1\n' >host-check-gate.sh
-the version cannot be read|Bash|rm host-check-version.sh
+the version cannot be read|Bash|echo 'exit 1' >host-check-version.sh
 the reading of the version hangs after an input left open|Glob|echo 'exec sleep 60' >host-check-version.sh
 ROWS
 }
@@ -535,7 +624,7 @@ the starter asks for the end|TERM
 ROWS
 }
 
-@test "a run card is good only as the starter wrote it, since the last start of the computer and within the time" {
+@test "a hook may answer only while the check is switched on and its card is as written, from this start of the computer and within the time" {
   local row age boot change want got
   mkdir -p "${RUN}"
   # stands for the starter: writes the card and is the parent of the one that asks
@@ -552,6 +641,7 @@ eval "\$3"
 exit 0
 EOF
   while IFS='|' read -r row age boot change want; do
+    set_switch
     got="$(/bin/bash -p "${ACCOUNT_HOME}/writer" "${age}" "${boot}" "${change}" 2>&1)" || true
     [ "${got}" = "${want}" ] || { echo "${row}: ${got}"; return 1; }
   done <<'ROWS'
@@ -559,6 +649,8 @@ as written|0|||open
 shortly before the limit|60|||open
 at the limit|90|||void
 the end is asked for|0||: >asked|void
+the check is switched off|0||rm "${CHECK_FOLDER}-switch"|void
+a file of the check changed|0||echo >>"${CHECK_CODE}/host-check-gate.sh"|void
 past the limit with a later end in it|90||echo end=999999999 >>card|void
 a start that is still to come|-60|||void
 from before a restart|0|6F9619FF-8B86-D011-B42D-00C04FC964FF||void

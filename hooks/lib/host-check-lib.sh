@@ -19,6 +19,9 @@ readonly CHECK_CARD="${CHECK_RUN}/card"
 readonly CHECK_VERSIONS="${CHECK_RUN}/versions" # one line "call" for each call of the session, and its version once read
 readonly CHECK_STARTS="${CHECK_FOLDER}-starts"  # the count, which outlives the runs; its form stands at get_runs
 readonly CHECK_SETTINGS="${CHECK_CODE}/host-check-settings.json"
+# all that the check runs or loads of the install, from CHECK_CODE on; the owner's switch-on holds for these bytes alone
+readonly CHECK_FILES=(host-check.sh host-check-session.sh host-check-watch.sh host-check-lib.sh host-check-gate.sh
+  host-check-version.sh host-check-settings.json permission-answer.sh ../../scripts/lib/path-guard.sh)
 readonly CHECK_HOSTS=("${CHECK_HOME}/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude)
 # after the first the starter asks for the end; the second is the watcher's, and leaves its signals room in five minutes
 readonly CHECK_RUN_S=270
@@ -39,6 +42,32 @@ readonly CHECK_CARD_BYTES=200
 CHECK_LIVING=""
 # emptied here, so that the caller's environment cannot fill it
 CHECK_PROFILE=""
+
+# get_check_digest — the one digest of the check's files that the settings keep as host-check-files: over a line
+# "<digest> <name>" for each file, in the order of CHECK_FILES. Status 1 when a file cannot be read.
+get_check_digest() {
+  local name digest lines=""
+  for name in "${CHECK_FILES[@]}"; do
+    digest="$({ get_answer_settings_digest <"${CHECK_CODE}/${name}"; } 2>/dev/null)" || return 1
+    lines+="${digest} ${name}"$'\n'
+  done
+  printf '%s' "${lines}" | get_answer_settings_digest
+}
+
+# get_switch — "on": answering stands at deny-and-allow, the check is switched on, and its files are the ones it was
+# switched on with · "changed": only the files differ · "off". The check acts at "on" alone, so an error stops it too.
+get_switch() {
+  local digest
+  set_permission_answer_settings
+  # shellcheck disable=SC2310  # the status is a verdict
+  if [[ "${ANSWER_SETTINGS_LEVEL}" != deny-and-allow || -z "${ANSWER_SETTINGS_CHECK_FILES}" ]]; then
+    printf 'off\n'
+  elif digest="$(get_check_digest)" && [[ "${digest}" == "${ANSWER_SETTINGS_CHECK_FILES}" ]]; then
+    printf 'on\n'
+  else
+    printf 'changed\n'
+  fi
+}
 
 # get_check_profile — the whole path of the host profile the owner named for the check. This is the one place that reads
 # the name; it says nothing, and without a name nothing starts. It never looks at the environment for one.
@@ -208,10 +237,10 @@ is_starter_above() {
 }
 
 # is_card_open — whether a hook of the run may still answer: the card is good, the limit is not reached whatever the card
-# holds, nobody asked for the end, and the starter lives above the hook
+# holds, nobody asked for the end, the starter lives above the hook, and the check is still switched on
 # shellcheck disable=SC2310  # each status is a verdict
 is_card_open() {
-  is_time_left "${CHECK_LIMIT_S}" && [[ ! -e "${CHECK_RUN}/asked" ]] && is_starter_above
+  is_time_left "${CHECK_LIMIT_S}" && [[ ! -e "${CHECK_RUN}/asked" ]] && is_starter_above && [[ "$(get_switch)" == on ]]
 }
 
 # get_session_version [<number>] — the one version under which all calls of the session were made; status 1 when there were
