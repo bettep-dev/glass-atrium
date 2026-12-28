@@ -1,13 +1,15 @@
 #!/usr/bin/env bats
-# waiting-line.bats — the waiting line behind named locks: its folder (hooks/lib/line-store.sh), the check of a
-# holder's process (hooks/lib/line-process.sh) and the command that takes a lock or looks at a process by its number
-# (scripts/ga-wait.sh).
+# waiting-line.bats — the waiting line behind named locks and heavy slots: its folder (hooks/lib/line-store.sh), the
+# check of a holder's process (hooks/lib/line-process.sh) and the command that takes a lock, runs a heavy command or
+# looks at a process by its number (scripts/ga-wait.sh).
 #
 # Hermetic: HOME and the data root of every test lie under its own temp folder, and setup takes away the marks of a
 # session, inside which neither is read. The tests that ask for the account's real folder read its path only.
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 STORE_LIB="${GA}/hooks/lib/line-store.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/machine-stand-in.bash
+source "${BATS_TEST_DIRNAME}/lib/machine-stand-in.bash"
 
 setup() {
   unset CLAUDE_PROJECT_DIR CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
@@ -348,7 +350,7 @@ copy_command() {
   [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${status}: $(cat "${BASE}/first.out")"; return 1; }
   has_entries 1 || return 1
   # the one still waiting named no length of its own
-  [[ "$(cat "${BASE}/started.out")" == *"max-wait=1800"* ]] || { echo "no 30 minutes: $(cat "${BASE}/started.out")"; return 1; }
+  [[ "$(cat "${BASE}/started.out")" == *"max-wait=540"* ]] || { echo "no nine minutes: $(cat "${BASE}/started.out")"; return 1; }
   run "${CMD}" run --max-wait 1 build -- true
   [ "${status}" -eq 75 ] && [[ "${output}" == *"place=2"* ]] || { echo "${status}: ${output}"; return 1; }
 }
@@ -562,10 +564,11 @@ copy_command() {
       run "${CMD}" "${form}" "${name}"
       [ "${status}" -eq 64 ] || { echo "${form} accepted: '${name}': ${status}: ${output}"; return 1; }
     done
+    # heavy is no lock, and the run form alone knows it
+    [ "${name}" != heavy ] || { [[ "${output}" == *"run form alone"* ]] && continue; echo "heavy: ${output}"; return 1; }
     run "${CMD}" run "${name}" -- touch "${BASE}/ran"
     [ "${status}" -eq 64 ] && [ ! -e "${BASE}/ran" ] || { echo "run accepted: '${name}'"; return 1; }
   done
-  [[ "${output}" == *"reserved"* ]] || { echo "heavy: ${output}"; return 1; }
   run "${CMD}" ask $'SECRET/x'
   [[ "${output}" != *SECRET* ]]
 }
@@ -654,6 +657,203 @@ copy_command() {
   [ "${status}" -eq 0 ] && [ -e "${entry}" ] || { echo "${status}: ${output}"; return 1; }
   kill -CONT "${first}"
   until_true test -e "${BASE}/first"
+}
+
+# ── heavy commands ──
+# The machine is read from files (lib/machine-stand-in.bash): no test measures or loads the one it runs on.
+
+# A calm machine with $1 cores, two slots by default → HEAVY, the command that reads it.
+make_machine() {
+  export ATRIUM_CONFIG_TOML="${BASE}/config.toml"
+  stand_in_macos
+  stand_in_tree
+  HEAVY="${STAND_IN_TREE}/scripts/ga-wait.sh"
+  set_cores "${1:-10}"
+}
+set_cores() { sed -i.bak "s/^hw.ncpu:.*/hw.ncpu: $1/" "${STAND_IN}/sysctl"; }
+# 0 = calm, 1 = strained, 2 = over the limit
+set_heat() { printf 'com.apple.system.thermalpressurelevel %s\n' "$1" >"${STAND_IN}/heat"; }
+set_cpu() {
+  stand_in_iostat 1 "$1"
+  stand_in_iostat 9 "$1" "$1" "$1" "$1" "$1" "$1" "$1" "$1" "$1"
+}
+
+# Runs $1, shell code, in the command's own process whenever it reads the processor share.
+on_reading() {
+  printf '%s\n' 'eval "$(declare -f machine_read_source | sed "1s/.*/read_stand_in ()/")"' \
+    "machine_read_source() { if [ \"\$1\" = iostat ]; then $1; fi; read_stand_in \"\$@\"; }" >>"${STAND_IN_TREE}/hooks/lib/machine-state.sh"
+}
+
+# A heavy command that lives on in its slot → SLOT_PID, its own process, and SLOT_JOBS, the job count it was handed.
+start_heavy() {
+  local file="${BASE}/heavy.${#STARTED[@]}"
+  start "${HEAVY}" run heavy -- bash -c 'echo "$$ ${GA_HEAVY_JOBS-none}" >"$1.tmp" && mv "$1.tmp" "$1" && exec sleep 120' _ "${file}"
+  until_true test -s "${file}" || { cat "${BASE}/started.out"; return 1; }
+  IFS=' ' read -r SLOT_PID SLOT_JOBS <"${file}"
+  STARTED+=("${SLOT_PID}")
+}
+
+@test "a heavy command waits while the machine is full and starts once a reading shows room, and the first in the line alone reads it" {
+  local first n
+  make_machine
+  set_heat 2
+  on_reading 'echo "$$" >>"${READERS}"'
+  export READERS="${BASE}/readers"
+  start "${HEAVY}" run heavy -- bash -c 'echo first >>"$1"' _ "${BASE}/log"
+  first="${STARTED_PID}"
+  until_true has_entries 1 || return 1
+  start "${HEAVY}" run heavy -- bash -c 'echo second >>"$1"' _ "${BASE}/log"
+  until_true has_entries 2 || return 1
+  until_true bash -c '[ "$(wc -l <"$1")" -ge 3 ]' _ "${READERS}" || return 1
+  [ ! -e "${BASE}/log" ] || { echo "ran on a full machine"; return 1; }
+  [ "$(sort -u "${READERS}")" = "${first}" ] || { echo "readers beside ${first}: $(cat "${READERS}")"; return 1; }
+  set_heat 0
+  for n in "${STARTED[@]}"; do until_true is_gone "${n}" || return 1; done
+  [ "$(tr '\n' ' ' <"${BASE}/log")" = "first second " ] || { cat "${BASE}/log"; return 1; }
+}
+
+@test "a full or strained machine holds a heavy command back, a free or busy one and one that cannot be read do not" {
+  local row name share heat want
+  local rows=("free|40|0|" "busy|70|0|" "processor full|95|0|cpu-full" "strained|40|1|strained" "over the limit|40|2|over-limit")
+  make_machine
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name share heat want <<<"${row}"
+    set_cpu "${share}"
+    set_heat "${heat}"
+    run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+    if [ -n "${want}" ]; then
+      [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"machine=${want}"* ]] || { echo "${name}: ${status}: ${output}"; return 1; }
+    else
+      [ "${status}" -eq 0 ] && [ -e "${BASE}/ran" ] || { echo "${name}: ${status}: ${output}"; return 1; }
+      unlink "${BASE}/ran"
+    fi
+  done
+  mv "${STAND_IN}/platform" "${STAND_IN}/iostat.1" "${BASE}/"
+  run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 0 ] && [ -e "${BASE}/ran" ] || { echo "no reading: ${status}: ${output}"; return 1; }
+}
+
+@test "there is one heavy slot for every five cores, at least one, and each command is handed the cores of one slot as its job count" {
+  local row cores slots jobs n
+  make_machine
+  for row in "none|1|1" "4|1|4" "9|1|5" "10|2|5" "15|3|5"; do
+    IFS='|' read -r cores slots jobs <<<"${row}"
+    export GA_DATA_ROOT="${BASE}/root.${cores}"
+    set_cores "${cores}"
+    for ((n = 1; n <= slots; n++)); do
+      start_heavy || { echo "${cores} cores: no slot ${n}"; return 1; }
+      [ "${SLOT_JOBS}" = "${jobs}" ] || { echo "${cores} cores: ${SLOT_JOBS} jobs"; return 1; }
+    done
+    run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+    [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${cores} cores, one more: ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "a heavy wait that runs out has the status of a wait that ran out, starts nothing and leaves the line; its own limit is nine minutes" {
+  make_machine 5
+  start_heavy || return 1
+  run "${HEAVY}" run --max-wait 1 heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"state=waiting"*"place=1"*"state=ran-out"* ]] || { echo "${status}: ${output}"; return 1; }
+  has_entries 0 || { echo "an entry is left"; return 1; }
+  start "${HEAVY}" run heavy -- touch "${BASE}/ran"
+  until_true grep -q 'max-wait=540' "${BASE}/started.out" || { cat "${BASE}/started.out"; return 1; }
+}
+
+@test "the slot of a killed holder is free, and is held as long as the heavy command itself runs" {
+  make_machine 5
+  start_heavy || return 1
+  kill -9 "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "beside the living command: ${status}: ${output}"; return 1; }
+  kill -9 "${SLOT_PID}"
+  until_true is_gone "${SLOT_PID}" || return 1
+  [ -n "$(ls "${LINE}/leases")" ] || { echo "no record of the dead holder to judge"; return 1; }
+  run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 0 ] && [ -e "${BASE}/ran" ] || { echo "after its death: ${status}: ${output}"; return 1; }
+  [ -z "$(ls "${LINE}/leases")" ]
+}
+
+@test "a heavy command inside a heavy one goes at once, takes no second slot and keeps the job count, on a full machine too" {
+  local row name nested
+  make_machine 10
+  export HEAVY HEAT="${STAND_IN}/heat" LEASES="${LINE}/leases"
+  nested='"${HEAVY}" run --max-wait 0 heavy -- bash -c "ls \"\${LEASES}\" | wc -l; echo jobs=\${GA_HEAVY_JOBS}"'
+  for row in "a child of the holder|${nested}; exit \$?" "the holder's own process|exec ${nested}"; do
+    name="${row%%|*}"
+    set_heat 0
+    run "${HEAVY}" run heavy -- bash -c "echo 'com.apple.system.thermalpressurelevel 2' >\"\${HEAT}\"; ${row#*|}"
+    [ "${status}" -eq 0 ] && [ "${#lines[@]}" -eq 2 ] && [ "${lines[0]//[[:space:]]/}" = 1 ] && [ "${lines[1]}" = "jobs=5" ] || { echo "${name}: ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "a caller that holds a lock gets a heavy slot, and one inside a heavy slot gets no lock" {
+  local form
+  make_machine
+  run "${HEAVY}" run one -- "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran.run"
+  [ "${status}" -eq 0 ] && [ -e "${BASE}/ran.run" ] || { echo "under run: ${status}: ${output}"; return 1; }
+  run bash -c '"$1" take one && "$1" run --max-wait 0 heavy -- touch "$2"; exit $?' _ "${HEAVY}" "${BASE}/ran.take"
+  [ "${status}" -eq 0 ] && [ -e "${BASE}/ran.take" ] || { echo "under take: ${status}: ${output}"; return 1; }
+  for form in run take wait; do
+    run "${HEAVY}" run one -- "${HEAVY}" run heavy -- bash -c 'if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${HEAVY}" "${form}" "${BASE}/ran"
+    [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"reason=second"* ]] || { echo "inside, ${form}: ${status}: ${output}"; return 1; }
+  done
+  run "${HEAVY}" run heavy -- "${HEAVY}" run two -- touch "${BASE}/ran"
+  [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"reason=second"* ]] || { echo "the heavy command itself: ${status}: ${output}"; return 1; }
+}
+
+@test "a call that reads the machine gives its sign of life right before and right after, for the others in the line" {
+  local kind sign clock count=0
+  make_machine
+  set_heat 2
+  # a clock that moves on by one at each look, and a note of the sign beside it at every reading and every rest
+  export NOTES="${BASE}/notes" CLOCK="${BASE}/clock" ENTRIES="${LINE}/entries"
+  echo 1000 >"${CLOCK}"
+  make_tool date 'now=$(($(cat "${CLOCK}") + 1)); echo "${now}" >"${CLOCK}"; echo "${now} then"'
+  make_tool note 'echo "$1 $(sed -n "s/^sign=//p" "${ENTRIES}"/*) $(cat "${CLOCK}")" >>"${NOTES}"'
+  make_tool sleep "note rest; exec $(command -v sleep)"' "$@"'
+  on_reading 'note reading'
+  PATH="${BASE}/bin:${PATH}" run "${HEAVY}" run --max-wait 2 heavy -- true
+  [ "${status}" -eq 75 ] || { echo "${status}: ${output}"; return 1; }
+  while IFS=' ' read -r kind sign clock; do
+    count=$((count + 1))
+    [ "${sign}" = "${clock}" ] || { echo "${kind}: sign ${sign} at ${clock}"; return 1; }
+  done <"${NOTES}"
+  [ "${count}" -ge 3 ] || { echo "notes: $(cat "${NOTES}")"; return 1; }
+}
+
+@test "a heavy command gets the caller's input and environment, though the libraries that read the machine change theirs" {
+  make_machine
+  write_settings "${PROJECT}" '{"env":{"NODE_ENV":"test"}}'
+  run bash -c 'export CLAUDE_PROJECT_DIR="$2" NODE_ENV=user; echo in | "$1" run heavy -- bash -c "cat; echo \$NODE_ENV \${HOOK_LOG_DIR-none}"' _ "${HEAVY}" "${PROJECT}"
+  [ "${status}" -eq 0 ] && [ "${output}" = $'in\nuser none' ] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a damaged slot counts as held and leaves the others, and with every slot damaged a heavy command ends in an error" {
+  make_machine 10
+  "${HEAVY}" run heavy -- true || return 1
+  printf 'nothing\n' >"${LINE}/leases/heavy.1"
+  run "${HEAVY}" run --max-wait 0 heavy -- true
+  [ "${status}" -eq 0 ] || { echo "one damaged: ${status}: ${output}"; return 1; }
+  start_heavy || return 1
+  run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "one damaged, one held: ${status}: ${output}"; return 1; }
+  printf 'nothing\n' >"${LINE}/leases/heavy.2"
+  run "${HEAVY}" run heavy -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"state=damaged"* ]] || { echo "all damaged: ${status}: ${output}"; return 1; }
+}
+
+@test "without the libraries that read the machine a heavy command is not started, and a named lock works as before" {
+  local library
+  make_machine
+  for library in hooks/hook-utils.sh hooks/lib/machine-state.sh; do
+    mv "${STAND_IN_TREE}/${library}" "${BASE}/away"
+    run "${HEAVY}" run heavy -- touch "${BASE}/ran"
+    [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] && [[ "${output}" == *"reason=machine-unreadable"* ]] || { echo "without ${library}: ${status}: ${output}"; return 1; }
+    run "${HEAVY}" run build -- true
+    [ "${status}" -eq 0 ] || { echo "a named lock without ${library}: ${status}: ${output}"; return 1; }
+    mv "${BASE}/away" "${STAND_IN_TREE}/${library}"
+  done
 }
 
 # ── a process by its number ──
