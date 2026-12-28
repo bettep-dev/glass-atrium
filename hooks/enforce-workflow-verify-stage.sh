@@ -248,9 +248,11 @@
 #   Judging or planning → agent-registry.json phase `review` or `planning`, read at run time (no second
 #     roster). Type → the first argument when it is a quoted glass-atrium-* name, else a quoted
 #     agentType value in the call. Pin → the `model:` key of the live agents/<type>.md frontmatter.
-#   Silent → no `model` key in the call, a value that is an object or array (a schema property, not the
-#     option), an option equal to the pin (case-insensitive), a non-judging type, or the registry or
-#     python3 unreadable. A non-literal value never equals a pin, so it fires.
+#   Silent → no `model` key in the call, one inside the value of another option key (a schema field, a
+#     data key), a value that is an object or array, an option equal to the pin (case-insensitive), a
+#     non-judging type, or the registry or python3 unreadable. A non-literal value never equals a pin,
+#     so it fires. A call with a slash in its code (a division, a regular expression) is not read by
+#     depth: every `model` key in it counts.
 #   Not modelled (text scan, no JS parse) → an options object built elsewhere and passed by name, and a
 #     type chosen at run time; the manual Agent tool call's `model` input, which the rule does not bind.
 #   Honest limit: a pin written as a full id never equals an option written as a family alias, so that
@@ -908,6 +910,35 @@ def call_end(keys, start):
                 return k
     return len(keys)
 
+ITEM_KEY_RE = re.compile(r"\s*(?:[\w$]+|'[^']*'|\"[^\"]*\"|\[[^\]]*\])\s*:")
+CLOSER = {"(": ")", "[": "]", "{": "}"}
+
+def get_own_keys(keys):
+    # The call text with every object inside the value of a named key blanked: a key in there belongs
+    # to that value. An object spread into the options or merged by a call has no name of its own, so
+    # its keys stay. Nesting unknown → the text comes back whole: a slash may open a regular expression
+    # with a lone brace in it, and brackets that do not pair up are no readable call.
+    if "/" in keys:
+        return keys
+    own, stack, value_start, value_depth = list(keys), [], -1, 0
+    for k, c in enumerate(keys):
+        if c in CLOSER:
+            is_named = bool(stack) and stack[-1][1]
+            if c == "{":
+                if is_named and value_start < 0:
+                    value_start, value_depth = k, len(stack)
+                is_named = bool(ITEM_KEY_RE.match(keys, k + 1))
+            stack.append([c, is_named])
+        elif c in CLOSER.values():
+            if not stack or CLOSER[stack.pop()[0]] != c:
+                return keys
+            if value_start >= 0 and len(stack) == value_depth:
+                own[value_start:k] = " " * (k - value_start)
+                value_start = -1
+        elif c == "," and stack and stack[-1][0] == "{":
+            stack[-1][1] = bool(ITEM_KEY_RE.match(keys, k + 1))
+    return "".join(own) if len(stack) == 1 else keys
+
 def pin_of(agents_dir, agent):
     try:
         with open(os.path.join(agents_dir, agent + ".md"), encoding="utf-8") as fh:
@@ -945,7 +976,7 @@ try:
         agent = first.group(2) if first else (typed.group(2) if typed else "")
         if agent not in judging:
             continue
-        for m in re.finditer(r"(?<![\w$.])model\s*:", span_keys):
+        for m in re.finditer(r"(?<![\w$.])model\s*:", get_own_keys(span_keys)):
             rest = span_code[m.end():].lstrip()
             if not rest or rest[0] in "{[":
                 continue
