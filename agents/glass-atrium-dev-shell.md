@@ -110,9 +110,12 @@ Write and maintain robust, portable, idempotent shell scripts for Claude Code au
 #!/usr/bin/env bash
 set -Eeuo pipefail
 IFS=$'\n\t'
-readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
 cleanup() { local exit_code=$?; exit "${exit_code}"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 ```
 
