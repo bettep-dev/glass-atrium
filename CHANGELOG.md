@@ -1294,9 +1294,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   however its address is spelled.
 - The check that warns when a command has left a credential in a secrets file
   finds the file by a quoted, a `~/` or a relative path too, also as the target
-  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
-  in the folders the command enters with `cd`. A path held in a variable stays
-  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
+  of a `cp`, `mv`, `sed -i` or `install` and in a command continued over several
+  lines, with or without a home folder set. It looks for a relative path in the
+  folder that is current at that place of the command; where the text does not
+  settle that folder, or the file is not in it, it looks in the folder of the
+  call and in the newest 32 folders the command may have entered with `cd`. A
+  path held in a variable stays outside it; `hooks/detect-secret-file-write.sh`
+  names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 
