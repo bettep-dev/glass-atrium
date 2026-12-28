@@ -1093,6 +1093,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   beside a save leaves no body file behind.
 - A document save whose row cannot be read, or whose new body file cannot be
   written, answers 503 at once, and the next save of that document goes through.
+- A document save that does not change the status leaves the stored one alone, so
+  a document replaced by a new one during the save stays done. A new document
+  whose predecessor cannot be read, and the HTML export of a document that
+  cannot be read, answer 503 at once.
 - `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
   target differ, names each pair and ends with exit status 3. On macOS it stops
   every Glass Atrium launchd job before it moves anything.

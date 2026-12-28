@@ -29,6 +29,7 @@ import {
   restoreHtmlBody,
   type HtmlRestoreArgs,
 } from "../src/server/routes/clauded-docs.js";
+import { Prisma } from "../src/generated/prisma/client.js";
 import { sha256Hex } from "../src/server/clauded-docs/storage.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -120,6 +121,46 @@ test("#20 updateClaudedDocRow: guarded-WHERE miss (0 rows) → typed cas_conflic
   const prisma = makePrisma(async () => []);
   const result = await updateClaudedDocRow(prisma, makeArgs({}));
   assert.deepStrictEqual(result, { kind: "cas_conflict" });
+});
+
+describe("updateClaudedDocRow: only a save that moves the status writes the status and its actor", () => {
+  const rows = [
+    { name: "a save that names no status writes neither", named: {}, written: [] },
+    {
+      name: "a save that names the status it read writes neither",
+      named: { doc_status: "implementing", last_status_model: "model-saving" },
+      written: [],
+    },
+    {
+      name: "a save that names another status writes both",
+      named: { doc_status: "impl_review", last_status_model: "model-saving" },
+      written: [["doc_status", "impl_review"], ["last_status_model", "model-saving"]],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      let statement = Prisma.empty;
+      const prisma = makePrisma(async (strings, values) => {
+        statement = Prisma.sql(strings, ...values);
+        return [{ content_hash: "SERVER_NEW_HASH" }];
+      });
+
+      await updateClaudedDocRow(prisma, makeArgs({
+        parsed: { expected_hash: "CLIENT_EXPECTED_HASH", ...row.named },
+        existing: {
+          title: "t", html_path: "/root/x.html", audience: null, doc_status: "implementing", last_status_model: "model-stored",
+        },
+      }));
+
+      const assigned = [...statement.text.matchAll(/(\w+) = \$(\d+)/g)].map(
+        ([, column, position]) => [column, statement.values[Number(position) - 1]],
+      );
+      assert.deepStrictEqual(
+        assigned.filter(([column]) => column === "doc_status" || column === "last_status_model"),
+        row.written,
+      );
+    });
+  }
 });
 
 describe("replyUpdateCasConflict: a lost save answers 409 and leaves the winner's body on disk", () => {
