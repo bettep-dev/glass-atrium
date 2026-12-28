@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stand-in for the coding host in the suites of the host check: a program in the pseudo-terminal that shows what it was
 started with, keeps every key it gets, and leaves processes behind the way a real host can. The file "mode" beside it
-chooses how it behaves: idle, stubborn, quits, trust, sign-in, asks, calls, works. Asked for its version it says what the file "version" holds."""
+chooses how it behaves: idle, stubborn, quits, trust, sign-in, asks, calls, works. Asked for its version it says what the file "version" holds;
+asked whether it is signed in it ends as the file "signed-in" says: with that status, killed, or not at all."""
 import datetime, json, os, re, signal, subprocess, sys, termios, time, tty
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -18,8 +19,13 @@ def add_pids(*pids):
         f.write("".join(f"{pid}\n" for pid in pids))
 
 
+def add_question(profile):
+    with open(f"{HERE}/asked", "a") as f:
+        f.write(f"{' '.join(sys.argv[1:])} {profile} {os.getcwd()}\n")
+
+
 def ignore_signals():
-    for name in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    for name in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
         signal.signal(name, signal.SIG_IGN)
 
 
@@ -83,14 +89,25 @@ if sys.argv[1:] == ["orphan"]:
 
 profile = os.environ.get("CLAUDE_CONFIG_DIR", "")
 if sys.argv[1:] == ["--version"]:
-    with open(f"{HERE}/asked", "w") as f:
-        f.write(profile)
+    add_question(profile)
     said = open(f"{HERE}/version").read()
     if not said:
         # longer than any test waits, and over by itself: no test knows this process
         time.sleep(60)
     print(said, end="")
     sys.exit()
+if sys.argv[1:] == ["auth", "status"]:
+    add_question(profile)
+    for stream in (sys.stdout, sys.stderr):
+        print("the name of an account", file=stream, flush=True)
+    said = open(f"{HERE}/signed-in").read().strip()
+    if said == "hangs":
+        ignore_signals()
+        add_pids(os.getpid(), subprocess.Popen([sys.executable, os.path.realpath(__file__), "orphan"], stdin=subprocess.DEVNULL).pid)
+        stay()
+    if said == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(int(said))
 
 mode = open(f"{HERE}/mode").read().strip()
 # a key that came before this program is kept, not flushed
@@ -104,6 +121,7 @@ os.write(1, SCREENS.get(mode, "> ").encode())
 open_files = [fd for fd in range(3, 10) if os.path.exists(f"/dev/fd/{fd}")]
 with open(f"{HERE}/started.new", "w") as f:
     json.dump({"args": sys.argv[1:], "size": list(os.get_terminal_size()), "names": sorted(os.environ), "profile": profile,
+               "switches": [os.environ.get(name) for name in ("DISABLE_AUTOUPDATER", "ENABLE_CLAUDEAI_MCP_SERVERS")],
                "folder": os.getcwd(), "open": open_files}, f)
 os.rename(f"{HERE}/started.new", f"{HERE}/started")
 # the file "calls" holds one call a line; is_input_open in it → the host does not close the hook's input; leaves → it runs

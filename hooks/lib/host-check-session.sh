@@ -12,8 +12,7 @@ readonly REQUEST='Answer with the word done. Call no tool.'
 # nothing of the check stays open in the host; 9 is the end through which the terminal could be typed at
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 add_process "$$"
-# without a profile of its own and a good card, or once the check is switched off, no session opens
-set_profile
+# without good places and a good card, or once the check is switched off, no session opens
 set_host
 set_card
 # shellcheck disable=SC2310,SC2312  # a failed question is not "on"

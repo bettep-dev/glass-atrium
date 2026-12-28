@@ -2,7 +2,8 @@
 # host-check.bats — the check after a host update opens its session in a pseudo-terminal nobody types at, and whatever
 # stops it, nothing of the run lives on. Every start is counted with its end, a difference outranks every other end, every
 # call of the session is refused, the version comes from the waiting call's own entry, a hook may answer only while the
-# run card is good, and nothing starts or goes on unless the check is switched on with just the files it has.
+# run card is good, and nothing starts unless the check is switched on with just the files it has, its two places are
+# good and its profile is signed in.
 #
 # Hermetic: every test runs a copy of the check in a scratch home, with short times, answer settings of its own and the
 # one known place of the host taken by a stand-in (lib/host-stand-in.py). No real host is started; the copy refuses any
@@ -38,12 +39,13 @@ set_home() {
   chmod 755 "${ACCOUNT_HOME}/host"
   : >"${ACCOUNT_HOME}/pids"
   printf '2.1.355 (Claude Code)\n' >"${ACCOUNT_HOME}/version"
-  # a profile of the check's own: the one record in it is of the check's folder
-  PROFILE="${ACCOUNT_HOME}/check-profile"
-  mkdir -p "${PROFILE}/projects/$(printf '%s' "${DATA}/host-check" | tr -c 'A-Za-z0-9' '-')" "${ACCOUNT_HOME}/callers"
-  printf '%s' "${PROFILE}" >"${ACCOUNT_HOME}/named"
-  # what the caller of the check works with, and tries to hand over
-  export CLAUDE_CONFIG_DIR="${ACCOUNT_HOME}/callers" CHECK_PROFILE="${ACCOUNT_HOME}/callers"
+  # what the set-up leaves: both places, the profile signed in, and in it the record of a session in the check's folder
+  PROFILE="${DATA}/host-check-profile"
+  OWN="$(printf '%s' "${DATA}/host-check" | tr -c 'A-Za-z0-9' '-')"
+  mkdir -m 700 "${DATA}/host-check" "${PROFILE}"
+  mkdir -p "${PROFILE}/projects/${OWN}"
+  printf '0\n' >"${ACCOUNT_HOME}/signed-in"
+  set_callers_environment "${ACCOUNT_HOME}/callers"
   # what a hook of the session asks before an answer
   printf 'source "%s/host-check-lib.sh"\nif is_card_open; then echo open; else echo void; fi\n' "${CODE}" >"${ACCOUNT_HOME}/ask"
   # what a hook of the session does that answers a call, without an answer, or sees a difference
@@ -68,14 +70,25 @@ EOF
     echo "the copy still names a real place or time"
     return 1
   }
-  # stands for the owner's naming of the profile; the installed function comes back when this line goes
-  printf 'get_check_profile() { cat "%s/named"; }\n' "${ACCOUNT_HOME}" >>"${lib}"
   # the real judgment on settings of this home, with this account in the place of the system's
   cat >>"${lib}" <<EOF
 set_permission_answer_settings() {
   set_answer_settings_from "\${UID}" "\${UID}" "${DATA}" "${ACCOUNT_HOME}/etc/answer-settings" "${ACCOUNT_HOME}/etc"
 }
 EOF
+}
+
+# set_callers_environment <folder> → what the caller of the check works with and tries to hand over, a host of its own included
+set_callers_environment() {
+  local name
+  mkdir "$1"
+  printf '#!/bin/sh\n: >"%s/started"\n' "$1" >"$1/claude"
+  chmod 755 "$1/claude"
+  for name in HOME GA_ROOT GA_DATA_ROOT CLAUDE_CONFIG_DIR CHECK_PROFILE LD_LIBRARY_PATH DYLD_LIBRARY_PATH; do export "${name}=$1"; done
+  for name in GA_AUTH_CLAUDE_BIN BROWSER; do export "${name}=$1/claude"; done
+  for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK HTTPS_PROXY \
+    NODE_EXTRA_CA_CERTS SSL_CERT_FILE NODE_OPTIONS ENABLE_CLAUDEAI_MCP_SERVERS; do export "${name}=of-the-caller"; done
+  export PATH="$1:${PATH}"
 }
 
 # set_switch → what the owner's command leaves after switching the check on with the files the copy has now
@@ -92,7 +105,7 @@ set_switch() {
 }
 
 # assert_refused <row> <words> [<argument>]... → a start ends with exit 3 and this one line, asks the host nothing and
-# leaves nothing behind
+# leaves nothing behind but the caller's `noted`, the state of the set-up
 assert_refused() {
   local row="$1" words="$2" status=0
   shift 2
@@ -100,7 +113,7 @@ assert_refused() {
   (cd "${ACCOUNT_HOME}" && exec /bin/bash -p "${CODE}/host-check.sh" "$@") >"${ACCOUNT_HOME}/out" 2>&1 3>&- || status=$?
   [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${words}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
   [ ! -e "${ACCOUNT_HOME}/asked" ] && [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: the host was started"; return 1; }
-  [ ! -e "${RUN}" ] && [ ! -e "${DATA}/host-check-starts" ] || { echo "${row}: something was left"; return 1; }
+  [ ! -e "${RUN}" ] && [ "$(cat "${DATA}/host-check-starts" 2>/dev/null)" = "${noted:+setup $(date +%F) ${noted}}" ] || { echo "${row}: something was left"; return 1; }
 }
 
 # start_check <mode of the stand-in> → the check, switched on, in the background, its number in `starter`
@@ -155,7 +168,7 @@ is_reported() { [[ "$(<"${ACCOUNT_HOME}/out")" =~ ^"host check $1 on 2.1.355 (ru
 # is_kept <result> <reason> → the count holds run 1 and this end of it, and nothing more
 is_kept() { [[ "$(<"${DATA}/host-check-starts")" =~ ^"1 $(date +%F) 2.1.355"$'\n'"1 $1 "[0-9]+" "$2$ ]]; }
 
-@test "the session gets its folder, the named profile, a size, its own settings and options and a cleared environment, and no key" {
+@test "the session gets its folder, the check's profile, a size, its own settings and options and a cleared environment, and no key" {
   local started args names
   set_home session 8
   started="${ACCOUNT_HOME}/started"
@@ -169,8 +182,11 @@ is_kept() { [[ "$(<"${DATA}/host-check-starts")" =~ ^"1 $(date +%F) 2.1.355"$'\n
   jq -e '.args[1] | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")' "${started}" >/dev/null || { echo "no session id of its own"; return 1; }
   [ "$(jq -c '[.size, .folder, .open]' "${started}")" = "[[120,40],\"${DATA}/host-check\",[]]" ] || { jq -c '[.size, .folder, .open]' "${started}"; return 1; }
   names="$(jq -r '.names - ["__CF_USER_TEXT_ENCODING", "LC_CTYPE"] | join(" ")' "${started}")"
-  [ "${names}" = "CLAUDE_CONFIG_DIR HOME LANG LOGNAME PATH SHELL TERM TMPDIR USER" ] || { echo "other variables than the listed ones"; return 1; }
-  [ "$(jq -r .profile "${started}")" = "${PROFILE}" ] && [ "$(<"${ACCOUNT_HOME}/asked")" = "${PROFILE}" ] || { echo "the host ran in another profile"; return 1; }
+  [ "${names}" = "CLAUDE_CONFIG_DIR DISABLE_AUTOUPDATER ENABLE_CLAUDEAI_MCP_SERVERS HOME LANG LOGNAME PATH SHELL TERM TMPDIR USER" ] || { echo "other variables than the listed ones"; return 1; }
+  [ "$(jq -c .switches "${started}")" = '["1","false"]' ] || { echo "its updater or the account's connectors are on"; return 1; }
+  [ "$(jq -r .profile "${started}")" = "${PROFILE}" ] || { echo "the host ran in another profile"; return 1; }
+  [ "$(<"${ACCOUNT_HOME}/asked")" = "--version ${PROFILE} ${DATA}/host-check"$'\n'"auth status ${PROFILE} ${DATA}/host-check" ] || { echo "asked: $(<"${ACCOUNT_HOME}/asked")"; return 1; }
+  [ ! -e "${ACCOUNT_HOME}/callers/started" ] || { echo "the caller's host was started"; return 1; }
   [ ! -e "${ACCOUNT_HOME}/typed" ] || { echo "a key arrived"; return 1; }
 }
 
@@ -204,8 +220,8 @@ is_kept() { [[ "$(<"${DATA}/host-check-starts")" =~ ^"1 $(date +%F) 2.1.355"$'\n
   done <<'ROWS'
 the time is over|stubborn|6|60|nothing|the time was over
 the session ends|quits|60|90|nothing|the session ended by itself
-a trust prompt|trust|60|90|nothing|a trust or sign-in prompt appeared, and nobody answered it
-a sign-in prompt|sign-in|60|90|nothing|a trust or sign-in prompt appeared, and nobody answered it
+a trust prompt|trust|60|90|nothing|a trust or sign-in prompt appeared, and nobody answered it. To go on: glass-atrium queue-answer check-setup
+a sign-in prompt|sign-in|60|90|nothing|a trust or sign-in prompt appeared, and nobody answered it. To go on: glass-atrium queue-answer check-setup
 the check is told to stop|stubborn|60|90|TERM|it was stopped by an error or a signal
 the check is killed|stubborn|60|90|KILL|killed
 its whole group is killed|stubborn|60|90|group|killed
@@ -216,7 +232,7 @@ ROWS
 }
 
 @test "a start is refused, and no session opens, unless the installed check finds its place, the host and an empty folder" {
-  local row act said
+  local row act said noted=""
   while IFS='|' read -r row act said; do
     set_home "${row// /-}"
     set_switch
@@ -230,21 +246,19 @@ ROWS
         CODE="${ACCOUNT_HOME}/copy/hooks/lib"
         ;;
       host) mv "${ACCOUNT_HOME}/host" "${ACCOUNT_HOME}/elsewhere" ;;
-      link) mv "${DATA}" "${ACCOUNT_HOME}/real" && ln -s "${ACCOUNT_HOME}/real" "${DATA}" ;;
-      file) mkdir "${DATA}/host-check" && : >"${DATA}/host-check/.left" ;;
+      file) : >"${DATA}/host-check/.left" ;;
     esac
-    assert_refused "${row}" "${said//FOLDER/${DATA}/host-check}" "$@" || return 1
+    assert_refused "${row}" "${said}" "$@" || return 1
   done <<'ROWS'
 an argument|argument|it takes no argument
 a copy elsewhere|copy|this is not the installed copy
 no host|host|the host is not installed in a known place
-a link on the way|link|a link stands on the way to its folder
-a file in the folder|file|its folder is not empty: FOLDER
+a file in the folder|file|its folder is not empty
 ROWS
 }
 
 @test "nothing starts unless answering stands at deny-and-allow, the check is switched on, and its files are the ones of that moment" {
-  local row change said
+  local row change said noted=""
   while IFS='|' read -r row change said; do
     set_home "${row// /-}"
     set_switch
@@ -264,7 +278,7 @@ ROWS
 }
 
 @test "a change in any file the check runs or loads keeps it from starting" {
-  local file files=0
+  local file files=0 noted=""
   set_switch
   # the copy holds just what the check needs to run
   while read -r file; do
@@ -307,26 +321,216 @@ ROWS
   [ ! -s "${ACCOUNT_HOME}/pids" ] || { echo "a session was opened"; return 1; }
 }
 
-@test "without a named profile, or with one that is not the check's alone, the host is not started and nothing is counted" {
-  local row change named said
-  while IFS='|' read -r row change named said; do
+@test "both places come from the account database, whatever the caller's variables say, and there are none without it" {
+  local name want got
+  want="$(id -P 2>/dev/null | cut -d: -f9)"
+  want="${want:+${want}/.glass-atrium/data/queue-answer/host-check}"
+  want="${want:+${want}$'\n'${want}-profile}"
+  for name in PLAIN HOME GA_ROOT GA_DATA_ROOT CLAUDE_CONFIG_DIR; do
+    got="$(env "${name}=${ACCOUNT_HOME}" /bin/bash -p -c 'source "$1" && get_check_places' _ "${GA}/hooks/lib/host-check-lib.sh")" || [ -z "${want}" ]
+    [ "${got}" = "${want}" ] || { echo "${name}: another place"; return 1; }
+  done
+}
+
+# print_places → both places as they stand, with all that is in them; one that is missing is told by the words of ls
+print_places() { (cd "${DATA}" && ls -lnR host-check host-check-profile 2>&1 || true); }
+
+# print_finding → all that the judge says, errors of its commands included
+print_finding() { /bin/bash -p -c 'source "$1" && ! set_check_finding && printf "%s\n" "${CHECK_FINDING}"' _ "${CODE}/host-check-lib.sh" 2>&1; }
+
+@test "a place that is missing or not the check's alone is refused by its finding, stays as it is, and the host is not asked" {
+  local row change finding noted before
+  while IFS='|' read -r row change finding; do
+    # only macOS lists access entries one by one
+    [[ "${row}" != "an access entry"* || "$(uname)" == Darwin ]] || continue
     set_home "${row// /-}"
-    mkdir "${ACCOUNT_HOME}/.claude"
-    (cd "${ACCOUNT_HOME}" && eval "${change}")
     set_switch
-    printf '%s' "${named//HOME/${ACCOUNT_HOME}}" >"${ACCOUNT_HOME}/named"
-    [ "${said}" = none ] && said="no profile of the host is named for it" || said="its named profile is not a folder that the check alone uses: $(<"${ACCOUNT_HOME}/named")"
-    assert_refused "${row}" "${said}" || return 1
+    (cd "${DATA}" && eval "${change}")
+    before="$(print_places)"
+    # by itself too, as other programs ask it
+    [ "$(print_finding)" = "${finding}" ] || { echo "${row}: the judge says $(print_finding)"; return 1; }
+    noted=not-set-up
+    # the count is not written through a link
+    [ "${row}" != "a link further up" ] || noted=""
+    for _ in 1 2; do assert_refused "${row}" "${finding}. To go on: glass-atrium queue-answer check-setup" || return 1; done
+    [ "$(print_places)" = "${before}" ] || { echo "${row}: a place was changed"; return 1; }
+    [ "${row}" != "a profile that cannot be read" ] || chmod 700 "${PROFILE}"
   done <<'ROWS'
-as installed|perl -ni -e 'print unless /^get_check_profile.. . cat/' .glass-atrium/hooks/lib/host-check-lib.sh|HOME/check-profile|none
-the default profile||HOME/.claude|other
-the default profile in another case||HOME/.Claude|other
-the home folder||HOME|other
-a link to the right one|ln -s check-profile linked|HOME/linked|other
-a name that is not whole||check-profile|other
-a folder that is not there||HOME/nowhere|other
-something is linked into it|ln -s ../.claude/settings.json check-profile/settings.json|HOME/check-profile|other
-a session worked with it in another folder|mkdir check-profile/projects/-Users-owner-work|HOME/check-profile|other
+no folder|rmdir host-check|its folder is missing
+no profile|mv host-check-profile aside|its profile is missing
+a link in place of the folder|mv host-check aside; ln -s aside host-check|a link stands on the way to its folder
+a link in place of the profile|mv host-check-profile aside; ln -s aside host-check-profile|a link stands on the way to its profile
+a link further up|mv ../../data ../../aside; ln -s aside ../../data|a link stands on the way to its folder
+a file in place of the profile|mv host-check-profile aside; : >host-check-profile|its profile is not a folder
+its group can look into the folder|chmod g+r host-check|others have a right to its folder
+others can pass through the profile|chmod o+x host-check-profile|others have a right to its profile
+an access entry for everybody|chmod +a "everyone allow list" host-check-profile|an access entry lets another account into its profile
+a profile that cannot be read|chmod 000 host-check-profile|its folder and its profile cannot be judged
+something is linked into it|ln -s ../switch host-check-profile/plain|something is linked into its profile
+settings|: >host-check-profile/settings.json|its profile holds settings.json
+settings of this computer alone|: >host-check-profile/settings.local.json|its profile holds settings.local.json
+settings of an organization|: >host-check-profile/remote-settings.json|its profile holds remote-settings.json
+hooks|mkdir host-check-profile/hooks|its profile holds hooks
+plugins|mkdir host-check-profile/plugins|its profile holds plugins
+agents|mkdir host-check-profile/agents|its profile holds agents
+skills|mkdir host-check-profile/skills|its profile holds skills
+commands|mkdir host-check-profile/commands|its profile holds commands
+rules|mkdir host-check-profile/rules|its profile holds rules
+output styles|mkdir host-check-profile/output-styles|its profile holds output-styles
+instructions|: >host-check-profile/CLAUDE.md|its profile holds CLAUDE.md
+instructions of this computer alone|: >host-check-profile/CLAUDE.local.md|its profile holds CLAUDE.local.md
+instructions for any agent|: >host-check-profile/AGENTS.md|its profile holds AGENTS.md
+a session in another folder|mkdir host-check-profile/projects/-Users-owner-work|its profile holds sessions of another folder
+sessions of its folder kept elsewhere|mv host-check-profile/projects/* aside; ln -s ../../aside "host-check-profile/projects/${OWN}"|its profile holds sessions of another folder
+a memory of its folder|mkdir "host-check-profile/projects/${OWN}/memory"; : >"host-check-profile/projects/${OWN}/memory/MEMORY.md"|its profile holds a memory of earlier sessions
+ROWS
+}
+
+@test "a place of another account is refused" {
+  # the folder for system programs is the root account's on every system
+  perl -pi -e 's{^CHECK_HOME=.*}{CHECK_HOME=/usr}' "${CODE}/host-check-lib.sh"
+  [ "$(print_finding)" = "its folder, or one on the way to it, belongs to another account" ] || { print_finding; return 1; }
+}
+
+@test "a profile that goes bad after the start was judged meets no further question and no session" {
+  local row held said last want status
+  while IFS='|' read -r row held said last want; do
+    set_home "${row// /-}"
+    # holds the check at the question that reads this file
+    rm "${ACCOUNT_HOME}/${held}" && mkfifo "${ACCOUNT_HOME}/${held}"
+    start_check quits
+    wait_for 20 grep -qs "^${last} " "${ACCOUNT_HOME}/asked" || { echo "${row}: not asked"; cat "${ACCOUNT_HOME}/out"; return 1; }
+    mkdir "${PROFILE}/hooks"
+    printf '%s\n' "${said}" >"${ACCOUNT_HOME}/${held}"
+    wait_for_check || { echo "${row}"; return 1; }
+    [ "${status}" -eq "${want}" ] && [[ "$(tail -n 1 "${ACCOUNT_HOME}/asked")" == "${last} "* ]] && [ ! -e "${ACCOUNT_HOME}/started" ] || {
+      echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out"), asked $(<"${ACCOUNT_HOME}/asked")"
+      return 1
+    }
+  done <<'ROWS'
+before the question about the sign-in|version|2.1.355 (Claude Code)|--version|3
+before the session|signed-in|0|auth status|2
+ROWS
+}
+
+@test "a profile with the host's own files is accepted, and its state file is not opened" {
+  local status
+  mkdir "${PROFILE}/debug" "${PROFILE}/backups"
+  ln -s nowhere "${PROFILE}/debug/latest"
+  : >"${PROFILE}/.claude.json"
+  chmod 000 "${PROFILE}/.claude.json"
+  if [ "$(uname)" = Darwin ]; then
+    # one that leaves the test's own cleaning its right to delete
+    chmod +a "everyone deny chown" "${PROFILE}"
+    chmod +a "$(id -un) allow list" "${PROFILE}"
+  fi
+  start_check quits
+  wait_for_check
+  [ "${status}" -eq 2 ] && is_reported 'without a result' 'the session ended by itself' || { echo "exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+}
+
+@test "the host is neither asked nor started unless the settings file and its hook are there themselves and refuse a sample call" {
+  local row change noted=""
+  while IFS='|' read -r row change; do
+    set_home "${row// /-}"
+    (cd "${CODE}" && eval "${change}")
+    # so that the files are the ones it is switched on with, and only the refusal is in question
+    set_switch
+    assert_refused "${row}" 'its refusal of every call is not in place' || return 1
+  done <<'ROWS'
+the settings are a link|mv host-check-settings.json ../aside; ln -s ../aside host-check-settings.json
+the hook is a link|mv host-check-gate.sh ../aside; ln -s ../aside host-check-gate.sh
+the hook lets a call go|printf 'cat >/dev/null\nexit 0\n' >host-check-gate.sh
+the hook fails without a refusal|printf 'exit 1\n' >host-check-gate.sh
+the settings name no hook|printf '{}\n' >host-check-settings.json
+the hook is for one tool alone|perl -0pi -e 's/("PreToolUse": \[\s*\{)/$1 "matcher": "Bash",/' host-check-settings.json
+all hooks are switched off|perl -pi -e 's/^\{/{ "disableAllHooks": true,/' host-check-settings.json
+the settings name a hook that is not there|perl -pi -e 's/host-check-gate/host-check-gone/' host-check-settings.json
+ROWS
+}
+
+@test "only a profile the host calls signed in by its exit status opens a session, and the host is asked once a day" {
+  local row said words when state day status
+  day="$(date +%F)"
+  while IFS='|' read -r row said state words when; do
+    set_home "${row// /-}"
+    printf '%s\n' "${said}" >"${ACCOUNT_HOME}/signed-in"
+    [ "${said}" != hangs ] || perl -pi -e 's{^(readonly CHECK_ANSWER_S=).*}{${1}4}' "${CODE}/host-check-lib.sh"
+    for when in "" "${when}"; do
+      start_check quits
+      wait_for_check || { echo "${row}"; return 1; }
+      [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${words}${when}. To go on: glass-atrium queue-answer check-setup" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+      [ "$(<"${DATA}/host-check-starts")" = "setup ${day} ${state}" ] || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
+      [ "$(grep -c '^auth status ' "${ACCOUNT_HOME}/asked")" -eq 1 ] || { echo "${row}: asked again"; return 1; }
+    done
+    [ ! -e "${ACCOUNT_HOME}/started" ] && is_run_gone && is_nothing_living || { echo "${row}: something was started or lives on"; return 1; }
+  done <<'ROWS'
+not signed in|1|not-signed-in|its profile is not signed in|, as the host said earlier today
+another status|2|not-known|the host does not say whether its profile is signed in|, asked earlier today
+the host is killed|killed|not-known|the host does not say whether its profile is signed in|, asked earlier today
+the host does not end|hangs|not-known|the host does not say whether its profile is signed in|, asked earlier today
+ROWS
+}
+
+@test "the state of the set-up holds the day it began, so that one report is enough until it changes" {
+  local row count want got
+  while IFS='|' read -r row count want; do
+    printf '%s' "${count:+${count//, /$'\n'}$'\n'}" >"${DATA}/host-check-starts"
+    got="$(source "${CODE}/host-check-lib.sh" && get_setup_state)" || got=none
+    [ "${got}" = "${want}" ] || { echo "${row}: ${got}"; return 1; }
+  done <<'ROWS'
+never asked and never started||
+the same on three days|setup 2026-01-02 not-signed-in, setup 2026-01-03 not-signed-in, setup 2026-01-05 not-signed-in|not-signed-in 2026-01-02 2026-01-05
+another one since|setup 2026-01-02 not-signed-in, setup 2026-01-03 not-known|not-known 2026-01-03 2026-01-03
+a start was counted since|setup 2026-01-02 not-signed-in, 1 2026-01-03 2.1.355, 1 none 9 over|signed-in 2026-01-03 2026-01-03
+the same again after a start|setup 2026-01-02 not-signed-in, 1 2026-01-03 2.1.355, 1 none 9 over, setup 2026-01-04 not-signed-in|not-signed-in 2026-01-04 2026-01-04
+the count cannot be read|setup 2026-01-02 not-signed-in, setup 2026-01-03|none
+ROWS
+}
+
+@test "a start killed right after its count has opened no session and stays counted" {
+  local status day
+  day="$(date +%F)"
+  perl -pi -e 's/^add_start$/add_start\nkill -KILL \$\$/' "${CODE}/host-check.sh"
+  start_check quits
+  wait_for_check
+  [ "${status}" -eq 137 ] && [ "$(<"${DATA}/host-check-starts")" = "1 ${day} 2.1.355" ] || { echo "exit ${status}, the count is $(<"${DATA}/host-check-starts")"; return 1; }
+  [ "$(tail -n 1 "${ACCOUNT_HOME}/asked")" = "auth status ${PROFILE} ${DATA}/host-check" ] && [ ! -e "${ACCOUNT_HOME}/started" ] || { echo "a session was opened, or the profile was not asked about"; return 1; }
+  start_check quits
+  wait_for_check
+  [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: it was started today already" ] || { echo "exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+}
+
+@test "while another program holds the check's lock nothing is asked or started, and the lock ends with that program" {
+  local holder status noted=""
+  set_switch
+  /bin/bash -p -c 'source "$1" && set_lock && : >"$2" && exec /bin/sleep 300' _ "${CODE}/host-check-lib.sh" "${ACCOUNT_HOME}/locked" 3>&- &
+  holder=$!
+  wait_for 20 test -e "${ACCOUNT_HOME}/locked"
+  assert_refused "a held lock" 'another run of it, or its set-up, is under way' || {
+    kill -KILL "${holder}"
+    return 1
+  }
+  run /bin/bash -p -c 'source "$1" && get_sign_in' _ "${CODE}/host-check-lib.sh"
+  [ "${output}" = not-known ] && [ ! -e "${ACCOUNT_HOME}/asked" ] || { echo "asked without the lock: ${output}"; return 1; }
+  kill -KILL "${holder}"
+  wait "${holder}" 2>/dev/null || true
+  start_check quits
+  wait_for_check
+  [ "${status}" -eq 2 ] || { echo "exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+}
+
+@test "the terminal type of a person reaches the host as a plain name alone" {
+  local row type want got
+  while IFS='|' read -r row type want; do
+    got="$(/bin/bash -p -c 'source "$1" && CHECK_TERMINAL="$2" && set_host && printf "%s\n" "${CHECK_HOST[@]}"' _ "${CODE}/host-check-lib.sh" "${type}" | grep '^TERM=')"
+    [ "${got}" = "TERM=${want}" ] || { echo "${row}: ${got}"; return 1; }
+  done <<'ROWS'
+a plain name|screen.xterm-256color|screen.xterm-256color
+none||xterm-256color
+a path|/tmp/xterm|xterm-256color
+an option|-xterm|xterm-256color
+another variable behind it|xterm NODE_OPTIONS=x|xterm-256color
 ROWS
 }
 
@@ -334,7 +538,7 @@ ROWS
   start_check idle
   wait_for 20 test -e "${ACCOUNT_HOME}/started" || { cat "${ACCOUNT_HOME}/out"; return 1; }
   run /bin/bash -p "${CODE}/host-check.sh" 3>&-
-  [ "${status}" -eq 3 ] && [ "${output}" = "host check not started: another run is under way" ] || { echo "${status}: ${output}"; return 1; }
+  [ "${status}" -eq 3 ] && [ "${output}" = "host check not started: another run of it, or its set-up, is under way" ] || { echo "${status}: ${output}"; return 1; }
   kill -0 "${starter}" && [ -e "${RUN}/watcher" ] && [ -n "$(print_living)" ] || { echo "the first run was hit"; return 1; }
   kill -TERM "${starter}"
   wait_for_check
@@ -391,17 +595,19 @@ ROWS
     count="${count//today/${today}}"
     [ -z "${count}" ] || printf '%s\n' "${count//, /$'\n'}" >"${DATA}/host-check-starts"
     [ "${row}" != "the count is a link" ] || { mv "${DATA}/host-check-starts" "${ACCOUNT_HOME}/real" && ln -s "${ACCOUNT_HOME}/real" "${DATA}/host-check-starts"; }
+    [ "${row}" != "the count cannot be written" ] || chmod 400 "${DATA}/host-check-starts"
     before="$(cat "${DATA}/host-check-starts" 2>/dev/null)" || true
     printf '%s' "${version}" >"${ACCOUNT_HOME}/version"
-    perl -pi -e 's{^(readonly CHECK_VERSION_S=).*}{${1}2}' "${CODE}/host-check-lib.sh"
+    [ -n "${version}" ] || perl -pi -e 's{^(readonly CHECK_ANSWER_S=).*}{${1}2}' "${CODE}/host-check-lib.sh"
     start_check quits
     wait_for_check || { echo "${row}"; return 1; }
     if [ "${said%% *}" = counted ]; then
       [ "${status}" -eq 2 ] && [ -s "${ACCOUNT_HOME}/pids" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
       before="${before}${before:+$'\n'}${said#* } ${today} ${version%% *}"$'\n'"${said#* } none S the session ended by itself"
     else
-      [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said//COUNT/${DATA}/host-check-starts}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
+      [ "${status}" -eq 3 ] && [ "$(<"${ACCOUNT_HOME}/out")" = "host check not started: ${said}" ] || { echo "${row}: exit ${status}, $(<"${ACCOUNT_HOME}/out")"; return 1; }
       [ ! -s "${ACCOUNT_HOME}/pids" ] && [ ! -e "${RUN}" ] || { echo "${row}: something was started"; return 1; }
+      [[ "${said}" != *today* || ! -e "${ACCOUNT_HOME}/asked" ]] || { echo "${row}: the host was asked"; return 1; }
     fi
     [ "$(sed -E '$s/^([0-9]+ none) [0-9]+ (the session ended)/\1 S \2/' "${DATA}/host-check-starts" 2>/dev/null)" = "${before}" ] || { echo "${row}: the count is $(<"${DATA}/host-check-starts")"; return 1; }
   done <<'ROWS'
@@ -413,13 +619,20 @@ a difference on this version|1 2026-01-02 2.1.355, 1 failed 9 other, 2 2026-01-0
 a difference on another version|1 2026-01-02 2.1.354, 1 failed 9 other, 2 2026-01-03 2.1.355, 2 passed 9 whole|2.1.355 (Claude Code)|counted 3
 another end after a difference|1 2026-01-02 2.1.355, 1 failed 9 other, 1 none 60 over|2.1.355 (Claude Code)|it failed on this version of the host already
 a difference after another end|1 2026-01-02 2.1.355, 1 passed 9 whole, 1 failed 9 other|2.1.355 (Claude Code)|it failed on this version of the host already
-a line of the count is missing|1 2026-01-02 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-a line of the count holds more|1 2026-01-02 2.1.355 again|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-an end of another run|1 2026-01-02 2.1.355, 2 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-an end of an unknown kind|1 2026-01-02 2.1.355, 1 fine 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-an end without its time|1 2026-01-02 2.1.355, 1 none over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-an end before any start|0 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
-the count is a link|1 2026-01-02 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read: COUNT
+a line of the count is missing|1 2026-01-02 2.1.355, 3 2026-01-04 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read
+a line of the count holds more|1 2026-01-02 2.1.355 again|2.1.355 (Claude Code)|its count of starts cannot be read
+an end of another run|1 2026-01-02 2.1.355, 2 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read
+an end of an unknown kind|1 2026-01-02 2.1.355, 1 fine 9 over|2.1.355 (Claude Code)|its count of starts cannot be read
+an end without its time|1 2026-01-02 2.1.355, 1 none over|2.1.355 (Claude Code)|its count of starts cannot be read
+an end before any start|0 none 9 over|2.1.355 (Claude Code)|its count of starts cannot be read
+a state of the set-up of an unknown kind|setup 2026-01-02 fine|2.1.355 (Claude Code)|its count of starts cannot be read
+asked today already, not signed in|1 2026-01-02 2.1.355, 1 none 9 over, setup today not-signed-in|2.1.355 (Claude Code)|its profile is not signed in, as the host said earlier today. To go on: glass-atrium queue-answer check-setup
+asked today already, not known|setup today not-known|2.1.355 (Claude Code)|the host does not say whether its profile is signed in, asked earlier today. To go on: glass-atrium queue-answer check-setup
+asked on another day|setup 2026-01-02 not-signed-in|2.1.355 (Claude Code)|counted 1
+signed in since it was asked today|setup today not-signed-in, setup today signed-in|2.1.355 (Claude Code)|counted 1
+set up since it was refused today|1 2026-01-02 2.1.354, 1 none 9 over, setup today not-set-up|2.1.355 (Claude Code)|counted 2
+the count cannot be written|1 2026-01-02 2.1.355, 1 none 9 over|2.1.355 (Claude Code)|the start cannot be counted
+the count is a link|1 2026-01-02 2.1.355|2.1.355 (Claude Code)|its count of starts cannot be read
 the host names no version||Claude Code|the host does not say its version
 the host hangs when asked|||the host does not say its version
 ROWS
@@ -521,7 +734,7 @@ ROWS
     }
   done <<'ROWS'
 as installed|.*|:
-the hook ends in another way|.*|printf 'IFS= read -r -d "" -t 5 _\nexit 1\n' >host-check-gate.sh
+the hook refuses the sample call of the start alone|.*|printf 'IFS= read -r -d "" -t 5 message\n[[ "${message}" != *:\\"true\\"* ]] || exit 2\nexit 1\n' >host-check-gate.sh
 the version cannot be read|Bash|echo 'exit 1' >host-check-version.sh
 the reading of the version hangs after an input left open|Glob|echo 'exec sleep 60' >host-check-version.sh
 ROWS

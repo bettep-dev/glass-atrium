@@ -2,14 +2,17 @@
 # host-check.sh — the check after a host update: opens one session of the installed host in a pseudo-terminal that
 # nobody watches. No key is ever sent to it. The end of all it started is the watcher's work (host-check-watch.sh).
 #
-# Takes no argument. Reports each run in one line and in the count of starts. Exit codes: 0 = passed · 1 = failed, a
-# difference was seen · 2 = the run ended without a result · 3 = nothing was started
+# Takes no argument. Says one line on standard output, a fixed sentence without a path, an account or words of the host,
+# and keeps the end of each run in the count of starts. Exit codes: 0 = passed · 1 = failed, a difference was seen · 2 =
+# the run ended without a result · 3 = nothing was started
 # shellcheck disable=SC2310,SC2312  # a failing question is an answer: it refuses the start or ends the run
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 # until a run begins, whatever ends this program means that nothing was started
 trap 'exit 3' EXIT
+# the words of a failing command can name the home folder, and what this program says is kept in logs
+exec 2>/dev/null
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # shellcheck source-path=SCRIPTDIR source=host-check-lib.sh
 source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
@@ -17,7 +20,7 @@ source "${BASH_SOURCE[0]%/*}/host-check-lib.sh"
 terminal="" result="" reason="" starts="" day="" version="" steady=""
 
 die() {
-  /usr/bin/printf 'host check not started: %s\n' "$1" >&2 || true
+  /usr/bin/printf 'host check not started: %s\n' "$1" || true
   exit 3
 }
 
@@ -37,12 +40,11 @@ check_place() {
   [[ "${CHECK_CODE}" == "${home}/.glass-atrium/hooks/lib" ]] || die 'this is not the installed copy'
   switch="$(get_switch)" || true
   [[ "${switch}" == on ]] || die "$(get_switch_reason "${switch}")"
-  [[ -n "$(get_check_profile)" ]] || die 'no profile of the host is named for it'
-  mkdir -p -- "${CHECK_FOLDER}" || die 'its folder cannot be made'
-  [[ "$(cd -P -- "${CHECK_FOLDER}" && pwd -P)" == "${home}/${CHECK_FOLDER#"${CHECK_HOME}/"}" ]] \
-    || die 'a link stands on the way to its folder'
-  set_profile || die "its named profile is not a folder that the check alone uses: $(get_check_profile)"
-  set_host || die 'the host is not installed in a known place'
+  if ! set_check_finding; then
+    put_setup_state not-set-up || true
+    die "${CHECK_FINDING}. ${CHECK_NEXT}"
+  fi
+  set_host || die "${CHECK_FINDING}"
 }
 
 # ending the run's groups must not reach the caller
@@ -52,13 +54,6 @@ set_own_group() {
   if [[ "${group//[[:space:]]/}" != "$$" ]]; then
     exec /usr/bin/perl -e 'setpgrp(0, 0) or exit 3; exec { $ARGV[0] } @ARGV; exit 3' /bin/bash -p "${CHECK_CODE}/host-check.sh"
   fi
-}
-
-# The lock lies on the open folder: the starter and the watcher hold it, and it ends with the last of them.
-set_lock() {
-  exec 8<"${CHECK_FOLDER}"
-  /usr/bin/perl -e 'use Fcntl ":flock"; open my $folder, "<&=", 8 or exit 1; flock $folder, LOCK_EX | LOCK_NB or exit 1' \
-    || die 'another run is under way'
 }
 
 # A run whose starter and watcher are both gone left its folder behind, perhaps its processes, and no end in the count.
@@ -76,7 +71,7 @@ delete_leftover() {
 check_folder_empty() {
   local entries
   entries="$(ls -A -- "${CHECK_FOLDER}")" || die 'its folder cannot be read'
-  [[ -z "${entries}" ]] || die "its folder is not empty: ${CHECK_FOLDER}"
+  [[ -z "${entries}" ]] || die 'its folder is not empty'
 }
 
 # get_run_count <runs> <column> <value> [<result>] — how many of the lines of get_runs hold the value there, and that result
@@ -86,25 +81,26 @@ get_run_count() {
     END { print found + 0 }' <<<"$1"
 }
 
-# get_host_version — what the installed host says of itself; no session opens for it, and an alarm ends one that hangs
+# get_host_version — what the installed host says of itself
 get_host_version() {
   local said
-  # shellcheck disable=SC2016  # perl's own variables
-  said="$(cd -- "${CHECK_FOLDER}" && /usr/bin/perl -e 'alarm shift; exec { $ARGV[0] } @ARGV; exit 1' \
-    "${CHECK_VERSION_S}" "${CHECK_HOST[@]}" --version </dev/null 2>/dev/null 8<&-)" || return 1
+  said="$(ask_host --version)" || return 1
   said="${said%%[[:space:]]*}"
   [[ "${said}" =~ ${CHECK_VERSION_FORM} ]] && printf '%s\n' "${said}"
 }
 
 # Nothing tells one start from another, so each limit holds for every start, whoever makes it.
 check_limits() {
-  local runs same_day same_version failed
-  runs="$(get_runs)" || die "its count of starts cannot be read: ${CHECK_STARTS}"
+  local runs state asked same_day same_version failed
+  runs="$(get_runs)" || die 'its count of starts cannot be read'
   starts="${runs##*$'\n'}"
   starts="${starts%% *}"
-  day="$(/usr/bin/env -i /bin/date +%F)"
+  day="$(get_day)"
   same_day="$(get_run_count "${runs}" 2 "${day}")"
   ((same_day < CHECK_DAY_STARTS)) || die 'it was started today already'
+  # one question a day, until the set-up has noted that the profile is signed in
+  IFS=' ' read -r state _ asked <<<"$(get_setup_state)"
+  [[ "${asked}" != "${day}" ]] || check_sign_in "${state}" 'earlier today'
   version="$(get_host_version)" || die 'the host does not say its version'
   failed="$(get_run_count "${runs}" 3 "${version}" failed)"
   ((failed == 0)) || die 'it failed on this version of the host already'
@@ -112,7 +108,23 @@ check_limits() {
   ((same_version < CHECK_VERSION_STARTS)) || die "it was started ${CHECK_VERSION_STARTS} times on this version of the host already"
 }
 
-# before anything of the run exists, so that no end of it can take the start back
+# check_sign_in <state of the set-up> [<when the host was asked, unless now>] — ends the start at one that names no sign-in
+check_sign_in() {
+  case "$1" in
+    signed-in | not-set-up) ;;
+    not-signed-in) die "its profile is not signed in${2:+, as the host said $2}. ${CHECK_NEXT}" ;;
+    *) die "the host does not say whether its profile is signed in${2:+, asked $2}. ${CHECK_NEXT}" ;;
+  esac
+}
+
+ask_sign_in() {
+  local state
+  state="$(get_sign_in)"
+  [[ "${state}" == signed-in ]] || put_setup_state "${state}" || true
+  check_sign_in "${state}"
+}
+
+# after the last question to the host and before anything of the run exists, so that no end of it can take the start back
 add_start() {
   starts=$((starts + 1))
   printf '%s %s %s\n' "${starts}" "${day}" "${version}" >>"${CHECK_STARTS}" || die 'the start cannot be counted'
@@ -177,7 +189,7 @@ get_end() {
   elif [[ "${switch}" != on ]]; then
     printf 'none %s\n' "$(get_switch_reason "${switch}")"
   elif is_prompt_on_screen; then
-    printf 'none a trust or sign-in prompt appeared, and nobody answered it\n'
+    printf 'none a trust or sign-in prompt appeared, and nobody answered it. %s\n' "${CHECK_NEXT}"
   elif ! kill -0 "${terminal}" 2>/dev/null; then
     printf 'none the session ended by itself\n'
   elif ! is_watched; then
@@ -227,10 +239,12 @@ report() {
 (($# == 0)) || die 'it takes no argument'
 check_place
 set_own_group
-set_lock
+set_lock || die 'another run of it, or its set-up, is under way'
 delete_leftover
 check_folder_empty
+is_refusal_in_place || die 'its refusal of every call is not in place'
 check_limits
+ask_sign_in
 add_start
 
 mkdir -- "${CHECK_RUN}"
