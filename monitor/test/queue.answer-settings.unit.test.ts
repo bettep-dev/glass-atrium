@@ -29,6 +29,9 @@ const IS_MACOS = process.platform === "darwin";
 const OFF = "off - 0 off";
 const ON = "deny-and-allow 16145 1 2026-03-14";
 
+// under the account's home folder
+const HALVES = ".glass-atrium/data/queue-answer";
+
 let tmpRoot = "";
 
 before(async () => {
@@ -267,8 +270,9 @@ async function getFieldValues(settings: string, name: string): Promise<string[]>
 async function createSteering(source: AnswerSettingsSource): Promise<Record<string, string>> {
   const home = path.join(path.dirname(source.halves), "home");
   const root = path.join(home, ".glass-atrium");
-  await mkdir(path.join(root, "data"), { recursive: true });
-  await symlink(source.halves, path.join(root, "data/queue-answer"));
+  const halves = path.join(home, HALVES);
+  await mkdir(path.dirname(halves), { recursive: true });
+  await symlink(source.halves, halves);
   return { HOME: home, USER: "nobody", LOGNAME: "nobody", GA_ROOT: root, GA_DATA_ROOT: root, ATRIUM_ROOT: root, ANSWER_SETTINGS_FILE: source.file };
 }
 
@@ -276,7 +280,7 @@ async function createSteering(source: AnswerSettingsSource): Promise<Record<stri
 async function getEntryOutput(source: AnswerSettingsSource | null, env: NodeJS.ProcessEnv): Promise<{ source: AnswerSettingsSource | null; answer: string }> {
   const code = `import { createHash } from "node:crypto";
     import { getAnswerSettings, getAnswerSettingsSource } from "./src/server/queue/answer-settings.ts";
-    const [steer] = process.argv.slice(1).map((text) => JSON.parse(text));
+    const steer = process.argv[1] && JSON.parse(process.argv[1]);
     const answer = createHash("sha256").update(JSON.stringify(await getAnswerSettings(steer))).digest("hex");
     console.log(JSON.stringify({ source: getAnswerSettingsSource(steer), answer }));`;
   return JSON.parse(await getChildOutput(code, source, env));
@@ -295,6 +299,6 @@ async function getExpectedSource(): Promise<AnswerSettingsSource | null> {
     uid: { system: 0, account: ACCOUNT },
     folders: ["/", "/private", "/private/etc", "/private/etc/glass-atrium"],
     file: "/private/etc/glass-atrium/answer-settings",
-    halves: `${stdout.split(":")[8]}/.glass-atrium/data/queue-answer`,
+    halves: `${stdout.split(":")[8]}/${HALVES}`,
   };
 }
