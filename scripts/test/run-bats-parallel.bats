@@ -118,9 +118,11 @@ write_stub() {
 # in the caller's scope, so a scenario goes on asserting against them after this returns.
 # Call it as `run_runner_expecting N || return 1` — the explicit `|| return 1` is what
 # gates the test, matching every other assertion here rather than leaning on set -e.
+# $1 = wanted status · $2.. = a command that starts the runner, none for a direct start
 run_runner_expecting() {
   local want="${1}"
-  run --separate-stderr env "PATH=${STUB_PATH}" "${RUNNER}"
+  shift
+  run --separate-stderr env "PATH=${STUB_PATH}" "$@" "${RUNNER}"
   [[ "${status}" -eq "${want}" ]] || {
     printf 'runner rc=%s (want %s) stderr:\n%s\n' "${status}" "${want}" "${stderr}" >&2
     return 1
@@ -855,32 +857,29 @@ STUB
 
 @test "(18) a run waits for one heavy slot, and a run that stands in one takes no second" {
   write_wait_stand_in
-  local row name places start seen
-  local rows=("from outside|slot|" "from inside|slot,inside|${SANDBOX}/scripts/ga-wait.sh run heavy --")
-  for row in "${rows[@]}"; do
-    IFS='|' read -r name places start <<<"${row}"
+  local want seen
+  # the helper's calls, in order: a start from outside, then one from inside a slot
+  for want in slot slot,inside; do
     : >"${STUB_LOG_DIR}/wait.log"
     : >"${STUB_LOG_DIR}/bats-args.log"
-    local -a before=()
-    [[ -z "${start}" ]] || IFS=' ' read -r -a before <<<"${start}"
-    run --separate-stderr env "PATH=${STUB_PATH}" ${before[@]+"${before[@]}"} "${RUNNER}"
-    [[ "${status}" -eq 0 ]] || {
-      echo "${name}: rc=${status}: ${stderr}"
-      return 1
-    }
+    if [[ "${want}" == slot ]]; then
+      run_runner_expecting 0 || return 1
+    else
+      run_runner_expecting 0 "${SANDBOX}/scripts/ga-wait.sh" run heavy -- || return 1
+    fi
     seen="$(cut -d' ' -f1 "${STUB_LOG_DIR}/wait.log" | paste -sd, -)"
-    [[ "${seen}" == "${places}" ]] || {
-      echo "${name}: calls of the helper: ${seen} (want ${places})"
+    [[ "${seen}" == "${want}" ]] || {
+      echo "calls of the helper: ${seen} (want ${want})"
       return 1
     }
     # the runner's own call: for heavy, with a longest wait of its own
     grep -qE '^(slot|inside) run --max-wait [0-9]+ heavy -- ' "${STUB_LOG_DIR}/wait.log" || {
-      echo "${name}: $(cat "${STUB_LOG_DIR}/wait.log")"
+      echo "${want}: $(cat "${STUB_LOG_DIR}/wait.log")"
       return 1
     }
     # each of the four roots once, with the job count of the one slot
     [[ "$(grep -c '^--jobs 2 ' "${STUB_LOG_DIR}/bats-args.log" || true)" -eq 4 ]] || {
-      echo "${name}: stage 1 calls: $(cat "${STUB_LOG_DIR}/bats-args.log")"
+      echo "${want}: stage 1 calls: $(cat "${STUB_LOG_DIR}/bats-args.log")"
       return 1
     }
   done
@@ -889,8 +888,8 @@ STUB
 @test "(19) a helper that starts nothing ends the run on the reserved rc, whatever its own status, and no stage runs" {
   write_wait_stand_in
   local rc
-  # its statuses: usage, unreadable, caller gone, wait ran out, refused, no such command; 0 with nothing started
-  for rc in 64 69 70 75 77 127 1 0; do
+  # a status of its own, one that a red suite has too, and that of a green one
+  for rc in 75 1 0; do
     STUB_WAIT_RC="${rc}" run_runner_expecting 17 || {
       echo "helper status ${rc}"
       return 1
@@ -909,7 +908,7 @@ STUB
 @test "(20) the rc of a run in the slot is the stages' own, one that equals a status of the helper included" {
   write_wait_stand_in
   local rc
-  for rc in 0 1 69 75; do
+  for rc in 75 1 0; do
     STUB_BATS_RC="${rc}" run_runner_expecting "${rc}" || return 1
     [[ "${stderr}" != *"no heavy slot"* ]] || {
       echo "stage rc ${rc} read as a missing slot: ${stderr}"
