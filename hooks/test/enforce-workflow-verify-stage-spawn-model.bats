@@ -92,6 +92,8 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
     "picked from a table that is spread in|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', ...{light: {model: 'tier-light'}}[tier]});"
     "picked from a table that is the argument|await agent('glass-atrium-qa-code-reviewer', {light: {model: 'tier-light'}}[tier]);"
     "picked from a table by a call|await agent('glass-atrium-qa-code-reviewer', getOptions({light: {model: 'tier-light'}}, tier));"
+    "inherited from an object under __proto__|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', __proto__: {model: 'tier-light'}});"
+    "inherited from a quoted key that spells __proto__ with an escape|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', '\\x5f_proto__': {model: 'tier-light'}});"
     "between patterns that hold a lone brace|await agent('glass-atrium-qa-code-reviewer', {open: /{/, model: 'tier-light', close: /}/});"
   )
   for row in "${rows[@]}"; do
