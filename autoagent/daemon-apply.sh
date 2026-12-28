@@ -138,7 +138,8 @@
 #         lib/git-txn.sh failed to load (its shared path guard is absent)
 #     6 — DB status transition failed on a backlog/single-sourced patch
 #         (loud-fail: an apply counts only once its status is updated). One abort row
-#         lands (reason status_update_failed); the next run undoes the apply (see 31)
+#         lands (reason status_update_failed); the next run undoes the apply (see 31),
+#         but text that was already in the file (--auto-regen, already_applied) stays
 #     7 — backlog anomaly: eligible-pending count exceeds ANOMALY_THRESHOLD
 #         (loud-fail tripwire — a proposal-generation bug must NOT trigger a
 #         runaway mass-apply; nothing is applied, operator must investigate)
@@ -1172,8 +1173,8 @@ PSQL
 }
 
 # report_unrepaired JOURNAL CAUSE [REMEDY] — the refusal line; the verdict is the caller's return code, so
-# an interrupted write must not decide it. REMEDY goes on from the journal's name; the default suits every
-# cause but a landing, whose file must stay.
+# an interrupted write must not decide it. REMEDY goes on from the journal's name; the default suits a
+# target still to be settled, never one that is: putting the before-image back would undo a landing.
 report_unrepaired() {
     local remedy="${3:-names the target (line 2) and the before-image (line 3): put the before-image back or, to keep the target as it is, move the journal to the Trash}"
     (printf '[daemon-apply] ERROR: an unfinished apply was NOT repaired: %s. Nothing is applied until it is settled. Its journal %s %s.\n' \
@@ -1265,7 +1266,8 @@ repair_unfinished_apply() {
     # Left behind, it would undo a later landing.
     # shellcheck disable=SC2310  # the rc IS the branch
     if ! delete_scratch_files "${journal}"; then
-        report_unrepaired "${journal}" 'its journal could not be removed'
+        report_unrepaired "${journal}" 'its journal could not be removed' \
+            'is all that is left of it: leave the target as it is and move the journal to the Trash'
         return 1
     fi
     printf '[daemon-apply] unfinished apply of proposal id=%s on %s: %s\n' "${id}" "${target}" "${outcome}" >&2
@@ -2628,8 +2630,9 @@ get_model_id() {
 #   enforce=1 (backlog path): loud-fail (Precondition Loud-Fail,
 #       shared-self-improve-hygiene.md). A backlog-sourced patch whose status UPDATE
 #       fails (psql error OR 0 rows affected) is not counted as applied → exit 6
-#       with a named stderr message and an abort row instead of swallowing. The
-#       apply keeps its journal then, so the next run undoes it.
+#       with a named stderr message and an abort row instead of swallowing. An
+#       apply in flight keeps its journal then, so the next run undoes it; text that
+#       was already in the file has no journal and stays.
 #
 # Safety:
 #   - Korean label binding via psql `\set` heredoc preprocessor (-v "k=value" +
@@ -2658,8 +2661,11 @@ update_db_status() {
         return 0
     fi
 
-    # What becomes of an apply whose status did not change, as both exit-6 lines say it.
-    local uncounted='is not counted, and the next run undoes it unless its row says applied or reverted by then'
+    # What becomes of the text whose status did not change, as both exit-6 lines say it.
+    local aftermath='the change was already in the file and stays there, only its status update is missing'
+    if [[ -n "${APPLY_JOURNAL}" ]]; then
+        aftermath='the apply is not counted, and the next run undoes it unless its row says applied or reverted by then'
+    fi
     local psql_out psql_err psql_rc
     # Capture stderr separately so warnings can surface in the daemon log.
     psql_err="$(mktemp -t autoagent-dbsync.XXXXXX)"
@@ -2729,9 +2735,9 @@ PSQL
             "${psql_rc}" "${target}" "${label}" "${err_msg}" >&2
         if [[ "${enforce}" == "1" ]]; then
             # The patch is in the agent file and its row still pending → loud-fail exit 6,
-            # the journal kept for the next run.
-            printf '[daemon-apply] FATAL status UPDATE failed: the apply %s target=%s pattern=%s\n' \
-                "${uncounted}" "${target}" "${label}" >&2
+            # the journal of an apply in flight kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE failed: %s target=%s pattern=%s\n' \
+                "${aftermath}" "${target}" "${label}" >&2
             emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi
@@ -2746,9 +2752,9 @@ PSQL
         if [[ "${enforce}" == "1" ]]; then
             # The row MUST exist as pending (we just selected it). 0 rows = a concurrent
             # mutation or schema drift broke the idempotency gate → loud-fail exit 6, the
-            # journal kept for the next run.
-            printf '[daemon-apply] FATAL status UPDATE affected 0 rows (idempotency gate broken): the apply %s target=%s pattern=%s cycle=%s\n' \
-                "${uncounted}" "${target}" "${label}" "${cycle}" >&2
+            # journal of an apply in flight kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE affected 0 rows (idempotency gate broken): %s target=%s pattern=%s cycle=%s\n' \
+                "${aftermath}" "${target}" "${label}" "${cycle}" >&2
             emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi

@@ -155,7 +155,8 @@ EOF
 # record-table probe, record insert and stale-drain step each answer as a healthy
 # database would. The proposal's status lives in the file STUB_STATUS names (`error`
 # there fails its read), and LZ_AT names what happens at the status update: flip →
-# hold, then fail · flipped → update, then hold · flip-error → fail. At the status read:
+# hold, then fail · flipped → update, then hold · flip-error → fail · flip-none → no row
+# matches. At the status read:
 # edit-at-status → LZ_TARGET gets a later edit before the answer.
 install_psql_stub() {
   {
@@ -177,6 +178,7 @@ case "${sql}" in
     case "${LZ_AT:-}" in
       flip) hold; exit 1 ;;
       flip-error) exit 1 ;;
+      flip-none) exit 0 ;;
     esac
     printf 'applied' >"${STUB_STATUS:?}"
     [[ "${LZ_AT:-}" != flipped ]] || hold
@@ -1012,6 +1014,45 @@ applied_row_count() {
   cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
 }
 
+@test "a failed status update for text that was already in the file says that the text stays, and no run undoes it" {
+  local point
+  for point in flip-error flip-none; do
+    build_cut_fixture "${point}"
+    awk '{ print } $0 == "editable goal line one" { print "inserted editable line" }' \
+      "${PRISTINE_SNAPSHOT}" >"${AGENTS}/probe.md"
+    cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+    LZ_AT="${point}" run_apply --auto-regen
+    [[ "${status}" -eq 6 && ! -e "${JOURNAL}" && "${output}" != *'the next run undoes it'* ]] \
+      && [[ "${output}" == *'the change was already in the file and stays there'* ]] || {
+      echo "${point}: status=${status}, or a journal is left"
+      echo "${output}"
+      return 1
+    }
+    run_batch
+    [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 0 ]] && cmp -- "${WORK}/target.snapshot" "${AGENTS}/probe.md" || {
+      echo "${point}: the next run did not leave the text alone: status=${status}"
+      echo "${output}"
+      return 1
+    }
+  done
+}
+
+@test "an unfinished apply with no after-write digest is undone with the text it replaces, a later edit included, kept in the file the repair names" {
+  local kept
+  build_cut_fixture kept
+  cut_apply after-write KILL
+  edit_target
+  cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+  run_batch
+  kept="${output##*the text it replaced is kept at }"
+  kept="${kept%%$'\n'*}"
+  cmp -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md" && cmp -- "${WORK}/target.snapshot" "${kept}" || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+}
+
 @test "a git apply that fails after changing the file leaves the target as it was" {
   build_cut_fixture torn
   LZ_AT=torn run_apply
@@ -1024,23 +1065,26 @@ applied_row_count() {
 }
 
 @test "an unfinished apply that cannot be undone safely ends every run with exit 31 and changes nothing" {
-  # name | what happened since the kill | the cause the refusal names
+  local by_choice='names the target (line 2) and the before-image (line 3): put the before-image back or,'
+  local by_removal='is all that is left of it: leave the target as it is and move the journal to the Trash.'
+  # name | what happened since the kill | the cause the refusal names | how its remedy starts
   local rows=(
-    'target edited since|edit_target|the target was changed after it'
-    'before-image damaged|damage_image|its before-image is missing or is not the text the target held'
-    'before-image gone|drop_image|its before-image is missing or is not the text the target held'
-    'status unreadable|hide_status|the status of its proposal cannot be read'
-    'journal cut short|cut_journal|the journal cannot be read, or names no agent file'
-    'journal names a file outside the agents folder|misdirect_journal|the journal cannot be read, or names no agent file'
-    'journal cannot be removed|lock_journal|its journal could not be removed'
+    "target edited since|edit_target|the target was changed after it|${by_choice}"
+    "before-image damaged|damage_image|its before-image is missing or is not the text the target held|${by_choice}"
+    "before-image gone|drop_image|its before-image is missing or is not the text the target held|${by_choice}"
+    "status unreadable|hide_status|the status of its proposal cannot be read|${by_choice}"
+    "journal cut short|cut_journal|the journal cannot be read, or names no agent file|${by_choice}"
+    "journal names a file outside the agents folder|misdirect_journal|the journal cannot be read, or names no agent file|${by_choice}"
+    "journal of an untouched target cannot be removed|lock_journal|its journal could not be removed|${by_removal}"
+    "journal of a landing cannot be removed|lock_landing|its journal could not be removed|${by_removal}"
   )
-  local row name change cause
+  local row name change cause remedy
   build_cut_fixture refused
   cut_apply flip KILL
   cp -Rp -- "${WORK}/refused" "${WORK}/killed"
   KILLED_JOURNAL="${WORK}/killed/${JOURNAL#"${WORK}/refused/"}"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name change cause <<<"${row}"
+    IFS='|' read -r name change cause remedy <<<"${row}"
     cp -p -- "${WORK}/killed/agents/probe.md" "${AGENTS}/probe.md"
     cp -p -- "${KILLED_JOURNAL%/*}/"* "${JOURNAL%/*}/"
     printf 'pending' >"${WORK}/status"
@@ -1049,7 +1093,7 @@ applied_row_count() {
     cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
 
     run_apply --auto-regen
-    [[ "${status}" -eq 31 && "$(repair_line_count)" -eq 1 && "${output}" == *"${cause}"* ]] \
+    [[ "${status}" -eq 31 && "$(repair_line_count)" -eq 1 && "${output}" == *"${cause}"*"Its journal ${JOURNAL} ${remedy}"* ]] \
       && grep -q '"status":"abort","reason":"apply_unfinished","exit_code":31,"patch_source":"single"' "$(applied_log_path)" || {
       echo "${name}: status=${status}"
       echo "${output}"
@@ -1119,6 +1163,10 @@ drop_image() { mv -- "${BEFORE_IMAGE}" "${WORK}/dropped-image"; }
 hide_status() { printf 'error' >"${WORK}/status"; }
 lock_journal() {
   cp -p -- "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  chmod -- a-w "${JOURNAL%/*}"
+}
+lock_landing() {
+  printf 'applied' >"${WORK}/status"
   chmod -- a-w "${JOURNAL%/*}"
 }
 cut_journal() { head -n 3 -- "${KILLED_JOURNAL}" >"${JOURNAL}"; }
