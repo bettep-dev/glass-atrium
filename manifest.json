@@ -2061,7 +2061,7 @@
     "hooks/test/orchestrator-skill-schema-example.bats": "63537f25de82dc7c6aa6dca4b304b11b4dad353a06fb30d3b833efbd144a64c9",
     "hooks/test/path-match-parity.bats": "0d8b6f21821fa117f17492cb368d5e64dfb720a00e44f56e8befb76eb4f29a4f",
     "hooks/test/permission-answer.bats": "d09e3afe38b87338acf6c6a6ac5b929d166c1bb2eeff565f2a7f484f7e740d41",
-    "hooks/test/permission-unlock.bats": "276e384bf694528a19e02e101fca5b155b4ac955e132ea9b3f75a72048439c6c",
+    "hooks/test/permission-unlock.bats": "dfa65001abcb2744d4407a3384566acb28b015ff976b05be3c73e6a3c8223c98",
     "hooks/test/pipe-drain.bats": "281922f34afdac484330fddd8652e093465e0a2549fb4a1458d0d67d11ac20e2",
     "hooks/test/plan-reference-parity.bats": "8d68165e736d80fb16edfefb2372068dd22127e440099ba9524f6270157f7bbe",
     "hooks/test/post-edit-format.bats": "78d804675c2721bf20d0c523e4e2878dc8ec281873f814c846b8c2c9c9f4ab54",
