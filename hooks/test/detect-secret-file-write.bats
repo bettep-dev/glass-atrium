@@ -82,6 +82,16 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     bash -c 'cd -- "$1" && exec bash "$2"' _ "${SANDBOX}/${3:-proj}" "${HOOK_SH}" <<<"${envelope}"
 }
 
+# The same run while a credential stands in one file and a harmless file elsewhere has its name.
+# Args: $1 = file with the credential, $2 = harmless file, both below the sandbox, then those of run_hook_in_proj
+run_hook_beside_namesake() {
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${1}"
+  printf 'FOO=bar\n' >"${SANDBOX}/${2}"
+  run_hook_in_proj "${@:3}"
+  mv -- "${SANDBOX}/${1}" "${SANDBOX}/found"
+  mv -- "${SANDBOX}/${2}" "${SANDBOX}/found"
+}
+
 @test "violating: credential content raises the alert under every spelling of the written file's path" {
   local row name file command proj="${SANDBOX}/proj" other="${SANDBOX}/other"
   # name # written file, below the sandbox # command that writes it
@@ -161,15 +171,6 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   done
 }
 
-@test "benign content: a harmless file stays silent when a cd before its write fits only one of the folders entered" {
-  printf 'FOO=bar\n' >"${SANDBOX}/proj/docs/leak.env"
-  run_hook_in_proj "{ :; }; (cd app && ls); (cd docs && echo x > leak.env)"
-  [[ "${status}" -eq 0 && -z "${output}" ]] || {
-    echo "status ${status}, output: ${output}"
-    return 1
-  }
-}
-
 @test "benign content: a credential in a file of the written name stays silent when its folder is not the one the write stands in" {
   local row name written other command
   # name # written file, harmless # file of the same name elsewhere, with a credential # command
@@ -185,6 +186,7 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "folder of a command substitution#proj/leak.env#proj/app/leak.env#v=\$(cd app && pwd) && echo x > leak.env"
     "folder entered only after the write#proj/leak.env#other/leak.env#echo x > leak.env && cd ${SANDBOX}/other"
     "folder entered only after the write, with the folder not settled#proj/leak.env#other/leak.env#{ :; }; echo x > leak.env && cd ${SANDBOX}/other"
+    "folder never entered, with a cd that fits only one of the folders entered#proj/docs/leak.env#other/leak.env#{ :; }; (cd app && ls); (cd docs && echo x > leak.env)"
     "folder left before a here-document#proj/app/leak.env#proj/leak.env#cd app && cat > leak.env <<EOF"$'\n'"it's x"$'\n'"EOF"
     "folder left by a cd below an open list#proj/app/leak.env#proj/leak.env#ls && # app"$'\n'"cd app && echo x > leak.env"
     "folder left before a pipeline#proj/app/leak.env#proj/leak.env#cd app && make 2>&1 | tee leak.env"
@@ -192,15 +194,11 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   )
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name written other command <<<"${row}" || true
-    printf 'FOO=bar\n' >"${SANDBOX}/${written}"
-    printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${other}"
-    run_hook_in_proj "${command}"
+    run_hook_beside_namesake "${other}" "${written}" "${command}"
     [[ "${status}" -eq 0 && -z "${output}" ]] || {
       echo "${name}: status ${status}, output: ${output}"
       return 1
     }
-    mv -- "${SANDBOX}/${written}" "${SANDBOX}/found"
-    mv -- "${SANDBOX}/${other}" "${SANDBOX}/found"
   done
 }
 
@@ -236,27 +234,25 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   mkdir -p "${SANDBOX}/proj/proj"
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name written other stderr command <<<"${row}" || true
-    printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${written}"
-    printf 'FOO=bar\n' >"${SANDBOX}/${other}"
-    run_hook_in_proj "${command}" "${stderr}"
+    run_hook_beside_namesake "${written}" "${other}" "${command}" "${stderr}"
     [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
       echo "${name}: status ${status}, output: ${output}"
       return 1
     }
-    mv -- "${SANDBOX}/${written}" "${SANDBOX}/found"
-    mv -- "${SANDBOX}/${other}" "${SANDBOX}/found"
   done
 }
 
 @test "violating: a harmless file below the payload's folder does not hide the written one in the hook's own folder" {
+  local command="cd ../app; echo x > leak.env; cd .."
   mkdir -p "${SANDBOX}/app"
-  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/app/leak.env"
-  printf 'FOO=bar\n' >"${SANDBOX}/app/leak.env"
-  run_hook_in_proj "cd ../app; echo x > leak.env; cd .." "" proj/app
-  [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
-    echo "status ${status}, output: ${output}"
-    return 1
-  }
+  # again behind a compound command, after which the text does not settle the folder
+  for command in "${command}" "{ :; }; ${command}"; do
+    run_hook_beside_namesake proj/app/leak.env app/leak.env "${command}" "" proj/app
+    [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+      echo "${command}: status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "violating: a file the command names in two spellings raises one alert" {
