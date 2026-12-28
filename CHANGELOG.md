@@ -428,6 +428,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The two checks before a builder starts, and the one that compares an edit with the
+  plan's file list, agree on what names a plan: `plan` has to begin a word of the
+  page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
+  agent or autoagent folder, or a `settings*.json` file, asks for a deep review
+  wherever the folder or file stands in its path. The note on a judging agent's
+  `model` option reads the call's own options where they are written directly in the
+  call, not a field of a schema or of other data written in them.
 - Every turn that starts within the part of the transcript the stop hook reads
   reaches the cost table, also when two ended before one stop. Such a turn is
   dated and priced at the day it ended. An earlier turn whose time stamp is
