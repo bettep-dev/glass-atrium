@@ -137,6 +137,14 @@
       "challenge": null
     },
     {
+      "name": "a high surrogate without its low one, in the command",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoiZWNobyBcdWQ4M2QifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": null,
+      "challenge": null
+    },
+    {
       "name": "a list in place of the message",
       "base64": "W3sic2Vzc2lvbl9pZCI6IjhmM2MyYTcxLTVkNGUtNGI5YS1hMWM2LTBlN2Y5YjJkNGMxMyIsImN3ZCI6Ii9zcnYvc2hvcCIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiQmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6Im5wbSB0ZXN0In19XQ==",
       "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",

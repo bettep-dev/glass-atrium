@@ -16,7 +16,9 @@
 # field: <length>:<text>, with the text in UTF-8 and its length in bytes, decimal, no leading zero → no character can
 # pass from one field to its neighbour and leave the sum the same.
 # message: exactly one JSON object; its four values as a JSON parser reads them, letter case, spaces and composition kept.
-# No challenge: a value that is missing (agent_id apart), empty or no string, or a call, digest or random in another form.
+# No challenge: a value that is missing (agent_id apart), empty or no string, or a call, digest or random in another form;
+# nor for a message with an escaped high surrogate (\ud800 to \udbff) that no low one follows at once, wherever it stands:
+# the system's jq refuses it whole, while a browser or Node reads it.
 #
 # System programs by absolute path with an empty environment. Values pass through pipes alone: a temporary file, a
 # here-string's included, could be exchanged by any program of the account. Bash 3.2+ (macOS stock).
@@ -77,8 +79,11 @@ reset_unlock_shell() {
 #   keys     ANSWER_SETTINGS_KEYS of permission-answer.sh; one that is still pending counts for nothing
 #   answer   "<key id> <authenticator data> <statement> <signature>" as the browser gave them, each base64url without padding
 # The caller's to hold:
-#   - for every function of this file: a shell that ran no start-up file and took no exported function from its
-#     environment (bash -p). Either can stand in for exit or shopt here, and a sourced library cannot undo that
+#   - for every function of this file: a shell that ran no start-up file and took no exported function and no option
+#     (SHELLOPTS) from its environment (bash -p). The first two can stand in for exit or shopt here; the option keyword
+#     leaves this file's patterns and marks to the environment. A sourced library cannot undo that
+#   - for every function of this file: no DEBUG trap that functions inherit (functrace) and that ends in exit 0. It runs
+#     before reset_unlock_shell and turns a refusal into "valid"
 #   - one try per challenge, dropped before this check (a signature has a second valid form), and its age
 #   - no allow for a message that gives a name twice: here the last value counts
 is_unlock_valid() (
