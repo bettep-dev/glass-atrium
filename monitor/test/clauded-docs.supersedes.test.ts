@@ -11,6 +11,7 @@
 //     notice for the ?include_archived alias itself
 //   - PUT body containing supersedes_id is rejected 400 (immutable after POST)
 //   - POST supersedes_id type validation (negative / non-existent id → 400)
+//   - POST supersedes_id whose predecessor row cannot be read → 503
 //   - a supersede that lands while the predecessor is being saved keeps its close
 //
 // Isolation contract:
@@ -463,6 +464,20 @@ test("POST supersedes_id=99999999 (non-existent id) → 400 'does not reference 
     body.reason.includes(String(nonExistentId)),
     `reason echoes the bad id (${nonExistentId}) for diagnostic visibility`,
   );
+});
+
+// a create left without an answer never settles → the limit is what fails the test
+test("POST supersedes_id whose predecessor row cannot be read → 503 database_unavailable", { timeout: 10_000 }, async (t) => {
+  t.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("Connection terminated unexpectedly")));
+
+  const res = await postCreate(app, {
+    title: makeTitle("unread-pred"),
+    author: "tester",
+    html_body: makeHtmlBody("unread-pred-body"),
+    supersedes_id: 1,
+  });
+
+  assert.deepStrictEqual([res.status, res.body], [503, { error: "database_unavailable" }]);
 });
 
 // ----- GET /:id successor lookup + groups chain/total fields (F34/F40) -------
