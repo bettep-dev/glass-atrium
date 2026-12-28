@@ -18,7 +18,8 @@
 # message: exactly one JSON object; its four values as a JSON parser reads them, letter case, spaces and composition kept.
 # No challenge: a value that is missing (agent_id apart), empty or no string, or a call, digest or random in another form;
 # nor for a message with an escaped high surrogate (\ud800 to \udbff) that no low one follows at once, wherever it stands:
-# the system's jq refuses it whole, while a browser or Node reads it.
+# the system's jq refuses it whole, while a browser or Node reads it. Nor, for the same reason, for a message that opens a
+# list or an object where those open around it count 256 or more, a list as one and an object as two (measured on jq 1.7.1).
 #
 # System programs by absolute path with an empty environment. Values pass through pipes alone: a temporary file, a
 # here-string's included, could be exchanged by any program of the account. Bash 3.2+ (macOS stock).
