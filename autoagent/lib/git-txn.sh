@@ -30,7 +30,8 @@
 # and the outcome bucketing are the HARDENED, reusable scaffold. The two variable
 # steps — APPLY and VERIFY — are injected as callback function NAMES so the SAME
 # transaction serves two callers with different apply/verify implementations:
-#   * daemon-apply.sh  passes  apply_diff  +  verify_patched  (unified-diff apply).
+#   * daemon-apply.sh  passes  apply_journaled_diff  +  verify_patched  (unified-diff
+#     apply behind the unfinished-apply journal).
 #   * the updater (scripts/update.sh) E4 agent-merge path passes its own EDITABLE-
 #     region merge + verify callbacks.
 # Because this lib is SOURCED (not a subprocess), the injected callbacks resolve

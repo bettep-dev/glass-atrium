@@ -137,8 +137,8 @@
 #         stale-reclaim helper is absent — writers cannot be serialized), or
 #         lib/git-txn.sh failed to load (its shared path guard is absent)
 #     6 — DB status transition failed on a backlog/single-sourced patch
-#         (loud-fail: prevents silent re-application next cycle). One abort row lands
-#         (reason status_update_failed); the next run undoes the apply (see 31)
+#         (loud-fail: an apply counts only once its status is updated). One abort row
+#         lands (reason status_update_failed); the next run undoes the apply (see 31)
 #     7 — backlog anomaly: eligible-pending count exceeds ANOMALY_THRESHOLD
 #         (loud-fail tripwire — a proposal-generation bug must NOT trigger a
 #         runaway mass-apply; nothing is applied, operator must investigate)
@@ -309,12 +309,13 @@
 #
 # Unfinished-apply exit code (repair_or_exit — at the start of every run but a dry run, the closed batch
 # run included, and once more when a failed write left the target changed):
-#     31 — an apply that was cut off before its status update could not be undone: its journal does not
-#          read, the status of its proposal cannot be read, the target was changed after it, its
-#          before-image is missing or changed, putting the before-image back failed (now, or in the
-#          run that wrote it), or the journal could not be removed. Nothing is applied; stderr names
-#          the cause and what to do, and one abort row lands (reason apply_unfinished). An apply that
-#          can be undone is, with one stderr line, and the run goes on. Does NOT collide with 0/2-30.
+#     31 — an apply that was cut off could not be settled: its journal does not read, the status of
+#          its proposal cannot be read, the target was changed after it, its before-image is missing
+#          or changed, putting the before-image back failed (now, or in the run that wrote it), the
+#          row of an apply that had landed could not be added to the applied log, or the journal could
+#          not be removed. Nothing is applied; stderr names the cause and what to do, and one abort row
+#          lands (reason apply_unfinished). An apply that can be undone is, with one stderr line, and the
+#          run goes on. Does NOT collide with 0/2-30.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -362,9 +363,9 @@ SCRIPT_DIR="$(dirname -- "$(ga_realpath "${BASH_SOURCE[0]}")")"
 # The before-image -> apply -> verify -> (leave | atomic restore) scaffold is
 # factored into lib/git-txn.sh so the update skill's agent EDITABLE-region merge
 # path can reuse the SAME hardened machinery instead of a parallel
-# merge engine. apply_patch_rows below is its first caller; it injects apply_diff
-# + verify_patched as the apply/verify callbacks and maps the structured
-# GIT_TXN_RC outcome back to its own counter buckets + emit_log.
+# merge engine. apply_patch_rows below is its first caller; it injects
+# apply_journaled_diff + verify_patched as the apply/verify callbacks and maps the
+# structured GIT_TXN_RC outcome back to its own counter buckets + emit_log.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib/git-txn.sh
 source "${SCRIPT_DIR}/lib/git-txn.sh" || {
@@ -1170,25 +1171,13 @@ SELECT status FROM core.autoagent_proposals WHERE id::text = :'pid' FOR SHARE;
 PSQL
 }
 
-# get_restore_refusal CURRENT_SHA AFTER_SHA BEFORE_IMAGE BEFORE_SHA — why the before-image must not go
-# back over the target, or nothing.
-get_restore_refusal() {
-    local image_sha
-    if [[ "$2" == "${JOURNAL_BY_HAND}" ]]; then
-        printf 'an earlier try to put its before-image back failed'
-    elif [[ -n "$2" && "$1" != "$2" ]]; then
-        printf 'the target was changed after it'
-    else
-        image_sha="$(get_file_digest "$3")"
-        [[ "${image_sha}" == "$4" ]] || printf 'its before-image is missing or is not the text the target held'
-    fi
-}
-
-# report_unrepaired JOURNAL CAUSE — the refusal line; the verdict is the caller's return code, so an
-# interrupted write must not decide it.
+# report_unrepaired JOURNAL CAUSE [REMEDY] — the refusal line; the verdict is the caller's return code, so
+# an interrupted write must not decide it. REMEDY goes on from the journal's name; the default suits every
+# cause but a landing, whose file must stay.
 report_unrepaired() {
-    (printf '[daemon-apply] ERROR: an unfinished apply was NOT repaired: %s. Nothing is applied until it is settled. Its journal %s names the target (line 2) and the before-image (line 3): put the before-image back or, to keep the target as it is, move the journal to the Trash.\n' \
-        "$2" "$1") >&2 || true # GA-ABSORB[handled@repair_unfinished_apply-return-1]: see the header
+    local remedy="${3:-names the target (line 2) and the before-image (line 3): put the before-image back or, to keep the target as it is, move the journal to the Trash}"
+    (printf '[daemon-apply] ERROR: an unfinished apply was NOT repaired: %s. Nothing is applied until it is settled. Its journal %s %s.\n' \
+        "$2" "$1" "${remedy}") >&2 || true # GA-ABSORB[handled@repair_unfinished_apply-return-1]: see the header
 }
 
 # read_apply_journal — fill id, target, before_image, before_sha, after_sha and applied_row, the caller's
@@ -1202,13 +1191,33 @@ read_apply_journal() {
     verify_target_in_agents "${target}"
 }
 
+# assert_restorable — 0 = the before-image may go back over the target, both the caller's locals as
+# read_apply_journal fills them; 1 = it may not, reported. Only a check that passed gives leave: a digest
+# that could not be taken refuses. The target is read here and last: the wait for the status is time for
+# an edit.
+assert_restorable() {
+    local refusal image_sha target_sha
+    image_sha="$(get_file_digest "${before_image}")"
+    target_sha="$(get_file_digest "${target}")"
+    if [[ "${after_sha}" == "${JOURNAL_BY_HAND}" ]]; then
+        refusal='an earlier try to put its before-image back failed'
+    elif [[ -n "${after_sha}" && "${target_sha}" != "${after_sha}" ]]; then
+        refusal='the target was changed after it'
+    elif [[ "${image_sha}" != "${before_sha}" ]]; then
+        refusal='its before-image is missing or is not the text the target held'
+    else
+        return 0
+    fi
+    report_unrepaired "${journal}" "${refusal}"
+    return 1
+}
+
 # restore_unfinished_target — put the before-image back over the target, both the caller's locals as
 # read_apply_journal fills them, and set outcome; 1 = reported, target and journal kept.
 restore_unfinished_target() {
-    local refusal kept
-    refusal="$(get_restore_refusal "${current}" "${after_sha}" "${before_image}" "${before_sha}")"
-    if [[ -n "${refusal}" ]]; then
-        report_unrepaired "${journal}" "${refusal}"
+    local kept
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! assert_restorable; then
         return 1
     fi
     outcome='repaired, the before-image is back in place'
@@ -1230,7 +1239,7 @@ restore_unfinished_target() {
 }
 
 # repair_unfinished_apply JOURNAL — settle the apply JOURNAL names, say how in one line, drop the journal.
-# 0 = settled: the target was untouched, or the landing had its status updated, or the before-image is
+# 0 = settled: the target was untouched, or the landing has its status and its log row, or the before-image is
 # back · 1 = not settled, the journal kept. The status is read before the bytes are judged: past its
 # update the file is no longer this apply's to undo.
 repair_unfinished_apply() {
@@ -1249,7 +1258,7 @@ repair_unfinished_apply() {
         return 1
     elif [[ "${status}" == applied || "${status}" == reverted ]]; then
         outcome="it had landed and its status is ${status}, nothing to repair"
-        put_applied_row "${applied_row}"
+        put_applied_row || return 1
     elif ! restore_unfinished_target; then
         return 1
     fi
@@ -1262,11 +1271,23 @@ repair_unfinished_apply() {
     printf '[daemon-apply] unfinished apply of proposal id=%s on %s: %s\n' "${id}" "${target}" "${outcome}" >&2
 }
 
-# put_applied_row ROW — append ROW unless a log holds it: a run can be cut off between its row and the
-# removal of its journal.
+# put_applied_row — append applied_row, the caller's local, unless a log holds it: a run can be cut off
+# between its row and the removal of its journal. 1 = reported: the journal then holds the only copy.
 put_applied_row() {
-    if [[ -n "$1" ]] && ! grep -qsxF -e "$1" -- "${REPORTS_DIR}"/autoagent-applied-*.jsonl; then
-        emit_log "$1"
+    local last_char
+    if [[ -z "${applied_row}" ]] || grep -qsxF -e "${applied_row}" -- "${REPORTS_DIR}"/autoagent-applied-*.jsonl; then
+        return 0
+    fi
+    # A row a full disk cut short has no line end → end it, so this one is a line of its own.
+    if [[ -s "${APPLIED_LOG}" ]]; then
+        last_char="$(tail -c 1 -- "${APPLIED_LOG}")"
+        [[ -z "${last_char}" ]] || emit_log ''
+    fi
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! emit_log "${applied_row}"; then
+        report_unrepaired "${journal}" "it had landed, but its applied row could not be added to ${APPLIED_LOG}" \
+            'holds that row (line 6), and the next run adds it once the log can be written'
+        return 1
     fi
 }
 
@@ -2137,7 +2158,7 @@ assert_removal_evidence() {
 # or a violation with no reason, is a check that did not run: the row is refused
 # on it too, the gate never passes by failing to answer.
 #
-# shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
+# shellcheck disable=SC2329  # called only from apply_diff, itself reached only through a callback
 diff_shape_violation() {
     local target_base="$1"
     local diff_file="$2"
@@ -2186,10 +2207,7 @@ diff_shape_violation() {
 # re-appended unboundedly). Not appending keeps the target clean for a correct
 # re-apply once regen produces a landable diff.
 #
-# shellcheck disable=SC2329
-#   Invoked INDIRECTLY as the apply callback injected into git_txn_apply
-#   (lib/git-txn.sh) — never called by `()` syntax in this file, so ShellCheck's
-#   reachability pass cannot see the call site.
+# shellcheck disable=SC2329  # called only from apply_journaled_diff (an indirect callback)
 apply_diff() {
     local target="$1"
     local diff="$2"
@@ -2609,9 +2627,9 @@ get_model_id() {
 #         for no-DB hosts and the today-only fallback.
 #   enforce=1 (backlog path): loud-fail (Precondition Loud-Fail,
 #       shared-self-improve-hygiene.md). A backlog-sourced patch whose status UPDATE
-#       fails (psql error OR 0 rows affected) would be silently re-applied next
-#       cycle → exit 6 with a named stderr message and an abort row instead of
-#       swallowing. The apply keeps its journal then, so the next run undoes it.
+#       fails (psql error OR 0 rows affected) is not counted as applied → exit 6
+#       with a named stderr message and an abort row instead of swallowing. The
+#       apply keeps its journal then, so the next run undoes it.
 #
 # Safety:
 #   - Korean label binding via psql `\set` heredoc preprocessor (-v "k=value" +
@@ -2640,6 +2658,8 @@ update_db_status() {
         return 0
     fi
 
+    # What becomes of an apply whose status did not change, as both exit-6 lines say it.
+    local uncounted='is not counted, and the next run undoes it unless its row says applied or reverted by then'
     local psql_out psql_err psql_rc
     # Capture stderr separately so warnings can surface in the daemon log.
     psql_err="$(mktemp -t autoagent-dbsync.XXXXXX)"
@@ -2708,10 +2728,10 @@ PSQL
         printf '[daemon-apply] ERROR db_status_update failed rc=%d target=%s pattern=%s err=%s\n' \
             "${psql_rc}" "${target}" "${label}" "${err_msg}" >&2
         if [[ "${enforce}" == "1" ]]; then
-            # Backlog-sourced patch already committed to the agent file; a failed
-            # status flip would let it re-apply next cycle → loud-fail exit 6.
-            printf '[daemon-apply] FATAL backlog patch committed but status UPDATE failed (would re-apply next cycle) target=%s pattern=%s\n' \
-                "${target}" "${label}" >&2
+            # The patch is in the agent file and its row still pending → loud-fail exit 6,
+            # the journal kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE failed: the apply %s target=%s pattern=%s\n' \
+                "${uncounted}" "${target}" "${label}" >&2
             emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi
@@ -2724,11 +2744,11 @@ PSQL
 
     if [[ "${rows}" -eq 0 ]]; then
         if [[ "${enforce}" == "1" ]]; then
-            # Backlog row MUST exist as pending (we just selected it). 0 rows =
-            # a concurrent mutation or schema drift broke the idempotency gate
-            # → loud-fail rather than silently risk re-application next cycle.
-            printf '[daemon-apply] FATAL backlog status UPDATE affected 0 rows (idempotency gate broken) target=%s pattern=%s cycle=%s\n' \
-                "${target}" "${label}" "${cycle}" >&2
+            # The row MUST exist as pending (we just selected it). 0 rows = a concurrent
+            # mutation or schema drift broke the idempotency gate → loud-fail exit 6, the
+            # journal kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE affected 0 rows (idempotency gate broken): the apply %s target=%s pattern=%s cycle=%s\n' \
+                "${uncounted}" "${target}" "${label}" "${cycle}" >&2
             emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi
@@ -3730,7 +3750,7 @@ PY
     # selection (cross-cycle idempotency), and what ends the apply: the journal goes
     # only after it, so a flip that failed is an unfinished apply for the next run.
     # Backlog AND single sources → enforce=1 (loud-fail exit 6 if the flip
-    # fails, so the committed patch can never be silently re-applied). Report
+    # fails, so an apply without its status is never read as a landing). Report
     # source → enforce=0 (legacy best-effort for no-DB / today-only fallback).
     # The table copy of the landed record follows the flip with the same enforce split.
     status_enforce=0

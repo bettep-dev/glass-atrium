@@ -155,7 +155,8 @@ EOF
 # record-table probe, record insert and stale-drain step each answer as a healthy
 # database would. The proposal's status lives in the file STUB_STATUS names (`error`
 # there fails its read), and LZ_AT names what happens at the status update: flip →
-# hold, then fail · flipped → update, then hold · flip-error → fail.
+# hold, then fail · flipped → update, then hold · flip-error → fail. At the status read:
+# edit-at-status → LZ_TARGET gets a later edit before the answer.
 install_psql_stub() {
   {
     printf '#!/usr/bin/env bash\n'
@@ -165,6 +166,7 @@ sql="$(cat)"
 case "${sql}" in
   *"SELECT status FROM"*)
     [[ "$(cat "${STUB_STATUS:?}")" != error ]] || exit 2
+    [[ "${LZ_AT:-}" != edit-at-status ]] || printf 'a later edit\n' >>"${LZ_TARGET:?}"
     cat "${STUB_STATUS}"
     ;;
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
@@ -301,10 +303,10 @@ run_apply() {
   run "${APPLY_COMMAND[@]}" --proposal-id "${PROPOSAL_ID}" "${GRADUATION_ARGS[@]}" "$@"
 }
 
-# run_batch — the run without a proposal, which applies nothing: the nightly one.
+# run_batch [ARGS...] — the run without a proposal, which applies nothing: the nightly one.
 run_batch() {
   set_apply_command
-  run "${APPLY_COMMAND[@]}"
+  run "${APPLY_COMMAND[@]}" "$@"
 }
 
 # applied_log_path — today's applied JSONL.
@@ -962,10 +964,40 @@ applied_row_count() {
   [[ "${status}" -eq 0 && ! -e "${JOURNAL}" && "$(applied_row_count)" -eq 1 ]]
 }
 
+@test "a landed record that cannot be written ends the run with exit 31 and stays in the journal until a run can write it" {
+  build_cut_fixture unlogged
+  cut_apply flipped KILL
+  cp -p -- "${AGENTS}/probe.md" "${WORK}/landed.snapshot"
+  # a row a full disk cut short, with no line end
+  printf '{"ts":"2026' >"$(applied_log_path)"
+  chmod -- a-w "$(applied_log_path)"
+  run_batch
+  chmod -- u+w "$(applied_log_path)"
+  [[ "${status}" -eq 31 && "$(repair_line_count)" -eq 1 && -e "${JOURNAL}" ]] \
+    && [[ "${output}" == *'it had landed, but its applied row could not be added to'* ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+
+  run_batch
+  [[ "${status}" -eq 0 && ! -e "${JOURNAL}" ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  cmp -- "${WORK}/landed.snapshot" "${AGENTS}/probe.md"
+  [[ "$(jq -R 'fromjson? | select(.status == "applied") | .pattern_label' "$(applied_log_path)")" == '"probe-cut"' ]] || {
+    echo "the applied row is not a line of its own"
+    cat -- "$(applied_log_path)"
+    return 1
+  }
+}
+
 @test "a status update that fails ends with exit 6 and no applied row, and the next run undoes the apply" {
   build_cut_fixture flip-error
   LZ_AT=flip-error run_apply
-  [[ "${status}" -eq 6 && "$(applied_row_count)" -eq 0 ]] \
+  [[ "${status}" -eq 6 && "$(applied_row_count)" -eq 0 && "${output}" == *'is not counted, and the next run undoes it'* ]] \
     && grep -q '"status":"abort","reason":"status_update_failed","exit_code":6' "$(applied_log_path)" || {
     echo "status=${status}"
     echo "${output}"
@@ -1029,6 +1061,56 @@ applied_row_count() {
       return 1
     }
   done
+}
+
+@test "an unfinished apply that cannot be undone safely stays as it is when no message of its repair gets out" {
+  # stand-in for an interrupted builtin write: within the repair, a printf in a subshell prints nothing and fails
+  printf() {
+    [[ "${BASH_SUBSHELL}" -eq 0 || "${FUNCNAME[*]}" != *repair_unfinished_apply* ]] || return 1
+    builtin printf "$@"
+  }
+  export -f printf
+  local change
+  for change in edit_target damage_image; do
+    build_cut_fixture "${change}"
+    cut_apply flip KILL
+    "${change}"
+    cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+    run_batch
+    [[ "${status}" -eq 31 && -e "${JOURNAL}" ]] && cmp -- "${WORK}/target.snapshot" "${AGENTS}/probe.md" || {
+      echo "${change}: status=${status}, or the target or its journal changed"
+      echo "${output}"
+      return 1
+    }
+  done
+}
+
+@test "an edit saved while the status of an unfinished apply is read stays in the file" {
+  build_cut_fixture waited
+  cut_apply flip KILL
+  LZ_AT=edit-at-status LZ_TARGET="${AGENTS}/probe.md" run_batch
+  [[ "${status}" -eq 31 && "${output}" == *'the target was changed after it'* ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  [[ "$(tail -n 1 -- "${AGENTS}/probe.md")" == 'a later edit' && -e "${JOURNAL}" ]]
+}
+
+@test "a dry run leaves a killed apply and its journal as they are" {
+  build_cut_fixture dry
+  cut_apply after-write KILL
+  grep -q 'inserted editable line' "${AGENTS}/probe.md"
+  cp -p -- "${AGENTS}/probe.md" "${WORK}/target.snapshot"
+  cp -p -- "${JOURNAL}" "${WORK}/journal.snapshot"
+  run_batch --dry-run
+  [[ "${status}" -eq 0 && "$(repair_line_count)" -eq 0 ]] || {
+    echo "status=${status}"
+    echo "${output}"
+    return 1
+  }
+  cmp -- "${WORK}/target.snapshot" "${AGENTS}/probe.md"
+  cmp -- "${WORK}/journal.snapshot" "${JOURNAL}"
 }
 
 edit_target() { printf 'a later edit\n' >>"${AGENTS}/probe.md"; }
