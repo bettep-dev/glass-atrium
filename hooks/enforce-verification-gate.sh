@@ -158,9 +158,8 @@ readonly DEV_SET="glass-atrium-dev-front glass-atrium-dev-react glass-atrium-dev
 # Deep-review override (surface 5): a declaration listing this many paths, or any path under one of
 # these prefixes, outweighs the writer-reported confidence when the review is composed. The prose SoT
 # is skills/glass-atrium-ops-orchestrator.md → Quality Gates; these two constants are the code copy
-# of the same values, never a second policy. A folder counts as any part of a path, a file pattern as
-# the file name. A path that begins with the pattern counts as well, folders in between included:
-# settings/theme.json does, src/settings/theme.json does not (scope_files_sensitive_prefix).
+# of the same values, never a second policy. A folder counts at any depth of a path, a file pattern by
+# the file name alone, however the path is spelled (scope_files_sensitive_prefix).
 readonly DEEP_REVIEW_FILE_THRESHOLD=10
 readonly DEEP_REVIEW_SENSITIVE_PREFIXES='hooks/ settings*.json rules/ agents/ autoagent/'
 
@@ -415,14 +414,16 @@ warn_live_index_owner() {
 # array rather than word-split in place: an unquoted expansion would also glob `settings*.json`
 # against the cwd. Args: $1=newline-separated declared paths. Always returns 0.
 scope_files_sensitive_prefix() {
-  local files="${1}" path prefix
+  local files="${1}" path name prefix
   local -a prefixes=()
   IFS=' ' read -r -a prefixes <<<"${DEEP_REVIEW_SENSITIVE_PREFIXES}"
   for prefix in "${prefixes[@]}"; do
     while IFS= read -r path; do
       [[ -n "${path}" ]] || continue
-      # Quoted in the any-depth test: unquoted, the star of settings*.json would cross a slash there.
-      if [[ "${path}/" == ${prefix}* || "${path}/" == */"${prefix}"* || "${path##*/}" == ${prefix}* ]]; then
+      name="${path%/}"
+      name="${name##*/}"
+      # Quoted for a folder: unquoted, the star of settings*.json would cross a slash there.
+      if [[ "/${path}/" == */"${prefix}"* || "${name}" == ${prefix}* ]]; then
         printf '%s' "${prefix}"
         return 0
       fi

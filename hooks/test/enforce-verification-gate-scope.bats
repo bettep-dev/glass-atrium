@@ -150,9 +150,10 @@ plain_paths() {
     'settings.json|settings*.json' \
     '.claude/settings.json|settings*.json' \
     '~/.claude/settings.json|settings*.json' \
-    'settings/theme.json|settings*.json' \
-    'src/webhooks/x.ts|none' \
-    'src/settings/theme.json|none'; do
+    'settings/theme.json|none' \
+    './settings/theme.json|none' \
+    '/work/app/settings/theme.json|none' \
+    'src/webhooks/x.ts|none'; do
     IFS='|' read -r path want <<<"${row}"
     run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"[SCOPE] files=${path} · deliverable=bug-fix · out=none"
     got='none'
