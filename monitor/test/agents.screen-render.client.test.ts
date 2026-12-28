@@ -341,7 +341,7 @@ test("the alarm lane renders loading and an unreadable state, and nothing for a 
 
 test("a Retry on a cold failure keeps the error card busy and hands focus to a card that outlives recovery", async () => {
   const putRegionRequest = REAL_UI.putRegionRequest as (state: unknown, key: string, request: unknown) => Record<string, unknown>;
-  const retrying = putRegionRequest(ERROR_STATE, "k", new AbortController());
+  const retrying = putRegionRequest({ ...ERROR_STATE, key: "k" }, "k", new AbortController());
   const ready = { status: "ready", data: [], error: null };
   const band = await renderStatusBand({
     summaryState: retrying, failureState: ready, overageState: ready,
@@ -2151,7 +2151,7 @@ function getRootHost(node: RenderedNode): RenderedNode {
 
 describe("a focused Retry that succeeds leaves focus on its region's card", () => {
   const putRegionRequest = REAL_UI.putRegionRequest as (state: unknown, key: string, request: unknown) => Record<string, unknown>;
-  const retrying = putRegionRequest(ERROR_STATE, "k", new AbortController());
+  const retrying = putRegionRequest({ ...ERROR_STATE, key: "k" }, "k", new AbortController());
   const onRetry = () => undefined;
 
   test("each page card hands its error card's Retry to the card itself", async () => {
