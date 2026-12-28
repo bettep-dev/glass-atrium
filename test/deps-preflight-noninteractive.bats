@@ -296,8 +296,6 @@ run_shown_step() {
   STEP_RC=0
   SCREEN="$(
     exec 3>&1 >/dev/null
-    set +e
-    trap - ERR
     for fn in run_step classify_step_log _classify_reprint_live _dump_step_log; do extract_launcher_fn "${fn}"; done
     c() { printf '%s' "$2"; }
     start_step_spinner() { :; }
@@ -312,18 +310,14 @@ run_shown_step() {
 
 @test "installer step: a refused download and a refused right are on the screen as warnings, whatever the step's status" {
   installer_stubs
-  served_installer ": >'${SANDBOX}/installer-ran'"
-  export STUB_CURL_FILE="${SERVED}" STUB_NPM_RC
+  export STUB_NPM_RC
   install_claude_without_sha256_tool() {
     command() { [[ "$2" != sha* ]] && builtin command "$@"; }
     ga_claude_install
   }
   # psql's \warn: the rest of the line on stderr, the variable filled in
   psql() {
-    local line
-    while IFS= read -r line; do
-      if [[ "${line}" == '\warn '* ]]; then printf '%s\n' "${line#?warn }" | sed 's/:rolename/tester/' >&2; fi
-    done
+    sed -n 's/^\\warn \(.*\):rolename /\1tester /p' >&2
     return "${STUB_NPM_RC}"
   }
   local row name step said mode
