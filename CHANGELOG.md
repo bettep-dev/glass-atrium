@@ -34,11 +34,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   at a main-session commit. The limits are the new `[load_limit]` table of
   `config.toml`; the script itself holds nothing back, but a heavy command of
   `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
-- A full machine, one under strain or over a limit of `[load_limit]`, refuses a
-  new agent that builds and a workflow submission, with the reason and when to
-  try again; an agent that only reads still starts, and a missing reading
-  refuses nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is
-  started with turns this off.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
