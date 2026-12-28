@@ -20,6 +20,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits; `join` merges that set in a new worktree on a new branch. A project
+  names in `.ga-bundle` the files whose conflicts it may settle.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
