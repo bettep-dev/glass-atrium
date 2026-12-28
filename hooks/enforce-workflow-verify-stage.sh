@@ -251,8 +251,9 @@
 #   Silent → no `model` key in the call, one inside the value of another option key (a schema field, a
 #     data key), a value that is an object or array, an option equal to the pin (case-insensitive), a
 #     non-judging type, or the registry or python3 unreadable. A non-literal value never equals a pin,
-#     so it fires. A call with a slash in its code (a division, a regular expression) is not read by
-#     depth: every `model` key in it counts.
+#     so it fires. Option keys are told from nested ones only in an object that is a whole argument of
+#     the call: every `model` key counts in an object that is spread in, merged or picked from by an
+#     index, and in a call with a slash in its code (a division, a regular expression).
 #   Not modelled (text scan, no JS parse) → an options object built elsewhere and passed by name, and a
 #     type chosen at run time; the manual Agent tool call's `model` input, which the rule does not bind.
 #   Honest limit: a pin written as a full id never equals an option written as a family alias, so that
@@ -914,30 +915,33 @@ ITEM_KEY_RE = re.compile(r"\s*(?:[\w$]+|'[^']*'|\"[^\"]*\"|\[[^\]]*\])\s*:")
 CLOSER = {"(": ")", "[": "]", "{": "}"}
 
 def get_own_keys(keys):
-    # The call text with every object inside the value of a named key blanked: a key in there belongs
-    # to that value. An object spread into the options or merged by a call has no name of its own, so
-    # its keys stay. Nesting unknown → the text comes back whole: a slash may open a regular expression
-    # with a lone brace in it, and brackets that do not pair up are no readable call.
+    # The call text with the nested part of every named option blanked: a key in there belongs to that
+    # option. Read so only in an object that is a whole argument of the call, as written there. Any
+    # other object can be a table the options are picked from, where a named entry becomes the options.
+    # Nesting unknown → the text comes back whole: a slash may open a regular expression with a lone
+    # brace in it, and brackets that do not pair up are no readable call.
     if "/" in keys:
         return keys
-    # One frame per open bracket, under a base frame: the bracket, whether the item being read there
-    # has a key, whether the bracket stands inside a named key's object.
-    own, stack = list(keys), [("", False, False)]
+    # is_options: the open object is such an argument; is_named: the item being read there has a key.
+    own, stack, is_options, is_named, last = list(keys), [], False, False, ""
     for k, c in enumerate(keys):
-        opener, is_named, is_value = stack[-1]
-        if c == "{":
-            stack.append((c, bool(ITEM_KEY_RE.match(keys, k + 1)), is_named or is_value))
-        elif c in CLOSER:
-            stack.append((c, is_named, is_value))
-        elif c in CLOSER.values():
-            if CLOSER.get(opener) != c:
+        if c.isspace():
+            continue
+        if len(stack) == 1:
+            if is_options and c != ",":
                 return keys
-            stack.pop()
-        elif c == "," and opener == "{":
-            stack[-1] = (opener, bool(ITEM_KEY_RE.match(keys, k + 1)), is_value)
-        elif is_value:
+            is_options = c == "{" and last in "(,"
+        elif is_options and is_named and len(stack) > 2:
             own[k] = " "
-    return "".join(own) if len(stack) == 2 else keys
+        if c in CLOSER:
+            stack.append(c)
+        elif c in CLOSER.values():
+            if CLOSER[stack.pop()] != c:
+                return keys
+        if is_options and len(stack) == 2 and c in "{,":
+            is_named = bool(ITEM_KEY_RE.match(keys, k + 1))
+        last = c
+    return "".join(own) if len(stack) == 1 else keys
 
 def pin_of(agents_dir, agent):
     try:

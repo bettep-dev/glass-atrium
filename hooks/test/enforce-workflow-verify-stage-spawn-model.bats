@@ -89,6 +89,9 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
     "after a schema that has a model field|await agent('glass-atrium-qa-code-reviewer', {schema: {properties: {model: 'string'}}, model: 'tier-light'});"
     "spread in by a condition|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', ...(light ? {model: 'tier-light'} : {})});"
     "merged in by a call|await agent('glass-atrium-qa-code-reviewer', Object.assign({goal: 'judge'}, {model: 'tier-light'}));"
+    "picked from a table that is spread in|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', ...{light: {model: 'tier-light'}}[tier]});"
+    "picked from a table that is the argument|await agent('glass-atrium-qa-code-reviewer', {light: {model: 'tier-light'}}[tier]);"
+    "picked from a table by a call|await agent('glass-atrium-qa-code-reviewer', getOptions({light: {model: 'tier-light'}}, tier));"
     "between patterns that hold a lone brace|await agent('glass-atrium-qa-code-reviewer', {open: /{/, model: 'tier-light', close: /}/});"
   )
   for row in "${rows[@]}"; do
