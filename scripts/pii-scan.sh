@@ -12,7 +12,9 @@
 # A fixed set of credential shapes (private key headers · GitHub · sk- style ·
 #   AWS · Slack tokens) is scanned on every run, machine patterns or not. A line
 #   carrying the marker "pii-scan: allow" is exempt from the credential shapes
-#   only (test fixtures holding fake tokens); hits print path:line, never the line.
+#   only (test fixtures holding fake tokens).
+# A worktree hit of either kind prints path:line, never the line: one line can hold
+#   a machine pattern and a live secret.
 # Every candidate file is read as text (grep -a). A file is skipped as binary only
 #   when it holds a NUL byte, so neither its extension, a .gitattributes binary
 #   mark nor grep's own guess can hide a text file from the scan.
@@ -37,6 +39,9 @@
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
 set -Eeuo pipefail
 IFS=$'\n\t'
+# Paths and hit lines are bytes: in a UTF-8 locale grep drops a hit beside an invalid byte or a non-ASCII
+#   letter, and read joins two entries when the first ends in an invalid byte.
+export LC_ALL=C
 
 GA_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly GA_ROOT
@@ -56,9 +61,10 @@ fail() {
 # The maintainer identifiers (bettep username · /Users/bettep home path ·
 #   hongdaesik88 email) are cleared for public-repo exposure — the
 #   "hardcoding = tracked PII" principle inverts for approved identifiers (not
-#   PII per the disclosure decision). A derived pattern is excluded at
-#   collection time ONLY on an EXACT full-string match against a list entry —
-#   partial/regex matching forbidden. Everything else (hostnames · future
+#   PII per the disclosure decision). The list excludes a derived pattern at
+#   collection time ONLY on an EXACT full-string match against an entry —
+#   partial/regex matching forbidden. The one other exclusion is a host name
+#   under HOST_NAME_MIN_CHARS; everything else (longer host names · future
 #   contributor emails/usernames) stays scanned.
 APPROVED_MAINTAINER_IDS=(
   "bettep"
@@ -107,12 +113,24 @@ collect_patterns() {
     log "note: git user.email unset — email pattern skipped"
   fi
   host="$(hostname -s 2>/dev/null || true)" # GA-ABSORB[handled@add_pattern-empty-guard]: empty host skipped there
-  add_pattern "${host}" "w"
+  add_host_pattern "${host}"
   if command -v scutil >/dev/null 2>&1; then
     # GA-ABSORB[handled@add_pattern-empty-guard]: empty LocalHostName skipped there
     local_host="$(scutil --get LocalHostName 2>/dev/null || true)"
-    add_pattern "${local_host}" "w"
+    [[ "${local_host}" == "${host}" ]] || add_host_pattern "${local_host}"
   fi
+}
+
+# A short host name ("mac", "build") is an ordinary word too → a pattern only from this length on.
+readonly HOST_NAME_MIN_CHARS=6
+
+add_host_pattern() {
+  local name="$1"
+  if [[ -n "${name}" && ${#name} -lt ${HOST_NAME_MIN_CHARS} ]]; then
+    log "note: host name of ${#name} chars skipped — under ${HOST_NAME_MIN_CHARS} it also matches ordinary words"
+    return 0
+  fi
+  add_pattern "${name}" "w"
 }
 
 # Public-identifier precision filter
@@ -236,7 +254,8 @@ build_text_list() {
 }
 
 # Scans (per mode)
-# Output = matching lines (file:line:content) → the caller gates on hit presence.
+# Output = hit lines for print_hit_locations: path TAB number, then ":" from grep or
+#   TAB from git grep, then the matched text → the caller gates on hit presence.
 # grep exit 1 (no match) is normal → || true. Machine patterns are -F fixed-string,
 #   credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
 # $1 = mode · remaining args = grep matching options (e.g. -w -F -e <pat>).
@@ -244,31 +263,30 @@ scan_text_list() {
   local mode="$1"
   shift
   [[ -s "${TEXT_LIST}" ]] || return 0 # GA-ABSORB[benign]: no text file to read is zero hits, not a failure
+  # Colour is off in both calls: the callers parse the output, and color.ui or GREP_OPTIONS can force codes into it
   if [[ "${mode}" == "tracked" ]]; then
     # --literal-pathspecs: a path holding glob characters names exactly that file
     # GA-ABSORB[benign]: git grep exits 1 on no-match (xargs then 123) - zero hits is data
-    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep -a -n "$@" -- <"${TEXT_LIST}" || true
+    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep --no-color -a -n --null "$@" -- <"${TEXT_LIST}" || true
   else
     # GA-ABSORB[benign]: grep exit 1 = no match (xargs then 123) - zero hits is data
-    LC_ALL=C xargs -0 grep -a -H -n "$@" -- <"${TEXT_LIST}" || true
-  fi
+    LC_ALL=C xargs -0 grep --color=never -a -H -n --null "$@" -- <"${TEXT_LIST}" || true
+  fi | LC_ALL=C tr '\000' '\t'
 }
 
 # stdin hit lines minus those carrying CRED_ALLOW_MARKER.
 drop_allowed_lines() {
-  grep -v -F -e "${CRED_ALLOW_MARKER}" || true # GA-ABSORB[benign]: grep -v exits 1 when every hit carries the marker
+  grep -a -v -F -e "${CRED_ALLOW_MARKER}" || true # GA-ABSORB[benign]: grep -v exits 1 when every hit carries the marker
 }
 
-# Credential-shape scan for shape $2 — prints path:line per hit, never the matched
-#   line (the line may hold a live secret). Lines carrying CRED_ALLOW_MARKER drop out.
-scan_credential() {
-  local mode="$1" pattern="$2" line path rest
-  scan_text_list "${mode}" --null -E -e "${pattern}" | LC_ALL=C tr '\000' '\t' | drop_allowed_lines \
-    | while IFS= read -r line; do
-      path="${line%%$'\t'*}"
-      rest="${line#*$'\t'}"
-      printf '%s:%s\n' "${path}" "${rest%%:*}"
-    done
+# stdin hit lines → path:line each, never the matched text (it may hold a live secret).
+print_hit_locations() {
+  local line path rest
+  while IFS= read -r line; do
+    path="${line%%$'\t'*}"
+    rest="${line#*$'\t'}"
+    printf '%s:%s\n' "${path}" "${rest%%[!0-9]*}"
+  done
 }
 
 # Tracked-HISTORY pickaxe — whether the pattern ever appeared in a HEAD-reachable commit.
@@ -298,22 +316,19 @@ scan_worktree_check() {
     pat="${PATTERNS[${i}]}"
     flag="${WORD_FLAGS[${i}]}"
     if [[ "${flag}" == "w" ]]; then
-      hits="$(scan_text_list "${mode}" -w -F -e "${pat}")"
+      hits="$(scan_text_list "${mode}" -w -F -e "${pat}" | filter_public_org "${pat}" | print_hit_locations)"
     else
-      hits="$(scan_text_list "${mode}" -F -e "${pat}")"
-    fi
-    if [[ -n "${hits}" && "${flag}" == "w" ]]; then
-      hits="$(printf '%s\n' "${hits}" | filter_public_org "${pat}")"
+      hits="$(scan_text_list "${mode}" -F -e "${pat}" | print_hit_locations)"
     fi
     if [[ -n "${hits}" ]]; then
-      # The pattern itself (personal info) is masked in the log — the hit lines alone locate the finding
+      # The pattern itself (personal info) is masked in the log — path:line alone locates the finding
       log "WORKTREE HIT pattern #$((i + 1)) (${#pat} chars):"
       printf '%s\n' "${hits}"
       CHECK_HITS=$((CHECK_HITS + 1))
     fi
   done
   for i in "${!CRED_PATTERNS[@]}"; do
-    hits="$(scan_credential "${mode}" "${CRED_PATTERNS[${i}]}")"
+    hits="$(scan_text_list "${mode}" -E -e "${CRED_PATTERNS[${i}]}" | drop_allowed_lines | print_hit_locations)"
     if [[ -n "${hits}" ]]; then
       log "WORKTREE HIT credential shape: ${CRED_NAMES[${i}]} (line content withheld):"
       printf '%s\n' "${hits}"

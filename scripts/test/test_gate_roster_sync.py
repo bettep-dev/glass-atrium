@@ -474,11 +474,8 @@ def test_run_add_auto_wires_gate_roster_sync(
         roster=_DEV_ROSTER,  # target NOT yet in roster (pre-flight must pass)
     )
 
-    # Mock the subprocess-backed derived-chain steps (no git / manifest / farm in
-    # the temp fixture); the scope-dev stanza + gate roster sync run for real.
-    monkeypatch.setattr(add_mod, "git_add", lambda *_a, **_k: None)
-    monkeypatch.setattr(add_mod, "git_unstage", lambda *_a, **_k: None)
-    monkeypatch.setattr(add_mod, "regenerate_manifest", lambda *_a, **_k: None)
+    # Mock the farm swap (no launcher in the temp fixture); the scope-dev stanza +
+    # gate roster sync run for real.
     monkeypatch.setattr(add_mod, "swap_symlinks", lambda *_a, **_k: None)
 
     req = AddRequest(

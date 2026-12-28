@@ -206,7 +206,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   #controller: SwitchedController | null = null;
   // turned off and still listening at the last off → counted as listening; one that stopped leaves at the next off
   readonly #closing = new Set<SwitchedController>();
-  // the page's off in this process → no open starts until the next on
+  // the page's off in this process → no open starts until an on has written its step
   #isTurnedOff = false;
   // offs so far → an act's step finding a later off than its start is dropped, so the off's step stays the last write
   #offCount = 0;
@@ -249,7 +249,6 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   async turnOn(confirm: string | null): Promise<TurnOnResult> {
-    this.#isTurnedOff = false;
     const offCount = this.#offCount;
     const shown = this.#takeShown(confirm);
     if (shown === null) return { outcome: "confirm_stale", trustedCount: null, trust: null };
@@ -347,12 +346,15 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   /**
    * An off after the act began and before its step started drops the step, answered as the busy refusal → the off's step
-   * stays the last write; an act begun after the off writes, and the off keeps the listener closed.
+   * stays the last write; a trust begun after the off writes, and the off keeps the listener closed.
+   * Only an on whose step wrote lifts the off, and never an off that came after the on began.
    * @param offCount - the switch's off count when the act began
    */
   async #write(step: AccessStep & { readonly act: "on" | "trust" }, offCount: number): Promise<AccessApplyResult> {
     const outcome = await this.#runStep(() => (this.#offCount === offCount ? this.deps.runStep(step) : Promise.resolve("act_in_progress" as const)));
-    return outcome === "written" ? this.#apply(step.act) : { outcome, trustedCount: null };
+    if (outcome !== "written") return { outcome, trustedCount: null };
+    if (step.act === "on" && this.#offCount === offCount) this.#isTurnedOff = false;
+    return this.#apply(step.act);
   }
 
   // one write step at a time → an off overtaking an act still writes after a step already running

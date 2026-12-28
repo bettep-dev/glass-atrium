@@ -343,6 +343,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
   with the command that stops the server.
+- The Korean README names the Queue page's `Remove` and `Send to another
+  session` buttons and the agents' effort setting on the Models page.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
@@ -425,6 +427,25 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Adding or deleting an agent works on an install that is not a git repository.
+  The git stage and the manifest step are skipped there, and the command and its
+  dry run each name both.
+- An agent's outcome record is built from the turn that just ended, bounded by the
+  newest message that started a turn; a message sent while the agent works belongs
+  to the running turn. A turn that ends without a `[COMPLETION]` block gets a
+  synthesized record of its own tool calls and files, or none when it called no
+  tool; an earlier turn's block is recorded once, for that turn. The
+  `budget-truncation` label counts the tool calls of that turn only.
+- A queue session receives an owner's text whole whatever its length, on Linux
+  too. A text its machine cannot prepare is not acknowledged and is listed to
+  claim again. An attachment also uploads with a curl older than 7.87.
+- `scripts/prune-worktrees.sh --apply` ends no program. A worktree that could be
+  removed but has a process running inside is kept, and its line names the
+  process.
+- The shell agent's script template ends with status 130 on an interrupt and 143
+  on a termination signal, and stops when its own folder cannot be entered. The
+  planner, the wiki curator and the spring reference say what the document
+  validator, the wiki sync and the spring formula do.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
@@ -432,6 +453,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A queue session that returns before the monitor's next settlement pass is
   offered its missed answer too. It used to wait for a later pass, and an answer
   missed three times was not offered to it again.
+- The monitor never starts a queue session under its old id once another session
+  replaced it. An answer that session never took waits on the Queue page, where
+  `Send to another session` hands it on.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
@@ -576,15 +600,25 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The agent drawer stays open while it deletes an agent, so a delete that is
   refused says so and why. Esc, the close button or a press beside the drawer
   used to close it, and the refusal was shown nowhere.
+- The close button of the agent drawer and of the Queue page's dialogs is dimmed
+  and announced as unavailable while the act they asked for runs.
 - Retry on an Agents card whose first read failed keeps the failure on screen
   until the new answer is in, where the card fell back to its loading look.
 - On Task results, a read that failed for one time window or filter no longer
   stands under the next one: the new choice reads as loading until its own answer
   is in.
+- On Cost & usage, a card whose first read failed no longer keeps that failure
+  when you choose another period: it reads as loading until its own answer is in.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
   the JSON line of a failed database write escapes it.
+- The nightly aggregator counts each outcome and each budget overage in one run
+  only, in any time zone: a row that arrives while it runs, or an outcome from
+  the minute before, waits for the next run. When it cannot read the stored
+  patterns it writes no count, keeps its place and ends with exit code 3
+  (`history-unreadable` in the nightly log), which marks the cycle as degraded.
+  Excluded outcomes the database did not store are sent again.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
@@ -619,12 +653,25 @@ history; `git log <previous-tag>..<tag>` has the full list.
   dropped the edit. A save that fully succeeds while the question is open closes
   it and takes you where you were headed; one that ends with a failed or skipped
   write closes it and keeps you on the screen, with the result shown.
+- `Keep editing` in the question that comes up when you leave a page from the
+  phone's menu puts the keyboard focus back on the menu button.
+- An unsaved edit on Models & budgets stays in its field when the monitor's time
+  zone reaches the page, as it can on a slow first load or after the monitor
+  restarts in another zone.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.
+- Two saves of Models & budgets at once run one after the other, so both changes
+  are stored and `daemon-config.json` holds both; a save that names an unknown
+  settings group is refused with nothing written. The screen lists and writes
+  the agents of the install that `ATRIUM_ROOT` or `GA_ROOT` names.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
+- Remote access turned off on the Remote access page stays off when a later
+  turn-on is refused. Only a turn-on that was written opens it again.
+- The monitor's log names a broken database connection (`EPIPE`) as an outage
+  and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -976,6 +1023,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- The nightly self-improvement cycle keeps a rotated spawn log until the record
+  of its close is stored and closes it on the next run otherwise, puts its
+  signing key in place only when the whole key is written, and counts the weeks
+  of the `done_with_concerns` watch in UTC, whatever zone the database uses.
+- The self-improvement apply lands a proposal when the agents folder, or a folder
+  above it, is a symbolic link. A target whose real path is outside the agents
+  folder is refused, whatever link leads to it.
+- A nightly database dump gets its final name only once it is complete, so a
+  failed run takes no place among the 14 kept dumps. The nightly log rotation
+  keeps the lines written while it copies and compresses a log, and deletes only
+  its own old archives, never another `.gz` in the log folder.
 
 ### Fixed
 
@@ -1026,7 +1084,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before, a call with neither flag applied the row unchecked.
 - On apt hosts the installer creates the PostgreSQL role for the OS user as
   `LOGIN CREATEDB NOSUPERUSER`, as it does elsewhere; before, it created a
-  superuser role there. A role that already exists is left as it is.
+  superuser role there. A login role that already exists without the right to
+  create databases is given `CREATEDB`, and the step says so; any other existing
+  role is left as it is. When PostgreSQL refuses the grant, the step prints the
+  statement a superuser has to run and goes on.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
@@ -1038,9 +1099,32 @@ history; `git log <previous-tag>..<tag>` has the full list.
   disagrees, instead of n/a.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
+- The monitor runs the saves and deletes of one document one at a time: of two
+  saves sent at once one is kept whole and the other answers 409, and a delete
+  beside a save leaves no body file behind.
+- A document save whose row cannot be read, or whose new body file cannot be
+  written, answers 503 at once, and the next save of that document goes through.
+- A document save that does not change the status leaves the stored one alone, so
+  a document replaced by a new one during the save stays done. A new document
+  whose predecessor cannot be read, and the HTML export of a document that
+  cannot be read, answer 503 at once.
+- `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
+  target differ, names each pair and ends with exit status 3. On macOS it stops
+  every Glass Atrium launchd job before it moves anything.
+  `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
+  first commit.
+- A finished task's outcome file completes only the progress files whose slug it
+  names as a whole word. A slug inside a longer word or in the `agent:` line
+  completes nothing, so another task's open file stays listed for the next
+  session.
 
 ### Security
 
+- `scripts/pii-scan.sh` prints only the path and line number of each hit in a
+  file, credential or machine pattern, in the tracked tree as in a directory. It
+  reads file names and lines as bytes, whatever the locale. It uses this machine's
+  host name as a pattern only from six characters on; a shorter one is skipped
+  with a note.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
@@ -1062,6 +1146,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   script under that address, and a machine with no `shasum` or `sha256sum` to
   check it, stop the Homebrew step. The addresses the installer downloads
   from can no longer be changed after `lib/ga-deps.sh` is loaded.
+- The installer downloads the claude CLI's install script to a file and runs it
+  only when the file has the recorded sha256. Another script under that
+  address, a failed download, and a machine with no `shasum` or `sha256sum`
+  install the version-pinned npm package instead, and the step says why.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
@@ -1071,6 +1159,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   so where no wheel exists the step fails and says so. The `pip install --user`
   fallback does the same; on a Python older than 3.13 it also installs the
   pinned `typing-extensions` that `psycopg` needs.
+- `glass-atrium update` compares every agent body and roster file of a release
+  with the hash in the release's manifest right after the download, and stops
+  before any installed file changes when one is missing, differs or has no
+  hash. An agent file the manifest does not list is never installed or merged.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped
@@ -1202,6 +1294,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   stop the plain call. They are not a boundary against a process that runs as
   the owner and hides what it is: the key is a 0600 file the owner's own
   processes can read.
+- `autoagent/autoagents-eval.sh` passes only an answer whose first line states
+  `RESULT: PASS`; any other first line, or an empty answer, is a FAIL. Its log is
+  `logs/autoagents-eval.log` in the data folder, readable by the owner only.
+  Without `scripts/lib/atrium-config.sh` it exits 6 and scans nothing.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
@@ -1219,10 +1315,21 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Install and update restrict the PostgreSQL cluster Glass Atrium manages to
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
-  it; `glass-atrium doctor` reports an exposed cluster).
+  it; `glass-atrium doctor` reports an exposed cluster). When the step fails to
+  change the settings or the server does not come back, `pg_hba.conf` and
+  `postgresql.auto.conf` are put back whole, the user's own values included, and
+  the step says that other local users can log in without a password.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
+- The monitor knows an API request by the route or decoded path it reaches, on
+  the local and on the remote listener, so a read is refused the same way
+  however its address is spelled.
+- The check that warns when a command has left a credential in a secrets file
+  finds the file by a quoted, a `~/` or a relative path too, also as the target
+  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
+  in the folders the command enters with `cd`. A path held in a variable stays
+  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 

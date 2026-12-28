@@ -7,6 +7,7 @@
 //   - gate leg · origin fallback rows (absent / the page's own origin / loopback on another port /
 //     foreign / opaque / unparseable)
 //   - read gate · an Origin-only read (no fetch metadata) passes only from the page's own origin
+//   - read gate · judged by the route or path the router reached, so an encoded address is refused like the plain one
 //   - gate leg · header-absence pass-through (curl + agent paths)
 //   - read gate · API GET/HEAD from another site, or as an image/script/frame load, refused; page fetch, typed address, curl pass
 //   - form leg · a form content type (urlencoded, multipart, text/plain), empty or filled → 415 before any handler,
@@ -275,6 +276,37 @@ describe("read gate on API GET and HEAD", () => {
     assert.strictEqual((await read({})).statusCode, 200);
   });
 
+  // each reaches READ_URL's handler → the page's own fetch of it answers 200
+  for (const url of ["/%61pi/test/read", "/a%70i/test/re%61d?days=7"]) {
+    test(`the read answers and refuses at ${url} as at its plain address`, async () => {
+      const crossSite = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
+      const statuses = {
+        page: (await read({ "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" }, "GET", url)).statusCode,
+        crossSite: (await read(crossSite, "GET", url)).statusCode,
+        crossSiteHead: (await read(crossSite, "HEAD", url)).statusCode,
+        foreignOrigin: (await read({ origin: EVIL_ORIGIN }, "GET", url)).statusCode,
+        image: (await read({ "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" }, "GET", url)).statusCode,
+      };
+      assert.deepEqual(statuses, { page: 200, crossSite: 403, crossSiteHead: 403, foreignOrigin: 403, image: 403 });
+    });
+  }
+
+  test("a cross-site read of an API path no route claims is refused, with or without the static wildcard; a page file is not", async () => {
+    const staticApp = Fastify({ logger: false });
+    registerRequestGuards(staticApp);
+    staticApp.get("/*", async () => ({ ok: true }));
+    const headers = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
+    try {
+      for (const url of ["/api/test/none", "/%61pi/test/none", "/api%2Ftest%2Fnone"]) {
+        const replies = await Promise.all([app, staticApp].map((target) => target.inject({ method: "GET", url, headers })));
+        assert.deepEqual(replies.map((reply) => [reply.statusCode, reply.json<{ error: string }>().error]), Array(2).fill([403, "cross_origin_read_blocked"]), url);
+      }
+      assert.strictEqual((await staticApp.inject({ method: "GET", url: "/index.html", headers })).statusCode, 200);
+    } finally {
+      await staticApp.close();
+    }
+  });
+
   test("the queue image route stays an <img> target for the page", async () => {
     const imageApp = Fastify({ logger: false });
     registerRequestGuards(imageApp);
@@ -286,6 +318,10 @@ describe("read gate on API GET and HEAD", () => {
       assert.strictEqual(ok.statusCode, 200);
       const cross = await imageApp.inject({ method: "GET", url: "/api/queue/owner/images/abc", headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" } });
       assert.strictEqual(cross.statusCode, 403);
+      for (const url of ["/%61pi/queue/owner/images/abc", "/api/queue/owner/im%61ges/abc"]) {
+        const respelled = await imageApp.inject({ method: "GET", url, headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" } });
+        assert.strictEqual(respelled.statusCode, 403, `only the plain address is an <img> target: ${url}`);
+      }
       const asset = await imageApp.inject({ method: "GET", url: "/static/x.png", headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" } });
       assert.strictEqual(asset.statusCode, 200, "a non-API path is outside the read gate");
     } finally {

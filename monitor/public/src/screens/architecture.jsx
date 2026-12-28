@@ -377,9 +377,10 @@ function ScreenArchitecture(
 		diagAbortRef.current?.abort();
 		diagAbortRef.current = ctrl;
 
-		setDiagState((s) => putRegionRequest(s, refreshTick, ctrl));
+		const url = "/api/architecture/diagrams";
+		setDiagState((s) => putRegionRequest(s, url, ctrl));
 
-		fetchJsonAR("/api/architecture/diagrams", ctrl.signal)
+		fetchJsonAR(url, ctrl.signal)
 			.then((data) => setDiagState((s) => putRegionData(s, ctrl, data)))
 			.catch((err) => setDiagState((s) => putRegionFailure(s, ctrl, err)));
 
@@ -392,9 +393,10 @@ function ScreenArchitecture(
 		liveAbortRef.current?.abort();
 		liveAbortRef.current = ctrl;
 
-		setLiveState((s) => putRegionRequest(s, refreshTick, ctrl));
+		const url = "/api/architecture/live";
+		setLiveState((s) => putRegionRequest(s, url, ctrl));
 
-		fetchJsonAR("/api/architecture/live", ctrl.signal)
+		fetchJsonAR(url, ctrl.signal)
 			.then((data) => setLiveState((s) => putRegionData(s, ctrl, data)))
 			.catch((err) => setLiveState((s) => putRegionFailure(s, ctrl, err)));
 
