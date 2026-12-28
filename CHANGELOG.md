@@ -1121,6 +1121,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   only when the file has the recorded sha256. Another script under that
   address, a failed download, and a machine with no `shasum` or `sha256sum`
   install the version-pinned npm package instead, and the step says why.
+- `glass-atrium bootstrap` shows a line marked `WARN:` as a warning whatever
+  the status of its step: that the claude CLI's install script was not run,
+  and that a PostgreSQL role still may not create databases. SECURITY.md names
+  the kept `postgresql.auto.conf` and the `CREATEDB` grant, and the note on
+  PostgreSQL 14 says that its support has ended.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
