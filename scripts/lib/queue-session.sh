@@ -245,15 +245,30 @@ queue_get_posted_body() {
 # - a reply is judged here → no text of it but the claim goes on
 # - status 1 for no reply or a failing monitor; 2 for a refusal, a reply in another form, or an argument in one
 
-# <port> <the call's digest>, its bytes on stdin → the claim of the call now held
+# <port> <the call's digest>, its bytes on stdin → the claim of the call now held; with status 2 queue_get_refusal's word
 queue_open_held_call() {
-  local +x reply claim
+  local +x reply claim status=0
   [[ "$2" =~ ${QUEUE_CALL_DIGEST_SHAPE} ]] || return 2
   # shellcheck disable=SC2310  # the status goes on to the caller
-  reply="$(queue_post_held_call "$1" open application/octet-stream --header "${QUEUE_CALL_DIGEST_HEADER}: $2")" || return
+  reply="$(queue_post_held_call "$1" open application/octet-stream --header "${QUEUE_CALL_DIGEST_HEADER}: $2")" || status=$?
+  if ((status != 0)); then
+    queue_get_refusal "${reply}"
+    return "${status}"
+  fi
   claim="$(printf '%s\n' "${reply}" | jq -c '{id, nonce}' 2>/dev/null)" || return 2
   [[ "${claim}" =~ ${QUEUE_CLAIM_SHAPE} ]] || return 2
   printf '%s\n' "${claim}"
+}
+
+# <the body of a refused opening> → full (no room for one more call) · off (answering is switched off); nothing for any other
+queue_get_refusal() {
+  local +x code
+  code="$(printf '%s\n' "$1" | jq -r .error 2>/dev/null)" || return 0
+  case "${code}" in
+    held_call_cap) printf 'full\n' ;;
+    answering_off) printf 'off\n' ;;
+    *) ;;
+  esac
 }
 
 # <port> <claim> → held (ask on) · answered (a deny waits to be collected) · gone (the monitor holds the call no longer)

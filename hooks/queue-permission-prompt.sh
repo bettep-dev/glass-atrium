@@ -122,13 +122,13 @@ readonly SINGLE_FIELDS_JQ='
   | .[0][0]]
 | length == (unique | length)'
 
-# The host's event → "hold" for a call the monitor may be asked to hold, else the word why not
-# - mode: a dialog of these tools was seen in this one alone; the mode never proves one by itself (get_session_kind)
-# - tool: a shell call or a file change
+# The host's event → "hold" for a call the monitor may be asked to hold, else the word why not (get_hold_verdict)
+# - unknown_dialog: a dialog of these tools was seen in this one alone; the mode never proves one by itself (get_session_kind)
+# - other_tool: neither a shell call nor a file change
 readonly CALL_JQ='
-if .permission_mode != "default" then "mode"
-elif .tool_name | IN("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit") | not then "tool"
-elif .tool_input | type != "object" then "unclear"
+if .permission_mode != "default" then "unknown_dialog"
+elif .tool_name | IN("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit") | not then "other_tool"
+elif .tool_input | type != "object" then "unclear_call"
 else "hold" end'
 
 # → 0 when the settings file alone says off: there is none, or it holds the switched-off form's line, which stands in no form
@@ -144,9 +144,8 @@ is_answering_off() {
 # one itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
 # for an agent whose prompt was reported: a mark in the session's awaiting set says so → the other batches of a session
 # send nothing.
-# Status 0 only for a prompt whose call may be held; its report is the same either way. Then its output is the port to hold
-# it at, on a line of its own, and every byte of the message with one dot behind them; for any other status it counts for
-# nothing.
+# Status 0 only for a prompt whose call may be held; then its output is what hold_call takes, and for any other status it
+# counts for nothing.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
   local message="" event kind session agent mark session_kind
@@ -164,22 +163,30 @@ report_event() {
     send_ended "${event#*$'\n'}" "${mark}"
     return 1
   fi
-  report_prompt "${event#*$'\n'}" "${mark}" "${message}"
+  report_prompt "${event#*$'\n'}" "${mark}" "${message}" "${agent}"
 }
 
-# <report> <mark> <message, empty with answering off> → the prompt's report goes out behind the check of its call; the status
-# and the output of report_event
+# <report> <mark> <message, empty with answering off> <agent's id, empty for the main session> → the prompt's one report goes
+# out behind the check of its call, with the reason when nothing is held; a second one would stand as a second call. For a
+# call that may be held it stays owed, as the monitor settles that (send_owed); its mark stands from here on → an end that
+# comes first is told and takes it.
+# The status of report_event, and its output: the port to hold the call at, the agent and the mark, empty for one that cannot
+# be written, on the first line, the report on the next, then every byte of the message with one dot behind them.
 # shellcheck disable=SC2329  # invoked through report_event
 report_prompt() {
-  local verdict=off
+  local report="$1" mark="$2" verdict=answering_off
   if [[ -n "$3" ]]; then
-    # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held
+    # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held, and no reason is known
     verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "$3" "${QUEUE_PINNED_PORT}")" || verdict=""
   fi
-  send_opened "$1" "$2" >/dev/null
-  [[ "${verdict}" == hold ]] || return 1
+  if [[ "${verdict}" != hold ]]; then
+    send_opened "${report}" "${mark}" "${verdict}" >/dev/null
+    return 1
+  fi
+  put_mark "${mark}"
+  [[ -f "${mark}" ]] || mark=""
   # a shell without a child of its own → no signal of one cuts the write short
-  (printf '%s\n%s.' "${QUEUE_PINNED_PORT}" "$3")
+  (printf '%s\x1f%s\x1f%s\n%s\n%s.' "${QUEUE_PINNED_PORT}" "$4" "${mark}" "${report}" "$3")
 }
 
 # stdin → the caller's `event`, what EVENT_JQ makes of the whole message, and with answering on the caller's `message`, its
@@ -217,18 +224,22 @@ get_bytes() {
     }' "$@"
 }
 
-# <message> <recorded port> → "hold" for a call the monitor may be asked to hold, else one word why not:
-#   off · port · too_large · unclear · mode · tool · project · foreign_hook · unchecked
+# <message> <recorded port> → "hold" for a call the monitor may be asked to hold, else the monitor's own word why not:
+# monitor/src/server/queue/permission-prompts.ts → UNHELD_REASONS; queue.permission-prompts.unit.test.ts compares the two.
 # Only the word "hold" says yes → a check that fails, says nothing or never ends holds nothing. A held call goes to the port the
 # settings name, so the recorded one has to be the same.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 get_hold_verdict() {
   local verdict
   set_permission_answer_settings
-  if [[ "${ANSWER_SETTINGS_LEVEL}" == off ]]; then
-    printf 'off\n'
+  if [[ "${ANSWER_SETTINGS_FAULT}" == half ]]; then
+    printf 'settings_unproven\n'
+  elif [[ "${ANSWER_SETTINGS_FAULT}" == file ]]; then
+    printf 'port_unproven\n'
+  elif [[ "${ANSWER_SETTINGS_LEVEL}" == off ]]; then
+    printf 'answering_off\n'
   elif [[ "${ANSWER_SETTINGS_PORT}" != "$2" ]]; then
-    printf 'port\n'
+    printf 'port_unproven\n'
   else
     verdict="$(get_message_verdict "$1")"
     [[ "${verdict}" != hold ]] || verdict="$(get_settings_verdict)"
@@ -245,7 +256,7 @@ get_message_verdict() {
   if ((${#1} > CALL_MAX_BYTES)); then
     printf 'too_large\n'
   elif ! is_message_clear "$1"; then
-    printf 'unclear\n'
+    printf 'unclear_call\n'
   else
     printf '%s' "$1" | /usr/bin/jq -r "${CALL_JQ}"
   fi
@@ -275,7 +286,7 @@ get_settings_verdict() {
   local home verdict files file count
   home="$(get_answer_settings_home)"
   if [[ "${home}" != /* || "${CLAUDE_CONFIG_DIR:-/}" != /* ]]; then
-    printf 'unchecked\n'
+    printf 'settings_unproven\n'
     return 0
   fi
   verdict="$(get_project_verdict "${home}")"
@@ -289,7 +300,7 @@ get_settings_verdict() {
     # shellcheck disable=SC2310  # the status is the verdict
     count="$(HOME="${home}" project_guard_count_foreign_permission_hooks "${file}")" || count=""
     [[ "${count}" != 0 ]] || continue
-    if [[ -z "${count}" ]]; then printf 'unchecked\n'; else printf 'foreign_hook\n'; fi
+    if [[ -z "${count}" ]]; then printf 'settings_unproven\n'; else printf 'foreign_hook\n'; fi
     return 0
   done <<<"${files}"
   printf 'hold\n'
@@ -301,18 +312,18 @@ get_project_verdict() {
   local findings
   # without a whole path the guard looks in the folder the hook runs in, which need not be the project's
   if [[ "${CLAUDE_PROJECT_DIR:-}" != /* ]]; then
-    printf 'unchecked\n'
+    printf 'settings_unproven\n'
     return 0
   fi
   # shellcheck disable=SC2310  # a failed look is no finding of none
-  findings="$(HOME="$1" project_guard_findings)" || findings=unchecked
-  if [[ -z "${findings}" ]]; then
-    printf 'hold\n'
-  elif [[ "${findings}" == *foreignPermissionRequestHook* ]]; then
-    printf 'foreign_hook\n'
-  else
-    printf 'project\n'
-  fi
+  findings="$(HOME="$1" project_guard_findings)" || findings=unread
+  case "${findings}" in
+    '') printf 'hold\n' ;;
+    *$'\tforeignPermissionRequestHook\t'*) printf 'foreign_hook\n' ;;
+    *$'\tenv\t'* | *$'\tdisableAllHooks\t'*) printf 'project_settings\n' ;;
+    # a file nobody could read
+    *) printf 'settings_unproven\n' ;;
+  esac
 }
 
 # <the account's home> → each settings file of the user's and of an administrator's this session may read, one per line, a
@@ -331,8 +342,9 @@ get_settings_files() {
   done
 }
 
-# <report> <mark> → the report goes out, its short field only when the scan called it clean. The mark stands before it →
-# the end follows a report whose reply was lost too; and again after it → an end that overtook the report took the first.
+# <report> <mark> [the word why nothing is held] → the report goes out, its short field only when the scan called it clean. The
+# mark stands before it → the end follows a report whose reply was lost too; and again after it → an end that overtook the
+# report took the first.
 # shellcheck disable=SC2329  # invoked through report_event
 send_opened() {
   local report="$1"
@@ -341,6 +353,7 @@ send_opened() {
   if ! is_target_clean "${report}"; then
     report="$(printf '%s\n' "${report}" | /usr/bin/jq -c 'del(.target)')" || return 0
   fi
+  if [[ -n "${3:-}" ]]; then report="${report%\}},\"unheldReason\":\"$3\"}"; fi
   # shellcheck disable=SC2310  # a report nobody took leaves its mark all the same
   printf '%s\n' "${report}" | queue_send POST "${OPENED_ROUTE}" - || true
   put_mark "$2"
@@ -369,15 +382,60 @@ is_target_clean() {
   printf '%s\n' "$1" | /usr/bin/jq -r '.target // empty' | /bin/bash -p "${SCANNER}"
 }
 
-# <port> <the message, one dot behind it> → the call opened once at the monitor of that port, and the hook kept until the
-# monitor or a limit of its own lets go. Status 0 only once the monitor handed out the owner's deny of this very call.
+# <the output of report_event> → the call held, and its report sent if it is still owed. Status 0 only once the monitor handed
+# out the owner's deny of this very call.
 hold_call() {
-  local message="${2%.}" clock digest claim
+  local message="$1" agent mark report is_denied=no
+  # the first line alone: a here-string may stand in a file, where neither the call nor its report belongs
+  IFS=$'\x1f' read -r QUEUE_PINNED_PORT agent mark <<<"${message%%$'\n'*}"
+  message="${message#*$'\n'}"
+  report="${message%%$'\n'*}"
+  message="${message#*$'\n'}"
+  # shellcheck disable=SC2310  # the status is the verdict
+  if await_deny "${QUEUE_PINNED_PORT}" "${message%.}"; then is_denied=yes; fi
+  # the hold may end before the monitor settled anything
+  send_owed
+  [[ "${is_denied}" == yes ]]
+}
+
+# [reason] → the report in hold_call's `report` goes out, and is owed no more. Its mark is gone → the end was told, and a
+# report behind it would raise a prompt that is over. In a shell of its own → the pause under way stays the last job of the
+# hook's, the one its wait names.
+send_owed() {
+  [[ -n "${report}" ]] || return 0
+  if [[ -z "${mark}" || -f "${mark}" ]]; then
+    # shellcheck disable=SC2310  # a report cut off or refused decides nothing
+    (run_with_deadline "${REPORT_DEADLINE_S}" send_opened "${report}" "${mark}" "${1:-}") || true
+  fi
+  report=""
+}
+
+# <the monitor's word> <asks before it> → an agent's report goes out behind the monitor's first word, which follows its look at
+# the agent: a call let go there is that of one in the background. Behind an ask without an answer it may be the word of a
+# monitor that started anew, which says nothing of the agent.
+report_agent() {
+  case "$1" in
+    held | answered) send_owed ;;
+    gone) (($2 > 0)) || send_owed background_agent ;;
+    *) ;;
+  esac
+}
+
+# <port> <the message> → the call opened once at the monitor of that port, and the hook kept until the monitor or a limit of its
+# own lets go; the status of hold_call
+await_deny() {
+  local message="$2" clock digest claim status=0
   clock="$(get_clock)"
-  # shellcheck disable=SC2310  # without a digest or a claim nothing is held
+  # shellcheck disable=SC2310  # without a digest nothing is held
   digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 1
-  # shellcheck disable=SC2310  # as above
-  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || return 1
+  # shellcheck disable=SC2310  # the status is judged below
+  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || status=$?
+  case "${status} ${claim}" in
+    '2 full') send_owed held_calls_full ;;
+    '2 off') send_owed answering_off ;;
+    *) ;;
+  esac
+  ((status == 0)) || return 1
   # shellcheck disable=SC2310  # the status is the verdict
   await_answer "$1" "${claim}" "${clock}" || return 1
   # asked once, as the monitor hands a deny out once → after a lost or unclear reply the question stays at the terminal
@@ -385,20 +443,24 @@ hold_call() {
 }
 
 # <port> <claim> <the clock at the start> → 0 once an answer waits at the monitor; 1 when the hold ended without one: let go,
-# refused, out of time, or no answer to ASK_MAX_FAILS asks. A pause runs beside its ask → a slow monitor stretches nothing;
-# the last one ends by itself.
+# refused, out of time, the session's process gone, or no answer to ASK_MAX_FAILS asks. A pause runs beside its ask, and the
+# first one beside the main session's report → a slow monitor stretches nothing; the last one ends by itself.
 await_answer() {
   local asks fails=0 state status clock
   /bin/sleep "${ASK_PACE_S}" &
+  [[ -n "${agent}" ]] || send_owed
   for ((asks = 0; asks < HOLD_MAX_ASKS; asks++)); do
     wait "$!" || return 1
     /bin/sleep "${ASK_PACE_S}" &
     status=0
     # shellcheck disable=SC2310  # the status is judged below
     state="$(run_with_deadline "${ASK_PACE_S}" queue_ask_held_call "$1" "$2")" || status=$?
+    report_agent "${state}" "${asks}"
     clock="$(get_clock)"
-    # shellcheck disable=SC2310  # the status is the verdict; it stands between an answer and its use
+    # shellcheck disable=SC2310  # the status is the verdict; both stand between an answer and its use
     is_hold_in_time "$3" "${clock}" || return 1
+    # shellcheck disable=SC2310  # as above
+    is_host_running || return 1
     case "${status} ${state}" in
       '0 held') fails=0 ;;
       '0 answered') return 0 ;;
@@ -407,6 +469,14 @@ await_answer() {
     esac
   done
   return 1
+}
+
+# → 0 while the session's process runs: past its end nobody takes a deny, and the hook would hold a place at the monitor for
+# hours. One that ended stays listed until its parent has seen it. Asked every round → no other process gets the number unseen.
+is_host_running() {
+  local state
+  state="$(/bin/ps -o stat= -p "${CLAUDE_PID:-}")" || return 1
+  [[ -n "${state}" && "${state}" != *Z* ]]
 }
 
 # → "<seconds since the system started, its sleeps among them> <seconds of them slept>", from two clocks that setting the time
@@ -444,7 +514,7 @@ is_hold_in_time() {
     source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh" </dev/null
   fi
   held_call="$(run_with_deadline "${REPORT_DEADLINE_S}" report_event)" || exit 0
-  hold_call "${held_call%%$'\n'*}" "${held_call#*$'\n'}" || exit 0
+  hold_call "${held_call}" || exit 0
 } >/dev/null
 # a shell without a child of its own → the end of the hold's last pause cuts no write short
 (printf '%s\n' "${DENY}") || true

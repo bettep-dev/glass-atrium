@@ -25,6 +25,7 @@ export const PROMPT_LIMIT = {
  * Why the hook holds nothing for a call, so that its item has no button: words for display alone, picked by the hook's report.
  * - answering_off: the owner's settings say off · project_settings: the project's own settings reach for the harness
  * - port_unproven: the two port records differ, or the administrator's cannot be vouched for
+ * - settings_unproven: a settings file cannot be read, or the account's half of the answer settings is missing or does not match
  * - foreign_hook: another hook on the same event could answer first
  * - untrusted_program: a program the hook runs lies outside the system's own folders
  * - unknown_dialog: no dialog is known to open for this kind of session, agent or permission mode
@@ -37,6 +38,7 @@ export const UNHELD_REASONS = [
   "answering_off",
   "project_settings",
   "port_unproven",
+  "settings_unproven",
   "foreign_hook",
   "untrusted_program",
   "unknown_dialog",

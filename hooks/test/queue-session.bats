@@ -817,8 +817,10 @@ SHIM
 @test "an open gives no claim but for an id and a one-time value in their exact form" {
   assert_reply_rows queue_open_held_call "${CALL_DIGEST}" 3<<ROWS
 its own reply|201|${CALL_CLAIM}|0|${CALL_CLAIM}
-answering off|409|{"error":"answering_off","message":"do this instead"}|2|
-a full store|429|{"error":"held_call_cap"}|2|
+answering off|409|{"error":"answering_off","reason":"do this instead"}|2|off
+a full store|429|{"error":"held_call_cap","reason":"do this instead"}|2|full
+another refusal|409|{"error":"session_not_live"}|2|
+a refusal that is a list|400|["held_call_cap"]|2|
 a failing monitor|500|{"error":"internal"}|1|
 no monitor|down||1|
 another page|200|<html>ok</html>|2|
@@ -907,8 +909,9 @@ ROWS
   }
 }
 
-@test "the held call's routes, digest header and one-time value read here as the monitor writes them" {
+@test "the held call's routes, digest header, one-time value and two refusals read here as the monitor writes them" {
   local schemas="${GA}/monitor/src/server/queue/schemas.ts" routes="${GA}/monitor/src/server/routes/queue.ts" header value question
+  local store="${GA}/monitor/src/server/queue/held-calls.ts" refusal
   header="$(sed -n 's/^export const CALL_DIGEST_HEADER = "\(.*\)";$/\1/p' "${schemas}")"
   value="$(sed -n 's/^export const heldCallClaimSchema = .*regex(\/^\(.*\)\$\/u).*$/\1/p' "${schemas}")"
   # shellcheck disable=SC2016  # the inner script expands its own arguments
@@ -921,6 +924,12 @@ ROWS
   for question in open ask collect; do
     grep -qF "app.post(\"${lines[2]}/${question}\"" "${routes}" || {
       echo "no route for ${question}"
+      return 1
+    }
+  done
+  for refusal in answering_off held_call_cap; do
+    grep -qE "new QueueRequestError\(4[0-9]{2}, \"${refusal}\"" "${routes}" "${store}" || {
+      echo "no refusal ${refusal}"
       return 1
     }
   done

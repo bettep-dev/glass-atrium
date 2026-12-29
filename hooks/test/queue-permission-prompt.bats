@@ -188,9 +188,28 @@ assert_requests() {
   }
 }
 
+# <row name> <seconds> → fails unless less than that went by since the row set SECONDS to 0
+assert_within() {
+  ((SECONDS < $2)) || {
+    echo "$1: ${SECONDS} s of $2"
+    return 1
+  }
+}
+
 # → the last report's body
 get_report() {
   jq -rs 'map(select(.path | startswith("/api/queue/permission-prompts"))) | last.body // empty' "${BATS_TEST_TMPDIR}/requests.log"
+}
+
+# → the last report's route, the port it was sent to and its body but for the reason
+get_sent_report() {
+  jq -c 'select(.path == "/api/queue/permission-prompts") | [.path, .headers.host, (.body | fromjson | del(.unheldReason))]' \
+    "${BATS_TEST_TMPDIR}/requests.log" | tail -n 1
+}
+
+# → the last word of each request's route, in their order, on one line
+get_routes() {
+  jq -rs 'map(.path | split("/") | last) | join(" ")' "${BATS_TEST_TMPDIR}/requests.log"
 }
 
 # <the check's word> → the requests such a prompt makes while the stand-in answers every one of them like a report: the
@@ -199,19 +218,19 @@ get_prompt_requests() {
   if [[ "$1" == hold ]]; then echo 2; else echo 1; fi
 }
 
-# <row name> <the host's event, a file> → fails unless the last request opened that very call: at the settings' port, every
+# <row name> <the host's event, a file> → fails unless the last opening was of that very call: at the settings' port, every
 # byte the host wrote, with the digest of those bytes
 assert_opened() {
-  local sent want digest
+  local opening="${BATS_TEST_TMPDIR}/opening" sent want digest
+  jq -c 'select(.path == "/api/queue/held-calls/open")' "${BATS_TEST_TMPDIR}/requests.log" | tail -n 1 >"${opening}"
   digest="$(shasum -a 256 <"$2")"
   want="POST /api/queue/held-calls/open 127.0.0.1:${STUB_PORT} ${digest%% *}"
-  sent="$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" \
-    | jq -r '[.method, .path, .headers.host, .headers["x-glass-atrium-call-digest"]] | join(" ")')"
+  sent="$(jq -r '[.method, .path, .headers.host, .headers["x-glass-atrium-call-digest"]] | join(" ")' "${opening}")"
   [[ "${sent}" == "${want}" ]] || {
     echo "$1: sent '${sent}', expected '${want}'"
     return 1
   }
-  tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -j .body | cmp - "$2" || {
+  jq -j .body "${opening}" | cmp - "$2" || {
     echo "$1: the bytes differ"
     return 1
   }
@@ -259,38 +278,41 @@ RECORDER
   } >>"${ROOT}/hooks/lib/bounded-wait.sh"
 }
 
-# <row name> <word> → fails unless the last check came to that word, or was never made for "unasked", and the report's step
-# ended with 0 for "hold" alone
+# <row name> <word> → fails unless the last check came to that word, or was never made for "unasked", the report's step ended
+# with 0 for "hold" alone, and the last report gives the check's own word as its reason: none for "hold" and for a check
+# without a word, "answering_off" for one never made
 assert_verdict() {
-  local found want="$2 1"
+  local found reason want="$2 1" told="$2"
   case "$2" in
-    hold) want="hold 0" ;;
-    unasked) want=1 ;;
+    hold) want="hold 0" told=null ;;
+    none) told=null ;;
+    unasked) want=1 told=answering_off ;;
     *) ;;
   esac
   found="$(tail -n 1 "${BATS_TEST_TMPDIR}/verdicts")"
-  [[ "${found}" == "${want}" ]] || {
-    echo "$1: the check came to '${found}', expected '${want}'"
+  reason="$(get_report | jq -r .unheldReason)"
+  [[ "${found}" == "${want}" && "${reason}" == "${told}" ]] || {
+    echo "$1: the check came to '${found}' and the report says '${reason}', expected '${want}' and '${told}'"
     return 1
   }
 }
 
 # <row name> <word> <event> [environment entry…] → fails unless the check comes to that word while the host sees nothing and
-# the monitor of the recorded port gets the one report it gets with answering off, to its report route, and behind it the
-# whole call for the word "hold" alone
+# the monitor of the recorded port gets the one report it gets with answering off, but for its reason, to its report route,
+# and the whole call for the word "hold" alone
 assert_checked() {
   local name="$1" want="$2" before plain sent
   before="$(request_count)"
   put_answer_settings level-off "${STUB_PORT}"
   run_hook "${@:3}"
   assert_verdict "${name}, answering off" unasked || return 1
-  plain="$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')"
+  plain="$(get_sent_report)"
   put_answer_settings deny "${STUB_PORT}"
   run_hook "${@:3}"
   assert_silent "${name}" || return 1
   assert_verdict "${name}" "${want}" || return 1
   assert_requests "${name}" "$((before + 1 + $(get_prompt_requests "${want}")))" || return 1
-  sent="$(sed -n "$((before + 2))p" "${BATS_TEST_TMPDIR}/requests.log" | jq -c '[.path, .headers.host, .body]')"
+  sent="$(get_sent_report)"
   [[ "${sent}" == "${plain}" && "${plain}" == "[\"/api/queue/permission-prompts\",\"127.0.0.1:${STUB_PORT}\","* ]] || {
     echo "${name}: with answering off ${plain}, on ${sent}"
     return 1
@@ -309,7 +331,7 @@ assert_checked() {
     cat "${BATS_TEST_TMPDIR}/requests.log"
     return 1
   }
-  [[ "$(get_report)" == "{\"sessionId\":\"${SESSION}\",\"promptId\":\"${TURN}\",\"agent\":null,\"tool\":\"Bash\",\"target\":\"git\"}" ]] || {
+  [[ "$(get_report)" == "{\"sessionId\":\"${SESSION}\",\"promptId\":\"${TURN}\",\"agent\":null,\"tool\":\"Bash\",\"target\":\"git\",\"unheldReason\":\"answering_off\"}" ]] || {
     get_report
     return 1
   }
@@ -468,7 +490,7 @@ ROWS
     printf '{ cat; printf "%%s\\n" "$#"; /usr/bin/env; } >%q\n%s\n' "${seen}" "${body}" >"${scanner}"
     run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited event=inherited message=inherited
     assert_silent "${name}" || return 1
-    [[ "$(get_report)" == *"\"tool\":\"Write\"${want}}" ]] || {
+    [[ "$(get_report)" == *"\"tool\":\"Write\"${want},\"unheldReason\":\"answering_off\"}" ]] || {
       echo "${name}: $(get_report)"
       return 1
     }
@@ -485,7 +507,7 @@ ROWS
   mv "${scanner}" "${scanner}.away"
   run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')"
   assert_silent "no scanner" || return 1
-  [[ "$(get_report)" == *'"tool":"Write"}' ]] || {
+  [[ "$(get_report)" == *'"tool":"Write","unheldReason":"answering_off"}' ]] || {
     get_report
     return 1
   }
@@ -520,7 +542,7 @@ ROWS
   # grown behind a pipe → Linux takes no single argument over 128 KiB
   run_hook "$(build_event AskUserQuestion '{"questions":[{}]}' | jq -c '.tool_input.questions[0].question = "\u0001" * 60000')"
   assert_silent "a question of 60 000 characters" || return 1
-  [[ "$(get_report)" == *'"tool":"AskUserQuestion"}' ]] || {
+  [[ "$(get_report)" == *'"tool":"AskUserQuestion","unheldReason":"answering_off"}' ]] || {
     get_report | head -c 300
     return 1
   }
@@ -616,10 +638,7 @@ ROWS
       SECONDS=0
       run_hook "$(build_bound "${event}")"
       assert_silent "${name}, ${event}" || return 1
-      ((SECONDS < limit)) || {
-        echo "${name}, ${event}: ${SECONDS} s of ${limit}"
-        return 1
-      }
+      assert_within "${name}, ${event}" "${limit}" || return 1
       assert_requests "${name}, ${event}" "${count}" || return 1
     done
   done <<'ROWS'
@@ -642,10 +661,7 @@ ROWS
   SECONDS=0
   run_hook "$(build_event Bash '{"command":"make"}')"
   assert_silent "a step without an end" || return 1
-  ((SECONDS < $(get_host_limit))) || {
-    echo "${SECONDS} s"
-    return 1
-  }
+  assert_within "a step without an end" "$(get_host_limit)" || return 1
   assert_requests "a step without an end" 0
 }
 
@@ -763,13 +779,13 @@ a notebook|hold|NotebookEdit|{"notebook_path":"/srv/a.ipynb","new_source":"x"}||
 several edits of a file|hold|MultiEdit|{"file_path":"/srv/a.txt","edits":[{"old_string":"x","new_string":"y"}]}||
 a subagent's call|hold|Bash|{"command":"make"}|{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}|
 a background job's call|hold|Bash|{"command":"make"}||CLAUDE_JOB_DIR=/srv/job
-a read file|tool|Read|{"file_path":"/srv/a.txt"}||
-an address|tool|WebFetch|{"url":"https://example.com/a"}||
-a question|tool|AskUserQuestion|{"questions":[{"question":"Which port?"}]}||
-a plan|tool|ExitPlanMode|{"plan":"x"}||
-a tool of a server|tool|mcp__shop__order|{"command":"make"}||
-a tool in other letters|tool|bash|{"command":"make"}||
-an input that is a list|unclear|Bash|["make"]||
+a read file|other_tool|Read|{"file_path":"/srv/a.txt"}||
+an address|other_tool|WebFetch|{"url":"https://example.com/a"}||
+a question|other_tool|AskUserQuestion|{"questions":[{"question":"Which port?"}]}||
+a plan|other_tool|ExitPlanMode|{"plan":"x"}||
+a tool of a server|other_tool|mcp__shop__order|{"command":"make"}||
+a tool in other letters|other_tool|bash|{"command":"make"}||
+an input that is a list|unclear_call|Bash|["make"]||
 ROWS
 }
 
@@ -778,19 +794,10 @@ ROWS
   start_answering
   event="$(build_event Bash '{"command":"make"}')"
   for mode in '"plan"' '"acceptEdits"' '"auto"' '"bypassPermissions"' '"dontAsk"' '"Default"' '""' null 7; do
-    assert_checked "mode ${mode}" mode "$(jq -c ".permission_mode = ${mode}" <<<"${event}")" || return 1
+    assert_checked "mode ${mode}" unknown_dialog "$(jq -c ".permission_mode = ${mode}" <<<"${event}")" || return 1
   done
-  assert_checked "no mode" mode "$(jq -c 'del(.permission_mode)' <<<"${event}")" || return 1
+  assert_checked "no mode" unknown_dialog "$(jq -c 'del(.permission_mode)' <<<"${event}")" || return 1
   assert_checked "the mode that asks" hold "${event}"
-}
-
-@test "a level that also names an allow comes to the same as the deny alone" {
-  start_answering
-  put_answer_settings deny-and-allow "${STUB_PORT}"
-  run_hook "$(build_event Bash '{"command":"make"}')"
-  assert_silent "deny and allow" || return 1
-  assert_verdict "deny and allow" hold || return 1
-  assert_requests "deny and allow" 2
 }
 
 @test "the hook looks for the settings where their reader does, and holds a call under every shared example that is on" {
@@ -808,6 +815,7 @@ ROWS
     assert_silent "${settings}" || return 1
     assert_verdict "${settings}" hold || return 1
     rows=$((rows + 1))
+    assert_requests "${settings}" "$((rows * 2))" || return 1
   done <"${ANSWER_EXAMPLES}/examples.tsv"
   [[ "${rows}" -gt 1 ]] || {
     echo "no examples"
@@ -842,9 +850,9 @@ ROWS
     fi
   done <<'ROWS'
 both ports alike|none|hold
-another port|port|port
-a file its group can write|open|off
-no half of the account's|half|off
+another port|port|port_unproven
+a file its group can write|open|port_unproven
+no half of the account's|half|settings_unproven
 no settings file|absent|unasked
 ROWS
   kill "${STUB_PID_PINNED}"
@@ -867,10 +875,7 @@ SWAP
     echo "the pipe was never put in place"
     return 1
   }
-  ((SECONDS < $(get_host_limit))) || {
-    echo "${SECONDS} s"
-    return 1
-  }
+  assert_within "a pipe for a half" "$(get_host_limit)" || return 1
   assert_verdict "a pipe for a half" none || return 1
   assert_requests "a pipe for a half" 1
 }
@@ -882,7 +887,7 @@ SWAP
     # the fields a report needs and the examples leave out, ahead of an example's own
     base64 -d <<<"${encoded}" | TURN="${TURN}" perl -0777 -pe 's/\{/{"prompt_id":"$ENV{TURN}","permission_mode":"default",/' >"${event}"
     word=hold
-    [[ "${repeat}" != message ]] || word=unclear
+    [[ "${repeat}" != message ]] || word=unclear_call
     run_hook_file "${event}"
     assert_silent "${name}" || return 1
     # jq 1.7 refuses a lone surrogate's escape → nothing of that call is reported, and nothing checked
@@ -908,11 +913,11 @@ SWAP
   while IFS='|' read -r name field word; do
     assert_checked "${name}" "${word}" "{${field},${event#\{}" || return 1
   done <<'ROWS'
-the tool input|"tool_input":{"command":"ls"}|unclear
-an empty tool input|"tool_input":{}|unclear
-a tool input that is a list|"tool_input":["ls"]|unclear
-the tool's name in an escaped spelling|"\u0074ool_name":"Bash"|unclear
-a field the hook does not read|"cwd":"/srv/shop"|unclear
+the tool input|"tool_input":{"command":"ls"}|unclear_call
+an empty tool input|"tool_input":{}|unclear_call
+a tool input that is a list|"tool_input":["ls"]|unclear_call
+the tool's name in an escaped spelling|"\u0074ool_name":"Bash"|unclear_call
+a field the hook does not read|"cwd":"/srv/shop"|unclear_call
 a field that holds one of the tool input's names|"note":{"command":"ls","list":[{"command":"ls"}]}|hold
 ROWS
 }
@@ -932,12 +937,12 @@ ROWS
   done <<'ROWS'
 letters of two and four bytes|c3a9f09f9492|hold
 letters a shell marks its own text with|7f2a5c5c7f|hold
-a byte no text holds|ff|unclear
-a NUL|00|unclear
-a letter cut off|c3|unclear
-a letter spelled too long|c0af|unclear
-half of a pair|eda080|unclear
-a code point past the last|f4908080|unclear
+a byte no text holds|ff|unclear_call
+a NUL|00|unclear_call
+a letter cut off|c3|unclear_call
+a letter spelled too long|c0af|unclear_call
+half of a pair|eda080|unclear_call
+a code point past the last|f4908080|unclear_call
 ROWS
 }
 
@@ -1016,23 +1021,23 @@ another's in the profile's own file|foreign_hook|PROFILE/settings.json|FOREIGN|C
 another's in the profile's local file|foreign_hook|PROFILE/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE
 another's in the user's file, under a profile in the home folder|foreign_hook|USER/settings.local.json|FOREIGN|CLAUDE_CONFIG_DIR=PROFILE|HOME
 the user's own switches, in the home folder|hold|USER/settings.local.json|{"env":{"GA_ROOT":"/srv"}}||HOME
-a user's file that does not parse|unchecked|USER/settings.json|{"hooks":|
-a profile named by no whole path|unchecked|||CLAUDE_CONFIG_DIR=.claude-shop
-a project the host does not name|unchecked||||unset
-a project named by no whole path|unchecked||||shop
+a user's file that does not parse|settings_unproven|USER/settings.json|{"hooks":|
+a profile named by no whole path|settings_unproven|||CLAUDE_CONFIG_DIR=.claude-shop
+a project the host does not name|settings_unproven||||unset
+a project named by no whole path|settings_unproven||||shop
 this install's own in an administrator's file|hold|MAC/managed-settings.json|OWN|
 another's in an administrator's file|foreign_hook|MAC/managed-settings.json|FOREIGN|
 another's in a part of an administrator's settings|foreign_hook|MAC/managed-settings.d/10-shop.json|FOREIGN|
 another's in an administrator's file on Linux|foreign_hook|LINUX/managed-settings.json|FOREIGN|
-an administrator's part on Linux that does not parse|unchecked|LINUX/managed-settings.d/shop.json|{"hooks":|
+an administrator's part on Linux that does not parse|settings_unproven|LINUX/managed-settings.d/shop.json|{"hooks":|
 another's in the project's file|foreign_hook|SHOP/settings.json|FOREIGN|
 another's in the project's local file|foreign_hook|SHOP/settings.local.json|FOREIGN|
 a project that sets a name of its own|hold|SHOP/settings.json|{"env":{"SHOP":"1"}}|
-a project that moves the home folder|project|SHOP/settings.json|{"env":{"HOME":"/srv"}}|HOME=/srv
-a project that names the search path|project|SHOP/settings.local.json|{"env":{"PATH":"bin"}}|
-a project that names a profile|project|SHOP/settings.json|{"env":{"CLAUDE_CONFIG_DIR":"/srv"}}|CLAUDE_CONFIG_DIR=/srv
-a project that switches hooks off|project|SHOP/settings.json|{"disableAllHooks":true}|
-a project's file that does not parse|project|SHOP/settings.json|{"env":|
+a project that moves the home folder|project_settings|SHOP/settings.json|{"env":{"HOME":"/srv"}}|HOME=/srv
+a project that names the search path|project_settings|SHOP/settings.local.json|{"env":{"PATH":"bin"}}|
+a project that names a profile|project_settings|SHOP/settings.json|{"env":{"CLAUDE_CONFIG_DIR":"/srv"}}|CLAUDE_CONFIG_DIR=/srv
+a project that switches hooks off|project_settings|SHOP/settings.json|{"disableAllHooks":true}|
+a project's file that does not parse|settings_unproven|SHOP/settings.json|{"env":|
 ROWS
 }
 
@@ -1052,10 +1057,10 @@ ROWS
     assert_requests "${name}" "${count}" || return 1
   done <<'ROWS'
 every tool there|hooks/queue-permission-prompt.sh|no tool of this name|hold
-no reader of the text|hooks/queue-permission-prompt.sh|/usr/bin/python3|unclear
-no reader of the fields|hooks/queue-permission-prompt.sh|/usr/bin/jq -ne|unclear
+no reader of the text|hooks/queue-permission-prompt.sh|/usr/bin/python3|unclear_call
+no reader of the fields|hooks/queue-permission-prompt.sh|/usr/bin/jq -ne|unclear_call
 no reader of the mode and the tool|hooks/queue-permission-prompt.sh|/usr/bin/jq -r "${CALL_JQ}"|none
-no reader of the settings|hooks/lib/project-settings-guard.sh|python3 -I -S -c|unchecked
+no reader of the settings|hooks/lib/project-settings-guard.sh|python3 -I -S -c|settings_unproven
 ROWS
 }
 
@@ -1158,35 +1163,42 @@ build_reply() {
     held) printf '200\n{"isHeld":true,"hasAnswer":false}' ;;
     answered) printf '200\n{"isHeld":true,"hasAnswer":true,"message":"print this","decision":{"behavior":"allow"}}' ;;
     gone) printf '200\n{"isHeld":false,"hasAnswer":false}' ;;
+    taken) printf '200\n{"reportId":null}' ;;
     failing) printf '503\n{"error":"internal"}' ;;
+    # behind the hook's own limit for a request, and soon enough for the next one to be heard
+    late) printf '201 3\n%s' "${CLAIM}" ;;
     silent) printf 'hang\n' ;;
     *) printf '%s\n%s' "${1%% *}" "${1#* }" ;;
   esac
 }
 
-# <the opening's reply> <the replies to the asks and the collect, a semicolon between two> → a new stand-in at the port of
-# settings and record, which takes the report, answers so, and goes on with the last reply; the log starts anew
-start_held_stub() {
-  local reply="${BATS_TEST_TMPDIR}/reply" word n=3
+# <replies, a semicolon between two> → a new stand-in at the port of settings and record, which answers one request after the
+# other so and goes on with the last reply; the log starts anew
+start_replying() {
+  local reply="${BATS_TEST_TMPDIR}/reply" word n=1
   stop_stub
   find "${BATS_TEST_TMPDIR}" -maxdepth 1 \( -name 'reply.*' -o -name requests.log \) -delete
-  set_nth_reply 1 200 '{"reportId":null}'
-  build_reply "$1" >"${reply}.2"
   while IFS= read -r word; do
     build_reply "${word}" >"${reply}.${n}"
     n=$((n + 1))
-  done <<<"${2//;/$'\n'}"
-  build_reply "${2##*;}" >"${reply}"
+  done <<<"${1//;/$'\n'}"
+  build_reply "${1##*;}" >"${reply}"
   record_stub
   put_answer_settings deny "${STUB_PORT}"
 }
 
-# <row name> <asks> [collects] → fails unless the stand-in got one report, one opening behind it, that many asks and then that
+# <the opening's reply> <the replies to the asks and the collect> → start_replying for a call of the main session, whose report
+# follows its opening
+start_held_stub() {
+  start_replying "$1;taken;$2"
+}
+
+# <row name> <asks> [collects] → fails unless the stand-in got one opening, one report behind it, that many asks and then that
 # many collects, none by default, each with the claim of that opening and nothing else
 assert_asked() {
   local want sent
   want="$(jq -nc --arg claim "${CLAIM}" --argjson asks "$2" --argjson collects "${3:-0}" \
-    '"/api/queue/permission-prompts", "/api/queue/held-calls/open",
+    '"/api/queue/held-calls/open", "/api/queue/permission-prompts",
       ((range($asks) | "ask"), (range($collects) | "collect") | "/api/queue/held-calls/" + . + $claim)')"
   sent="$(jq -c '.path + (if .path | test("/(ask|collect)$") then .body else "" end)' "${BATS_TEST_TMPDIR}/requests.log")"
   [[ "${sent}" == "${want}" ]] || {
@@ -1225,7 +1237,118 @@ a monitor that started anew and holds nothing|claim|held;failing;failing;gone|4
 an opening refused|409 {"error":"answering_off"}|held|0
 an opening the monitor fails at|failing|held|0
 an opening without its one-time value|201 {"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95"}|held|0
-an opening without a reply|silent|held|0
+an opening answered too late|late|held|0
+ROWS
+}
+
+@test "an agent's call is reported once, when the monitor has looked at its agent, and names an agent in the background as the reason" {
+  local name end want reason replies sent event
+  start_holding || return 1
+  event="$(build_event Bash '{"command":"make"}' "${AGENT}")"
+  while IFS='|' read -r name end want reason replies; do
+    start_replying "${replies/RELEASE/$(build_release "${event}" "${RELEASE}")}"
+    run_hook "${event}"
+    "assert_${end}" "${name}" || return 1
+    sent="$(get_routes)"
+    [[ "${sent}" == "${want}" && "$(get_report | jq -r '"\(.agent.id) \(.target) \(.unheldReason)"')" == "a7c3e9f1d2b4c6e8 make ${reason}" ]] || {
+      echo "${name}: ${sent}; $(get_report)"
+      return 1
+    }
+  done <<'ROWS'
+let go at the look|silent|open ask permission-prompts|background_agent|claim;gone;taken
+let go behind an ask without an answer, by a monitor that may have started anew|silent|open ask ask permission-prompts|null|claim;failing;gone;taken
+held behind the look, then let go|silent|open ask permission-prompts ask|null|claim;held;taken;gone
+held behind the look, then denied|denied|open ask permission-prompts ask collect|null|claim;held;taken;answered;RELEASE
+no answer to any ask|silent|open ask ask ask ask permission-prompts|null|claim;failing;failing;failing;failing;taken
+ROWS
+  run_hook "$(build_end Stop "${AGENT}")"
+  [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .path)" == /api/queue/permission-prompts/end ]] || {
+    echo "its end was not told"
+    return 1
+  }
+}
+
+@test "a call the monitor refuses to hold is reported once, behind its opening, and says why for a full store and for answering switched off alone" {
+  local name reason reply more sent
+  start_holding || return 1
+  while IFS='|' read -r name reason reply; do
+    for more in '{}' "${AGENT}"; do
+      start_replying "${reply};taken"
+      run_hook "$(build_event Bash '{"command":"make"}' "${more}")"
+      assert_silent "${name}" || return 1
+      sent="$(get_routes)"
+      [[ "${sent}" == "open permission-prompts" && "$(get_report | jq -r '"\(.target) \(.unheldReason)"')" == "make ${reason}" ]] || {
+        echo "${name}, ${more}: ${sent}; $(get_report)"
+        return 1
+      }
+    done
+  done <<'ROWS'
+no room for one more call|held_calls_full|429 {"error":"held_call_cap","reason":"run this first"}
+answering switched off meanwhile|answering_off|409 {"error":"answering_off"}
+another refusal|null|409 {"error":"session_not_live"}
+a refusal in the words of a report|null|409 {"error":"held_calls_full"}
+ROWS
+}
+
+@test "an end that comes while its report is still owed is told at once, and the report never follows it" {
+  local sent
+  start_holding || return 1
+  build_end PostToolBatch "${AGENT}" >"${BATS_TEST_TMPDIR}/end"
+  put_asks 1 "'${ROOT}/${HOOK}' <'${BATS_TEST_TMPDIR}/end' >/dev/null 2>&1"
+  start_replying 'claim;taken;held;gone'
+  run_hook "$(build_event Bash '{"command":"make"}' "${AGENT}")"
+  assert_silent "an end ahead of its report" || return 1
+  sent="$(get_routes)"
+  [[ "${sent// ask/}" == "open end" ]] || {
+    echo "sent: ${sent}"
+    return 1
+  }
+}
+
+@test "a held call whose mark cannot be written is reported all the same" {
+  local more sent
+  start_holding || return 1
+  # a file where the marks' folder would stand
+  : >"${ROOT}/data/queue"
+  for more in '{}' "${AGENT}"; do
+    start_replying 'claim;taken;gone'
+    run_hook "$(build_event Bash '{"command":"make"}' "${more}")"
+    assert_silent "${more}" || return 1
+    sent="$(get_routes)"
+    [[ "${sent// ask/}" == "open permission-prompts" ]] || {
+      echo "${more}: ${sent}"
+      return 1
+    }
+  done
+}
+
+# start_owner, with a process whose parent never waits for it → once ended it stays listed for as long as that parent, OWNER_PID,
+# runs
+start_unwaited_owner() {
+  local child="${BATS_TEST_TMPDIR}/unwaited"
+  python3 -I -c 'import subprocess, time
+print(subprocess.Popen(["sleep", "300"]).pid, flush=True)
+time.sleep(300)' >"${child}" 2>/dev/null 3>&- &
+  OWNER_PID=$!
+  poll_until 200 test -s "${child}"
+  CLAUDE_PID="$(<"${child}")"
+}
+
+@test "a hold ends with the session's process, and an answer that waits then is not collected" {
+  local name start replies event
+  start_holding || return 1
+  event="$(build_event Bash '{"command":"make"}')"
+  while IFS='|' read -r name start replies; do
+    "${start}"
+    put_asks 2 "kill -KILL ${CLAUDE_PID}"
+    start_held_stub claim "${replies/RELEASE/$(build_release "${event}" "${RELEASE}")}"
+    run_hook "${event}"
+    assert_silent "${name}" || return 1
+    assert_asked "${name}" 2 || return 1
+  done <<'ROWS'
+gone under a hold|:|held
+gone while the owner answered|start_owner|held;answered;RELEASE
+ended under a hold, and still listed|start_unwaited_owner|held
 ROWS
 }
 
@@ -1237,10 +1360,7 @@ ROWS
     put_asks "${at}" "kill ${STUB_PID}"
     SECONDS=0
     run_hook "$(build_event Bash '{"command":"make"}')"
-    ((SECONDS < 30)) || {
-      echo "${name}: ${SECONDS} s"
-      return 1
-    }
+    assert_within "${name}" 30 || return 1
     assert_silent "${name}" || return 1
     assert_asked "${name}" "${heard}" || return 1
     assert_ask_count "${name}" "${asks}" || return 1
@@ -1431,10 +1551,7 @@ ROWS
     cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/scripts/lib/queue-session.sh"
     assert_silent "${name}" || return 1
     assert_ask_count "${name}" "${asks}" || return 1
-    ((SECONDS < 30)) || {
-      echo "${name}: ${SECONDS} s"
-      return 1
-    }
+    assert_within "${name}" 30 || return 1
   done <<'ROWS'
 queue_open_held_call|held|0
 ask_monitor|held|4
@@ -1461,7 +1578,7 @@ NOTER
   } >"${noter}"
   chmod +x "${noter}"
   # one that env starts is noted among env's own arguments
-  for program in curl jq /usr/bin/{env,jq,perl,python3,shasum,sha256sum}; do
+  for program in curl jq /usr/bin/{env,jq,perl,python3,shasum,sha256sum} /bin/{bash,ps} "${BATS_TEST_TMPDIR}/pause"; do
     # shellcheck disable=SC2016  # functions of the copy
     printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' "${program}" "${noter}" "${program}" "${program}"
   done >>"${ROOT}/scripts/lib/queue-session.sh"
@@ -1476,8 +1593,10 @@ NOTER
     echo "$(grep -c '^curl ' "${seen}") requests noted; in a child's environment: $(sort -u "${leaks}")"
     return 1
   }
-  for program in curl env jq perl python3 'sha(256)?sum'; do
-    grep -qE "(^|/)${program} " "${seen}" || {
+  # the pause stands in /bin/sleep's place, and bash runs the secret scan
+  for program in curl env jq perl python3 'sha(256)?sum' bash ps pause; do
+    # one started without an argument ends its line
+    grep -qE "(^|/)${program}( |$)" "${seen}" || {
       echo "${program} was never noted"
       return 1
     }
