@@ -1755,7 +1755,7 @@
     "autoagent/test/test_aa_harness.py": "25da99de041639562a60589406a859745c6c47d60bbb90afb9f1aae2ea35c20e",
     "autoagent/test/test_aa_scope_coverage.py": "ab25c9c5bf1db813ecfa8e15eb51aa2546691557b55b647e895837452a13101e",
     "autoagent/test/test_all_reject_alert.py": "37f301bcef8726d8f148b6a1850767191a058ef78c37046d38f1d6ab3b0c47fd",
-    "autoagent/test/test_applied_verdict.py": "19fe0a5dd616db5290f3165b0bf14831935ca910d157f868a718440d6f94d6a6",
+    "autoagent/test/test_applied_verdict.py": "b6936290708a96acfce1155ba4ee69e9e61bd24c72ff1e0121185390ba8040fc",
     "autoagent/test/test_apply_cap_record_pin.py": "0af34b26c5150d735ed4f4d03d519f6c61af7b38be5c8a9458a8a907f6a91261",
     "autoagent/test/test_apply_parked_guard.py": "1377e15b0c7e7c4ef73ad29e2dd0ede2270512b926ca13256ee726f136c1cd92",
     "autoagent/test/test_autoagent_pause_future_mtime.py": "d44d406bbc2a2d7659678c3d0caf604b66bec608bb8830034a8edea4f169d4ab",
