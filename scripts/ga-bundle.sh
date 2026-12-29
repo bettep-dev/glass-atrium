@@ -35,12 +35,12 @@ is "${MESSAGE}".
 
 A conflict keeps its branch out, except in a file that ${SETTING} in the target's own commit names, one per line:
   both-sides <file>   the lines of both sides are kept; one that both add may stand twice
-  made-anew <file>    the target's side is kept, and the file is to be made anew after the join
+  made-anew <file>    the side of the bundle so far is kept, and the file is to be made anew after the join
 Where one side deletes such a file, or the project's .gitattributes gives it a merge of its own, git may still conflict.
 
 Exit status: 0 done, each branch left out is named · ${EXIT_NONE} join: no branch was joined · ${EXIT_USAGE} usage ·
 ${EXIT_NO_ANSWER} a branch, the setting or git gives no answer · ${EXIT_STUCK} the new worktree stands as git left it ·
-${EXIT_REFUSED} the folder or the new branch exists already.
+${EXIT_REFUSED} the folder exists already, or a branch stands in the place of the new one.
 It never pushes, opens or merges a pull request, or deletes a branch or a worktree.
 TEXT
 }
@@ -90,11 +90,18 @@ run_form() {
 }
 
 require_free_place() {
-  if [[ -z "${FOLDER}" || "${BUNDLE}" == -* ]] || ! git check-ref-format "refs/heads/${BUNDLE}"; then
+  local name branch
+  # git prints the branch that a form like @{-1} stands for
+  name="$(git check-ref-format --branch "${BUNDLE}")" || name=""
+  if [[ -z "${FOLDER}" || -z "${name}" || "${name}" != "${BUNDLE}" ]]; then
     end "${EXIT_USAGE}" "not a folder and a new branch: '${FOLDER}' '${BUNDLE}' (see --help)"
   fi
   [[ ! -e "${FOLDER}" && ! -L "${FOLDER}" ]] || end "${EXIT_REFUSED}" "exists already: ${FOLDER}"
   ! git show-ref --verify --quiet "refs/heads/${BUNDLE}" || end "${EXIT_REFUSED}" "the branch exists already: ${BUNDLE}"
+  for branch in $(git for-each-ref --format='%(refname:strip=2)' refs/heads); do
+    [[ "${branch}" != "${BUNDLE}"/* && "${BUNDLE}" != "${branch}"/* ]] \
+      || end "${EXIT_REFUSED}" "git keeps no branch ${BUNDLE} beside the branch ${branch}"
+  done
 }
 
 # Goes to the top of the worktree: git names files in conflict from the caller's folder on, the setting from the top on.

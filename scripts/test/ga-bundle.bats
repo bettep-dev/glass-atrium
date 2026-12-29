@@ -41,12 +41,12 @@ get_state() {
   git -C "${OTHER}" status --porcelain && git -C "${OTHER}" ls-files --stage
 }
 
-# run_bundle STATUS ARGUMENT... — runs the command in FROM, the repository's top by default; fails on another status or a
-# changed state.
+# run_bundle STATUS ARGUMENT... — runs the command in FROM, the repository's top by default, with the variables of CALLER;
+# fails on another status or a changed state.
 run_bundle() {
   local before
   before="$(get_state)"
-  run --separate-stderr bash -c 'cd -- "$1" && bash "${@:2}"' _ "${FROM:-${REPO}}" \
+  run --separate-stderr env "${CALLER[@]}" bash -c 'cd -- "$1" && bash "${@:2}"' _ "${FROM:-${REPO}}" \
     "${BATS_TEST_DIRNAME}/../ga-bundle.sh" "${@:2}"
   [[ "${status}" -eq "$1" && "$(get_state)" == "${before}" ]] \
     || { printf '%s\n' "status ${status}, wanted $1" "${output}" "${stderr}" "before: ${before}"; return 1; }
@@ -239,6 +239,27 @@ has_lines() {
     && [[ ! -e "${NEW}/bad.txt" && -z "$(git -C "${NEW}" status --porcelain)" ]]
 }
 
+@test "a join whose merges are all refused ends with status 1 and leaves the new branch on the target" {
+  add_branch a main bad.txt 'x'
+  run_bundle 1 join "${NEW}" bundle main a
+  has_lines "joined in ${NEW} on bundle" main \
+    && [[ "$(git -C "${NEW}" rev-parse bundle)" == "$(git -C "${REPO}" rev-parse main)" ]]
+}
+
+@test "a refused merge that leaves a changed file behind ends the join, and the worktree is named" {
+  printf '#!/bin/sh\necho changed >code.txt\nexit 1\n' >"${REPO}/.git/hooks/pre-merge-commit"
+  add_branch a main new.txt 'a'
+  run_bundle 70 join "${NEW}" bundle main a
+  [[ "${stderr}" == *"a refused merge cannot be taken back in ${NEW}"* ]]
+}
+
+@test "a join called from a git hook leaves the hook's own worktree and index as they are" {
+  local CALLER=(GIT_DIR="${REPO}/.git" GIT_WORK_TREE="${REPO}" GIT_INDEX_FILE="${REPO}/.git/index")
+  add_branch a main new.txt 'a'
+  run_bundle 0 join "${NEW}" bundle main a
+  [[ "$(git -C "${NEW}" log -1 --format=%s)" == 'Merge a into bundle' && -e "${NEW}/new.txt" ]]
+}
+
 @test "a join takes the branches that only a refused one kept out" {
   add_branch base main one.txt '1'
   add_branch top base bad.txt 'x' code.txt 'T\ntwo\nthree'
@@ -252,13 +273,17 @@ has_lines() {
 }
 
 @test "a join makes nothing without an answer, a free place or a branch that fits" {
+  local name
   add_branch a main new.txt 'a'
   add_branch late main code.txt 'LATE'
   put_commit code.txt 'EARLY'
   run_bundle 69 join "${NEW}" bundle main a missing
   run_bundle 69 join "${REPO}/code.txt/new" bundle main a
   run_bundle 77 join "${OTHER}" bundle main a
-  run_bundle 77 join "${NEW}" other main a
+  git -C "${REPO}" branch part/one main
+  # git keeps no branch part beside part/one, and no other/one beside other
+  for name in other part other/one; do run_bundle 77 join "${NEW}" "${name}" main a; done
+  for name in HEAD '@{-1}'; do run_bundle 64 join "${NEW}" "${name}" main a; done
   run_bundle 64 join "${NEW}" bundle main
   run_bundle 1 join "${NEW}" bundle main late
   [[ ! -e "${NEW}" && -z "$(git -C "${REPO}" branch --list bundle)" ]]
