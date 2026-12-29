@@ -4,10 +4,11 @@
 #
 # A [COMPLETION]-absent, tool_use>=1 turn is normally recorded as attribution_source
 # "completion-synthesized" (agent delivered work but forgot the block). A budget/turn HARD-KILL
-# looks identical on the surface, so it was previously recorded the same way. This suite pins the
-# discriminator: when the on-disk cumulative per-agent_id tool_use counter (persisted by
-# advisory-subagent-budget.sh) sits at/over the SUBAGENT_TOOL_BUDGET threshold, the record must be
-# labelled "budget-truncation" instead — and that label must survive the L905-style relabel guard.
+# looks identical on the surface. This suite pins the discriminator for an agent in its first turn: when
+# the on-disk per-agent_id tool_use counter (persisted by advisory-subagent-budget.sh) sits at/over the
+# SUBAGENT_TOOL_BUDGET threshold, the record must be labelled "budget-truncation" instead. No stop resets
+# that counter, so once an older turn made calls the turn's own count decides — pinned in the turn table
+# of track-outcome-transcript-source.bats.
 #
 # Isolation: the real track-outcome.sh is driven with a synthesized SubagentStop payload on stdin
 # (no [COMPLETION] block + one inline tool_use ⇒ the synthesis branch). The hook resolves the PG

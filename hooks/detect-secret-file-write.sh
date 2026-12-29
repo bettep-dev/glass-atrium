@@ -16,12 +16,14 @@
 #      tee/dd of=/cp/mv/sed -i/install/ed dest, or inline open(...,'w'|'a')), NOT a
 #      bare path mention — a read-only cat/source/grep/--env-file exits 0 (no scan,
 #      no warn). MIRRORS validate-secret-scan.sh SECRET_TARGET (the SoT). Read on the
-#      command as written and on its words, without the quote or `)` glued to a name;
-#      quoted text that reads as such a write (`git commit -m "cp a .env"`) counts as one.
+#      command as written, on the same with its continued lines joined, and on the words of
+#      both, without the quote or `)` glued to a name; quoted text that reads as such a write
+#      (`git commit -m "cp a .env"`) counts as one.
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
-#      in the payload folder and in every folder an earlier literal `cd` of the command names.
+#      in the payload folder and in the newest 32 folders the literal `cd` steps before it may
+#      have entered.
 #   3. Alert (never the value): on a match emit a SEC-017 stderr WARNING with FILE
 #      PATH + pattern-TYPE label ONLY — NEVER the value (core-security: secrets
 #      must never be logged). Exit 0.
@@ -39,6 +41,13 @@
 # Trigger: PostToolUse, Bash tool only. Read hook input JSON from stdin.
 set -Eeuo pipefail
 IFS=$'\n\t'
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
+# ~ names the account's home folder when no HOME is set.
+HOME=~
 
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
@@ -158,9 +167,21 @@ get_command_steps() {
   get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
 }
 
+# Folders of the `cd` step just read + those entered before it → `entered`, each once, newest first.
+# Shares the variables of get_target_paths; no program started, as one per step adds up on a long command.
+# ponytail: newest 32 folders only, so a command of thousands of steps stays bounded; raise the cap for a longer one.
+set_entered() {
+  local folder kept=$'\n' count=0
+  for folder in ${found}${entered}; do
+    [[ "${kept}" != *$'\n'"${folder}"$'\n'* ]] || continue
+    kept+="${folder}"$'\n'
+    ((++count < 32)) || break
+  done
+  entered="${kept}"
+}
+
 # Existing files the command's .env-class words may name, one path per line.
 # Relative word or `cd` → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
-# ponytail: newest 32 folders only, so a command of thousands of steps stays bounded; raise the cap for a longer one.
 # Word splitting, never a here-string: a matched word can hold a value, and bash 3.2 spills a here-string to a file.
 # Args: $1 = command text, $2 = payload folder
 get_target_paths() (
@@ -170,7 +191,7 @@ get_target_paths() (
   for step in $(get_command_steps "${1}"); do
     path="${step##* }"
     path="${path#of=}"
-    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}" # not ${HOME}: it may be unset
+    [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}"
     # shellcheck disable=SC2206  # split into one folder per line, globbing off
     bases=(${entered} "${2%/}/")
     [[ "${path}" == /* ]] && bases=("")
@@ -182,12 +203,12 @@ get_target_paths() (
         found+="${PWD%/}/"$'\n'
       fi
     done
-    [[ -z "${found}" ]] || entered="$(printf '%s' "${found}${entered}" | LC_ALL=C awk '!seen[$0]++ && kept++ < 32')"
+    [[ -z "${found}" ]] || set_entered
   done
 )
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD input
+export -n INPUT CMD JOINED input
 INPUT="$(hook_read_input)"
 TOOL_NAME="$(hook_get_field "${INPUT}" "tool_name")"
 
@@ -204,10 +225,16 @@ CMD="$(hook_get_tool_input "${INPUT}" "command")"
 if [[ -z "${CMD}" ]]; then
   exit 0
 fi
+# Continued lines joined; read beside the command as typed, as a comment's last backslash joins nothing.
+JOINED=""
+if [[ "${CMD}" == *\\$'\n'* ]]; then
+  # shellcheck disable=SC2310  # the join's status is the verdict
+  JOINED="$(hook_join_continued_lines "${CMD}")" || JOINED=""
+fi
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
 if ! {
-  printf '%s\n' "${CMD}"
-  get_command_words "${CMD}"
+  printf '%s\n' "${CMD}" "${JOINED}"
+  get_command_words "${CMD}"$'\n'"${JOINED}"
 } | drain_after grep -qiE -- "${WRITE_TARGET}"; then
   exit 0
 fi
@@ -238,8 +265,10 @@ while IFS= read -r token; do
   scan_file_content "${token}"
 done < <(
   printf '%s\n' "${CMD}" | grep -oiE -- "${SECRETS_FILE}" 2>/dev/null || true
-  # shellcheck disable=SC2312  # last in the list: a failure here has nothing left to stop
-  get_target_paths "${CMD}" "${CALL_DIR}"
+  for spelled in "${CMD}" "${JOINED}"; do
+    # shellcheck disable=SC2312  # a failure ends the lookup alone: each path printed before it is scanned
+    get_target_paths "${spelled}" "${CALL_DIR}"
+  done
 )
 
 # Stage 3 alerts (if any) already emitted to stderr inside scan_file_content.
