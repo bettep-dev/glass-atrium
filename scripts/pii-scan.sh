@@ -34,8 +34,8 @@
 # Exit (bitwise-OR composition — separates the two checks in tracked mode):
 #   0 = all clean
 #   1 = worktree hit (worktree PII or a credential shape — gate FAIL, fix immediately)
-#   2 = the scan did not finish: a precondition is unmet (no git / not a git repo / bad arguments), or a
-#       file, a folder or the history could not be read
+#   2 = the scan did not finish: a precondition is unmet (no git / not a git repo / bad arguments / a name
+#       that is not ASCII and a missing or failing python3), or a file, a folder or the history could not be read
 #   4 = history hit (history PII — a non-approved identifier persists in commit history, reported separately)
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
 set -Eeuo pipefail
