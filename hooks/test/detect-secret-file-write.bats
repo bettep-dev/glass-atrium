@@ -165,6 +165,7 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 @test "violating: a home-folder word beside the written file does not hide it when HOME is unset, with or without a data root" {
   local data_root
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
+  # Without either variable the data root is the account's own: this leg relies on the hook writing no file.
   for data_root in "GA_DATA_ROOT=${SANDBOX}" -uGA_DATA_ROOT; do
     run env -u HOME "${data_root}" bash "${HOOK_SH}" \
       <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
