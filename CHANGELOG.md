@@ -1420,12 +1420,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   finds the file by a quoted, a `~/` or a relative path too, also as the target
   of a `cp`, `mv`, `sed -i` or `install` and in a command continued over several
   lines, with or without a home folder set. It looks for a relative path in the
-  folder of the call, in the hook's own folder and in the newest 32 folders the
-  command may have entered with `cd`. An older file of the same name is left out
-  only where the command holds nothing but a few forms known to leave files in
-  place (`cd`, `echo`, `printf`, `cat`, `ls`, `mkdir`, `pwd`, joined by `;`, `&&`
-  or line ends) and the file it wrote stands in the folder that was current
-  there. A path held in a variable stays outside it;
+  folder of the call and in the newest 32 folders the command may have entered
+  with `cd`. A path held in a variable stays outside it;
   `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
