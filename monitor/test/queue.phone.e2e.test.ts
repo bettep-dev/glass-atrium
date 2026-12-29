@@ -1970,7 +1970,7 @@ describe("the Queue page on a phone", () => {
 
         // 44 + the card's top edge
         assert.deepEqual(folded, { height: 45, above: 0, below: 0, isDeskWide: true, rows: [], listHeight: 0, isListWhole: true });
-        assert.deepEqual({ row: opened.rows[1], isListWhole: opened.isListWhole, small, layout, scrollX }, { row: `${name} · heavy command · waiting 4 min · place 1`, isListWhole: true, small: [], layout: viewport.width, scrollX: 0 });
+        assert.deepEqual({ row: opened.rows[1], isListWhole: opened.isListWhole, small, layout, scrollX }, { row: `${name} · heavy command · waiting 4m · place 1`, isListWhole: true, small: [], layout: viewport.width, scrollX: 0 });
       });
 
       test(`at ${viewport.width} a waiting line that cannot be read says so inside the screen, its Retry 44 tall, and the list below stands`, async () => {

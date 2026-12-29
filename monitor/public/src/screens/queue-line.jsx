@@ -1,8 +1,8 @@
 // The machine's waiting line above the Queue desk: who runs in a heavy slot or under a lock, then who waits, in the server's order.
 // queue.jsx draws the part and reads it on its own tick; nobody there → nothing drawn.
 import {
-  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, formatKstDate, formatKstDateTime,
-  formatKstFull, formatKstTime, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
+  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, formatDuration, formatKstDate,
+  formatKstDateTime, formatKstFull, formatKstTime, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
 } from "../ui.js";
 
 const { useCallback: useCallbackQL, useEffect: useEffectQL, useRef: useRefQL, useState: useStateQL } = React;
@@ -103,10 +103,10 @@ function getSinceQL(since) {
 	return isToday ? formatKstTime(since) : formatKstDateTime(since);
 }
 
+// the shared duration without the seconds after its minutes; a clock behind the server's → a wait of 0s
 function getWaitedQL(since) {
-	const minutes = Math.floor((Date.now() - Date.parse(since)) / 60_000);
-	if (minutes < 1) return "under 1 min";
-	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+	const seconds = Math.max(0, (Date.now() - Date.parse(since)) / 1000);
+	return formatDuration(seconds).replace(/m \d+s$/, "m");
 }
 
 export { WaitingLine, useWaitingLine };
