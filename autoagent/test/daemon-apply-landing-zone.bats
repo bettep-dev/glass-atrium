@@ -1067,12 +1067,13 @@ applied_row_count() {
 @test "an unfinished apply that cannot be undone safely ends every run with exit 31 and changes nothing" {
   local by_choice='names the target (line 2) and the before-image (line 3): put the before-image back or,'
   local by_removal='is all that is left of it: leave the target as it is and move the journal to the Trash.'
+  local by_waiting='is still needed: leave it and the target as they are, and the next run settles the apply once the status can be read.'
   # name | what happened since the kill | the cause the refusal names | how its remedy starts
   local rows=(
     "target edited since|edit_target|the target was changed after it|${by_choice}"
     "before-image damaged|damage_image|its before-image is missing or is not the text the target held|${by_choice}"
     "before-image gone|drop_image|its before-image is missing or is not the text the target held|${by_choice}"
-    "status unreadable|hide_status|the status of its proposal cannot be read|${by_choice}"
+    "status unreadable|hide_status|the status of its proposal cannot be read|${by_waiting}"
     "journal cut short|cut_journal|the journal cannot be read, or names no agent file|${by_choice}"
     "journal names a file outside the agents folder|misdirect_journal|the journal cannot be read, or names no agent file|${by_choice}"
     "journal of an untouched target cannot be removed|lock_journal|its journal could not be removed|${by_removal}"

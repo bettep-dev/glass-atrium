@@ -1174,7 +1174,8 @@ PSQL
 
 # report_unrepaired JOURNAL CAUSE [REMEDY] — the refusal line; the verdict is the caller's return code, so
 # an interrupted write must not decide it. REMEDY goes on from the journal's name; the default suits a
-# target still to be settled, never one that is: putting the before-image back would undo a landing.
+# target still to be settled, never one that is, or whose status could not be read: putting the
+# before-image back would undo a landing.
 report_unrepaired() {
     local remedy="${3:-names the target (line 2) and the before-image (line 3): put the before-image back or, to keep the target as it is, move the journal to the Trash}"
     (printf '[daemon-apply] ERROR: an unfinished apply was NOT repaired: %s. Nothing is applied until it is settled. Its journal %s %s.\n' \
@@ -1255,7 +1256,8 @@ repair_unfinished_apply() {
     if [[ "${current}" == "${before_sha}" ]]; then
         outcome='the target was not changed, nothing to repair'
     elif [[ -n "${id}" ]] && ! status="$(get_proposal_status "${id}")"; then
-        report_unrepaired "${journal}" 'the status of its proposal cannot be read (the next run tries again)'
+        report_unrepaired "${journal}" 'the status of its proposal cannot be read' \
+            'is still needed: leave it and the target as they are, and the next run settles the apply once the status can be read'
         return 1
     elif [[ "${status}" == applied || "${status}" == reverted ]]; then
         outcome="it had landed and its status is ${status}, nothing to repair"
