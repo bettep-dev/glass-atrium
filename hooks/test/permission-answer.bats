@@ -227,9 +227,9 @@ set_link() {
 }
 
 @test "an answer of off names what it failed at, and nothing when the file itself says off" {
-  local name settings half change want
-  while IFS='|' read -r name settings half change want; do
-    set_example "${settings}" "${half}"
+  local name change want
+  while IFS='|' read -r name change want; do
+    set_example deny own
     case "${change}" in
       open) chmod g+w "${SETTINGS}" ;;
       absent) mv "${SETTINGS}" "${SETTINGS}.away" ;;
@@ -241,11 +241,11 @@ set_link() {
     set_answer_settings_from "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}"
     assert_answer "${name}" "${want}" "${ANSWER_SETTINGS_LEVEL} ${ANSWER_SETTINGS_FAULT:-none}" || return 1
   done <<'ROWS'
-a file its group can write|deny|own|open|off file
-no file|deny|own|absent|off file
-no half|deny|own|no-half|off half
-a file that says off, with no half|deny|own|says-off|off none
-an answer that is on, behind those|deny|own|none|deny none
+a file its group can write|open|off file
+no file|absent|off file
+no half|no-half|off half
+a file that says off, with no half|says-off|off none
+an answer that is on, behind those|none|deny none
 ROWS
 }
 
