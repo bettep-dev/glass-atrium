@@ -1968,7 +1968,8 @@ detect_budget_truncation() {
 # keyword inference. Four distinguishable attribution values can hold on entry here:
 #   truncated_completion     — a tier-2 open-no-close block ALREADY relabelled above (:1121)
 #   structuredoutput-derived — terminal successfully-consumed StructuredOutput (schema-mode emit)
-#   budget-truncation        — the on-disk tool_use counter confirms a budget/turn HARD-KILL
+#   budget-truncation        — the tool_use count detect_budget_truncation judges reached the budget: a
+#                              HARD-KILL (the turn's own count once an older turn made calls)
 #   completion-synthesized   — the default: work delivered, [COMPLETION] simply absent (daemon signal)
 if [[ "${HAS_STRUCTURED}" != "true" ]]; then
   # MONOTONIC single precedence ladder — no synthesis label ever clobbers an EXISTING one.
@@ -1976,12 +1977,13 @@ if [[ "${HAS_STRUCTURED}" != "true" ]]; then
   # so a later arm cannot flip it. The pre-fix bug was exactly this clobber — a tier-2 open block
   # (HAS_STRUCTURED=false) fell through to completion-synthesized (or budget-truncation), erasing the
   # truncation signal. Below the guard the order holds: structuredoutput-derived > budget-truncation >
-  # completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the budget counter is a
-  # cumulative >=40 HEURISTIC, while a terminal consumed StructuredOutput is DIRECT non-truncation
-  # evidence — a hard-kill cannot leave a paired non-error tool_result in terminal position, and
-  # successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly those rows +
-  # pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3 and
-  # truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
+  # completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the budget arm is a >=40
+  # HEURISTIC on a call count — the spawn's counter, or the turn's own count once an older turn made
+  # calls — while a terminal consumed StructuredOutput is DIRECT non-truncation evidence: a hard-kill
+  # cannot leave a paired non-error tool_result in terminal position, and successful schema runs sit
+  # in the 40-52 band, so budget-first would mislabel exactly those rows + pollute daemon_cycle's
+  # clusterable negatives. structuredoutput-derived needs parse_tier=3 and truncated_completion
+  # parse_tier=2 → structurally exclusive; the guard's live interaction is with
   # budget-truncation (both co-occur on a tier-2 block at/over budget). if/elif keeps the four mutually exclusive.
   if [[ "${ATTRIBUTION_SOURCE}" = "truncated_completion" ]]; then
     : # keep the existing tier-2 truncation label — never downgraded to a synthesis label
