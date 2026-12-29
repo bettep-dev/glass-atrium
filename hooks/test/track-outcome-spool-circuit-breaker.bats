@@ -535,3 +535,23 @@ SHIM
 
   [ ! -e "${CB_DIR}/${UNIQUE_AGENT}.fails" ] || { echo "count after the success: $(cat "${CB_DIR}/${UNIQUE_AGENT}.fails")"; return 1; }
 }
+
+@test "a state folder that cannot be opened for the lock still counts a fail and forgets it at a success" {
+  local row result expected counted
+  for row in "fail:2" "done:none"; do
+    result="${row%%:*}" expected="${row##*:}"
+    CB_DIR="${SCB_TMP}/breaker-${result}"
+    use_agent 1 fail
+    run_hook
+
+    chmod 0300 "${CB_DIR}"
+    use_agent 2 "${result}"
+    run_hook
+    chmod 0700 "${CB_DIR}"
+
+    [ "${status}" -eq 0 ] || { echo "${result}: exit ${status}: ${output}"; return 1; }
+    counted="$(cat "${CB_DIR}/${UNIQUE_AGENT}.fails" 2>/dev/null)" || counted=none
+    [ "${counted}" = "${expected}" ] || { echo "${result}: count ${counted}, expected ${expected}: ${output}"; return 1; }
+    [[ "${output}" == *"streak lock not taken"*"${CB_DIR}"* ]] || { echo "${result}: no lock line: ${output}"; return 1; }
+  done
+}

@@ -3014,11 +3014,13 @@ circuit_breaker_dir_ensure() {
   return 1
 }
 
-# Take the lock every streak change runs under: a flock on the state dir, which the caller holds open as
-# fd 9. The lock belongs to that open file, so it outlives this python3 and the kernel frees it when fd 9
-# closes, a killed hook's included. Not taken within the deadline → the change goes on without it.
+# Take the lock every streak change runs under: a flock on the state dir, held open as fd 9 of the subshell
+# that calls this. The lock belongs to that open file, so it outlives this python3 and the kernel frees it
+# when the subshell ends, a killed hook's included. Dir not openable, or no lock within the deadline → the
+# change goes on without it.
 streak_lock() {
-  python3 -I -S -c '
+  { exec 9<"${CIRCUIT_BREAKER_DIR}"; } 2>/dev/null \
+    && python3 -I -S -c '
 import fcntl, sys, time
 
 deadline = time.monotonic() + 5
@@ -3039,8 +3041,7 @@ while True:
 # agents of one type run side by side: without the lock both read the same count and one is lost.
 streak_increment() {
   local counter_file="${1}" count=0
-  {
-    # shellcheck disable=SC2310  # streak_lock reports its own failure and always returns 0
+  (
     streak_lock
     if [[ -r "${counter_file}" ]]; then
       count="$(cat "${counter_file}" 2>/dev/null)"
@@ -3050,8 +3051,8 @@ streak_increment() {
     esac
     count=$((count + 1))
     printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
-  } 9<"${CIRCUIT_BREAKER_DIR}" || true
-  printf '%s' "${count}"
+    printf '%s' "${count}"
+  )
 }
 
 # Remove streak state files. Nothing to remove (the common case) takes no lock; otherwise the lock keeps
@@ -3062,8 +3063,7 @@ streak_clear() {
     [[ ! -e "${f}" ]] || has_state=1
   done
   ((has_state == 1)) || return 0
-  {
-    # shellcheck disable=SC2310  # streak_lock reports its own failure and always returns 0
+  (
     streak_lock
     for f in "$@"; do
       # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
@@ -3071,7 +3071,7 @@ streak_clear() {
         rm -f -- "${f:?}"
       fi || true
     done
-  } 9<"${CIRCUIT_BREAKER_DIR}" || true
+  )
   return 0
 }
 
