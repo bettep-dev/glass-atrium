@@ -11,7 +11,7 @@
 # green suite, the operator approve (monitor-user) is exempt. Plus the ONE flaky retry (a first suite
 # failure re-runs the FULL suite once behind a loud green_gate_flaky_retry WARN;
 # a second failure ends in preflight_fatal). A runner that gives NO VERDICT (an
-# unusable toolchain, no heavy slot in time) is classified apart from that red suite
+# unusable toolchain, no heavy slot, a lost status) is classified apart from that red suite
 # by the exit code the runner reserves for it, since the rc is the only channel
 # between the two scripts.
 #
