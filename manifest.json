@@ -3124,7 +3124,7 @@
     "test/harness-integrity.bats": "a2707a1c435db88c57c56bcdc7eb9b588f195c0e70367c57852841fc81e28711",
     "test/headless-auth-selftest-cred-isolation.bats": "298323ac982ddd9a52c0c7f4e454db8580c6a4bf5832a325c70c87beaa7b10cf",
     "test/headless-auth-selftest-quota.bats": "ac3c3907465c9a018ed9ea9174db7abf322ab7777ffed1c91bdc09c585d888c7",
-    "test/hook-bindings-complete.bats": "45c3a67536cd1a67899bce98414badae98a2ff03f829e1203984dfd8d8a46ee8",
+    "test/hook-bindings-complete.bats": "a22d003763851dd57912a809db15530a48f846f9a671621f15087867c677a0c5",
     "test/hook-dispatch-wiring.bats": "231608e61cd64ec8c4b3d826fba768b4f3496f513e48282970b8ed6fe8a50b37",
     "test/hook-matcher-shape-invariant.bats": "242df4dd51ef9162d2d15cee4309455e9a12c9523185898280a375e0b6bb85e4",
     "test/hook-repoint-dualdir.bats": "7576b9971682edb5b960f17da0651b2e64498c0b9cb7580e8853818d1fd26ef8",
