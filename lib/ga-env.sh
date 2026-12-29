@@ -326,12 +326,13 @@ ga_init_env() {
   # Read through get_expected_binding_option_rows (lib/ga-config-hooks.sh), never directly.
   # queue-listener.sh: the host SIGTERMs an asyncRewake hook at its timeout → one hour above the listener's own lifetime
   # (scripts/atrium-queue.sh → LISTEN_LIFETIME_S); measured runs: scoped/shared-hook-capability-contract.md → 1c
-  # queue-permission-prompt.sh: the dialog, and the agent's next step, may wait for the hook → a short timeout, above the
-  # hook's own REPORT_DEADLINE_S
+  # queue-permission-prompt.sh: an agent's next step may wait for the hook → a short timeout, above the hook's own
+  # REPORT_DEADLINE_S; a prompt's call it may hold for the owner's answer → its HOST_LIMIT_S, above its longest hold and the
+  # steps around it
   EXPECTED_HOOK_BINDING_OPTIONS=(
     "SessionStart	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
     "Stop	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
-    "PermissionRequest	queue-permission-prompt.sh	{\"timeout\":10}"
+    "PermissionRequest	queue-permission-prompt.sh	{\"timeout\":43200}"
     "PostToolBatch	queue-permission-prompt.sh	{\"timeout\":10}"
     "Stop	queue-permission-prompt.sh	{\"timeout\":10}"
     "SubagentStop	queue-permission-prompt.sh	{\"timeout\":10}"

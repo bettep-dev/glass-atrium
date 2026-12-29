@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # queue-session.sh — the owner queue's session side, shared by the SessionStart / SessionEnd / Stop hooks and the
 # queue CLI so each has one owner: the register and deregister steps, the name refresh, the count line, the shadowing
-# check, the monitor reply framing, the item status sets and read, the awaiting marks, the turn record and the
-# wait-lock reader. Sourced, not executable; never reads the messaging token, and sends a pid, never a start time.
+# check, the monitor reply framing, the permission hook's questions about a held call, the item status sets and read, the
+# awaiting marks, the turn record and the wait-lock reader. Sourced, not executable; never reads the messaging token, and
+# sends a pid, never a start time.
 
 # An inherited _QUEUE_SESSION_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
 unset -v _QUEUE_SESSION_LOADED 2>/dev/null || true
@@ -49,6 +50,13 @@ readonly QUEUE_MCP_SERVER_NAME=atrium-queue
 readonly QUEUE_PROBE_DECLARED=1
 # the record's write time, in the transcript's own timestamp form → the turn-end check compares the two as strings
 readonly QUEUE_RECORD_TIME_SHAPE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
+# A held permission call. Its claim is the body of every question after the first, as this library writes it; the shape's
+# one group is the call's id. The monitor's own: monitor/src/server/queue/schemas.ts → CALL_DIGEST_HEADER and
+# heldCallClaimSchema (queue-session.bats compares them)
+readonly QUEUE_HELD_CALL_ROUTE=/api/queue/held-calls
+readonly QUEUE_CALL_DIGEST_HEADER=x-glass-atrium-call-digest
+readonly QUEUE_CALL_DIGEST_SHAPE='^[0-9a-f]{64}$'
+readonly QUEUE_CLAIM_SHAPE="^\\{\"id\":\"(${QUEUE_UUID_SHAPE:1:${#QUEUE_UUID_SHAPE}-2})\",\"nonce\":\"[A-Za-z0-9_-]{43}\"\\}\$"
 # space: the whitespace JS String.prototype.trim strips → a name the monitor would read as blank is never sent
 QUEUE_NAME_JQ="$(
   cat <<'JQ'
@@ -171,13 +179,6 @@ queue_send() {
   # lookup) assigns it from the install-time pin; every other caller resolves the live port as before.
   port="${QUEUE_PINNED_PORT:-}"
   [[ -n "${port}" ]] || port="$(atrium_monitor_port 2>/dev/null)" || return 1
-  local -a args=(--silent --connect-timeout "${QUEUE_CONNECT_TIMEOUT_S}" --max-time "${max_time}"
-    --request "${method}" --write-out '\n%{http_code}')
-  if [[ -n "${body}" ]]; then
-    # curl reads a stdin body itself → a body that must stay off every argument list never reaches one
-    [[ "${body}" != - ]] || body=@-
-    args+=(--header "content-type: ${type}" --data-binary "${body}")
-  fi
   if (($# > 0)); then
     # each value percent-encoded → no caller text shapes the query. Not curl's own work: its --get would send the body
     # as the query, and its --url-query is missing before curl 7.87
@@ -185,9 +186,24 @@ queue_send() {
       || return 1
     route+="?${query}"
   fi
+  queue_send_to "${port}" "${method}" "${route}" "${body}" "${max_time}" "${type}"
+}
+
+# <port> <method> <route> <body as queue_send takes it, or empty> <max seconds> <content type> [curl option…] → the reply of
+# the listener on that very port, in queue_send's form
+queue_send_to() {
+  local port="$1" method="$2" route="$3" body="$4" max_time="$5" type="$6"
+  shift 6
+  local -a args=(--silent --connect-timeout "${QUEUE_CONNECT_TIMEOUT_S}" --max-time "${max_time}"
+    --request "${method}" --write-out '\n%{http_code}')
+  if [[ -n "${body}" ]]; then
+    # curl reads a stdin body itself → a body that must stay off every argument list never reaches one
+    [[ "${body}" != - ]] || body=@-
+    args+=(--header "content-type: ${type}" --data-binary "${body}")
+  fi
   # -q first: no curlrc is read, so a config file cannot add a proxy, a second URL or an output file to this request.
   # --noproxy '*': a proxy variable in the environment never carries a loopback request off the machine.
-  curl -q --noproxy '*' "${args[@]}" "http://127.0.0.1:${port}${route}" 2>/dev/null
+  curl -q --noproxy '*' "${args[@]}" "$@" "http://127.0.0.1:${port}${route}" 2>/dev/null
 }
 
 # <queue_send reply> → its HTTP status
@@ -203,18 +219,95 @@ queue_get_reply_body() {
 # POST <route> <json body> [max seconds] → reply body on stdout; 2 and the reply body for a 4xx refusal; 1 and nothing
 # when unreachable, slow or failing.
 queue_post() {
-  local reply code
+  local reply
   # shellcheck disable=SC2310  # no reply → this function's own failure, never an errexit
   reply="$(queue_send POST "$1" "$2" "${3:-}")" || return 1
-  code="$(queue_get_reply_code "${reply}")"
+  queue_get_posted_body "${reply}"
+}
+
+# <queue_send reply to a POST> → its body; 2 and its body for a 4xx refusal; 1 and nothing for any other status
+queue_get_posted_body() {
+  local code
+  code="$(queue_get_reply_code "$1")"
   case "${code}" in
-    2??) queue_get_reply_body "${reply}" ;;
+    2??) queue_get_reply_body "$1" ;;
     4??)
-      queue_get_reply_body "${reply}"
+      queue_get_reply_body "$1"
       return 2
       ;;
     *) return 1 ;;
   esac
+}
+
+# The permission hook's three questions about the one call it waits on, each to the port it is given and no other.
+# - the call, its id and its one-time value reach a program on stdin alone; `local +x`, since a local else takes the export
+#   mark of an inherited name, and no here-string, which bash may keep in a file
+# - a reply is judged here → no text of it but the claim goes on
+# - status 1 for no reply or a failing monitor; 2 for a refusal, a reply in another form, or an argument in one
+
+# <port> <the call's digest>, its bytes on stdin → the claim of the call now held; with status 2 queue_get_refusal's word
+queue_open_held_call() {
+  local +x reply claim status=0
+  [[ "$2" =~ ${QUEUE_CALL_DIGEST_SHAPE} ]] || return 2
+  # shellcheck disable=SC2310  # the status goes on to the caller
+  reply="$(queue_post_held_call "$1" open application/octet-stream --header "${QUEUE_CALL_DIGEST_HEADER}: $2")" || status=$?
+  if ((status != 0)); then
+    queue_get_refusal "${reply}"
+    return "${status}"
+  fi
+  claim="$(printf '%s\n' "${reply}" | jq -c '{id, nonce}' 2>/dev/null)" || return 2
+  [[ "${claim}" =~ ${QUEUE_CLAIM_SHAPE} ]] || return 2
+  printf '%s\n' "${claim}"
+}
+
+# <the body of a refused opening> → full (no room for one more call) · off (answering is switched off); nothing for any other
+queue_get_refusal() {
+  local +x code
+  code="$(printf '%s\n' "$1" | jq -r .error 2>/dev/null)" || return 0
+  case "${code}" in
+    held_call_cap) printf 'full\n' ;;
+    answering_off) printf 'off\n' ;;
+    *) ;;
+  esac
+}
+
+# <port> <claim> → held (ask on) · answered (a deny waits to be collected) · gone (the monitor holds the call no longer)
+queue_ask_held_call() {
+  local +x reply state
+  [[ "$2" =~ ${QUEUE_CLAIM_SHAPE} ]] || return 2
+  # shellcheck disable=SC2310  # the status goes on to the caller
+  reply="$(printf '%s' "$2" | queue_post_held_call "$1" ask application/json)" || return
+  state="$(printf '%s\n' "${reply}" | jq -c '[.isHeld, .hasAnswer]' 2>/dev/null)" || return 2
+  case "${state}" in
+    '[true,false]') printf 'held\n' ;;
+    '[true,true]') printf 'answered\n' ;;
+    '[false,false]') printf 'gone\n' ;;
+    *) return 2 ;;
+  esac
+}
+
+# <port> <claim> <the call's digest> → 0 only when the monitor handed out the deny of this very call, which it does once.
+# The digest is the caller's own, taken over the bytes it sent.
+queue_collect_held_call() {
+  local +x reply release id
+  [[ "$3" =~ ${QUEUE_CALL_DIGEST_SHAPE} && "$2" =~ ${QUEUE_CLAIM_SHAPE} ]] || return 2
+  id="${BASH_REMATCH[1]}"
+  # shellcheck disable=SC2310  # the status goes on to the caller
+  reply="$(printf '%s' "$2" | queue_post_held_call "$1" collect application/json)" || return
+  release="$(printf '%s\n' "${reply}" | jq -c '[.id, .digest, .answer]' 2>/dev/null)" || return 2
+  [[ "${release}" == "[\"${id}\",\"$3\",\"deny\"]" ]] || return 2
+}
+
+# <port> <question> <content type> [curl option…], the body on stdin → the reply's body, with queue_post's statuses
+queue_post_held_call() {
+  local +x reply port="$1" question="$2"
+  # a request to an empty port goes to port 80
+  [[ "${port}" =~ ^[1-9][0-9]{0,4}$ ]] || return 2
+  # never "${@:3}": bash 3.2 makes one word of it where the caller's IFS holds no space
+  shift 2
+  # shellcheck disable=SC2310  # no reply → this function's own failure, never an errexit
+  reply="$(queue_send_to "${port}" POST "${QUEUE_HELD_CALL_ROUTE}/${question}" - "${QUEUE_MAX_TIME_S}" "$@")" || return 1
+  queue_get_posted_body "${reply}"
 }
 
 # <text> → the name the monitor accepts: control characters as spaces, trimmed, cut to QUEUE_NAME_MAX; nothing when blank

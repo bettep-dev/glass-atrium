@@ -451,7 +451,7 @@ build_monitor() {
   # bare node_modules/ dir check) catches a partially-populated tree. DUPLICATED verbatim
   # in lib/ga-core.sh run_bootstrap (CLI copy) — see that copy's note; a shared helper is
   # not worth the indirection for a one-line snippet whose failure terminal diverges.
-  (cd -- "${GA_ROOT}/monitor" && { [[ -x node_modules/.bin/tsc ]] || npm ci; } && npm run build) || {
+  (cd -- "${GA_ROOT}/monitor" && { [[ -x node_modules/.bin/tsc ]] || { npm ci && set_digest_record monitor-packages; }; } && npm run build) || {
     printf 'FATAL: monitor build failed (npm run build) — see output above\n' >&2
     return "${BOOTSTRAP_EXIT_BUILD}"
   }

@@ -76,6 +76,54 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   [[ ! -s "${REC}" ]] || { echo "the renderer reached systemctl"; cat "${REC}"; return 1; }
 }
 
+@test "the monitor's unit starts Node with its debugger shut, for the signal and for an option from outside" {
+  run bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  local start
+  start="$(grep '^ExecStart=' "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service")"
+  # Node reads an option only in front of the file it runs
+  [[ "${start}" == *'/node" "--disable-sigusr1" "--no-inspect" "'*'/dist/server/main.js"' ]] || { echo "${start}"; return 1; }
+}
+
+# What the monitor's unit does with its environment, sorted: NAME=given, NAME= for an empty value, "NAME taken away".
+get_unit_environment() {
+  local unit="${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"
+  {
+    sed -nE -e 's/^Environment="([^=]+)="$/\1=/p' -e 's/^Environment="([^=]+)=.+"$/\1=given/p' "${unit}"
+    sed -n 's/^UnsetEnvironment=//p' "${unit}" | tr ' ' '\n' | sed -e 's/$/ taken away/'
+  } | sort
+}
+
+@test "the monitor's unit holds its own variables alone, and takes away each of the loader's, Node's and OpenSSL's that it has no use for" {
+  local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
+  local taken=(
+    LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD
+    NODE_COMPILE_CACHE NODE_DEBUG NODE_DEBUG_NATIVE NODE_ICU_DATA NODE_NO_WARNINGS NODE_PATH NODE_PENDING_DEPRECATION
+    NODE_PRESERVE_SYMLINKS NODE_PRESERVE_SYMLINKS_MAIN NODE_REDIRECT_WARNINGS NODE_SKIP_PLATFORM_CHECK
+    NODE_TLS_REJECT_UNAUTHORIZED NODE_V8_COVERAGE
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
+  )
+  for name in "${taken[@]}"; do outside+=("${name}=/srv/outside"); done
+  # The system's loader ends a process whose inserted library is not there, so this one is given a library that is.
+  outside+=(DYLD_INSERT_LIBRARIES=/usr/lib/libSystem.B.dylib)
+  run env "${outside[@]}" bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  expected="$({ printf '%s=given\n' "${given[@]}"; echo NODE_OPTIONS=; printf '%s taken away\n' "${taken[@]}"; } | sort)"
+  found="$(get_unit_environment)"
+  [[ "${found}" == "${expected}" ]] || { diff <(echo "${expected}") <(echo "${found}"); return 1; }
+}
+
+@test "the monitor's unit and its plist shut the same variables of Node and OpenSSL" {
+  local unit plist
+  bash "${RENDERER}" 2>/dev/null
+  bash "${GA}/scripts/render-launchd-plists.sh" 2>/dev/null
+  # Whatever is not the loader's, whose names differ by system
+  unit="$(get_unit_environment | sed -nE -e '/^LD_/d' -e 's/(=| taken away)$//p' | sort)"
+  plist="$(grep -B1 '<string></string>' "${GA_PLIST_OUT}/com.glass-atrium.monitor.plist" \
+    | sed -nE -e '/<key>DYLD_/d' -e 's/.*<key>([^<]+)<.*/\1/p' | sort)"
+  [[ -n "${unit}" && "${unit}" == "${plist}" ]] || { diff <(echo "${unit}") <(echo "${plist}"); return 1; }
+}
+
 @test "the renderer roster mirrors LAUNCHD_JOBS" {
   local rendered
   rendered="$(sed -n '/^readonly -a JOBS=(/,/^)/{/^  /p;}' "${RENDERER}" | tr -d ' ')"

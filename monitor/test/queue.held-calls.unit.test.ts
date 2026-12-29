@@ -466,7 +466,6 @@ describe("closes", () => {
     { reason: "listing", close: ({ store, closing }) => store.close(closing.id, "listing") },
     { reason: "unconfirmed", close: ({ store, closing }) => store.close(closing.id, "unconfirmed") },
     { reason: "press", close: ({ store, closing }) => store.close(closing.id, "press") },
-    { reason: "session_end", close: ({ store, closing }) => store.close(closing.id, "session_end") },
   ];
   for (const { reason, close } of closers) {
     test(`by ${reason}: the call is gone for its hook, counted and reported once under that reason, and another agent's stays as it was`, () => {
@@ -799,7 +798,6 @@ describe("a press that is refused", () => {
     { reason: "newer_call", code: "held_call_closed" },
     { reason: "listing", code: "held_call_closed" },
     { reason: "unconfirmed", code: "held_call_closed" },
-    { reason: "session_end", code: "held_call_closed" },
     { reason: "lapse", code: "held_call_not_asking" },
     { reason: "press", code: "held_call_pressed" },
   ];

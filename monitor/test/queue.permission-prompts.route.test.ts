@@ -94,6 +94,12 @@ describe("an opened report", () => {
     assert.deepEqual([report?.agent, report?.calls.map((call) => [call.tool, call.target, call.isWithheld])], [TEAMMATE, [["Bash", "npm", false]]]);
   });
 
+  test("keeps the hook's word for why it holds no call", async () => {
+    const sessionId = createSessionId();
+    const response = await post(OPENED, buildOpened(sessionId, { unheldReason: "foreign_hook" }));
+    assert.deepEqual([response.statusCode, findReports(sessionId)[0]?.calls.map((call) => call.unheldReason)], [200, ["foreign_hook"]]);
+  });
+
   test("shows a path under the monitor's own home by its last two parts", async () => {
     const sessionId = createSessionId();
     await post(OPENED, buildOpened(sessionId, { tool: "Write", target: `${homedir()}/work/harbor/src/server.ts` }));
@@ -218,7 +224,7 @@ describe("text the monitor withholds", () => {
     await findAuditRows(sessionId, 1);
     const ended = await post(ENDED, { sessionId, agentId: null });
     await findAuditRows(sessionId, 2);
-    const held = await post(OPENED, buildOpened(sessionId, { target: CREDENTIAL }));
+    const held = await post(OPENED, buildOpened(sessionId, { target: CREDENTIAL, unheldReason: CREDENTIAL }));
     const audited = await findAuditRows(sessionId, 3);
     const earlierRefusals = await findAuditRows("-", 0);
     const refused = [

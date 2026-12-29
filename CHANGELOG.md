@@ -168,6 +168,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its item goes when the agent goes on. Only sessions started after the update
   report their prompts. If none ever appears, run glass-atrium doctor: it says
   when the monitor's port is not recorded. On Linux it is not tested yet.
+- `glass-atrium queue-answer on <deny | deny-and-allow>`, `port`, `off` and
+  `final-off` set whether a permission prompt may be answered from the Queue
+  page. The page has no button for it yet, so every prompt is still answered at
+  the terminal. Off until you switch it on, and macOS only; all but `off` ask
+  for the administrator password.
 - `glass-atrium doctor` names each of your settings files, and each project
   settings file of the directory it runs in, that binds a `PermissionRequest`
   hook which is not Glass Atrium's, with the number of such hooks and never
@@ -1236,6 +1241,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The definition of the monitor's background job shuts out the variables of the
+  system's loader, Node and OpenSSL that the monitor has no use for: the launchd
+  plist gives each an empty value, the systemd unit takes each away
+  (`MONITOR_EMPTY_VARIABLES` and `MONITOR_UNSET_VARIABLES` in the two renderers
+  hold the names). A network's own trust files and proxy settings stay the
+  host's to set. Run `glass-atrium reload-launchd` to load the new definition.
 - `scripts/pii-scan.sh` prints only the path and line number of each hit in a
   file, credential or machine pattern, in the tracked tree as in a directory. It
   reads file names and lines as bytes, whatever the locale. It uses this machine's
