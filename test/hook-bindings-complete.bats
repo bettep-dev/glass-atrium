@@ -51,6 +51,12 @@ drive_engine() {
   ' _ "${GA}" "$@" 2>&1
 }
 
+# <event> <hook> → the binding options the engine holds for the pair, nothing for a pair without any
+get_binding_options() {
+  drive_engine get_expected_binding_option_rows \
+    | awk -F '\t' -v event="$1" -v hook="$2" '$1 == event && $2 == hook { print $3 }'
+}
+
 @test "membership: every security-critical hook is bound in EXPECTED_HOOK_BINDINGS" {
   local name basename_field rest found missing="" rows
   rows="$(array_rows)"
@@ -100,14 +106,13 @@ drive_engine() {
 }
 
 @test "the queue listener is bound asyncRewake on SessionStart and Stop, with a timeout its own lifetime ends inside" {
-  local rows lifetime poll_s max_s event options bad=""
-  rows="$(drive_engine get_expected_binding_option_rows)"
+  local lifetime poll_s max_s event options bad=""
   # the CLI's own constants: the host SIGTERMs the hook at the timeout, so the last poll must end before it
   lifetime="$(sed -n 's/^readonly LISTEN_LIFETIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
   poll_s="$(sed -n 's/^readonly WAIT_POLL_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
   max_s="$(sed -n 's/^readonly CLI_MAX_TIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
   for event in SessionStart Stop; do
-    options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-listener.sh" { print $3 }' <<<"${rows}")"
+    options="$(get_binding_options "${event}" queue-listener.sh)"
     jq -e --argjson floor "$((lifetime + poll_s + max_s))" '.asyncRewake == true and .timeout > $floor' \
       <<<"${options}" >/dev/null 2>&1 || bad="${bad} ${event}:${options:-unbound}"
   done
@@ -163,9 +168,8 @@ ROWS
     return 1
   }
   deadline="$(sed -n 's/^readonly REPORT_DEADLINE_S=\([0-9]*\)$/\1/p' "${GA}/hooks/queue-permission-prompt.sh")"
-  rows="$(drive_engine get_expected_binding_option_rows)"
   for event in PermissionRequest PostToolBatch Stop SubagentStop; do
-    options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-permission-prompt.sh" { print $3 }' <<<"${rows}")"
+    options="$(get_binding_options "${event}" queue-permission-prompt.sh)"
     jq -e --argjson deadline "${deadline:-null}" '$deadline != null and keys == ["timeout"] and .timeout > $deadline' <<<"${options}" >/dev/null 2>&1 || {
       echo "${event}: deadline=${deadline} options=${options:-none}"
       return 1
@@ -176,8 +180,7 @@ ROWS
 @test "the prompt's binding ends the permission hook where the hook counts on it, behind its longest hold and the steps around it" {
   local constants limit
   constants="$(grep -E '^readonly [A-Z_]+_S=' "${GA}/hooks/queue-permission-prompt.sh")"
-  limit="$(drive_engine get_expected_binding_option_rows \
-    | awk -F '\t' '$1 == "PermissionRequest" && $2 == "queue-permission-prompt.sh" { print $3 }' | jq .timeout)"
+  limit="$(get_binding_options PermissionRequest queue-permission-prompt.sh | jq .timeout)"
   # ahead of the hold the step of the report; behind its last look at the clock one more pause and ask, or the collect, and a
   # report still owed
   # shellcheck disable=SC2016  # the hook's own constants, expanded in the shell that reads them
