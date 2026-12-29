@@ -239,8 +239,8 @@ describe("a raise", () => {
   });
   afterEach(() => restoreEnv("HOME", FORMER.HOME));
 
-  const getRaise = (): Record<string, string> =>
-    Object.fromEntries(readFileSync(path.join(entriesPath, RAISE_FILE), "utf8").trimEnd().split("\n").map((line) => line.split("=") as [string, string]));
+  const getRaise = (file = RAISE_FILE): Record<string, string> =>
+    Object.fromEntries(readFileSync(path.join(entriesPath, file), "utf8").trimEnd().split("\n").map((line) => line.split("=") as [string, string]));
 
   test("is one file of the entry's own start and a time behind every raise of the line, for the user alone", async () => {
     const later = Date.now() + 60_000;
@@ -338,6 +338,34 @@ describe("a raise", () => {
       assert.deepEqual(getFiles(), before);
     });
   }
+
+  test("a call pressed again behind another one goes ahead of it, though all three presses share one look", async () => {
+    const provider = new WaitingLineProvider(writeScript(getListingBody(WAITING)));
+    const other = { lock: "heavy", project: "harbor", since: SINCE.first };
+    // both raises of the one call go to one file: written at the same time, either could be the one that stays
+    for (let round = 1; round <= 20; round += 1) {
+      await Promise.all([RAISED, other, RAISED].map((target) => provider.putRaise(target)));
+      assert.ok(Number(getRaise().raised) > Number(getRaise("raise-0000000008-812").raised), `round ${round}`);
+    }
+  });
+
+  test("one that could not be written does not stop the next one", async () => {
+    const provider = new WaitingLineProvider(writeScript(getListingBody(WAITING)));
+    renameSync(entriesPath, `${entriesPath}-moved`);
+    await assert.rejects(provider.putRaise(RAISED), QueueEnvironmentError);
+    renameSync(`${entriesPath}-moved`, entriesPath);
+    await provider.putRaise(RAISED);
+    assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
+  });
+
+  test("the second of two presses that share one look is refused when no later time is left, never written with the first one's", async () => {
+    const listing = WAITING.replace("raised=1798006776123", `raised=${Number.MAX_SAFE_INTEGER}`);
+    const provider = new WaitingLineProvider(writeScript(getListingBody(listing)));
+    const first = provider.putRaise(RAISED);
+    await assert.rejects(provider.putRaise({ lock: "release", project: null, since: SINCE.third }), QueueEnvironmentError);
+    await first;
+    assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
+  });
 
   describe("from the page", () => {
     let app: FastifyInstance;
@@ -444,6 +472,19 @@ describe("the repository's own script", () => {
     await waitForLine(provider, ({ waiting }) => waiting.length === 2);
     await assert.rejects(provider.putRaise(orchard), { code: "not_waiting" });
     assert.deepEqual(getShown(await provider.getLineOrThrow()), [HOLDERS, [["demo", 1, "meadow"], ["demo", 2, "harbor"]]]);
+  });
+
+  test("of two presses that share one look at the line the later one stands first", async (t) => {
+    await start("atrium", ["sleep", "60"], ({ holders }) => holders.length === 1);
+    await start("harbor", ["true"], ({ waiting }) => waiting.length === 1);
+    const { line } = await start("meadow", ["true"], ({ waiting }) => waiting.length === 2);
+    const [harbor, meadow] = line.waiting;
+    assert.ok(harbor && meadow);
+
+    // the clock gives both presses one time, and among equal ones harbor's earlier arrival would decide
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    await Promise.all([provider.putRaise(harbor), provider.putRaise(meadow)]);
+    assert.deepEqual((await provider.getLineOrThrow()).waiting.map(({ project }) => project), ["meadow", "harbor"]);
   });
 
   test("a raise goes ahead of the latest one the script reads or is refused, and never stands behind it unsaid", async () => {

@@ -89,6 +89,10 @@ export class WaitingLineProvider {
   private running: Promise<string> | null = null;
   /** The listing that ran while a raise was written: it may lack the raise → it answers nobody. */
   private outdated: Promise<string> | null = null;
+  /** The latest time a raise got here: a look begun before that raise was written does not show it. */
+  private lastRaised = 0;
+  /** The writes of the raises, one after another: two raises of one call go to one file, where the later one has to stay. */
+  private writing: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly scriptPath: string,
@@ -115,14 +119,26 @@ export class WaitingLineProvider {
     try {
       const entry = entries.filter(({ lock, project, since }) => lock === target.lock && project === target.project && since === target.since).at(-1);
       if (entry === undefined) throw new QueueRequestError(409, "not_waiting", "this entry is no longer waiting");
-      // a clock that was set back would put this raise behind an earlier one
-      await createRaiseOrThrow(entry, Math.max(Date.now(), ...entries.map(({ raised }) => raised + 1)));
+      const raised = this.createTimeOrThrow(entries);
+      const write = () => createRaiseOrThrow(entry, raised);
+      // behind a failed write too
+      this.writing = this.writing.then(write, write);
+      await this.writing;
       this.outdated = this.running;
       return { lock: entry.lock, entry: entry.entry };
     } finally {
       // a refusal too: the kept answer still shows the call that is gone
       this.kept.reset();
     }
+  }
+
+  /** Later than every raise of the line and every time given here, whatever the clock says: it may have been set back, or stand at the same millisecond. */
+  private createTimeOrThrow(entries: readonly RaisableEntry[]): number {
+    const raised = Math.max(Date.now(), this.lastRaised + 1, ...entries.map((entry) => entry.raised + 1));
+    // past the safe integers one more is the same number → refused, never written as a tie
+    if (raised === this.lastRaised) throw new QueueEnvironmentError("no later time is left for a raise", { cause: raised });
+    this.lastRaised = raised;
+    return raised;
   }
 
   private async readOrThrow<T>(getParsed: (text: string) => T): Promise<T> {
