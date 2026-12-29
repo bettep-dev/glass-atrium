@@ -472,7 +472,8 @@ await_answer() {
 }
 
 # → 0 while the session's process runs: past its end nobody takes a deny, and the hook would hold a place at the monitor for
-# hours. One that ended stays listed until its parent has seen it. Asked every round → no other process gets the number unseen.
+# hours. One that ended stays listed until its parent has seen it. Asked every round: a number the system gives out anew within
+# one round goes unnoticed, and the hold then ends at its other limits.
 is_host_running() {
   local state
   state="$(/bin/ps -o stat= -p "${CLAUDE_PID:-}")" || return 1
