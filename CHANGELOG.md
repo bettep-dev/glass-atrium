@@ -1276,6 +1276,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   users can log in to PostgreSQL without a password. SECURITY.md names the kept
   `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
   says that its support has ended.
+- On the way back to the menu, an install or uninstall lists each step that
+  warned, with its number of warnings and the log to read them in, a file only
+  you can open. An indented `FATAL:` line below a warning is shown as an error.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for

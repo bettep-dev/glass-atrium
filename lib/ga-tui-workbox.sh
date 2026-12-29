@@ -135,12 +135,45 @@ _classify_reprint_live() {
   redraw_install_progress "${CLASSIFY_LIVE_GLYPH}" "${CLASSIFY_LIVE_COUNTER}" "${CLASSIFY_LIVE_LABEL}" "${STEP_SUPPRESSED_COUNT}"
 }
 
+# _is_warning_line — the one list of lines a step prints as a warning; $1 = the line without its indent.
+# Whole marks only, never a word of the text: a healthy line may quote it. A bare WARNING: is also how pip opens
+# its routine advice, so of those only the launchd retirement's own lines count.
+_is_warning_line() {
+  case "$1" in
+    WARN:* | warn:* | warn\ * | COLLISION:* | skip\ \(foreign* | WARNING:\ retire*) return 0 ;;
+    # the mark behind its script's name, as in `uninstall: warn:` or `[oss-db-setup] WARN:`
+    *[]:]\ WARN:* | *[]:]\ WARNING:* | *[]:]\ warn:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# _keep_warned_log — copy a panel step's log for the user alone (mktemp: mode 0600) and note its warnings for the
+# return to the menu. The note holds the step's label, the count and the copy's path, never a line of the log.
+# $1 = the step's log · $2 = its warning count.
+_keep_warned_log() {
+  local copy sentence="$2 warning(s) in this step."
+  if { copy="$(mktemp "${TMPDIR:-/tmp}/ga-warn.XXXXXX")" && cat -- "$1" >"${copy}"; } 2>/dev/null; then
+    sentence="${sentence} Read them in ${copy}."
+  else
+    delete_temp_file "${copy}"
+    sentence="${sentence} Their log could not be kept."
+  fi
+  STEP_WARNING_NOTES+="${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${sentence}"$'\n'
+}
+
 classify_step_log() {
   local log_file="$1"
   STEP_SUPPRESSED_COUNT=0
   [[ -f "${log_file}" ]] || return 0
-  local line trimmed is_in_warning=false
+  local line trimmed is_in_warning=false warnings=0
   while IFS= read -r line || [[ -n "${line}" ]]; do
+    # classify on a leading-whitespace-trimmed copy (wire_hooks indents its per-item
+    # `  skip (already wired)` / `  wired:` lines, so prefix matches must ignore indent).
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    # PANEL mode counts a warning by its mark alone → one that quotes an error word counts too
+    if [[ "${CLASSIFY_PANEL}" == "true" ]] && _is_warning_line "${trimmed}"; then
+      warnings=$((warnings + 1))
+    fi
     # GA_VERBOSE firehose: every line LIVE-DIM, no classification (current behavior).
     if [[ "${GA_VERBOSE:-}" == "1" ]]; then
       printf '\r\033[2K      %s\n' "$(c "${C_DIM}" "${line}")" >"${TTY}"
@@ -153,16 +186,19 @@ classify_step_log() {
       STEP_SUPPRESSED_COUNT=$((STEP_SUPPRESSED_COUNT + 1))
       continue
     fi
-    # classify on a leading-whitespace-trimmed copy (wire_hooks indents its per-item
-    # `  skip (already wired)` / `  wired:` lines, so prefix matches must ignore indent).
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    # WARN: opens a warning; the indented lines right below it belong to it
+    # WARN: opens a warning; the indented lines right below it belong to it, up to an error. Every
+    # line of a warning, and one with another warning mark, takes the WARN: mark for the case below.
     if [[ "${trimmed}" == WARN:* ]]; then
       is_in_warning=true
+    elif [[ "${trimmed}" == FATAL:* ]]; then
+      is_in_warning=false
     elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
       trimmed="WARN: ${trimmed}"
     else
       is_in_warning=false
+      if _is_warning_line "${trimmed}"; then
+        trimmed="WARN: ${trimmed}"
+      fi
     fi
     case "${trimmed}" in
       # 1 LIVE-LOUD — errors (red glyph carrier, not color-alone).
@@ -171,7 +207,7 @@ classify_step_log() {
         _classify_reprint_live
         ;;
       # 1 LIVE-LOUD — warnings (literal `!` carrier).
-      WARN:* | warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*)
+      WARN:*)
         printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
         _classify_reprint_live
         ;;
@@ -197,6 +233,7 @@ classify_step_log() {
         ;;
     esac
   done <"${log_file}"
+  [[ "${warnings}" -eq 0 ]] || _keep_warned_log "${log_file}" "${warnings}"
   return 0
 }
 
@@ -587,7 +624,12 @@ enter_run_state() {
 # enter_nav_state — the un-dim / return-to-nav transition (REDRAW_MODEL): clear WORK_STATE to nav +
 # MENU_DIMMED=false, then full-frame redraw. The box reverts to the selected item's description + the
 # bottom row to the move/select/quit legend; the full clear leaves no doubled keyhint / leftover status / orphan rail.
+# The warnings of the run that just ended come first, once, on the normal screen: a log's path is wider than the box.
 enter_nav_state() {
+  if [[ -n "${STEP_WARNING_NOTES:-}" ]]; then
+    _run_cooked _tui_ask printf '%s\n' "${STEP_WARNING_NOTES}"
+    STEP_WARNING_NOTES=""
+  fi
   WORK_STATE=nav
   MENU_DIMMED=false
   redraw_frame_inplace
