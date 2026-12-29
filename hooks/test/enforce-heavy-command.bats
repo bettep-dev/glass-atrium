@@ -179,7 +179,10 @@ assert_judged() {
     'empty places|" ,, bats ,"|bats x.bats|moderate heat' \
     'empty places, another command|" ,, bats ,"|ls|silent' \
     'none|"none"|bats x.bats|silent' \
-    'a form that is no such list|["bats", "npm test"]|npm test|silent' \
+    'an array|["make check"]|npm test|moderate heat' \
+    'an array over more than one line|[|bats x.bats|moderate heat' \
+    "in single quotes, first entry|'make check, scripts/slow.sh'|make check|moderate heat" \
+    "in single quotes, last entry|'make check, scripts/slow.sh'|./scripts/slow.sh|moderate heat" \
     'no value|""|bats x.bats|moderate heat'; do
     IFS='|' read -r name line command answer <<<"${row}"
     printf '[load_limit]\nheavy_commands = %s\n' "${line}" >"${ATRIUM_CONFIG_TOML}"

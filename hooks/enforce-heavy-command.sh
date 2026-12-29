@@ -45,7 +45,10 @@ root="$(cd -- "${_HOOK_UTILS_SCRIPTS_LIB}/../.." && pwd)"
 [[ -x "${root}/scripts/ga-wait.sh" ]] || exit 0
 
 heavy="$(atrium_toml_get '[load_limit]' heavy_commands)"
-[[ -n "${heavy}" ]] || heavy="$(ATRIUM_CONFIG_TOML="${root}/config.toml.example" atrium_toml_get '[load_limit]' heavy_commands)"
+# quotes left in the value are TOML's, no part of an entry; an array is no list the judge can read
+heavy="${heavy//[\"\']/}"
+[[ -n "${heavy}" && "${heavy}" != \[* ]] \
+  || heavy="$(ATRIUM_CONFIG_TOML="${root}/config.toml.example" atrium_toml_get '[load_limit]' heavy_commands)"
 # 2>/dev/null: a traceback could carry a part of the command
 run_with_deadline "${JUDGE_SECS}" python3 -I -S "${BASH_SOURCE%/*}/lib/heavy_command.py" "${heavy}" \
   <<<"${command}" 2>/dev/null || exit 0
