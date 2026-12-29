@@ -139,7 +139,7 @@ const HELD_CALL_LINES = [
   "POST /api/queue/owner/held-calls/:id/press page",
 ];
 // the waiting-line read's row appended after the held-call rows
-const WAITING_LINE_CID = "2026-12-29T2023_row-l318_a1";
+const WAITING_LINE_CID = "2026-12-29T2018_sec-l318-row_a678";
 const SIGNED_WAITING_LINE_LINE = "GET /api/queue/owner/line page";
 // eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
 const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
@@ -587,7 +587,7 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the run that entered the waiting-line reason", () => {
+  test("the latest sign-off names the reviewer and the read of the waiting-line reason it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
     assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [WAITING_LINE_CID] });
   });

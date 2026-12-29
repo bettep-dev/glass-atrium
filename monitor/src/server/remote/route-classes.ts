@@ -111,7 +111,7 @@ const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
 // the five held-call rows appended after row 125 and three owner-read reasons re-signed in place for them → the 125-row digest still verifies as its prefix
 const HELD_CALLS_CID = "2026-12-27T1702_q933-sign7_bbcb";
 // the waiting-line read's row appended after row 130 → the 130-row digest still verifies as its prefix
-const WAITING_LINE_CID = "2026-12-29T2023_row-l318_a1";
+const WAITING_LINE_CID = "2026-12-29T2018_sec-l318-row_a678";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -984,7 +984,10 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // row 131 GET /api/queue/owner/line appended, class page, its reason the ruled text word for word
     // every earlier row carried unchanged in route, class, order and reason, so the 130-row digest of the entry before it still verifies as its prefix
     // the security read of 2026-12-29 ruled the class page, corrected seven clauses of the proposed reason and ruled the corrected text true of the code as read; the owner approved it the same day
-    // the id is the build run's, which entered the row
+    // conditions of this sign-off, under which the class page holds; the ruling set all three, N1-N3 is this entry's own numbering — a later change that breaks one needs a new sign-off:
+    // N1 no stored copy of an answer: queue-owner.ts → NO_COPY_HEADERS (private, no-store) on every answer of the handler on the Mac, remote/gate.ts → setRemoteHeaders (no-store) on every answer to a device
+    // N2 of a lock's or a project's name the last path part alone leaves the server, cut to 64 characters, with a mark in place of each control or invisible character: waiting-line.ts → shownName
+    // N3 every other field of the script's answer, a record's process and file among them, is dropped: waiting-line.ts → recordSchema, which keeps state, lock, project, since and a waiting call's place
     cids: [WAITING_LINE_CID],
     rowCount: 131,
     sha256: "f8d81e2c0edfc616a4050876bdac2829834a567420074a7edfc5af3675ecdae8",
