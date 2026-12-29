@@ -172,3 +172,22 @@ ROWS
     }
   done
 }
+
+@test "the prompt's binding ends the permission hook where the hook counts on it, behind its longest hold and the steps around it" {
+  local constants limit
+  constants="$(grep -E '^readonly [A-Z_]+_S=' "${GA}/hooks/queue-permission-prompt.sh")"
+  limit="$(drive_engine get_expected_binding_option_rows \
+    | awk -F '\t' '$1 == "PermissionRequest" && $2 == "queue-permission-prompt.sh" { print $3 }' | jq .timeout)"
+  # ahead of the hold the step of the report; behind its last look at the clock one more pause and ask, or the collect, and a
+  # report still owed
+  # shellcheck disable=SC2016  # the hook's own constants, expanded in the shell that reads them
+  run bash -c "set -eu
+${constants}"'
+    around=$((2 * REPORT_DEADLINE_S + 3 * ASK_PACE_S))
+    echo "the binding: $1 s; the hook: a limit of ${HOST_LIMIT_S} s, a hold of ${HOLD_MAX_S} s, ${around} s around it"
+    (($1 == HOST_LIMIT_S && HOST_LIMIT_S > HOLD_MAX_S + around))' _ "${limit}"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+}

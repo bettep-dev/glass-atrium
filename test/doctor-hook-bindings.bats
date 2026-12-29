@@ -148,7 +148,7 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-session-deregister.sh" } ] }
     ],
     "PermissionRequest": [
-      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 43200 } ] }
     ]
   }
 }

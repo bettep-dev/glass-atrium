@@ -58,9 +58,11 @@ readonly CALL_MAX_BYTES=1048576
 readonly ANSWER_FILE=/private/etc/glass-atrium/answer-settings
 # where the host reads an administrator's settings on macOS and on Linux
 readonly MANAGED_FOLDERS=('/Library/Application Support/ClaudeCode' /etc/claude-code)
-# The longest hold a host was seen to wait out is twelve hours; the five minutes less are for this hook's steps ahead of the
-# hold and for its last questions.
-readonly HOLD_MAX_S=42900
+# where the host ends this hook on a prompt: lib/ga-env.sh → EXPECTED_HOOK_BINDING_OPTIONS; test/hook-bindings-complete.bats
+# compares the two. No host was seen to wait out a hold longer than these twelve hours.
+readonly HOST_LIMIT_S=43200
+# the longest hold; the five minutes less are for this hook's steps ahead of it and for its last questions
+readonly HOLD_MAX_S=$((HOST_LIMIT_S - 300))
 # From one ask to the next, however long each takes, and the most any question may take. No shorter than the monitor's
 # CONFIRM_MS (HELD_CALL_LIMIT) → the first ask already hears that an agent in the background was let go, whose prompt opens
 # only after this hook.

@@ -1121,7 +1121,8 @@ put_clock() {
 # start_answering, with a hold of a minute at most → a hook that never lets go fails its row
 start_bounded() {
   start_answering
-  set_hook_text HOLD_MAX_S=42900 HOLD_MAX_S=60
+  # shellcheck disable=SC2016  # the text of the hook
+  set_hook_text 'HOLD_MAX_S=$((HOST_LIMIT_S - 300))' HOLD_MAX_S=60
 }
 
 # start_bounded, with short pauses, and the asks, the collect and the clock of the hold in the row's hands
