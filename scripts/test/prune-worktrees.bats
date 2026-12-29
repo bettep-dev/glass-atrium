@@ -317,15 +317,15 @@ is_registered() {
 }
 
 @test "--apply keeps a worktree while a program this account started runs under another account in a folder it cannot read" {
-  local first=99999999 second=99999998 row name rows cwd named wt n=0
-  local -a table=(
-    "started by this account|${first} $$ 4242421 dbowner||1 process(es) this account started under another account: pid=${first} account=dbowner)"
-    "started by one that was|${first} $$ 4242421 dbowner\n${second} ${first} 4242422 worker||2 process(es) this account started under another account: pid=${first} account=dbowner pid=${second} account=worker)"
-    "lsof names the refusal in place of the folder|${first} $$ 4242421 dbowner|p${first}\nfcwd\nn/proc/${first}/cwd (readlink: Permission denied)|pid=${first} account=dbowner)"
-  )
+  local row name rows cwd count named wt n=0
   stand_in_foreign_processes
+  local -a table=(
+    "started by this account|${FOREIGN_PID} $$ 4242421 dbowner||1|pid=${FOREIGN_PID} account=dbowner"
+    "started by one that was|${FOREIGN_PID} $$ 4242421 dbowner\n99999998 ${FOREIGN_PID} 4242422 worker||2|pid=${FOREIGN_PID} account=dbowner pid=99999998 account=worker"
+    "lsof names the refusal in place of the folder|${FOREIGN_PID} $$ 4242421 dbowner|p${FOREIGN_PID}\nfcwd\nn/proc/${FOREIGN_PID}/cwd (readlink: Permission denied)|1|pid=${FOREIGN_PID} account=dbowner"
+  )
   for row in "${table[@]}"; do
-    IFS='|' read -r name rows cwd named <<<"${row}"
+    IFS='|' read -r name rows cwd count named <<<"${row}"
     n=$((n + 1))
     wt="$(add_worktree "row${n}")"
     printf '%b\n' "${rows}" >"${PW_TMP}/foreign.ps"
@@ -335,7 +335,7 @@ is_registered() {
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
     [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
-    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot read the folder of "*"${named}"* ]] \
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot read the folder of ${count} process(es) this account started under another account: ${named})"* ]] \
       || { echo "${name}: number or account not named: ${output}"; return 1; }
     [[ $'\n'"${output}" != *$'\n'ERROR* ]] || { echo "${name}: ERROR line for a handled answer: ${output}"; return 1; }
   done
@@ -343,11 +343,11 @@ is_registered() {
 
 @test "--apply removes a worktree beside a program of another account it can place elsewhere or did not start, and says what it cannot see" {
   local row name rows cwd wt n=0
-  local -a table=(
-    'a service with no parent of this account|99999999 1 4242421 dbowner|'
-    "its folder reads as another one|99999999 $$ 4242421 dbowner|p99999999\nfcwd\nn/var/empty"
-  )
   stand_in_foreign_processes
+  local -a table=(
+    "a service with no parent of this account|${FOREIGN_PID} 1 4242421 dbowner|"
+    "its folder reads as another one|${FOREIGN_PID} $$ 4242421 dbowner|p${FOREIGN_PID}\nfcwd\nn/var/empty"
+  )
   for row in "${table[@]}"; do
     IFS='|' read -r name rows cwd <<<"${row}"
     n=$((n + 1))
