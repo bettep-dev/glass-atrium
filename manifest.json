@@ -2817,7 +2817,7 @@
     "scripts/test/ci-change-filter-coverage.bats": "a31831201d5a4317f8a0eafca8ba75e14e65f16efa356268b83548b0866a4729",
     "scripts/test/ci-lint-tool-pin.bats": "a8f69d63b03b0bef33513aee9ba101ee603d362ef3f1b42343fe69785698f507",
     "scripts/test/ci-macos-suites.bats": "63acd6e2b26db448173b03ff563763514ac77447b380d9637e7196fa3e897bb5",
-    "scripts/test/ci-manifest-release.bats": "17795ae0c0a0927c9919a6659706e8a89e7477cc2ce61ed962b739edda2d465d",
+    "scripts/test/ci-manifest-release.bats": "b2177ed889cccc2c804f09b50b3a298ba8ef47edeb88a2dcd63a148e26ec42dd",
     "scripts/test/ci-mypy-typecheck.bats": "62b9527ac7513206f03ebcd7c45c3e56ae91ab69b13eb86f054d3d5691a1691a",
     "scripts/test/ci-pass-gate.bats": "53665db8d126c55fc378ef2c64a9e1803ec0668a00e151fa625bf223cbc7a5bd",
     "scripts/test/ci-python-deps-source.bats": "096eafdd9a89a1eea157b2790a715fbeb7de082edb76f6aeea44450d4fe8c3ad",
