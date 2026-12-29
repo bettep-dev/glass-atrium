@@ -46,7 +46,15 @@ const EXPECTED: WaitingLine = {
   ],
 };
 
+const FORMER = { ATRIUM_ROOT: process.env.ATRIUM_ROOT, HOME: process.env.HOME };
+
+// an install of this file's own, whose script buildApp writes
+before(() => {
+  process.env.ATRIUM_ROOT = WORK_DIR;
+  mkdirSync(path.join(WORK_DIR, "scripts"));
+});
 after(() => {
+  restoreEnv("ATRIUM_ROOT", FORMER.ATRIUM_ROOT);
   deleteTempDirectory(WORK_DIR, WORK_DIR_PREFIX);
 });
 
@@ -65,6 +73,16 @@ function writeCounted(body: string): { scriptPath: string; getCallCount: () => n
   const callsPath = path.join(WORK_DIR, `calls-${scriptCount}`);
   const scriptPath = writeScript(`echo call >> '${callsPath}'\n${body}`);
   return { scriptPath, getCallCount: () => (existsSync(callsPath) ? readFileSync(callsPath, "utf8").trim().split("\n").length : 0) };
+}
+
+/** The queue routes over the install's script, the audit trail before them where a test asks for it. */
+async function buildApp(scriptBody: string, { isAudited = false } = {}): Promise<FastifyInstance> {
+  writeScript(scriptBody, path.join(WORK_DIR, "scripts", "ga-wait.sh"));
+  const app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
+  if (isAudited) registerAuditLogHook(app);
+  await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+  return app;
 }
 
 function isRunning(pid: number): boolean {
@@ -122,10 +140,7 @@ describe("the call", () => {
     try {
       await new WaitingLineProvider(scriptPath).getLineOrThrow();
     } finally {
-      for (const [name, value] of former) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
+      for (const [name, value] of former) restoreEnv(name, value);
     }
     const [args, folder, names = ""] = readFileSync(seenPath, "utf8").split("\n");
     assert.deepEqual([args, folder], ["1 list", "/"]);
@@ -188,25 +203,6 @@ describe("how long an answer is kept", () => {
 });
 
 describe("the owner route", () => {
-  const formerRoot = process.env.ATRIUM_ROOT;
-
-  before(() => {
-    process.env.ATRIUM_ROOT = WORK_DIR;
-    mkdirSync(path.join(WORK_DIR, "scripts"));
-  });
-  after(() => {
-    if (formerRoot === undefined) delete process.env.ATRIUM_ROOT;
-    else process.env.ATRIUM_ROOT = formerRoot;
-  });
-
-  async function buildApp(scriptBody: string): Promise<FastifyInstance> {
-    writeScript(scriptBody, path.join(WORK_DIR, "scripts", "ga-wait.sh"));
-    const app = Fastify({ logger: false });
-    askForNoOwnerSession(app);
-    await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
-    return app;
-  }
-
   test("answers the page with the line of the install's own script, takes no word of a request, and lets no cache keep a copy", async () => {
     const app = await buildApp(getListingBody(HOLDER + WAITING));
     try {
@@ -234,20 +230,17 @@ describe("the owner route", () => {
 describe("a raise", () => {
   const RAISED = { lock: "heavy", project: "atrium", since: SINCE.second };
   const RAISE_FILE = "raise-0000000007-811";
-  let formerHome: string | undefined;
   let entriesPath = "";
 
-  // a line folder of the test's own under a home folder of its own → the user's line is never written
   beforeEach(() => {
-    formerHome = process.env.HOME;
-    process.env.HOME = mkdtempSync(path.join(WORK_DIR, "home-"));
+    setOwnHome();
     entriesPath = path.join(getLinePath(), "entries");
     mkdirSync(entriesPath, { recursive: true });
   });
-  afterEach(() => restoreHome(formerHome));
+  afterEach(() => restoreEnv("HOME", FORMER.HOME));
 
-  const getRaise = (name = RAISE_FILE): Record<string, string> =>
-    Object.fromEntries(readFileSync(path.join(entriesPath, name), "utf8").trimEnd().split("\n").map((line) => line.split("=") as [string, string]));
+  const getRaise = (): Record<string, string> =>
+    Object.fromEntries(readFileSync(path.join(entriesPath, RAISE_FILE), "utf8").trimEnd().split("\n").map((line) => line.split("=") as [string, string]));
 
   test("is one file of the entry's own start and a time behind every raise of the line, for the user alone", async () => {
     const later = Date.now() + 60_000;
@@ -320,23 +313,8 @@ describe("a raise", () => {
   }
 
   describe("from the page", () => {
-    const formerRoot = process.env.ATRIUM_ROOT;
-    const formerMarker = process.env[TEST_DB_SELECTED_ENV];
     let app: FastifyInstance;
-
-    beforeEach(async () => {
-      process.env.ATRIUM_ROOT = mkdtempSync(path.join(WORK_DIR, "install-"));
-      mkdirSync(path.join(process.env.ATRIUM_ROOT, "scripts"));
-      writeScript(getListingBody(WAITING), path.join(process.env.ATRIUM_ROOT, "scripts", "ga-wait.sh"));
-      app = Fastify({ logger: false });
-      askForNoOwnerSession(app);
-    });
-    afterEach(async () => {
-      await app.close();
-      if (formerRoot === undefined) delete process.env.ATRIUM_ROOT;
-      else process.env.ATRIUM_ROOT = formerRoot;
-      if (formerMarker !== undefined) process.env[TEST_DB_SELECTED_ENV] = formerMarker;
-    });
+    afterEach(() => app.close());
 
     const press = async (payload: object, headers: Record<string, string> = PAGE): Promise<{ status: number; body: unknown; cache: unknown }> => {
       const answer = await app.inject({ method: "POST", url: `${URL_PATH}/raise`, headers, payload });
@@ -344,7 +322,7 @@ describe("a raise", () => {
     };
 
     test("a press raises the entry, twice as well as once, and one on an entry that is gone is told so", async () => {
-      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      app = await buildApp(getListingBody(WAITING));
       assert.deepEqual(await press(RAISED), { status: 200, body: { ok: true }, cache: NO_COPY });
       assert.deepEqual(await press(RAISED), { status: 200, body: { ok: true }, cache: NO_COPY });
       assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
@@ -356,7 +334,7 @@ describe("a raise", () => {
     });
 
     test("a call that is not from the page, and one with anything beside the entry's three values, raise nothing", async () => {
-      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      app = await buildApp(getListingBody(WAITING));
       const refused = [
         await press(RAISED, { host: PAGE.host }),
         await press(RAISED, { ...PAGE, "sec-fetch-site": "cross-site" }),
@@ -369,11 +347,12 @@ describe("a raise", () => {
       assert.deepEqual(readdirSync(entriesPath), []);
     });
 
-    test("no audit row, no raise", async () => {
+    test("no audit row, no raise", async (t) => {
+      const marker = process.env[TEST_DB_SELECTED_ENV];
+      t.after(() => restoreEnv(TEST_DB_SELECTED_ENV, marker));
       // no test database is chosen → the row cannot be written
       delete process.env[TEST_DB_SELECTED_ENV];
-      registerAuditLogHook(app);
-      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      app = await buildApp(getListingBody(WAITING), { isAudited: true });
       const { status, body } = await press(RAISED);
       assert.deepEqual([status, body, readdirSync(entriesPath)], [503, { error: "audit_unavailable" }, []]);
     });
@@ -382,17 +361,12 @@ describe("a raise", () => {
 
 describe("the repository's own script", () => {
   const calls: ChildProcess[] = [];
-  let formerHome: string | undefined;
-  let provider: WaitingLineProvider;
+  const provider = new WaitingLineProvider(REPO_WAIT_SCRIPT, { keptMs: 0 });
 
-  beforeEach(() => {
-    formerHome = process.env.HOME;
-    process.env.HOME = mkdtempSync(path.join(WORK_DIR, "home-"));
-    provider = new WaitingLineProvider(REPO_WAIT_SCRIPT, { keptMs: 0 });
-  });
+  beforeEach(setOwnHome);
   afterEach(() => {
     for (const call of calls.splice(0)) killChildGroup(call, "the call had already ended");
-    restoreHome(formerHome);
+    restoreEnv("HOME", FORMER.HOME);
   });
 
   async function start(project: string, command: string[], isReached: (line: WaitingLine) => boolean): Promise<{ call: ChildProcess; line: WaitingLine }> {
@@ -443,9 +417,14 @@ function getLinePath(): string {
   return path.join(os.homedir(), ".glass-atrium", "data", "ga-waiting-line");
 }
 
-function restoreHome(formerHome: string | undefined): void {
-  if (formerHome === undefined) delete process.env.HOME;
-  else process.env.HOME = formerHome;
+/** A home folder of the test's own → the user's line is neither read nor written. */
+function setOwnHome(): void {
+  process.env.HOME = mkdtempSync(path.join(WORK_DIR, "home-"));
+}
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
 }
 
 async function waitForLine(provider: WaitingLineProvider, isReached: (line: WaitingLine) => boolean): Promise<WaitingLine> {
