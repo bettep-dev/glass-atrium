@@ -502,6 +502,7 @@ from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pi
     _OVERAGE_ROWS_SELECT_SQL,
 )
 from daemon_cycle_parts.applied_edit import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _has_unfinished_apply,
     _is_applied_edit_gone,
     _get_revert_hint,
 )
@@ -3452,10 +3453,15 @@ def regenerate_stale_proposals(
     text — and is reported "skipped-in-trial"; once its trial is decided, the next
     sweep takes it back.
 
+    A stale row whose text is already in the file, or whose target an unfinished apply
+    still holds, keeps its diff too: a re-derived one would add the same lines again. The
+    sweep writes no status — marking such a row applied is an approval, and the stored
+    diff takes it there: approve → stale → `_classify_single_regen` → already_applied.
+
     Returns a list of per-row result dicts:
         {id, target_file, action, ...}  where action ∈
         {"regenerated", "skipped-fresh", "skipped-unrecoverable", "skipped-in-trial",
-        "dry-run"}.
+        "skipped-already-applied", "skipped-unfinished", "dry-run"}.
     """
     if not pg_access.HAS_PG_LOOP_WRITE:
         # _pg_connect import rides on the same try-block as the loop-write helper.
@@ -3500,6 +3506,19 @@ def regenerate_stale_proposals(
                     results.append(
                         {"id": proposal_id, "target_file": target_file_str,
                          "action": "skipped-fresh"}
+                    )
+                    continue
+
+                landed = _get_landed_text_answer(stored_diff, target_file)
+                if landed is not None:
+                    action, reason = f"skipped-{landed[0].replace('_', '-')}", landed[1]
+                    sys.stderr.write(
+                        f"[daemon-cycle] stale-regen: id={proposal_id} "
+                        f"{target_file.name} {action} — left pending ({reason})\n"
+                    )
+                    results.append(
+                        {"id": proposal_id, "target_file": target_file_str,
+                         "action": action, "reason": reason}
                     )
                     continue
 
@@ -3551,6 +3570,23 @@ def regenerate_stale_proposals(
         f"proposals re-derived{' (dry-run)' if dry_run else ''}\n"
     )
     return results
+
+
+def _get_landed_text_answer(
+    stored_diff: str, target_file: Path
+) -> tuple[Literal["unfinished", "already_applied"], str] | None:
+    """(answer, reason) that keeps a stored diff from being re-derived; None = re-derive it.
+
+    A cut-off apply answers first: the text it left in the file may still be undone.
+    """
+    if _has_unfinished_apply(target_file):
+        return "unfinished", (
+            "an apply of this target did not finish; the next daemon-apply run settles it "
+            "or says what to do"
+        )
+    if _stored_diff_already_applied(stored_diff, target_file):
+        return "already_applied", "added content already present in current file (applied earlier)"
+    return None
 
 
 # -- auth-failure mislabel backfill -----------------------------------------
@@ -3840,8 +3876,10 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
 # apply. Where regenerate_stale_proposals sweeps everything, this regenerates +
 # re-verifies only the id=N proposal and reports what daemon-apply.sh should act on.
 #
-# 4-way action (orchestrator/daemon-apply.sh branches on it):
+# Action (orchestrator/daemon-apply.sh branches on it):
 #   regenerated     — re-derived diff + pre_verify PASS (apply target)
+#   unfinished      — an apply of the target was cut off and is not settled
+#                     → row left pending; its text in the file proves nothing
 #   already_applied — change already present in the current file (pre-committed)
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
@@ -3864,9 +3902,10 @@ def _classify_single_regen(
 
     Classification order (early-return):
       1. file missing → unrecoverable
-      2. stored diff's added content already in file → already_applied
-      3. re-derive (difflib) + diff gate → empty → unrecoverable
-      4. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
+      2. an unfinished apply holds the file → unfinished
+      3. stored diff's added content already in file → already_applied
+      4. re-derive (difflib) + diff gate → empty → unrecoverable
+      5. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
         return SingleRegenResult(
@@ -3877,14 +3916,14 @@ def _classify_single_regen(
             reason=f"target file missing: {target_file}",
         )
 
-    # already_applied — change already in the current file (no re-derive needed).
-    if _stored_diff_already_applied(stored_diff, target_file):
+    landed = _get_landed_text_answer(stored_diff, target_file)
+    if landed is not None:
         return SingleRegenResult(
             proposal_id=proposal_id,
-            action="already_applied",
+            action=landed[0],
             preverify_passed=None,
             preverify_axes=None,
-            reason="added content already present in current file (applied earlier)",
+            reason=landed[1],
         )
 
     # Re-derive + count gate — unrecoverable if no landable diff results.
@@ -3957,10 +3996,10 @@ def regenerate_single_proposal(
          cycle_date/proposed_diff) — row absent → unrecoverable.
       2. a row a held live trial names → in_trial, no UPDATE (the trial runs on
          the stored diff); otherwise _classify_single_regen decides the action
-         (already_applied/regenerated/invalid/unrecoverable).
+         (unfinished/already_applied/regenerated/invalid/unrecoverable).
       3. action=regenerated AND not dry_run → UPDATE proposed_diff only
          (status/pattern_label/cycle_date unchanged — daemon-apply.sh drains the apply).
-         already_applied/invalid/unrecoverable → no UPDATE.
+         unfinished/already_applied/invalid/unrecoverable → no UPDATE.
 
     `dry_run=True` → detection + verdict only, skip the PG UPDATE.
 
@@ -8134,7 +8173,7 @@ def _main(argv: list[str]) -> int:
         help="single-proposal mode (requires --regenerate-stale): regen + "
         "pre-verify ONLY this proposal id. Emits a single-result JSON to stdout "
         "and routes the verdict (regenerated/already_applied/invalid/"
-        "unrecoverable/in_trial) for the accept-path. Honors --dry-run.",
+        "unrecoverable/unfinished/in_trial) for the accept-path. Honors --dry-run.",
     )
     parser.add_argument(
         "--skip-pre-verify-single",
@@ -8303,7 +8342,7 @@ def _main(argv: list[str]) -> int:
         # Single-proposal: one structured JSON object to stdout (machine),
         # human text already went to stderr. Exit code: 0 on a clean
         # determination (regenerated/already_applied), 1 on
-        # invalid/unrecoverable/in_trial (a refusal, no UPDATE),
+        # invalid/unrecoverable/unfinished/in_trial (a refusal, no UPDATE),
         # ExitCode.DAEMON_CONFIG_INVALID on a rejected
         # pre_verify_* knob — checked before any PG read and still answered with
         # the one stdout object, because the caller reads `.action`, not the code.

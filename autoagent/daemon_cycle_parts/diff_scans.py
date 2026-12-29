@@ -150,9 +150,9 @@ def _added_content_lines(diff_text: str) -> list[str]:
 def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
     """True iff the stored diff's added content is ALREADY present in the file.
 
-    If the same change was previously applied+committed and is already in the file,
-    re-deriving is pointless → caller should mark the row applied, not fossilize it
-    at pending. Verdict:
+    Text present is not an apply finished: a caller asks `_has_unfinished_apply` first.
+    Then the same change was applied before → re-deriving would add it again, and the row
+    is to be marked applied, not fossilized at pending. Verdict:
 
       - 1+ added content line (whitespace excluded) exists AND
       - every added content line is present verbatim in the current file
