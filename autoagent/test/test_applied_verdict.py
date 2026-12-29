@@ -31,15 +31,8 @@ for _anchor in (
     if str(_anchor) not in sys.path:
         sys.path.insert(0, str(_anchor))
 
-try:
-    import daemon_cycle as dc
-
-    _IMPORT_ERROR: Exception | None = None
-except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
-    dc = None  # type: ignore[assignment]
-    _IMPORT_ERROR = exc
-
 import _pg_stub_backend as stub  # noqa: E402 — stub dir anchored above
+import daemon_cycle as dc  # noqa: E402 — autoagent dir anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     create_trial_ledger_table,
     get_seam_owner,
@@ -66,7 +59,6 @@ def _get_diff(target: Path) -> str:
     )
 
 
-@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class _AgentTreeFixture(unittest.TestCase):
     """An agents folder and a before-image root of the test's own, no database in reach."""
 
