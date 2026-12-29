@@ -63,9 +63,10 @@ run_eval() {
     bash "${REAL_SCRIPT}" "$@"
 }
 
-# list_shared_logs — owner, size and time of every evaluator log in the temp folder all accounts share.
-list_shared_logs() {
-  find /tmp/ -maxdepth 1 -name 'autoagents-eval*' -exec ls -ld -- {} +
+# find_shared_logs MARK — evaluator logs that hold MARK in the temp folder all accounts share; a file
+# another account keeps to itself cannot be this run's.
+find_shared_logs() {
+  find /tmp/ -maxdepth 1 -type f -name 'autoagents-eval*' -exec grep -lF -- "${1}" {} + 2>/dev/null || true
 }
 
 # assert_eval_rows — loops ROWS ("mode|status|stdout glob"), one run_eval per row; prints the row
@@ -151,25 +152,29 @@ assert_eval_rows() {
   assert_eval_rows
 }
 
-@test "a run logs its verdict owner-only in the data folder and leaves the shared temp folder as it was" {
+@test "a run logs its verdict owner-only in the data folder and nothing in the shared temp folder" {
   load '../../test/lib/stat-mode'
-  local row name log_dir modes before
-  before="$(list_shared_logs)"
+  local row name log_dir modes shared
+  # The answer's first lines are logged → the per-test folder in them marks every log of this run.
+  local mark="SUMMARY: run below ${BATS_TEST_TMPDIR}"
   mkdir -p "${FAKE_HOME}/.glass-atrium/logs"
+  printf 'an earlier line\n' >"${FAKE_HOME}/.glass-atrium/logs/autoagents-eval.log"
   chmod 755 "${FAKE_HOME}/.glass-atrium/logs"
-  printf '%s\n' 'RESULT: FAIL' 'FILES_CHECKED: probe.md' 'SUMMARY: probe run' >"${EVAL_OUTPUT}"
+  chmod 644 "${FAKE_HOME}/.glass-atrium/logs/autoagents-eval.log"
+  printf '%s\n' 'RESULT: FAIL' 'FILES_CHECKED: probe.md' "${mark}" >"${EVAL_OUTPUT}"
   ROWS=('unstaged|1|RESULT: FAIL*' 'default|1|')
   for row in \
     "a data root without a log folder|${DATA_ROOT}" \
-    "no data root set, a log folder open to other accounts|"; do
+    "no data root set, a log folder and a log open to other accounts|"; do
     IFS='|' read -r name DATA_ROOT <<<"${row}"
     log_dir="${DATA_ROOT:-${FAKE_HOME}/.glass-atrium}/logs"
     assert_eval_rows || {
       echo "${name}"
       return 1
     }
-    grep -q 'post-commit FAIL' "${log_dir}/autoagents-eval.log" && grep -q 'FAIL — awaiting approval' "${log_dir}/autoagents-eval.log" || {
-      echo "${name}: the log misses a verdict"
+    grep -q 'post-commit FAIL' "${log_dir}/autoagents-eval.log" && grep -q 'FAIL — awaiting approval' "${log_dir}/autoagents-eval.log" \
+      && grep -qF -- "${mark}" "${log_dir}/autoagents-eval.log" || {
+      echo "${name}: the log misses a verdict or the answer"
       return 1
     }
     modes="$(mode_of "${log_dir}") $(mode_of "${log_dir}/autoagents-eval.log")"
@@ -178,8 +183,9 @@ assert_eval_rows() {
       return 1
     }
   done
-  [[ "$(list_shared_logs)" == "${before}" ]] || {
-    echo "the shared temp folder changed"
+  shared="$(find_shared_logs "${mark}")"
+  [[ -z "${shared}" ]] || {
+    echo "this run logged to the shared temp folder: ${shared}"
     return 1
   }
 }
