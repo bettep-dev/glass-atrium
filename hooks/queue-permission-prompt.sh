@@ -3,7 +3,8 @@
 # (PermissionRequest) and that it waits no longer (PostToolBatch, Stop, SubagentStop), so the owner's Queue page can show
 # it. With answering on it also opens a shell call or a file change at the monitor, stays for as long as the monitor holds
 # that call, within its own limits, and prints one fixed deny, the event's own decision object, once the monitor hands out
-# the owner's. Nothing else is printed and the exit is 0 whatever happens, so any other question stays at the terminal.
+# the owner's. Nothing else is printed, and the exit is 0 unless the hook itself had to be killed (LIMITER), so any other
+# question stays at the terminal.
 # The system's own bash in its privileged mode → no start-up file and no function of the environment runs in it.
 
 set -Eeuo pipefail
@@ -16,6 +17,33 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 
 # the shell's own BASH_SOURCE is an array → one from the environment, which would pick the files loaded below, ends here
 [[ "$(declare -p BASH_SOURCE)" == 'declare -a'* ]] || exit 0
+# The limit on each step of this hook, as the host's own is longer than the longest hold: without a sign of life (run_step)
+# for so many seconds everything the hook started is killed, the hook ends with 0, and the question opens at the terminal.
+# A hook that does not end even then is killed itself.
+# - ahead of the first load, which is under it too: hooks/test/hook-entry-env-drop.bats admits it there in these very lines
+#   alone, up to the trap
+# - USR1, not ALRM: no shell can trap a signal its starter ignores, and GNU parallel hands an ignored ALRM down
+# shellcheck disable=SC2016  # variables of perl
+/usr/bin/env -i /usr/bin/perl -e '
+  my $limit = 10;
+  my ($hook, $is_alive) = (shift, 1);
+  $SIG{URG} = sub { $is_alive = 1 };
+  while ($is_alive) { $is_alive = 0; sleep $limit }
+  $SIG{ALRM} = sub { die };
+  for my $signal ("USR1", "KILL") {
+    my %parent;
+    # the program that hangs may be ps → without its list the hook alone
+    eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
+    my @tree = ($hook);
+    for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
+    # the number of a hook that is gone may be the number of another program
+    getppid == $hook or exit;
+    kill $signal => shift @tree;
+    kill KILL => @tree;
+    sleep 1 }' "$$" </dev/null >/dev/null &
+readonly LIMITER=$!
+trap 'kill "${LIMITER}" || true; exit 0' EXIT USR1
+
 # Nothing a loaded file prints reaches the host, and neither does a word of the last group, where all the work is done. A
 # group keeps the host's stream where no program can reach it; a descriptor opened by hand would be handed to every one.
 # And no program of a load reads the call.
@@ -23,31 +51,6 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
   # No variable from a project's settings env reaches this hook: dropped before any other is read.
   # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
   [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
-
-  # The limit on each step of this hook, as the host's own is longer than the longest hold: without a sign of life (run_step)
-  # for so many seconds everything the hook started is killed, the hook ends with 0, and the question opens at the terminal.
-  # A hook that does not end even then is killed itself. The load above is not under this limit: nothing may stand ahead of
-  # that line (hooks/test/hook-entry-env-drop.bats).
-  # shellcheck disable=SC2016  # variables of perl
-  /usr/bin/env -i /usr/bin/perl -e '
-    my $limit = 10;
-    my ($hook, $is_alive) = (shift, 1);
-    $SIG{URG} = sub { $is_alive = 1 };
-    while ($is_alive) { $is_alive = 0; sleep $limit }
-    $SIG{ALRM} = sub { die };
-    for my $signal ("ALRM", "KILL") {
-      my %parent;
-      # the program that hangs may be ps → without its list the hook alone
-      eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
-      my @tree = ($hook);
-      for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
-      # the number of a hook that is gone may be the number of another program
-      getppid == $hook or exit;
-      kill $signal => shift @tree;
-      kill KILL => @tree;
-      sleep 1 }' "$$" &
-  readonly LIMITER=$!
-  trap 'kill "${LIMITER}" || true; exit 0' EXIT ALRM
 
   # a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
   unset -v message event report held_call claim

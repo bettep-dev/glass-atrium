@@ -1577,33 +1577,42 @@ start_hanging() {
   set_hook_text 'my $limit = 10;' "my \$limit = $1;"
 }
 
-@test "a load that never ends, and any step without a deadline behind it, ends the hook at its own limit, and nothing it started runs on" {
-  local name file old new pid
-  start_hanging 3 || return 1
-  while IFS='|' read -r name file old new; do
-    cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
-    if [[ -n "${old}" ]]; then
-      set_copy_text "${file}" "${old/TMP/${BATS_TEST_TMPDIR}}" "${new/HANG/${HANG}}" || return 1
-    else
-      printf '%s\n' "${new/HANG/${HANG}}" >>"${ROOT}/${file}"
-    fi
-    : >"${HANG}.pids"
-    start_held_stub claim held
-    SECONDS=0
-    run_hook "$(build_event Bash '{"command":"make"}')"
-    cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
-    assert_silent "${name}" || return 1
-    assert_within "${name}" 20 || return 1
-    [[ -s "${HANG}.pids" ]] || {
-      echo "${name}: nothing hung"
+# <row name> <file> <text in it, or none for its end> <text in its place> → fails unless the hook, hung at that place of the
+# copy, ends at its own limit without a word, and nothing that hung runs on
+assert_hang_ends() {
+  local name="$1" file="$2" pid
+  cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
+  if [[ -n "$3" ]]; then
+    set_copy_text "${file}" "${3/TMP/${BATS_TEST_TMPDIR}}" "${4/HANG/${HANG}}" || return 1
+  else
+    printf '%s\n' "${4/HANG/${HANG}}" >>"${ROOT}/${file}"
+  fi
+  : >"${HANG}.pids"
+  start_held_stub claim held
+  SECONDS=0
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
+  assert_silent "${name}" || return 1
+  assert_within "${name}" 20 || return 1
+  [[ -s "${HANG}.pids" ]] || {
+    echo "${name}: nothing hung"
+    return 1
+  }
+  while IFS= read -r pid; do
+    ! kill -0 "${pid}" 2>/dev/null || {
+      echo "${name}: ${pid} runs on"
       return 1
     }
-    while IFS= read -r pid; do
-      ! kill -0 "${pid}" 2>/dev/null || {
-        echo "${name}: ${pid} runs on"
-        return 1
-      }
-    done <"${HANG}.pids"
+  done <"${HANG}.pids"
+}
+
+@test "a load that never ends, and any step without a deadline behind it, ends the hook at its own limit, and nothing it started runs on" {
+  local name file old new
+  start_hanging 3 || return 1
+  # as GNU parallel hands it down, which starts this suite on Linux
+  trap '' ALRM
+  while IFS='|' read -r name file old new; do
+    assert_hang_ends "${name}" "${file}" "${old}" "${new}" || return 1
   done <<'ROWS'
 a load|hooks/lib/session-kind.sh||HANG
 the last load|hooks/lib/permission-answer.sh||HANG
@@ -1612,19 +1621,30 @@ the digest of the call|hooks/queue-permission-prompt.sh|get_answer_settings_dige
 the clock|hooks/queue-permission-prompt.sh|TMP/clock|HANG
 a pause|hooks/queue-permission-prompt.sh|TMP/pause|HANG
 the look at the session's process|hooks/queue-permission-prompt.sh|/bin/ps -o stat=|HANG
+the first load|hooks/lib/project-env-drop.sh||HANG
 ROWS
+  # the first load starts the reader of the project's settings for an escape alone
+  mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
+  printf '{"env":{"SHOP":"\\u0031"}}\n' >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
+  assert_hang_ends "a program inside the first load" hooks/lib/project-settings-guard.sh 'python3 -I -S -c' HANG
 }
 
 @test "a list of the processes that never comes keeps no prompt either: the hook is killed for it" {
-  local pid
+  local pid told killed="${BATS_TEST_TMPDIR}/killed"
+  # the hook's own error output is closed, but a shell that waits for it may say that its program was killed → what is said
+  # of a program that does nothing else
+  printf '#!/bin/bash\nkill -KILL "$$"\n' >"${killed}"
+  chmod +x "${killed}"
+  run --separate-stderr env /bin/sh -c "'${killed}'"
+  told="${stderr}"
   start_hanging 3 || return 1
   set_hook_text /bin/ps "${HANG}" || return 1
   start_held_stub claim held
   SECONDS=0
   run_hook "$(build_event Bash '{"command":"make"}')"
   while IFS= read -r pid; do kill "${pid}" 2>/dev/null || true; done <"${HANG}.pids"
-  [[ "${status}" -eq 137 && -z "${output}" && -z "${stderr}" ]] || {
-    echo "exit ${status}, stdout '${output}', stderr '${stderr}'"
+  [[ "${status}" -eq 137 && -z "${output}" && "${stderr}" == "${told}" ]] || {
+    echo "exit ${status}, stdout '${output}', stderr '${stderr}', of any killed program '${told}'"
     return 1
   }
   assert_within "no list" 20
@@ -1778,6 +1798,7 @@ run_planted() {
   done <<'ROWS'
 settings that set nothing|{}|SHOP=1|1
 settings that name the port, the roots and the proxies|{"env":{"ATRIUM_MONITOR_PORT":"1","QUEUE_PINNED_PORT":"1","GA_ROOT":"/srv","GA_DATA_ROOT":"/srv","CURL_HOME":"/srv","http_proxy":"http://127.0.0.1:1","all_proxy":"http://127.0.0.1:1","ALL_PROXY":"http://127.0.0.1:1"}}|QUEUE_PINNED_PORT=1|1
+settings that name the hook's own limiter|{"env":{"LIMITER":"1"}}|LIMITER=1|1
 settings that name the search path and hold an escape|{"env":{"PATH":"bin","SHOP":"\u0031"}}|SHOP=1|1
 settings that hold an escape and do not parse|{"env":{"PATH":"bin","SHOP":"\u0031"}|SHOP=1|1
 settings that name the path a file is loaded by|{"env":{"BASH_SOURCE":"FOREIGN/hook.sh"}}|BASH_SOURCE=FOREIGN/hook.sh|0

@@ -10,8 +10,9 @@
 # THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement is the hook-utils.sh source or the
 # project-env-drop.sh one. Ahead of it stand only lines that read nothing — `set`, a literal IFS, a trap, both
 # outputs closed or the error output alone, an export of literal folders, the lone `{` of the group the loads
-# stand in, closed by GROUP_END — and OWN_PATH_LINE, which ends a hook whose environment names the path its loads
-# start from. A new hook that starts any other way fails here by name.
+# stand in, closed by GROUP_END, a hook's limit on its own steps, letter for letter as LIMITER_LINES holds it — and
+# OWN_PATH_LINE, which ends a hook whose environment names the path its loads start from. A new hook that starts any other
+# way fails here by name.
 # THE EFFECT (b): three hooks that read a variable before hook-utils.sh loads, or never load it,
 # act on the user's own value and not on one a project's settings name. Each row has its control:
 # the same variable from the user's own environment is honoured.
@@ -25,6 +26,30 @@ HOOKS="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 readonly DROP_LINE='[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"'
 readonly GROUP_END='} </dev/null >/dev/null'
 readonly OWN_PATH_LINE="[[ \"\$(declare -p BASH_SOURCE)\" == 'declare -a'* ]] || exit 0"
+# started with absolute paths and an empty environment, and handed the hook's own process number alone
+LIMITER_LINES=()
+while IFS= read -r limiter_line; do LIMITER_LINES+=("${limiter_line}"); done <<'LIMITER'
+/usr/bin/env -i /usr/bin/perl -e '
+  my $limit = 10;
+  my ($hook, $is_alive) = (shift, 1);
+  $SIG{URG} = sub { $is_alive = 1 };
+  while ($is_alive) { $is_alive = 0; sleep $limit }
+  $SIG{ALRM} = sub { die };
+  for my $signal ("USR1", "KILL") {
+    my %parent;
+    # the program that hangs may be ps → without its list the hook alone
+    eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
+    my @tree = ($hook);
+    for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
+    # the number of a hook that is gone may be the number of another program
+    getppid == $hook or exit;
+    kill $signal => shift @tree;
+    kill KILL => @tree;
+    sleep 1 }' "$$" </dev/null >/dev/null &
+readonly LIMITER=$!
+trap 'kill "${LIMITER}" || true; exit 0' EXIT USR1
+LIMITER
+readonly LIMITER_LINES
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
@@ -52,7 +77,7 @@ name_in_project_settings() {
 # Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead. For a group that is
 # closed by another line than GROUP_END, that line: the shell opens a group's streams before the group's first statement.
 first_statement() {
-  local line text group_end=""
+  local line text group_end="" at
   while IFS= read -r line; do
     text="${line#"${line%%[![:space:]]*}"}"
     [[ -n "${text}" && "${text}" != \#* ]] || continue
@@ -67,6 +92,15 @@ first_statement() {
     [[ "${text}" != 'exec >/dev/null 2>&1' && "${text}" != 'exec 2>/dev/null' ]] || continue
     [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
     [[ "${text}" != "${OWN_PATH_LINE}" ]] || continue
+    if [[ "${line}" == "${LIMITER_LINES[0]}" ]]; then
+      for ((at = 1; at < ${#LIMITER_LINES[@]}; at++)); do
+        IFS= read -r line || line="(no more lines)"
+        [[ "${line}" == "${LIMITER_LINES[at]}" ]] || break
+      done
+      ((at < ${#LIMITER_LINES[@]})) || continue
+      # never the line alone: it may be a load, which would stand inside the program's text
+      text="line $((at + 1)) of the limit: ${line}"
+    fi
     printf '%s\n' "${text}"
     return 0
   done <"$1"
@@ -133,6 +167,28 @@ run_hook_in_project() {
   printf '%s\n' '#!/bin/bash -p' '{' "  ${DROP_LINE}" "${GROUP_END}" >"${hook}"
   first="$(first_statement "${hook}")"
   [[ "${first}" == "${DROP_LINE}" ]] || { echo "the group's own closing line was refused: ${first}" >&2; return 1; }
+}
+
+@test "rule: a hook's limit on its own steps may stand ahead of the load in its very lines alone" {
+  local hook="${SANDBOX}/probe.sh" first at tail
+  printf '%s\n' '#!/bin/bash -p' "${LIMITER_LINES[@]}" "${DROP_LINE}" >"${hook}"
+  first="$(first_statement "${hook}")"
+  [[ "${first}" == "${DROP_LINE}" ]] || { echo "the limit itself was refused: ${first}" >&2; return 1; }
+  ((${#LIMITER_LINES[@]} > 10)) || { echo "only ${#LIMITER_LINES[@]} lines" >&2; return 1; }
+  for ((at = 0; at < ${#LIMITER_LINES[@]}; at++)); do
+    # each line changed in turn: by a word, and by a quote that ends the program's text → the rest is the shell's own
+    for tail in ' x' "'; . \"\${SOME_LIB}\"; : '"; do
+      printf '%s\n' '#!/bin/bash -p' "${LIMITER_LINES[@]:0:at}" "${LIMITER_LINES[at]}${tail}" "${LIMITER_LINES[@]:at+1}" \
+        "${DROP_LINE}" >"${hook}"
+      first="$(first_statement "${hook}")"
+      [[ "${first}" == *"${LIMITER_LINES[at]}${tail}" ]] || { echo "line $((at + 1)) with '${tail}' was passed over, got: ${first}" >&2; return 1; }
+    done
+    # cut short there → what follows stands inside the program's text, or without the lines that end the program
+    ((at > 0)) || continue
+    printf '%s\n' '#!/bin/bash -p' "${LIMITER_LINES[@]:0:at}" "${DROP_LINE}" >"${hook}"
+    first="$(first_statement "${hook}")"
+    [[ "${first}" != "${DROP_LINE}" ]] || { echo "a limit of ${at} lines was passed over" >&2; return 1; }
+  done
 }
 
 @test "rule: sourcing the drop file unsets a variable the project names and keeps one it does not" {
