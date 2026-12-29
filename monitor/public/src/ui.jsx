@@ -142,10 +142,7 @@ function useStableId(prefix) {
 //   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
 //   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const EMPTY_STATE = {
-  ICON: { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 },
-  INFO_LABEL: 'More information',
-};
+const EMPTY_STATE_ICON = { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 };
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
@@ -155,10 +152,10 @@ function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, 
 
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE.ICON.BY_KIND[kind] || EMPTY_STATE.ICON.BY_KIND['first-use']} size={EMPTY_STATE.ICON.SIZE} /></span>
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON.BY_KIND[kind] || EMPTY_STATE_ICON.BY_KIND['first-use']} size={EMPTY_STATE_ICON.SIZE} /></span>
       <div className="placeholder-title">
         <span id={titleId}><DayTokens>{title}</DayTokens></span>
-        {hint && <CardInfo label={EMPTY_STATE.INFO_LABEL} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
+        {hint && <CardInfo label={INFO_LABEL.DESCRIPTION} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
       </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
@@ -700,7 +697,7 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
 // Shared overlay surface — the variant switches placement only; the interaction contract is single (presentation-only).
 //   drawer     = right slide-in record detail (default)
 //   fullscreen = opaque long-form reading surface (fade)
-//   confirm    = centred small dialog (target of the Modal alias delegation)
+//   confirm    = centred small dialog (a question before an act → ConfirmDialog)
 // Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
 //   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
 // Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
@@ -711,8 +708,9 @@ let unlockedOverflow = null;
 // background node → how many open modal surfaces hold it inert; a node leaves inert only when its last holder closes
 const inertHolds = new Map();
 
-// an ⓘ's name and its drawer's title, wherever the ⓘ sits (a card head, a detail surface's head) — design.md §5.3
-const DEFAULT_INFO_LABEL = 'How this is counted';
+// an ⓘ's name and its drawer's title, wherever the ⓘ sits — design.md §5.3
+//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = an empty state's sentence
+const INFO_LABEL = { DEFAULT: 'How this is counted', DESCRIPTION: 'More information' };
 
 // the panel mounts only while open → a closed surface (a page at rest) never locks, traps or registers
 function DetailSurface({ open, ...props }) {
@@ -723,12 +721,15 @@ function DetailSurface({ open, ...props }) {
  * The open surface: head (title, ⓘ, close), scrolling body, foot.
  * @param info - what the surface's own terms mean; opens from an ⓘ in the head, before Close (a bare surface draws no head → no ⓘ)
  * @param infoLabel - the ⓘ's name and its drawer's title
+ * @param isBusy - the owner's act is running → no way out closes the surface that will tell its answer, and Close says so
  */
-function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
+function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = INFO_LABEL.DEFAULT }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
   const isBackdropPressRef = useRef(false);
+  const triggerRef = useFocusTrigger(panelRef);
   const ownTitleId = useStableId('detail-title');
+  const onDismiss = isBusy ? () => undefined : onClose;
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
   // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
@@ -749,7 +750,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   }, []);
 
   // declared after the mount effect → its refocus runs once the background is live again (an inert trigger rejects focus).
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   // keydown handler — Tab cycling · Arrow nav. Needs the latest onClose/nav closure →
   // rebinding is harmless (only listener add/remove repeats; focus/scroll state unaffected).
@@ -777,7 +778,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   }, [onClose, nav]);
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
-  const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onDismiss;
   // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
   const backdropProps = {
     onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
@@ -790,7 +791,8 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
-  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
+  // aria-disabled, never disabled → a focused Close keeps the focus while the act runs
+  const closeBtn = <button className="btn ghost sm icon" onClick={onDismiss} aria-disabled={isBusy ? 'true' : undefined} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
   const headTitleId = titleId || (info ? ownTitleId : undefined);
   const head = <div className="detail-head">
@@ -832,17 +834,31 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
 const isAlwaysKeyOwner = () => true;
 
 /**
- * Esc-close + focus return shared by the modal DetailSurface and the non-modal Popover.
- * Call it AFTER the owner's own mount effect — cleanups run in declaration order, so the refocus lands after the owner's teardown.
- * @param isKeyOwner - Esc gate; a surface stacked under another ignores the key
- * @param panelRef - surface node; focus an outside click moved elsewhere is never pulled back
+ * The control a surface gives the focus back to (useDismissFocus).
+ * Call it BEFORE the owner's own mount effect, which moves the focus into the surface.
  */
-function useDismissFocus({ onDismiss, isKeyOwner = isAlwaysKeyOwner, panelRef }) {
+function useFocusTrigger(panelRef) {
   const triggerRef = useRef(null);
 
   // layout phase → captured before any passive effect moves focus into the surface.
   useLayoutEffect(() => { triggerRef.current = document.activeElement; }, []);
 
+  // a surface closing in the commit that opens this one returns its focus after the layout phase → body until then, read again here
+  useEffect(() => {
+    if (triggerRef.current === document.body && !isFocusLost(panelRef.current)) triggerRef.current = document.activeElement;
+  }, []);
+
+  return triggerRef;
+}
+
+/**
+ * Esc-close + focus return shared by the modal DetailSurface and the non-modal Popover.
+ * Call it AFTER the owner's own mount effect — cleanups run in declaration order, so the refocus lands after the owner's teardown.
+ * @param isKeyOwner - Esc gate; a surface stacked under another ignores the key
+ * @param panelRef - surface node; focus an outside click moved elsewhere is never pulled back
+ * @param triggerRef - from useFocusTrigger
+ */
+function useDismissFocus({ onDismiss, isKeyOwner = isAlwaysKeyOwner, panelRef, triggerRef }) {
   useEffect(() => {
     const panel = panelRef.current;
 
@@ -889,6 +905,7 @@ function Popover({ label, title, children, className = '' }) {
 // Mounted only while open → focus capture/return follows the open→close lifecycle.
 function PopoverPanel({ id, title, rootRef, onClose, children }) {
   const panelRef = useRef(null);
+  const triggerRef = useFocusTrigger(panelRef);
 
   // joins the surface stack → one Esc closes one layer, whichever of popover and modal is on top
   useEffect(() => {
@@ -899,7 +916,7 @@ function PopoverPanel({ id, title, rootRef, onClose, children }) {
     return () => setSurfaceOpen(panelRef, false);
   }, []);
 
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   useOutsidePress(rootRef, onClose);
 
@@ -988,10 +1005,29 @@ function getTopSurface() {
   return openSurfaces.length > 0 ? openSurfaces[openSurfaces.length - 1].entry : null;
 }
 
-// Modal = the confirm variant, open while mounted.
-function Modal({ title, onClose, children, footer }) {
-  return <DetailSurface open={true} onClose={onClose} variant="confirm"
-    title={title} footer={footer}>{children}</DetailSurface>;
+// a red outline with no fill of its own → the act that destroys, short of the filled .btn.danger (design.md §7.4)
+const DESTRUCTIVE_OUTLINE_STYLE = { color: 'rgb(var(--crit))', borderColor: 'rgb(var(--crit))', background: 'transparent' };
+
+/**
+ * The question before an act, open while mounted: the way back first, the commit last, a press outside answers nothing.
+ * @param cancelLabel - the way back's word
+ * @param commit - `label` = the button's word · `busy` = its word while the act runs · `name` = its accessible name, where that says more than the word
+ * @param isDestructive - the commit wears the red outline in place of the primary fill
+ * @param isBusy - the act is running; only the commit says so, every way back stays live
+ * @param isEnteredOnCancel - opens on the way back → Enter never commits by reflex; otherwise on the panel, where Enter answers nothing
+ */
+function ConfirmDialog({ title, cancelLabel = 'Cancel', commit, isDestructive = false, isBusy = false, isEnteredOnCancel = false, onCommit, onCancel, children }) {
+  const cancelRef = useRef(null);
+  // a parent's effect follows its child's → lands after the surface's own mount focus
+  useEffect(() => { if (isEnteredOnCancel) cancelRef.current?.focus(); }, []);
+
+  const look = isDestructive ? { className: 'btn sm', style: DESTRUCTIVE_OUTLINE_STYLE } : { className: 'btn primary sm' };
+  const footer = <>
+    <button ref={cancelRef} type="button" className="btn ghost sm" onClick={onCancel}>{cancelLabel}</button>
+    <button type="button" {...look} aria-label={commit.name} aria-busy={isBusy || undefined} onClick={onCommit}>{isBusy ? commit.busy : commit.label}</button>
+  </>;
+
+  return <DetailSurface open variant="confirm" suppressOutsideClose title={title} onClose={onCancel} footer={footer}>{children}</DetailSurface>;
 }
 
 /**
@@ -1001,7 +1037,7 @@ function Modal({ title, onClose, children, footer }) {
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = INFO_LABEL.DEFAULT, right, isCompact = false }) {
   const titleId = useStableId('card-title');
 
   return <div className={isCompact ? 'card-head card-head--compact' : 'card-head'}>
@@ -1211,7 +1247,7 @@ function getDisclosureOpen(kind, tone) {
  * @param isInline - a fold nested in a card body: trigger row + body on the host's inset, no card box of its own
  * @param info - definitions of the fold's own terms: a focusable ⓘ beside the trigger (never inside it) → the detail drawer
  */
-function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
+function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = INFO_LABEL.DEFAULT, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
   const id = useStableId('disclosure');
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
@@ -1430,6 +1466,7 @@ function useMenuButton() {
  */
 function MenuPanel({ id, label, kind = 'action', items, rootRef, onPick, onClose }) {
   const panelRef = useRef(null);
+  const triggerRef = useFocusTrigger(panelRef);
   const role = MENU_ITEM_ROLES[kind];
   const isCheckable = kind !== 'action';
 
@@ -1442,7 +1479,7 @@ function MenuPanel({ id, label, kind = 'action', items, rootRef, onPick, onClose
     return () => setSurfaceOpen(panelRef, false);
   }, []);
 
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   useOutsidePress(rootRef, onClose);
 
@@ -2273,7 +2310,8 @@ function formatRelativeTime(iso, now = Date.now()) {
 // local tz. The server sends it twice: with the shell document (the ga_zone cookie, src/server/display-zone.ts), so the
 // first render is already in it, and as /api/health timezone, which seeds it again on every read.
 // Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
-// last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
+// last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives,
+// unless it holds unsaved input (app.jsx → displayTimezone).
 // formatKst* convert to DISPLAY_TIMEZONE, whatever their names say.
 function readShellZone() {
   try {
@@ -2462,6 +2500,8 @@ const INITIAL_REGION_STATE = Object.freeze({
 
 /**
  * Starts a request for `key`; held data stays on screen until the answer settles.
+ * With no data held the region takes its key as the read starts → a failure stands while the same key is read again, never under another key.
+ * @param key - names what is asked for (window, filter, agent), so a Retry repeats it — never a counter that moves with each read
  * @param request - fresh object per request (e.g. its AbortController), passed back to settle it
  * @throws TypeError when `request` carries no object identity — a reused key cannot tell twins apart
  */
@@ -2469,16 +2509,14 @@ function putRegionRequest(state, key, request) {
   const hasIdentity = request !== null && (typeof request === 'object' || typeof request === 'function');
   if (!hasIdentity) throw new TypeError('putRegionRequest: request must be a fresh object per request (e.g. an AbortController)');
 
-  const hasData = state.data != null;
-  return { ...state, status: hasData ? 'ready' : 'loading', busy: true, pendingKey: key, pendingRequest: request };
+  const started = { ...state, busy: true, pendingKey: key, pendingRequest: request };
+  if (state.data != null) return { ...started, status: 'ready' };
+  return { ...started, status: 'loading', key, error: state.key === key ? state.error : null };
 }
 
-/**
- * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data or a failure read for another key never stands under this one.
- * The region takes its key as the read starts → a first load that failed keeps its error and Retry on screen while the same key is read again.
- */
+/** putRegionRequest for a region whose data, too, never stands under another key. */
 function putRegionKeyRequest(state, key, request) {
-  return putRegionRequest(state.key === key ? state : { ...INITIAL_REGION_STATE, key }, key, request);
+  return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
 /**
@@ -3679,7 +3717,7 @@ function resolveOutcomeRate(data) {
 }
 
 window.UI = {
-  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
+  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
   Disclosure, getDisclosureOpen, SplitRow, SPLIT_ROW_RATIOS, SPLIT_ROW_LAYOUTS, SplitColumn,
   getRovingIndex, getRovingTabIndex, ROW_CONTROL_PROPS, getRowKeyAction, getRowFocusProps,
@@ -3695,7 +3733,7 @@ window.UI = {
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,
@@ -3709,7 +3747,7 @@ window.UI = {
 
 // The same names as imports — every screen reads them here. window.UI above stays for the readers that are not handed an import: data/health-model.js, CardHead in this file, and the tests that stub it.
 export {
-  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
+  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
   Disclosure, getDisclosureOpen, SplitRow, SPLIT_ROW_RATIOS, SPLIT_ROW_LAYOUTS, SplitColumn,
   getRovingIndex, getRovingTabIndex, ROW_CONTROL_PROPS, getRowKeyAction, getRowFocusProps,
@@ -3725,7 +3763,7 @@ export {
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,

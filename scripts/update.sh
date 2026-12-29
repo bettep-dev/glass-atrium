@@ -35,7 +35,8 @@
 #      for the same lock while this run holds it skips loudly with a named reason.
 #   2. DOWNLOAD + STAGE (T04 transport): fetch the latest GitHub Release assets
 #      (manifest.json + the hashed bundle) for config [release].repo and extract.
-#   3. VERIFY: per-file SHA-256 of every changed file == manifest hashes[path]
+#   3. VERIFY: per-file SHA-256 of every changed file, and of every release file the
+#      agent merge or the roster dispatch reads, == manifest hashes[path]
 #      (spine_stage_and_verify — loud-fail leaves the install untouched).
 #   4. DETERMINISTIC NON-AGENT SYNC (T13): snapshot + swap + rollback via the
 #      apply-spine (spine_commit_staged). Agent EDITABLE-region merge is EXCLUDED
@@ -43,6 +44,9 @@
 #   4a. RESOLVED-GAP RECORD: one core.autoagent_proposals row per agent body whose
 #      contested EDITABLE gaps the arbiter answered (the boundary note above) —
 #      emitted from the merge step in every entry mode, best-effort.
+#   4b. IN-FLIGHT MARKER: written before step 4's first swap, removed after the last
+#      post-apply step; a run that finds it runs those steps even when no file differs
+#      (update_get_inflight_marker_path).
 #   5. BASELINE (T14 fns; T24 wiring seam): capture the applied manifest as the
 #      base@install anchor for the next update's 3-anchor merge.
 #   6. CLEANUP: a trap releases the lock on EVERY exit path (success, failure,
@@ -138,6 +142,8 @@
 # expand → contract pair whose expand half is installed (update_check_migration_contract) — caught
 # after verify, before the swap, nothing applied; ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1 applies
 # past it with a WARN.
+# After an exit that leaves the files APPLIED (9, 11, 12, 15, 18) the next update repeats every
+# post-apply step (step 4b).
 # The record subcommand also exits 16, writing nothing, for a pending request, an
 # invalid or non-merge-claimed name, an absent body, or a body without EDITABLE
 # regions; the reset restore exits 10 (the restore code) on any missing, refused or
@@ -2082,13 +2088,14 @@ update_create_agent_body() {
 }
 
 # Drive the three-anchor agent merge for every changed agents/<name>.md. Args:
-# $1 = new-release tree root · $2 = new manifest (its .version names the per-run
-# agents-bak before-image dir) · $3 = live install root.
+# $1 = new-release tree root · $2 = new manifest (its agent rows are the targets, its
+# .version names the per-run agents-bak before-image dir) · $3 = live install root.
 update_merge_agent_editable_regions() {
   local new_dir="$1" manifest="$2" root="$3"
   : "${manifest:?manifest}"
   local merge_dir records_file resolved_file
-  local file base local_file candidate plan_err plan_line plan_rc
+  local file base local_file candidate plan_err plan_line plan_rc claimed rel
+  local agent_rows=()
   local verdict reason changed n_candidates=0 rc=0 create_rc=0 plan_reset is_reset
   local backup_base run_stamp cycle_date version
 
@@ -2139,32 +2146,17 @@ update_merge_agent_editable_regions() {
   _update_restore_index_rows=""
   _update_agent_create_failures=""
 
-  # The name legs the agent stage targets THROUGH: the live install's on-disk
-  # bodies and registry keys, plus the release's own declared roster. A UNION, so
-  # a release body drops out of the stage only by being named on NO leg — the
-  # registry leg alone can never scope out a body that is present on disk with its
-  # registry row missing, which is the half-registered shape a pure registry scope
-  # would silently freeze. Newline-wrapped for the whole-line membership test below.
-  local target_names
-  target_names=$'\n'"$({
-    update_roster_local "${root}"
-    update_roster_new "${manifest}" "${new_dir}/agent-registry.json"
-  } | LC_ALL=C sort -u)"$'\n'
+  # Rows of the list the run hash-verified, never a glob of the release tree.
+  # An array rather than a piped loop — the merge below inherits the loop's stdin.
+  claimed="$(spine_find_merge_claimed_files "${new_dir}" "${manifest}")"
+  while IFS= read -r rel; do
+    if [[ "${rel}" == agents/* ]]; then agent_rows+=("${rel}"); fi
+  done <<<"${claimed}"
 
-  # Collect a candidate per changed, mergeable agent file. agents/<name>.md is
-  # top-level only (references/ + templates/ + the non-agent GLASS_ATRIUM_GLOBAL_RULES.md
-  # charter excluded, same scoping as the roster scan). The claim is expressed
-  # through the SHARED spine predicate, whose complement is the spine's
-  # agents-markdown exclusion — one edit site, so the two deploy consumers cannot
-  # drift into a path claimed by neither.
-  for file in "${new_dir}"/agents/*.md; do
-    [[ -e "${file}" ]] || continue
-    base="${file##*/}"
-    spine_is_merge_claimed_path "agents/${base}" || continue
-    if [[ "${target_names}" != *$'\n'"${base%.md}"$'\n'* ]]; then
-      update_log "agent merge: agents/${base} is on no name leg (absent on disk, from the registry and from the release roster) — not a target"
-      continue
-    fi
+  # Collect a candidate per changed, mergeable agent file.
+  for rel in ${agent_rows[@]+"${agent_rows[@]}"}; do
+    file="${new_dir}/${rel}"
+    base="${rel#agents/}"
     local_file="${root}/agents/${base}"
     if [[ ! -f "${local_file}" ]]; then
       # A body the PRIOR vendor release shipped and disk no longer holds was deleted
@@ -2394,10 +2386,11 @@ update_merge_agent_editable_regions() {
 # Roster dispatch — the merge claim's second iteration site
 # ---------------------------------------------------------------------------
 #
-# The agent merge iterates a directory GLOB, and no declared roster row lives under
-# that directory, so the claim reaches them and no loop does. This stage is their
-# iteration source, walking the SAME declaration the claim predicate reads: a path
-# added there is claimed and dispatched by one edit rather than by two agreeing.
+# The agent merge keeps only the agents/ rows of the merge-claimed list, and no
+# declared roster row lives there, so the claim reaches them and that loop does not.
+# This stage is their iteration source, walking the SAME declaration the claim
+# predicate reads: a path added there is claimed and dispatched by one edit rather
+# than by two agreeing.
 
 # Per-shape validity of a landed roster artifact — asked of the module that owns
 # the shape rather than restated as a second set of patterns here, so the check and
@@ -2799,8 +2792,8 @@ update_capture_base_content() {
 #      leaves that row nothing to link. Two adjacent steps of one run cannot
 #      hold opposite verdicts on the same row, and refusing here would strand
 #      the install: the files are already swapped in, so the hook-binding
-#      reconcile and the success finalisation below would never run, and the
-#      next run would take the up-to-date early return, which reaches neither.
+#      reconcile and the success finalisation below would never run, and every
+#      retry would stop at the same row.
 
 # Persist ${1} (the release manifest) as the root install manifest ${2}/manifest.json,
 # atomically (temp + rename so a concurrent reader never sees a half-written file).
@@ -3070,12 +3063,11 @@ update_get_rebuild_note() {
 # half-reverted install is not. In headless mode update_cleanup marks the
 # update_job row failed with the exit code, so the post-step status reflects it.
 #
-# Scope is the APPLIED path only. The "already up to date" early return changed no
-# file, so it ships no new migration, and gating an up-to-date run on a reachable
-# database would fail a run with nothing to do. A migration left pending by a
-# FAILED run of this step is therefore NOT retried by a later no-op update —
-# `glass-atrium doctor` §21 is the surface that keeps it visible, naming the count
-# and the remedy.
+# Scope: a run that swapped a file, or one that finds the in-flight marker — so a
+# migration left pending by a FAILED run of this step is retried by the next update.
+# The "already up to date" early return has neither: it ships no new migration, and
+# gating it on a reachable database would fail a run with nothing to do.
+# `glass-atrium doctor` §21 names what is still pending, and the remedy.
 #
 # Three documented no-ops, all loud, none an absorption:
 #   * GA_SKIP_DB_SETUP — the same opt-out setup_database (lib/ga-db.sh) and doctor
@@ -4312,7 +4304,7 @@ update_restore_agents() {
 # P3 — success finalizer
 # ---------------------------------------------------------------------------
 
-# Single success-path finalizer. On the applied path (did_apply=1) in headless mode
+# Single success-path finalizer. On the applied or resumed path (did_apply=1) in headless mode
 # run the install-parity post-step; in CLI mode run the monitor rebuild, the parity
 # renders and the leaf reissue, never a restart. A build failure is exit 9 in both.
 # Then mark the job completed (a CLI no-op).
@@ -4386,6 +4378,9 @@ farm → reconcile settings.json hook bindings (wire-hooks). A CLI apply touchin
 monitor/ rebuilds the monitor but does not restart it. Headless additionally
 tracks the core.update_job row and runs the install-parity post-step. No
 path-pattern refusal holds a changed row back for manual review.
+
+An update that stopped after its first file swap is finished by the next run:
+every step after the swap runs again, even when no file differs any more.
 USAGE
 }
 
@@ -4482,6 +4477,48 @@ update_check_migration_contract() {
   update_log "  ${verdict//$'\n'/$'\n'  }"
   update_job_fail "migration contract: a destructive migration without its expand half installed (exit=20)"
   update_die_code 20 "the release brings a migration that drops or renames what the running monitor reads, and its expand half is not installed — nothing was applied; update to the release that ships the expand half first, or stop the monitor and apply anyway with ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1"
+}
+
+# ---------------------------------------------------------------------------
+# In-flight apply marker — an interrupted update's remaining steps
+# ---------------------------------------------------------------------------
+#
+# Present from before the first swap until the last post-apply step has run. It lists every path
+# the unfinished applies set out to swap: a path already swapped no longer differs, so a retry
+# reading its own change set alone would skip the npm ci or monitor build that path calls for.
+# The list feeds those triggers only, never a write target. A rolled-back swap keeps the marker:
+# spine_rollback carries on past a failed restore, and every post-apply step is idempotent.
+
+# Echo the marker path, beside the baseline anchor (the file need not exist).
+update_get_inflight_marker_path() {
+  printf '%s\n' "$(spine_baseline_dir)/apply-in-flight.txt"
+}
+
+# Echo the paths of the unfinished applies; nothing when no apply is unfinished.
+update_get_inflight_paths() {
+  local marker
+  marker="$(update_get_inflight_marker_path)"
+  [[ -f "${marker}" ]] || return 0
+  cat -- "${marker}"
+}
+
+# Add the newline-separated paths in $1 to the marker. A failed write ends the run before any
+# swap: an interruption after it would leave nothing for the next run to find.
+update_set_inflight_marker() {
+  local marker staged="${_update_workdir}/inflight.paths"
+  marker="$(update_get_inflight_marker_path)"
+  if ! { mkdir -p -- "${marker%/*}" \
+    && { update_get_inflight_paths && printf '%s\n' "$1"; } | LC_ALL=C sort -u >"${staged}" \
+    && spine_atomic_swap "${staged}" "${marker}"; }; then
+    update_die "could not write the in-flight marker ${marker} — nothing applied; make its directory writable and retry"
+  fi
+}
+
+update_delete_inflight_marker() {
+  local marker
+  marker="$(update_get_inflight_marker_path)"
+  update_delete_files "${marker}" \
+    || update_log "WARN: could not remove the in-flight marker ${marker} — the next update repeats the post-apply steps"
 }
 
 # The committing callback for the non-agent sync: snapshot+swap the staged change
@@ -4798,7 +4835,7 @@ update_finalize_merge_and_anchors() {
 # skipped, because the EDITABLE-region merge defers a release-only ADD to the
 # agent_lifecycle ceremony and so leaves that row nothing to reconcile — dying on it
 # would strand the run after the swap and before the version-of-record is persisted,
-# and the up-to-date early return would then die at the same row on every later run.
+# and every later run would then die at the same row.
 # A manifest without a modes map (pre-modes release) skips fail-open
 # with one notice. (The launchd-plist staging cp -f is a scratch-dir copy, not a
 # landing surface — out of scope here.)
@@ -4890,9 +4927,17 @@ update_enforce_manifest_modes() {
   done < <(jq -r '(.modes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${manifest}")
 }
 
+# Refuse the run unless every release path on stdin matches its manifest hash. The
+# verified copies land in $3, never in the install. Args: $1 = new-release tree root ·
+# $2 = manifest.json · $3 = staging dir.
+update_verify_release_files() {
+  spine_stage_and_verify "$1" "$2" "$3" \
+    || update_die "per-file hash verification failed — corrupt download, refusing to apply"
+}
+
 update_run() {
   local root work dl_dir new_dir manifest staging snapshot baseline_manifest installed_manifest
-  local changed apply_paths rc=0 name
+  local changed claimed inflight apply_paths rc=0 name
   local orphan_removes
   root="$(update_ga_root)"
   # git is NOT required — requiring it would loud-fail the
@@ -4907,10 +4952,8 @@ update_run() {
   # mid-apply-daemon signal, with stale-dead-holder reclaim).
   update_serialize_begin
 
-  # Headless only: open the update_job tracking row (single-active enforced by the
-  # partial unique index → exit 8 on a 2nd active) + hold the launchd claude auth
-  # token for the merge stage's gap arbiter alone (no-ops interactively).
-  update_job_begin
+  # Headless only: hold the launchd claude auth token for the merge stage's gap
+  # arbiter alone (no-op interactively).
   update_headless_load_claude_auth
 
   # Step 1.5 — integrity preflight: report-only tamper record before the apply.
@@ -4939,6 +4982,14 @@ update_run() {
   # Record the resolved release version on the job row (INSERT used a placeholder).
   update_job_set_version "$(jq -r '.version // "unknown"' "${manifest}" 2>/dev/null || printf 'unknown')"
   update_heartbeat
+
+  # Step 2.2 — hash check of the files the two merges read, which Step 4 never stages. It
+  # sits ahead of the reset validation and the roster gate because both already read them,
+  # and ahead of the up-to-date return because that path merges too. The copies go to their
+  # own dir: staging holds the byte-swap's set alone.
+  claimed="$(spine_find_merge_claimed_files "${new_dir}" "${manifest}")" \
+    || update_die "merge-claimed file selection failed (release manifest unreadable) — refusing to apply"
+  update_verify_release_files "${new_dir}" "${manifest}" "${work}/merge-claimed" <<<"${claimed}"
 
   # Resolve the prior-vendor baseline manifest (the base@install anchor) so the
   # roster gate keys REMOVALS on vendor provenance, not the full local set — a
@@ -4997,7 +5048,8 @@ update_run() {
   update_report_uncovered_paths "${manifest}"
   changed="$(spine_find_changed_files "${manifest}" "${root}")" \
     || update_die "change selection failed (manifest hash gap) — refusing to apply"
-  if [[ -z "${changed}" ]]; then
+  inflight="$(update_get_inflight_paths)"
+  if [[ -z "${changed}" && -z "${inflight}" ]]; then
     update_log "already up to date — no non-agent files changed"
     # Agent-only release path (finding #9): still advance the anchors for landed
     # merges (outcome-keyed), even with no non-agent content change.
@@ -5013,33 +5065,39 @@ update_run() {
     update_finalize_success 0
     return 0
   fi
-  apply_paths="${work}/apply.paths"
-  printf '%s\n' "${changed}" >"${apply_paths}"
+  if [[ -n "${changed}" ]]; then
+    apply_paths="${work}/apply.paths"
+    printf '%s\n' "${changed}" >"${apply_paths}"
 
-  # Step 4 (verify) — per-file SHA-256 of every changed file == manifest
-  # hashes[path], staged into the work dir. Loud-fail leaves the install untouched.
-  update_heartbeat
-  spine_stage_and_verify "${new_dir}" "${manifest}" "${staging}" <"${apply_paths}" \
-    || update_die "per-file hash verification failed — corrupt download, refusing to apply"
+    # Step 4 (verify) — per-file SHA-256 of every changed file == manifest
+    # hashes[path], staged into the work dir. Loud-fail leaves the install untouched.
+    update_heartbeat
+    update_verify_release_files "${new_dir}" "${manifest}" "${staging}" <"${apply_paths}"
 
-  # Step 4.5 — pricing-roster gate: exit 19 before the swap on a model id this install ran that
-  # the release's pricing.json cannot price.
-  update_check_pricing_roster "${new_dir}" "${manifest}" "${root}"
+    # Step 4.5 — pricing-roster gate: exit 19 before the swap on a model id this install ran that
+    # the release's pricing.json cannot price.
+    update_check_pricing_roster "${new_dir}" "${manifest}" "${root}"
 
-  # Step 4.6 — migration contract gate: exit 20 before the swap on an arriving migration that drops
-  # or renames what the still-running old server reads, unless it is the contract half of a pair.
-  update_check_migration_contract "${staging}" "${root}" "${apply_paths}"
+    # Step 4.6 — migration contract gate: exit 20 before the swap on an arriving migration that drops
+    # or renames what the still-running old server reads, unless it is the contract half of a pair.
+    update_check_migration_contract "${staging}" "${root}" "${apply_paths}"
 
-  # Step 5 — deterministic snapshot+swap of every staged change.
-  _update_apply_paths="$(cat "${apply_paths}")"
-  _update_staging="${staging}"
-  _update_snapshot="${snapshot}"
-  update_heartbeat
-  update_commit_callback || rc=$?
-  case "${rc}" in
-    0) update_log "non-agent sync applied" ;;
-    *) update_die "apply failed — the spine rolled back the partial swap (no files changed)" ;;
-  esac
+    # Step 5 — deterministic snapshot+swap of every staged change.
+    _update_apply_paths="$(cat "${apply_paths}")"
+    _update_staging="${staging}"
+    _update_snapshot="${snapshot}"
+    update_set_inflight_marker "${changed}"
+    update_heartbeat
+    update_commit_callback || rc=$?
+    case "${rc}" in
+      0) update_log "non-agent sync applied" ;;
+      *) update_die "apply failed — the spine rolled back the partial swap (no files changed)" ;;
+    esac
+  else
+    update_log "no file differs, but an earlier update stopped before its last step — running the steps after the file swap"
+  fi
+  # The dependency and build steps judge by every unfinished path, not by this run's changes alone.
+  _update_apply_paths="$(update_get_inflight_paths)"
 
   # Steps 5b/6 — agent EDITABLE-region merge (E4), then capture the applied manifest
   # as the base@install anchor + persist the new-release agent bodies into the
@@ -5091,6 +5149,7 @@ update_run() {
   # refresh) then mark the update_job row completed. Interactive mode rebuilds a
   # changed monitor and re-renders the env and plists, with no restart.
   update_finalize_success 1
+  update_delete_inflight_marker
   update_log "update complete"
 }
 
@@ -5220,6 +5279,16 @@ update_main() {
     return 2
   fi
 
+  # Register cleanup BEFORE any state is created so an early failure still unwinds.
+  # A signal takes the re-raising handler rather than the bare cleanup (update_on_signal).
+  trap update_cleanup EXIT
+  trap 'update_on_signal INT 2' INT
+  trap 'update_on_signal TERM 15' TERM
+  # Headless only: open the update_job row (single-active enforced by the partial unique
+  # index → exit 8 on a 2nd active). Ahead of the library load, the tool check and the lock,
+  # so a stop at any of them closes the row failed.
+  [[ "${mode}" != 'run' ]] || update_job_begin
+
   # Source the E3 spine libs (function-only, no side effects). Resolved relative
   # to THIS script's own location (scripts/ → repo scripts/lib), NOT GA_ROOT —
   # GA_ROOT names the install being UPDATED, which the test seam can redirect to a
@@ -5237,6 +5306,9 @@ update_main() {
   # way; ATRIUM_UPDATE_MERGE_LIB_DIR overrides for non-standard layouts.
   merge_lib_dir="${ATRIUM_UPDATE_MERGE_LIB_DIR:-${script_dir}/../autoagent/lib}"
   _update_merge_lib_dir="${merge_lib_dir}"
+  # bash 3.2 hands the EXIT trap status 0 when `source` finds no file: `false` seeds the
+  # failure, so a broken install never ends in success.
+  trap 'false || update_cleanup; exit 1' EXIT
   # shellcheck source=/dev/null
   source "${lib_dir}/atrium-config.sh"
   # The shared .apply-lock stale-reclaim guard — the SAME lib daemon-apply.sh
@@ -5266,13 +5338,8 @@ update_main() {
   # shellcheck source=../autoagent/lib/git-txn.sh
   source "${merge_lib_dir}/git-txn.sh"
   # ga_guard_path, the gate on every delete in this file, arrives with the three libs above.
-
-  # Register cleanup BEFORE any state is created so an early failure still unwinds.
-  # A signal takes the re-raising handler rather than the bare cleanup: sharing one
-  # handler across EXIT and the two signals is what let an interrupted run continue.
   trap update_cleanup EXIT
-  trap 'update_on_signal INT 2' INT
-  trap 'update_on_signal TERM 15' TERM
+
   case "${mode}" in
     restore) update_restore_agents "${restore_cycle}" ;;
     record-editable-reset) update_record_editable_reset "${reset_reason}" "${reset_names}" ;;

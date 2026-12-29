@@ -91,7 +91,7 @@ _apply_ok() {
 }
 _verify_fail_clean() { return 1; }
 # Sabotage the restore: make the target's parent dir read-only so the sibling
-# temp copy in _git_txn_restore cannot be created → restore fails. The
+# temp copy in git_txn_restore cannot be created → restore fails. The
 # before-image lives in BACKUP_DIR (a different dir) and stays intact.
 _verify_fail_sabotage() {
   # dirname output is a controlled absolute path (no leading dash), so no `--` guard is
