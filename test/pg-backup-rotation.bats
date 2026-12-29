@@ -190,6 +190,57 @@ run_backup() {
   }
 }
 
+@test "a dump past the window under a name the script does not write is never deleted for good" {
+  local trash name left
+  # Each differs from the script's own stamp in one way: a note after it, no time, a time too short, a shifted dash.
+  local -a named=(
+    glass_atrium-20250101-000000-before-upgrade.dump
+    glass_atrium-20250102.dump
+    glass_atrium-20250103-0000.dump
+    glass_atrium-2025010-4000000.dump
+  )
+  stub_system Linux
+  for trash in missing present; do
+    FAKE_HOME="${SANDBOX}/${trash}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    for name in "${named[@]}"; do printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${name}"; done
+    [[ "${trash}" == "missing" ]] || mkdir -- "${TRASH_DIR}"
+    run_backup
+    [[ "${status}" -eq 0 ]] || {
+      echo "trash ${trash}: exit ${status}: ${output}"
+      return 1
+    }
+    # The script's own: 16 seeds and today's dump → the three oldest seeds go, either way.
+    left="$(find "${BACKUP_DIR}" -type f -name 'glass_atrium-202601*.dump' | sort)"
+    [[ "$(grep -c . <<<"${left}")" -eq "$((RETAIN_COUNT - 1))" && "${left%%$'\n'*}" == */glass_atrium-20260104-000000.dump ]] || {
+      echo "trash ${trash}: seeds left: ${left}; out=${output}"
+      return 1
+    }
+    [[ -n "$(find "${BACKUP_DIR}" -type f -name "glass_atrium-$(date +%Y%m%d)-*.dump" -size +0c)" ]] || {
+      echo "trash ${trash}: today's dump is not stored: ${output}"
+      return 1
+    }
+    for name in "${named[@]}"; do
+      if [[ "${trash}" == "present" ]]; then
+        [[ ! -e "${BACKUP_DIR}/${name}" && -n "$(find "${TRASH_DIR}" -type f -name "${name}.*")" ]] || {
+          echo "${name} was not moved to the trash folder: ${output}"
+          return 1
+        }
+        continue
+      fi
+      [[ -s "${BACKUP_DIR}/${name}" ]] || {
+        echo "${name} was deleted for good: ${output}"
+        return 1
+      }
+      [[ "$(grep -cxF "[pg-backup] no trash folder, left in place, not a name this script writes: ${name}" <<<"${output}")" -eq 1 ]] || {
+        echo "${name}: not exactly one line says it stays: ${output}"
+        return 1
+      }
+    done
+  done
+}
+
 @test "where the trash folder is not known to be missing, no old dump is deleted and the run fails" {
   local row name cause
   local -a rows=(

@@ -8,6 +8,7 @@
 #            A dump gets this name only once pg_dump has finished; until then it ends in .partial.
 # Retention: keep 14 newest dumps and always the one this run made; older ones moved to
 #            ~/.Trash/, or deleted for good on Linux when the home has no such folder.
+#            That delete takes only a name of exactly the form above; any other dump stays.
 #            The .partial file of a failed run holds no usable dump and is deleted.
 # Auth:      peer authentication via Unix socket (/tmp). Socket-only absolute —
 #            NEVER use -h, -p, or any TCP form. listen_addresses='' by design.
@@ -90,13 +91,23 @@ is_trash_missing() {
   [[ ! -e "${TRASH_DIR}" && ! -L "${TRASH_DIR}" ]]
 }
 
+# is_own_name <file name> — true for a name that is this run's own but for the digits of its stamp.
+is_own_name() {
+  [[ "${1//[0-9]/0}" == "${FILENAME//[0-9]/0}" ]]
+}
+
 # rotate_dump <dump> — deleted for good where the trash folder is known to be missing, else moved there.
-# A move that fails is a failure, never a reason to delete.
+# A move that fails is a failure, never a reason to delete. Under any other name than the script's own a dump
+# is never deleted for good: someone put it there by hand.
 rotate_dump() {
   local dump="$1" base trash_target
   base="$(basename "${dump}")"
   # shellcheck disable=SC2310  # pure predicates — nothing inside them for errexit to catch
   if is_trash_missing; then
+    if ! is_own_name "${base}"; then
+      log "no trash folder, left in place, not a name this script writes: ${base}"
+      return 0
+    fi
     if ga_guard_path "${dump}"; then rm -f -- "${dump:?}"; fi
     [[ ! -e "${dump}" ]] || return 1
     log "no trash folder, deleted for good: ${base}"
@@ -114,8 +125,8 @@ rotate_dump() {
 #    creates 0700 and the dump written at step 3 0600. The same user runs pg_restore,
 #    so owner-only loses nothing.
 #
-#    SCOPED, not global — restored at step 4, before the rotation moves anything into
-#    ~/.Trash, so the rest of the run keeps whatever mask the operator's environment
+#    SCOPED, not global — restored before step 4, the rotation, moves or deletes an old
+#    dump, so the rest of the run keeps whatever mask the operator's environment
 #    set. A `die` between here and there exits the process, which restores it too.
 #
 #    HONEST LIMIT: umask governs CREATION only. An already-existing backup directory
