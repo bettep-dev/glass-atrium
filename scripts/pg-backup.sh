@@ -6,11 +6,13 @@
 # Storage:   <atrium_backup_dir>/glass_atrium-YYYYMMDD-HHMMSS.dump (custom -F c) — the
 #            directory is resolved by the shared ADR-6 resolver, never derived here.
 #            A dump gets this name only once pg_dump has finished; until then it ends in .partial.
-# Retention: keep 14 newest dumps; older ones moved to ~/.Trash/ (NEVER rm —
-#            per feedback_delete_to_trash.md and global file-deletion policy).
+# Retention: keep 14 newest dumps; older ones moved to ~/.Trash/, or deleted for good
+#            on a computer that has no such folder.
 #            The .partial file of a failed run holds no usable dump and is deleted.
 # Auth:      peer authentication via Unix socket (/tmp). Socket-only absolute —
 #            NEVER use -h, -p, or any TCP form. listen_addresses='' by design.
+# Exit codes: 0 = new dump stored, older ones rotated · 1 = no new dump, or a new
+#            dump stored beside an older one that could not be rotated.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -33,7 +35,7 @@ die() {
 
 trap 'die "line ${LINENO}: ${BASH_COMMAND}"' ERR
 
-# Unattended job → a missing guard costs a leftover .partial file, never the dump.
+# Unattended job → a missing guard costs a leftover .partial or older dump, never the new dump.
 if [[ -r "${SCRIPT_DIR}/lib/path-guard.sh" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
   source "${SCRIPT_DIR}/lib/path-guard.sh"
@@ -74,9 +76,26 @@ readonly DUMP_PATH="${BACKUP_DIR}/${FILENAME}"
 readonly PARTIAL_PATH="${DUMP_PATH}.partial"
 
 # shellcheck disable=SC2329  # invoked by the EXIT trap
-remove_partial() {
+delete_partial() {
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   if ga_guard_path "${PARTIAL_PATH}"; then rm -f -- "${PARTIAL_PATH:?}"; fi
+}
+
+# rotate_dump <dump> — to the trash folder, or deleted for good where nothing has that folder's name.
+# A trash folder that cannot take the dump is a failure, never a reason to delete.
+rotate_dump() {
+  local dump="$1" base trash_target
+  base="$(basename "${dump}")"
+  if [[ -e "${TRASH_DIR}" || -L "${TRASH_DIR}" ]]; then
+    trash_target="${TRASH_DIR}/${base}.$(date +%s)" # suffix → no collision with an earlier Trash entry
+    mv "${dump}" "${trash_target}" || return 1
+    log "rotated to trash: ${base} → ${trash_target}"
+    return 0
+  fi
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${dump}"; then rm -f -- "${dump:?}"; fi
+  [[ ! -e "${dump}" ]] || return 1
+  log "no trash folder, deleted for good: ${base}"
 }
 
 # 1. Ensure backup directory exists. mkdir -p is idempotent.
@@ -109,7 +128,7 @@ fi
 #    pg_restore + selective TOC restore. Peer auth via Unix socket — no -h.
 #    The rename is last: a file under the final name is a finished dump, size > 0.
 log "starting pg_dump → ${DUMP_PATH}"
-trap remove_partial EXIT
+trap delete_partial EXIT
 if ! pg_dump -d glass_atrium -F c -f "${PARTIAL_PATH}"; then
   die "pg_dump failed (db=glass_atrium, target=${DUMP_PATH})"
 fi
@@ -119,7 +138,7 @@ if [[ ! -s "${PARTIAL_PATH}" ]]; then
 fi
 mv "${PARTIAL_PATH}" "${DUMP_PATH}"
 
-# Creation-mask scope ends here — everything below only MOVES files that already
+# Creation-mask scope ends here — everything below only moves or deletes files that already
 # exist, so it runs under the operator's own mask.
 umask "${PRIOR_UMASK}"
 
@@ -128,7 +147,7 @@ umask "${PRIOR_UMASK}"
 dump_bytes="$(wc -c <"${DUMP_PATH}" | tr -d '[:space:]')"
 log "dump complete: ${DUMP_PATH} (${dump_bytes} bytes)"
 
-# 4. Rotation: keep ${RETAIN_COUNT} newest dumps; move the rest to ~/.Trash/.
+# 4. Rotation: keep ${RETAIN_COUNT} newest dumps; rotate_dump takes the rest.
 #    Ordering is by filename (timestamp embedded), which equals mtime order
 #    by construction. macOS-safe: sort -r + awk 'NR>RETAIN' (no GNU head -n -N).
 #    Candidate glob is the DATED nightly form `glass_atrium-[0-9]*.dump` ONLY:
@@ -136,7 +155,6 @@ log "dump complete: ${DUMP_PATH} (${dump_bytes} bytes)"
 #    by lib/ga-db.sh drop_databases) begin with `p`, so they are excluded and
 #    never consume a rotation slot — else each would permanently shrink the
 #    nightly retention depth below ${RETAIN_COUNT}.
-#    Process-substitution avoids subshell variable scoping.
 shopt -s nullglob
 all_dumps=()
 for dump_file in "${BACKUP_DIR}"/glass_atrium-[0-9]*.dump; do
@@ -148,30 +166,19 @@ dump_total="${#all_dumps[@]}"
 log "found ${dump_total} dump(s) in ${BACKUP_DIR}"
 
 if ((dump_total > RETAIN_COUNT)); then
-  # sort filenames descending (newest first), then drop the first RETAIN_COUNT.
-  # SC2312 acceptance: pipeline failure here is non-fatal — empty output simply
-  # leaves rotation_targets empty (no rotation), which the for-loop handles.
-  rotation_targets=()
+  # newest first, minus the first RETAIN_COUNT; a list that cannot be made ends the run here
+  rotation_targets="$(printf '%s\n' "${all_dumps[@]}" | sort -r | awk -v keep="${RETAIN_COUNT}" 'NR>keep')"
+  failed_count=0
   while IFS= read -r old_path; do
-    [[ -z "${old_path}" ]] && continue
-    rotation_targets+=("${old_path}")
-  done < <(# GA-ABSORB[benign]: pipeline failure yields an empty rotation set — a no-op, not a lost deliverable
-    printf '%s\n' "${all_dumps[@]}" \
-      | sort -r 2>/dev/null \
-      | awk -v keep="${RETAIN_COUNT}" 'NR>keep' \
-      || true # GA-ABSORB[benign]: same pipeline guard under pipefail — an empty rotation set is a valid no-op
-  )
-
-  for old_path in "${rotation_targets[@]}"; do
-    base="$(basename "${old_path}")"
-    # Avoid Trash-name collision by appending a millisecond-resolution suffix.
-    trash_target="${TRASH_DIR}/${base}.$(date +%s)"
-    if mv "${old_path}" "${trash_target}"; then
-      log "rotated to trash: ${base} → ${trash_target}"
-    else
+    # shellcheck disable=SC2310  # each step inside checks its own status
+    if ! rotate_dump "${old_path}"; then
       log "WARN: failed to rotate ${old_path} (continuing)"
+      ((failed_count += 1))
     fi
-  done
+  done <<<"${rotation_targets}"
+  if ((failed_count > 0)); then
+    die "the new dump is stored, but ${failed_count} older dump(s) could not be rotated and stay in ${BACKUP_DIR}"
+  fi
 else
   log "rotation skipped: ${dump_total} ≤ ${RETAIN_COUNT}"
 fi

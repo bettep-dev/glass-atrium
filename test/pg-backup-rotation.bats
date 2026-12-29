@@ -37,8 +37,7 @@ setup() {
   FAKE_HOME="${SANDBOX}/home"
   BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres"
   TRASH_DIR="${FAKE_HOME}/.Trash"
-  # The script assumes ~/.Trash exists (a real user always has it); create it so
-  # rotation mv targets resolve instead of silently WARN-skipping.
+  # The trash folder decides where an old dump goes; a test without one removes it.
   #
   # Created under a PINNED 022 mask, in a subshell so the pin cannot leak into the
   # rest of the test: the owner-only row reads 0755 back off this fixture to prove the script's own
@@ -107,6 +106,12 @@ count_nightly() {
   count_nightly_in "${BACKUP_DIR}"
 }
 
+# stub_failing <tool> [text] — the tool fails when an argument holds the text (always, without one).
+stub_failing() {
+  printf '#!/usr/bin/env bash\n[[ "$*" == *%s* ]] && exit 1\nexec %q "$@"\n' "${2:-}" "$(command -v "$1")" >"${FAKE_BIN}/$1"
+  chmod +x "${FAKE_BIN}/$1"
+}
+
 # run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
 # can move the backup dir unset or pinned: one left to the caller would rotate that caller's real dumps.
 # A library path that does not exist exercises the fallback arm.
@@ -152,6 +157,69 @@ run_backup() {
     echo "pre-uninstall dump was rotated to trash (keep-forever violated)"
     return 1
   }
+}
+
+# --- where an old dump goes, and what a rotation that fails says ---------------
+
+@test "a home without a trash folder keeps the newest 14 dumps and deletes the older ones for good" {
+  local kept
+  rmdir -- "${TRASH_DIR}"
+  seed_nightly "$((RETAIN_COUNT + 2))"
+  seed_preuninstall
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  # 16 seeds and today's dump → the three oldest seeds go.
+  kept="$(cd -- "${BACKUP_DIR}" && ls -d glass_atrium-[0-9]*.dump)"
+  [[ "$(count_nightly)" -eq "${RETAIN_COUNT}" && "${kept%%$'\n'*}" == "glass_atrium-20260104-000000.dump" ]] || {
+    echo "kept: ${kept}; out=${output}"
+    return 1
+  }
+  [[ -f "${BACKUP_DIR}/${PREUNINSTALL_NAME}" && ! -e "${TRASH_DIR}" ]] || {
+    echo "the keep-forever dump is gone or a trash folder was made; out=${output}"
+    return 1
+  }
+}
+
+@test "a rotation step that fails keeps the dumps it could not move and fails the run after the new dump is stored" {
+  local row name cause want_left
+  # name|cause|old dumps still there of the three past the window
+  local -a rows=(
+    'one dump cannot be moved|mv|1'
+    'the dumps cannot be listed by age|sort|3'
+    'a broken link stands where the trash folder belongs|link|3'
+    'no trash folder, and one dump cannot be deleted|rm|1'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name cause want_left <<<"${row}"
+    FAKE_HOME="${SANDBOX}/${cause}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
+    FAKE_BIN="${FAKE_HOME}/bin"
+    mkdir -p -- "${BACKUP_DIR}" "${FAKE_BIN}"
+    cp -- "${SANDBOX}/bin/pg_dump" "${FAKE_BIN}/pg_dump"
+    case "${cause}" in
+      mv) mkdir -- "${TRASH_DIR}" && stub_failing mv 20260101 ;;
+      sort) mkdir -- "${TRASH_DIR}" && stub_failing sort ;;
+      link) ln -s "${SANDBOX}/nowhere" "${TRASH_DIR}" ;;
+      rm) stub_failing rm 20260101 ;;
+    esac
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    run_backup
+    [[ "${status}" -eq 1 ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + want_left))" ]] || {
+      echo "${name}: $(count_nightly) dumps left, expected ${RETAIN_COUNT} + ${want_left}: ${output}"
+      return 1
+    }
+    [[ -n "$(find "${BACKUP_DIR}" -type f -name "glass_atrium-$(date +%Y%m%d)-*.dump" -size +0c)" ]] || {
+      echo "${name}: today's dump is not stored: ${output}"
+      return 1
+    }
+  done
 }
 
 # --- a dump counts only once it is complete ----------------------------------
