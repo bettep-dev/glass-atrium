@@ -312,7 +312,7 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   git -C "${repo}" add src
   git -C "${repo}" commit -qm "add owner"
   # row = step | tool | word of the failing call | its exit status | scan argument, none = the full tracked scan
-  for row in "file list|git|ls-files|128|" "text guess|grep|-I|2|" "NUL byte count|tr|-dc|1|" \
+  for row in "caller's variables|git|--local-env-vars|128|" "file list|git|ls-files|128|" "text guess|grep|-I|2|" "NUL byte count|tr|-dc|1|" \
     "tracked search, failing status|git|grep|128|" "tracked search, error line with the no-match status|git|grep|1|" \
     "directory search|grep|-n|2|${repo}/src" "public name filter|grep|-q|2|" "allow marker filter|grep|-v|2|" \
     "history search|git|log|128|"; do
@@ -344,31 +344,49 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
 
 @test "caller settings: a scan gives the same output and exit status with and without them" {
   command -v git >/dev/null 2>&1 || skip "git not found"
-  local repo="${WORK}/settings-repo" other="${WORK}/other-repo" cut="${WORK}/history-cut" row target setting plain want
+  local repo="${WORK}/settings-repo" other="${WORK}/other-repo" cut="${WORK}/history-cut" decomposed row target setting plain want
+  # A letter and its accent as two characters, in the home path and in a tracked name
+  decomposed="$(printf 'cafe\314\201')"
+  export HOME="/Users/ga-fixture-${decomposed}"
   create_repo "${repo}"
   create_repo "${other}"
+  # An active submodule with a hit of its own
+  create_repo "${repo}/module"
+  printf 'owner: %s\n' "${USER}" >"${repo}/module/owner.md"
+  git -C "${repo}/module" add owner.md
+  git -C "${repo}/module" commit -qm "name the owner"
+  git -C "${repo}" config -f "${repo}/.gitmodules" submodule.module.path module
+  git -C "${repo}" config -f "${repo}/.gitmodules" submodule.module.url ./module
+  git -C "${repo}" config submodule.active .
+  git -C "${repo}" config core.precomposeUnicode false
+  printf '[submodule]\n\trecurse = true\n' >"${WORK}/recurse.config"
+  printf '[core]\n\tprecomposeUnicode = true\n' >"${WORK}/precompose.config"
   mkdir -p "${repo}/docs/Node_Modules"
   printf 'log_root = "%s/logs"\n' "${HOME}" >"${repo}/docs/cfg.txt"
   git -C "${repo}" add docs
   git -C "${repo}" commit -qm "add cfg"
   printf 'log_root = "/var/log/app"\n' >"${repo}/docs/cfg.txt"
-  printf 'owner: %s\n' "${USER}" | tee "${repo}/docs/owner.md" >"${repo}/docs/Node_Modules/owner.md"
-  git -C "${repo}" add docs
+  printf 'owner: %s\n' "${USER}" | tee "${repo}/docs/owner.md" "${repo}/docs/${decomposed}.md" >"${repo}/docs/Node_Modules/owner.md"
+  git -C "${repo}" add docs .gitmodules module
   git -C "${repo}" commit -qm "name the owner"
+  git -C "${repo}" config --unset core.precomposeUnicode
   git -C "${repo}" rev-parse HEAD >"${cut}"
-  # row = scan argument, none = the full tracked scan | setting (the Mac's grep reads GREP_OPTIONS, GNU grep from 3.6 on does not)
+  # row = scan argument, none = the full tracked scan | setting (the Mac's grep reads GREP_OPTIONS, GNU grep from 3.6 on
+  #   does not; core.precomposeUnicode acts on a Mac only)
   for row in "${repo}/docs|GREP_OPTIONS=--exclude=*.md" "|GIT_DIR=${other}/.git" "|GIT_COMMON_DIR=${other}/.git" \
     "|GIT_WORK_TREE=${other}" "|GIT_INDEX_FILE=${WORK}/no-index" "|GIT_GRAFT_FILE=${cut}" "|GIT_SHALLOW_FILE=${cut}" \
-    "|GIT_LITERAL_PATHSPECS=1" "|GIT_GLOB_PATHSPECS=1" "|GIT_ICASE_PATHSPECS=1"; do
+    "|GIT_OBJECT_DIRECTORY=${other}/.git/objects" "|GIT_CONFIG=${WORK}/no-config" \
+    "|GIT_LITERAL_PATHSPECS=1" "|GIT_GLOB_PATHSPECS=1" "|GIT_ICASE_PATHSPECS=1" \
+    "|GIT_CONFIG_GLOBAL=${WORK}/recurse.config" "|GIT_CONFIG_GLOBAL=${WORK}/precompose.config"; do
     IFS='|' read -r target setting <<<"${row}"
     want=5
     [[ -z "${target}" ]] || want=1
     run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
-    [[ "${status}" -eq "${want}" ]] || { echo "without ${setting%%=*}: status ${status}"; echo "${output}"; return 1; }
+    [[ "${status}" -eq "${want}" ]] || { echo "without ${setting}: status ${status}"; echo "${output}"; return 1; }
     plain="${output}"
     run env "${setting}" bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
     [[ "${status}" -eq "${want}" && "${output}" == "${plain}" ]] \
-      || { echo "with ${setting%%=*}: status ${status}"; echo "${output}"; return 1; }
+      || { echo "with ${setting}: status ${status}"; echo "${output}"; return 1; }
   done
 }
 
@@ -500,6 +518,10 @@ require_ga_repo() {
   git -C "${repo}" config gpg.program "${WORK}/gpg"
   git -C "${repo}" config log.showSignature true
   git -C "${repo}" config log.showRoot false
+  # A diff driver whose text conversion prints nothing
+  printf '*.txt diff=made-up\n' >"${WORK}/attributes"
+  git -C "${repo}" config core.attributesFile "${WORK}/attributes"
+  git -C "${repo}" config diff.made-up.textconv true
   run bash "${repo}/scripts/pii-scan.sh"
   for text in "${HOME}" "move logs" "made-up signer"; do
     [[ "${output}" != *"${text}"* ]] || { echo "text of the commit was printed: status ${status}"; return 1; }

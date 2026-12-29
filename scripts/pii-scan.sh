@@ -43,10 +43,6 @@ IFS=$'\n\t'
 # Paths and hit lines are bytes: in a UTF-8 locale grep drops a hit beside an invalid byte or a non-ASCII
 #   letter, and read joins two entries when the first ends in an invalid byte.
 export LC_ALL=C
-# Only this repository and the scan's own arguments decide what grep and git read: the caller's grep options,
-#   another repository or index, a cut-off history and another path syntax stay out.
-unset GREP_OPTIONS GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_GRAFT_FILE GIT_SHALLOW_FILE \
-  GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 GA_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly GA_ROOT
@@ -67,6 +63,21 @@ stop_scan() {
   fail "the scan stopped before its end, so nothing counts as clean — line $1: $2"
 }
 trap 'stop_scan "${LINENO}" "${BASH_COMMAND}"' ERR
+
+# Only this repository and the scan's own arguments decide what grep and git read, not the caller's grep options
+#   and git variables. git names the variables that tie it to a repository; the two that carry settings for one
+#   run stay, because a runner can name a safe directory in them.
+clear_caller_environment() {
+  local names name
+  unset GREP_OPTIONS GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS
+  names="$(git rev-parse --local-env-vars)"
+  while IFS= read -r name; do
+    case "${name}" in
+      GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;;
+      *) unset "${name}" ;;
+    esac
+  done <<<"${names}"
+}
 
 # Approved-disclosure identifier allowlist — maintainer disclosure decision
 #   (user-approved 2026-07-20).
@@ -281,8 +292,12 @@ scan_text_list() {
 scan_tracked_files() {
   local errors="${WORK_DIR}/git-grep-errors" messages search_status=0
   # --literal-pathspecs: a path holding glob characters names exactly that file
+  # core.precomposeUnicode=false: git takes each path and pattern byte for byte, as the files hold them
+  # --no-recurse-submodules: a submodule is another repository, so submodule.recurse adds none of its files
   # --no-color: the callers parse the output, and color.ui can force codes into it
-  xargs -0 sh -c "${SEARCH_CHECK}" sh git -C "${GA_ROOT}" --literal-pathspecs grep --no-color -a -n --null "$@" -- \
+  xargs -0 sh -c "${SEARCH_CHECK}" sh \
+    git -C "${GA_ROOT}" -c core.precomposeUnicode=false --literal-pathspecs \
+    grep --no-recurse-submodules --no-color -a -n --null "$@" -- \
     <"${TEXT_LIST}" 2>"${errors}" || search_status=$?
   messages="$(<"${errors}")"
   if [[ -n "${messages}" ]]; then printf '%s\n' "${messages}" >&2; fi
@@ -310,10 +325,13 @@ print_hit_locations() {
 #   the correct signal. --all omitted — scoped to the same HEAD history range
 #   as the git grep worktree mode. Output = the short hash of each matching commit
 #   and nothing else: a subject or a signature can hold the pattern too.
-# log.showRoot is set here, so a caller's git config cannot leave the first commit out.
+# Set here, so a caller's git config cannot narrow the search: log.showRoot keeps the first commit in,
+#   core.precomposeUnicode=false takes the pattern byte for byte, --no-textconv compares the stored bytes and not
+#   what a diff driver makes of them.
 scan_history() {
   local pat="$1"
-  git -C "${GA_ROOT}" -c log.showRoot=true log -S "${pat}" --format=%h --no-show-signature -- ':!node_modules'
+  git -C "${GA_ROOT}" -c log.showRoot=true -c core.precomposeUnicode=false \
+    log -S "${pat}" --no-textconv --format=%h --no-show-signature -- ':!node_modules'
 }
 
 # Check functions return the hit-pattern count via the global CHECK_HITS — the
@@ -374,6 +392,7 @@ scan_history_check() {
 
 main() {
   command -v git >/dev/null 2>&1 || fail "git not found"
+  clear_caller_environment
 
   local worktree_only="" machine_ids="1"
   while [[ $# -gt 0 ]]; do
