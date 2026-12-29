@@ -25,6 +25,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
   jobs it may run side by side. A wait of nine minutes, the default for every
   form, ends with status 75 and nothing started.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -34,6 +37,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   at a main-session commit. The limits are the new `[load_limit]` table of
   `config.toml`; the script itself holds nothing back, but a heavy command of
   `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -433,6 +442,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   applied; it is never counted as applied. When the file cannot be put back
   safely, or the log cannot take the record of an apply that did finish, the run
   stops with exit 31, changes nothing and names what to do.
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
 - An update that stopped after its first file swap is finished by the next
   `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
   and build steps run even when no file differs any more. A dashboard update that

@@ -291,11 +291,10 @@ machine_get_state() {
   LC_ALL=C awk -v settings="$1" "${_MACHINE_STATE_AWK}"
 }
 
-# Type and builder rule of each agent: the type comes from spawn_type.py when it is counted, since the file that
-# names a teammate's type may not exist at its start. Until a type is known the agent counts as a builder; so does
-# every built-in type but the few that never edit.
+# Who is a builder, by type name: a registered agent of the DEV scope, and every type the registry does not list
+# but the few built-in ones that never edit. An unknown type, or none, counts as a builder.
 # shellcheck disable=SC2016  # python program text
-readonly _MACHINE_AGENTS_PY='
+readonly _MACHINE_BUILDER_PY='
 import importlib.util, json, os, sys
 
 NOT_BUILDERS = ("web-fetch", "Explore", "Plan", "claude-code-guide")
@@ -303,7 +302,19 @@ NOT_BUILDERS = ("web-fetch", "Explore", "Plan", "claude-code-guide")
 spec = importlib.util.spec_from_file_location("spawn_type", sys.argv[1])
 spawn_type = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(spawn_type)
-registry = spawn_type.get_registry_agents(None) or {}
+registry = spawn_type.get_registry_agents(None)
+
+
+def is_builder(type_name):
+    if type_name in (registry or {}):
+        return registry[type_name].get("rules", {}).get("scope") == "scoped/scope-dev.md"
+    return type_name not in NOT_BUILDERS
+'
+
+# The type of a running agent comes from spawn_type.py when it is counted, since the file that names a teammate's
+# type may not exist at its start.
+# shellcheck disable=SC2016  # python program text
+readonly _MACHINE_AGENTS_PY='
 own_profile = os.path.realpath(spawn_type.get_config_dir())
 
 
@@ -316,12 +327,6 @@ def read_marker(path):
     return dict(line.split("=", 1) for line in lines if "=" in line)
 
 
-def is_builder(found):
-    if found.agent_type in registry:
-        return registry[found.agent_type].get("rules", {}).get("scope") == "scoped/scope-dev.md"
-    return found.discarded not in NOT_BUILDERS
-
-
 def get_agent(path, marker):
     agent_id, session, transcript = os.path.basename(path), marker.get("session", ""), marker.get("transcript", "")
     found = spawn_type.resolve(marker.get("type", ""), agent_id, session, transcript)
@@ -330,7 +335,7 @@ def get_agent(path, marker):
     started = marker.get("started", "")
     return {
         "id": agent_id, "type": found.agent_type or None, "name": found.name or None,
-        "is_builder": is_builder(found), "session": session or None, "project": marker.get("project") or None,
+        "is_builder": is_builder(found.agent_type or found.discarded), "session": session or None, "project": marker.get("project") or None,
         "profile": profile or None, "is_here": os.path.realpath(profile) == own_profile if profile else None,
         "started": int(started) if started.isdigit() else None,
     }
@@ -354,5 +359,12 @@ machine_get_agents() {
   local markers
   # shellcheck disable=SC2310  # its status 1 is passed on
   markers="$(hook_find_live_children "$(machine_get_boot)")" || return 1
-  python3 -I -S -c "${_MACHINE_AGENTS_PY}" "${BASH_SOURCE[0]%/*}/spawn_type.py" <<<"${markers}" || return 1
+  python3 -I -S -c "${_MACHINE_BUILDER_PY}${_MACHINE_AGENTS_PY}" "${BASH_SOURCE[0]%/*}/spawn_type.py" <<<"${markers}" || return 1
+}
+
+# Whether an agent of a type is a builder. Args: $1=type name, empty for a start that names none.
+# rc 0 = a builder · 1 = not one, or the registered types cannot be read, so a reader cannot be told from one.
+machine_is_builder() {
+  python3 -I -S -c "${_MACHINE_BUILDER_PY}"'
+sys.exit(0 if registry is not None and is_builder(sys.argv[2]) else 1)' "${BASH_SOURCE[0]%/*}/spawn_type.py" "$1"
 }
