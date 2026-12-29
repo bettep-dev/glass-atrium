@@ -291,6 +291,16 @@ machine_get_state() {
   LC_ALL=C awk -v settings="$1" "${_MACHINE_STATE_AWK}"
 }
 
+# Why this machine is full, nothing for one that is not: the one rule by which a gate refuses a call, from readings
+# taken now. Full is strained or over-limit. The processor share never makes a machine full, so it stands as absent:
+# not asked for, not failed. The growth of swap needs an earlier count, so it is not judged.
+# A reading that fails is an answer here, no fault for the ERR trap of the caller to report: status 0 always.
+machine_get_full_reason() (
+  trap - ERR
+  machine_get_state "$(machine_get_settings)" <<<"cpu=absent $(machine_get_signs)" \
+    | LC_ALL=C awk 'sub(/^(strained|over-limit) /, "")' || true
+)
+
 # Who is a builder, by type name: a registered agent of the DEV scope, and every type the registry does not list
 # but the few built-in ones that never edit. An unknown type, or none, counts as a builder.
 # shellcheck disable=SC2016  # python program text

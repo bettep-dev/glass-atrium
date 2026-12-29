@@ -53,6 +53,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   try again; an agent that only reads still starts, and a missing reading refuses
   nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
   turns this off.
+- An agent that starts a test suite or a build directly is told the
+  `scripts/ga-wait.sh run heavy` call to use, and refused on a machine that
+  refuses a new agent that builds; a command that runs through that call always
+  passes, and a missing reading refuses nothing. `heavy_commands` of
+  `[load_limit]` lists the commands that count, and `GA_MACHINE_GATE_OFF=1` turns
+  this off too.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -462,6 +468,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- `glass-atrium update` refuses a release older than the installed version before any
+  installed file changes (exit 21) and names both versions; `--allow-downgrade` or
+  `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
+  opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
@@ -1126,6 +1136,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- The nightly backup ends with status 1 when an older dump cannot be rotated,
+  after the new dump is stored. On Linux, when the home folder has no `~/.Trash`,
+  it deletes its own dumps past the newest 14 for good and leaves a dump under
+  any other name in place; everywhere else they go to that folder, and one that
+  cannot be moved stays. The dump a run has just made is always kept. The nightly
+  log rotation writes its copy of a log in `/tmp` to the owner-only log folder,
+  refuses a name that exists and a log folder of another account, sets one that
+  group or others can write to to owner-only, goes on with the other logs when
+  one fails and then exits 1, and covers `autoagents-eval.log`, which each
+  evaluation makes readable by the owner only.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
@@ -1271,6 +1291,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   users can log in to PostgreSQL without a password. SECURITY.md names the kept
   `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
   says that its support has ended.
+- On the way back to the menu, an install or uninstall lists each step that
+  warned, with its number of warnings and the log to read them in, a file only
+  you can open. An indented `FATAL:` line below a warning is shown as an error.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for

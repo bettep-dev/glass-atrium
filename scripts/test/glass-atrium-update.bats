@@ -3292,6 +3292,7 @@ refused_record() {
 
 # Write ${INSTALL}/manifest.json listing $@, each hashed from its live file — the
 # installed-manifest shape install.sh persists. A key with no live file gets a zero hash.
+# INSTALLED_VERSION names its version; the default is newer than write_manifest's release.
 seed_installed_manifest() {
   local rel hash files="" hashes=""
   for rel in "$@"; do
@@ -3300,7 +3301,7 @@ seed_installed_manifest() {
     files="${files}$(printf '%s' "${rel}" | jq -R .),"
     hashes="${hashes}$(printf '%s' "${rel}" | jq -R .):\"${hash}\","
   done
-  printf '{"version":"1.1.0","files":[%s],"hashes":{%s}}\n' \
+  printf '{"version":"%s","files":[%s],"hashes":{%s}}\n' "${INSTALLED_VERSION:-1.1.0}" \
     "${files%,}" "${hashes%,}" >"${INSTALL}/manifest.json"
 }
 
@@ -3313,7 +3314,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3348,7 +3349,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3381,7 +3382,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3409,7 +3410,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3440,7 +3441,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3464,7 +3465,7 @@ seed_installed_manifest() {
 @test "leftover: a forward update that drops nothing prints no leftover line" {
   sweep_sandbox
   seed_file "${INSTALL}" "scripts/tool.sh" "older"
-  seed_installed_manifest "scripts/tool.sh"
+  INSTALLED_VERSION=0.9.0 seed_installed_manifest "scripts/tool.sh"
   seed_file "${NEWSRC}" "scripts/tool.sh" "newer"
   seed_file "${NEWSRC}" "scripts/added.sh" "added"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "scripts/added.sh"
@@ -4411,5 +4412,121 @@ run_migration_gate_apply() {
       echo "${stderr}"
       return 1
     }
+  done
+}
+
+# One release differing from the install in a byte-swapped file and an agent body, the two merge surfaces.
+# $1 = installed version; empty → an install root without a manifest.
+seed_downgrade_pair() {
+  seed_file "${INSTALL}" "scripts/tool.sh" "installed tool"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "released tool"
+  seed_file "${INSTALL}" "agents/dev-a.md" "${GOAL_LOCAL}"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "${GOAL_RELEASE}"
+  seed_base_store "dev-a.md" "${GOAL_BASE}"
+  seed_baseline "${STATE}/update-state" "agents/dev-a.md"
+  [[ -z "$1" ]] || INSTALLED_VERSION="$1" seed_installed_manifest "scripts/tool.sh" "agents/dev-a.md"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "agents/dev-a.md"
+}
+
+# Run the updater with the given flags and ALLOW as GA_ALLOW_DOWNGRADE. Every effect past the file swap is
+# seamed, so a headless run that is not refused reaches neither launchd nor the live monitor.
+run_downgrade_update() {
+  write_mock_psql "${WORK}/psql"
+  write_mock_claude "${WORK}/claude"
+  write_mock_npm "${WORK}/npm"
+  write_mock_launchctl "${WORK}/launchctl"
+  run --separate-stderr env \
+    HOME="${WORK}/home" \
+    GA_ALLOW_DOWNGRADE="${ALLOW:-}" \
+    GA_SKIP_DB_SETUP=1 \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    AUTOAGENT_BACKUP_DIR="${STATE}/agents-bak" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    ATRIUM_UPDATE_TRASH_DIR="${WORK}/trash" \
+    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_PSQL="${WORK}/psql" \
+    PSQL_LOG="${WORK}/psql.log" \
+    ATRIUM_UPDATE_CLAUDE_BIN="${WORK}/claude" \
+    ATRIUM_UPDATE_MONITOR_PLIST="${WORK}/nonexistent-monitor.plist" \
+    ATRIUM_UPDATE_ONESHOT_PLIST="${WORK}/oneshot.plist" \
+    ATRIUM_UPDATE_MONITOR_DIR="${WORK}/nonexistent-monitor" \
+    ATRIUM_UPDATE_NPM="${WORK}/npm" \
+    ATRIUM_UPDATE_LAUNCHCTL="${WORK}/launchctl" \
+    ATRIUM_UPDATE_LAUNCH_AGENTS_DIR="${WORK}/LaunchAgents" \
+    ATRIUM_UPDATE_RENDER_LAUNCHD="${WORK}/nonexistent-render-launchd.sh" \
+    ATRIUM_UPDATE_RENDER_MONITOR_ENV="${WORK}/nonexistent-render-env.sh" \
+    bash "${SKILL}" "$@"
+}
+
+DOWNGRADE_REFUSAL='The release (1.0.0) is older than the installed version (2.0.0). No installed file was changed. To install it anyway, run "glass-atrium update --allow-downgrade" in a terminal.'
+
+@test "a release older than the install changes no file and ends with its own status, unless the run asks for it" {
+  # name | installed version | GA_ALLOW_DOWNGRADE | flag | release files differ | want status | stderr needle
+  local rows=(
+    "an older release is refused|2.0.0|||1|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "an older release that swaps no file is refused|2.0.0|||0|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "a control character in a version is printed quoted|2.0.0-\\u001b[2K|||1|21|installed version (\$'2.0.0-\\E[2K')"
+    "the variable opts in at 1 alone|2.0.0|0||1|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "the flag lets an older release through|2.0.0||--allow-downgrade|1|0|: 2.0.0 -> 1.0.0 (--allow-downgrade)."
+    "the variable lets an older release through|2.0.0|1||1|0|: 2.0.0 -> 1.0.0 (--allow-downgrade)."
+    "an equal release applies|1.0.0|||1|0|"
+    "a newer release applies|0.9.0|||1|0|"
+    "a version without an order applies with a note|nightly|||1|0|Cannot order versions 'nightly' and '1.0.0' — downgrade check skipped."
+    "an install without a manifest applies with a note||||1|0|Cannot order versions 'unknown' and '1.0.0' — downgrade check skipped."
+  )
+  local top="${WORK}" row name installed ALLOW flag differs want needle before i=0
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name installed ALLOW flag differs want needle <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    seed_downgrade_pair "${installed}"
+    [[ "${differs}" -eq 1 ]] || cp -- "${NEWSRC}/scripts/tool.sh" "${INSTALL}/scripts/tool.sh"
+    before="$(get_written_digest)"
+
+    run_downgrade_update ${flag:+"${flag}"}
+
+    [[ "${status}" -eq "${want}" && "${stderr}" == *"${needle}"* ]] \
+      || { echo "${name}: status ${status}, want ${want} with: ${needle}"; echo "${stderr}"; return 1; }
+    if [[ "${want}" -eq 21 ]]; then
+      [[ "$(get_written_digest)" == "${before}" ]] \
+        || { echo "${name}: files written by a refused run"; diff <(printf '%s\n' "${before}") <(get_written_digest); return 1; }
+      continue
+    fi
+    [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "released tool" && "$(jq -r '.version' "${INSTALL}/manifest.json")" == "1.0.0" ]] \
+      || { echo "${name}: not applied"; echo "${stderr}"; return 1; }
+    [[ -n "${needle}" || ! "${stderr}" =~ (older\ than|Downgrading|Cannot\ order) ]] \
+      || { echo "${name}: a downgrade line on a forward update"; echo "${stderr}"; return 1; }
+  done
+}
+
+@test "headless: an older release closes the job row with the refusal, and the environment's opt-in is not read" {
+  seed_downgrade_pair 2.0.0
+  local before
+  before="$(get_written_digest)"
+
+  ALLOW=1 run_downgrade_update --headless
+
+  [[ "${status}" -eq 21 ]] || { echo "status ${status}"; echo "${stderr}"; return 1; }
+  [[ "$(get_written_digest)" == "${before}" ]] || { echo "files written by a refused run"; return 1; }
+  [[ "$(grep -c "SET status = 'failed'" "${WORK}/psql.log")" -eq 1 ]] \
+    && grep -qF -- "-v fr=${DOWNGRADE_REFUSAL}" "${WORK}/psql.log" \
+    || { echo "no single failed row with the refusal"; cat "${WORK}/psql.log"; return 1; }
+}
+
+@test "usage: --allow-downgrade is refused with --headless in either order and with a mode that applies no release" {
+  seed_downgrade_pair 2.0.0
+  local row before
+  before="$(get_written_digest)"
+  for row in "--headless --allow-downgrade" "--allow-downgrade --headless" "--allow-downgrade --render-oneshot"; do
+    run_downgrade_update "${row% *}" "${row#* }"
+    [[ "${status}" -eq 2 && "${stderr}" == *"] --allow-downgrade is "* ]] \
+      || { echo "${row}: status ${status}"; echo "${stderr}"; return 1; }
+    [[ "$(get_written_digest)" == "${before}" && ! -e "${WORK}/psql.log" ]] \
+      || { echo "${row}: a refused call wrote"; return 1; }
   done
 }
