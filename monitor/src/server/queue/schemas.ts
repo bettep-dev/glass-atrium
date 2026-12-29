@@ -214,6 +214,12 @@ export const replyBodySchema = z.strictObject({ text: requiredText(MAX_TEXT), at
 // The one receiving session and nothing else → no request supplies a text, a reason, an answer or a second receiver
 export const sendOnBodySchema = z.strictObject({ sessionId });
 
+// A lock's or a project's name as the page shows it, cut there to 64 code points (waiting-line.ts → LISTING) → no true one is longer than this
+const lineName = z.string().min(1).max(128);
+
+/** The waiting call the owner moves to the front, by what the page shows of it: compared with the script's listing, never part of a path or a command. */
+export const lineRaiseBodySchema = z.strictObject({ lock: lineName, project: lineName.nullable(), since: z.iso.datetime() });
+
 // Query strings arrive as text → numbers coerced, then bounded
 export const ownerListQuerySchema = z.strictObject({
   profile: profileLabel.optional(),

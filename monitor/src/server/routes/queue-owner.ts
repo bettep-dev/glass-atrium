@@ -19,6 +19,7 @@ import {
   heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
+  lineRaiseBodySchema,
   messageBodySchema,
   ownerListQuerySchema,
   ownerOrdersQuerySchema,
@@ -56,7 +57,10 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
-  registerLineRoute(app, new WaitingLineProvider(getWaitScriptPath(resolveAtriumRoot())));
+  // one for both routes → a raise drops the answer the read keeps
+  const line = new WaitingLineProvider(getWaitScriptPath(resolveAtriumRoot()));
+  registerLineRoute(app, line);
+  registerLineRaiseRoute(app, line);
   registerRelayRoutes(app);
   registerAnswerRoutes(app);
   registerSessionRoutes(app);
@@ -168,6 +172,26 @@ function registerLineRoute(app: FastifyInstance, provider: WaitingLineProvider):
       schema: emptyBodySchema,
       input: request.query,
       work: () => provider.getLineOrThrow(),
+    });
+  });
+}
+
+// The page origin and the refusal of agent commands (hooks/block-owner-impersonation.sh) keep out a session that keeps to the rules, not a local program that forges the page
+function registerLineRaiseRoute(app: FastifyInstance, provider: WaitingLineProvider): void {
+  app.post("/api/queue/owner/line/raise", OWNER_ROUTE_OPTIONS, async (request, reply) => {
+    // set before the body check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/line/raise",
+      schema: lineRaiseBodySchema,
+      input: request.body,
+      work: async (target) => {
+        const signal = getPageOriginSignalOrThrow(request);
+        // a refused or failed raise leaves a row too, which names the signal alone
+        setAuditTarget(request, { signal });
+        setAuditTarget(request, { ...(await provider.putRaise(target)), signal });
+        return { ok: true };
+      },
     });
   });
 }

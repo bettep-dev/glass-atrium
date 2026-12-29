@@ -1,11 +1,11 @@
 // The machine's waiting line: the one fixed call of scripts/ga-wait.sh, what of its listing is answered and in which order,
-// what counts as unreadable, how long an answer is kept, and the owner route over it.
-// Runner: npx tsx --test test/queue.waiting-line.unit.test.ts (no database: every case but the last runs a stand-in listing, the last the repository's own script under a home folder of its own)
+// what counts as unreadable, how long an answer is kept, the raise of a waiting entry, and the owner routes over both.
+// Runner: npx tsx --test test/queue.waiting-line.unit.test.ts (no database: a stand-in listing, and at the end the repository's own script; every raise goes to a line folder under a home folder of the test's own)
 
-import test, { after, before, describe } from "node:test";
+import test, { after, afterEach, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,16 +13,22 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
+import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { killChildGroup } from "../src/server/queue/child-group.js";
 import { QueueEnvironmentError } from "../src/server/queue/errors.js";
 import { type WaitingLine, WaitingLineProvider } from "../src/server/queue/waiting-line.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
+import { TEST_DB_SELECTED_ENV } from "../src/server/test-db-guard.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const WORK_DIR_PREFIX = "queue-waiting-line-";
 const WORK_DIR = mkdtempSync(path.join(os.tmpdir(), WORK_DIR_PREFIX));
 const REPO_WAIT_SCRIPT = fileURLToPath(new URL("../../scripts/ga-wait.sh", import.meta.url));
+const PORT = 16145;
+const URL_PATH = "/api/queue/owner/line";
+const NO_COPY = "private, no-store";
+const PAGE = { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin" };
 const SINCE = { held: "2026-12-29T05:02:11Z", first: "2026-12-29T05:10:00Z", second: "2026-12-29T05:09:00Z", third: "2026-12-29T05:12:30Z" };
 
 const HOLDER = `state=held\nlock=heavy\nlease=heavy.1\nproject=atrium\nsince=${SINCE.held}\nprocess=4711\nstart=Tue_Dec_29_14:02:11_2026\n\n`;
@@ -182,10 +188,6 @@ describe("how long an answer is kept", () => {
 });
 
 describe("the owner route", () => {
-  const PORT = 16145;
-  const URL_PATH = "/api/queue/owner/line";
-  const NO_COPY = "private, no-store";
-  const PAGE = { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin" };
   const formerRoot = process.env.ATRIUM_ROOT;
 
   before(() => {
@@ -229,36 +231,222 @@ describe("the owner route", () => {
   });
 });
 
-test("the repository's own script lists a real holder and a real waiting call in the shape read here", async () => {
-  const home = path.join(WORK_DIR, "home");
-  const formerHome = process.env.HOME;
+describe("a raise", () => {
+  const RAISED = { lock: "heavy", project: "atrium", since: SINCE.second };
+  const RAISE_FILE = "raise-0000000007-811";
+  let formerHome: string | undefined;
+  let entriesPath = "";
+
+  // a line folder of the test's own under a home folder of its own → the user's line is never written
+  beforeEach(() => {
+    formerHome = process.env.HOME;
+    process.env.HOME = mkdtempSync(path.join(WORK_DIR, "home-"));
+    entriesPath = path.join(getLinePath(), "entries");
+    mkdirSync(entriesPath, { recursive: true });
+  });
+  afterEach(() => restoreHome(formerHome));
+
+  const getRaise = (name = RAISE_FILE): Record<string, string> =>
+    Object.fromEntries(readFileSync(path.join(entriesPath, name), "utf8").trimEnd().split("\n").map((line) => line.split("=") as [string, string]));
+
+  test("is one file of the entry's own start and a time behind every raise of the line, for the user alone", async () => {
+    const later = Date.now() + 60_000;
+    const scriptPath = writeScript(getListingBody(WAITING.replace("raised=1798006776123", `raised=${later}`)));
+    assert.deepEqual(await new WaitingLineProvider(scriptPath).putRaise(RAISED), { lock: "heavy", entry: "0000000007-811" });
+    assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
+    assert.deepEqual(getRaise(), { start: "Tue_Dec_29_14:09:00_2026", raised: String(later + 1) });
+    assert.equal(statSync(path.join(entriesPath, RAISE_FILE)).mode & 0o777, 0o600);
+  });
+
+  test("of two calls the page cannot tell apart moves the one further back", async () => {
+    const twin = WAITING.replace(SINCE.first, SINCE.second).replace("project=harbor", "project=atrium");
+    await new WaitingLineProvider(writeScript(getListingBody(twin))).putRaise(RAISED);
+    assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
+  });
+
+  test("is seen by the next read, whatever answer was kept", async () => {
+    const { scriptPath, getCallCount } = writeCounted(getListingBody(WAITING));
+    const provider = new WaitingLineProvider(scriptPath);
+    await provider.getLineOrThrow();
+    await provider.putRaise(RAISED);
+    await provider.getLineOrThrow();
+    assert.equal(getCallCount(), 3);
+  });
+
+  const gone = [
+    { name: "one that began to wait at another time", target: { ...RAISED, since: SINCE.third } },
+    { name: "one that waits for another lock", target: { ...RAISED, lock: "release" } },
+    { name: "one of another project", target: { ...RAISED, project: null } },
+    { name: "one that already runs", target: { ...RAISED, since: SINCE.held } },
+  ];
+  for (const { name, target } of gone) {
+    test(`${name} is refused as no longer waiting, and nothing is written`, async () => {
+      const provider = new WaitingLineProvider(writeScript(getListingBody(HOLDER + WAITING)));
+      await assert.rejects(provider.putRaise(target), { name: "QueueRequestError", statusCode: 409, code: "not_waiting" });
+      assert.deepEqual(readdirSync(entriesPath), []);
+    });
+  }
+
+  test("goes through no link: a linked folder is an error, a link in the raise's place is replaced", async () => {
+    const outside = path.join(WORK_DIR, `outside-${path.basename(process.env.HOME ?? "")}`);
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "note"), "kept");
+    const provider = new WaitingLineProvider(writeScript(getListingBody(WAITING)));
+    symlinkSync(path.join(outside, "note"), path.join(entriesPath, RAISE_FILE));
+    await provider.putRaise(RAISED);
+    assert.deepEqual([readFileSync(path.join(outside, "note"), "utf8"), getRaise().start], ["kept", "Tue_Dec_29_14:09:00_2026"]);
+
+    for (const linked of [entriesPath, getLinePath()]) {
+      renameSync(linked, `${linked}-moved`);
+      symlinkSync(outside, linked);
+      mkdirSync(path.join(outside, "entries"), { recursive: true });
+      await assert.rejects(provider.putRaise(RAISED), QueueEnvironmentError, linked);
+      assert.deepEqual([readdirSync(outside).sort(), readdirSync(path.join(outside, "entries"))], [["entries", "note"], []], linked);
+    }
+  });
+
+  const unwritable = [
+    { name: "a name that leads out of the folder", listing: WAITING.replace("0000000007-811", "../../0000000007-811") },
+    { name: "an entry without its process's start", listing: WAITING.replace("start=Tue_Dec_29_14:09:00_2026", "start=") },
+    { name: "an entry without a name", listing: WAITING.replace("entry=0000000007-811\n", "") },
+  ];
+  for (const { name, listing } of unwritable) {
+    test(`${name} is an error, and nothing is written`, async () => {
+      const getFiles = () => readdirSync(path.dirname(getLinePath()), { recursive: true });
+      const before = getFiles();
+      await assert.rejects(new WaitingLineProvider(writeScript(getListingBody(listing))).putRaise(RAISED), QueueEnvironmentError);
+      assert.deepEqual(getFiles(), before);
+    });
+  }
+
+  describe("from the page", () => {
+    const formerRoot = process.env.ATRIUM_ROOT;
+    const formerMarker = process.env[TEST_DB_SELECTED_ENV];
+    let app: FastifyInstance;
+
+    beforeEach(async () => {
+      process.env.ATRIUM_ROOT = mkdtempSync(path.join(WORK_DIR, "install-"));
+      mkdirSync(path.join(process.env.ATRIUM_ROOT, "scripts"));
+      writeScript(getListingBody(WAITING), path.join(process.env.ATRIUM_ROOT, "scripts", "ga-wait.sh"));
+      app = Fastify({ logger: false });
+      askForNoOwnerSession(app);
+    });
+    afterEach(async () => {
+      await app.close();
+      if (formerRoot === undefined) delete process.env.ATRIUM_ROOT;
+      else process.env.ATRIUM_ROOT = formerRoot;
+      if (formerMarker !== undefined) process.env[TEST_DB_SELECTED_ENV] = formerMarker;
+    });
+
+    const press = async (payload: object, headers: Record<string, string> = PAGE): Promise<{ status: number; body: unknown; cache: unknown }> => {
+      const answer = await app.inject({ method: "POST", url: `${URL_PATH}/raise`, headers, payload });
+      return { status: answer.statusCode, body: answer.json(), cache: answer.headers["cache-control"] };
+    };
+
+    test("a press raises the entry, twice as well as once, and one on an entry that is gone is told so", async () => {
+      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      assert.deepEqual(await press(RAISED), { status: 200, body: { ok: true }, cache: NO_COPY });
+      assert.deepEqual(await press(RAISED), { status: 200, body: { ok: true }, cache: NO_COPY });
+      assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
+      assert.deepEqual(await press({ ...RAISED, since: SINCE.third }), {
+        status: 409,
+        body: { error: "not_waiting", reason: "this entry is no longer waiting" },
+        cache: NO_COPY,
+      });
+    });
+
+    test("a call that is not from the page, and one with anything beside the entry's three values, raise nothing", async () => {
+      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      const refused = [
+        await press(RAISED, { host: PAGE.host }),
+        await press(RAISED, { ...PAGE, "sec-fetch-site": "cross-site" }),
+        await press({ ...RAISED, entry: "0000000007-811" }),
+        await press({ lock: RAISED.lock, since: RAISED.since }),
+      ];
+      assert.deepEqual(refused.map(({ status, body }) => [status, (body as { error: string }).error]), [
+        [403, "not_page_origin"], [403, "not_page_origin"], [400, "invalid_input"], [400, "invalid_input"],
+      ]);
+      assert.deepEqual(readdirSync(entriesPath), []);
+    });
+
+    test("no audit row, no raise", async () => {
+      // no test database is chosen → the row cannot be written
+      delete process.env[TEST_DB_SELECTED_ENV];
+      registerAuditLogHook(app);
+      await registerQueueRoutes(app, { ...resolveQueueRouteOptions(), port: PORT, hostProgramPath: null });
+      const { status, body } = await press(RAISED);
+      assert.deepEqual([status, body, readdirSync(entriesPath)], [503, { error: "audit_unavailable" }, []]);
+    });
+  });
+});
+
+describe("the repository's own script", () => {
   const calls: ChildProcess[] = [];
-  const start = (project: string, command: string[]): void => {
-    const cwd = path.join(WORK_DIR, project);
+  let formerHome: string | undefined;
+  let provider: WaitingLineProvider;
+
+  beforeEach(() => {
+    formerHome = process.env.HOME;
+    process.env.HOME = mkdtempSync(path.join(WORK_DIR, "home-"));
+    provider = new WaitingLineProvider(REPO_WAIT_SCRIPT, { keptMs: 0 });
+  });
+  afterEach(() => {
+    for (const call of calls.splice(0)) killChildGroup(call, "the call had already ended");
+    restoreHome(formerHome);
+  });
+
+  async function start(project: string, command: string[], isReached: (line: WaitingLine) => boolean): Promise<{ call: ChildProcess; line: WaitingLine }> {
+    const cwd = path.join(process.env.HOME ?? "", project);
     mkdirSync(cwd);
     // GIT_CEILING_DIRECTORIES: the temp folder may lie inside a repository, whose name would be the project
-    const env = { HOME: home, PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: WORK_DIR };
-    calls.push(spawn(REPO_WAIT_SCRIPT, ["run", "demo", "--", ...command], { cwd, env, stdio: "ignore", detached: true }));
-  };
-  mkdirSync(home);
-  process.env.HOME = home;
-  try {
-    const provider = new WaitingLineProvider(REPO_WAIT_SCRIPT, { keptMs: 0 });
-    assert.deepEqual(await provider.getLineOrThrow(), { holders: [], waiting: [] });
-    start("atrium", ["sleep", "60"]);
-    await waitForLine(provider, (line) => line.holders.length === 1);
-    start("harbor", ["true"]);
-    const line = await waitForLine(provider, ({ waiting }) => waiting.length === 1);
-    assert.deepEqual(
-      [line.holders.map(({ state, lock, project }) => [state, lock, project]), line.waiting.map(({ lock, place, project }) => [lock, place, project])],
-      [[["held", "demo", "atrium"]], [["demo", 1, "harbor"]]],
-    );
-  } finally {
-    for (const call of calls) killChildGroup(call, "the call had already ended");
-    if (formerHome === undefined) delete process.env.HOME;
-    else process.env.HOME = formerHome;
+    const env = { HOME: process.env.HOME, PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: WORK_DIR };
+    const call = spawn(REPO_WAIT_SCRIPT, ["run", "demo", "--", ...command], { cwd, env, stdio: "ignore", detached: true });
+    calls.push(call);
+    return { call, line: await waitForLine(provider, isReached) };
   }
+
+  const getShown = ({ holders, waiting }: WaitingLine) => [
+    holders.map(({ state, lock, project }) => [state, lock, project]),
+    waiting.map(({ lock, place, project }) => [lock, place, project]),
+  ];
+
+  test("lists a real holder and a real waiting call in the shape read here", async () => {
+    assert.deepEqual(await provider.getLineOrThrow(), { holders: [], waiting: [] });
+    await start("atrium", ["sleep", "60"], ({ holders }) => holders.length === 1);
+    const { line } = await start("harbor", ["true"], ({ waiting }) => waiting.length === 1);
+    assert.deepEqual(getShown(line), [[["held", "demo", "atrium"]], [["demo", 1, "harbor"]]]);
+  });
+
+  test("lists a raised call first and the latest raise ahead, leaves the holder, and a call that ended can no longer be raised", async () => {
+    await start("atrium", ["sleep", "60"], ({ holders }) => holders.length === 1);
+    await start("harbor", ["true"], ({ waiting }) => waiting.length === 1);
+    await start("meadow", ["true"], ({ waiting }) => waiting.length === 2);
+    const { call, line } = await start("orchard", ["true"], ({ waiting }) => waiting.length === 3);
+    const [harbor, meadow, orchard] = line.waiting;
+    assert.ok(harbor && meadow && orchard);
+
+    await provider.putRaise(meadow);
+    await provider.putRaise(orchard);
+    const HOLDERS = [["held", "demo", "atrium"]];
+    assert.deepEqual(getShown(await provider.getLineOrThrow()), [HOLDERS, [["demo", 1, "orchard"], ["demo", 2, "meadow"], ["demo", 3, "harbor"]]]);
+
+    killChildGroup(call, "the call had already ended");
+    await waitForLine(provider, ({ waiting }) => waiting.length === 2);
+    await assert.rejects(provider.putRaise(orchard), { code: "not_waiting" });
+    assert.deepEqual(getShown(await provider.getLineOrThrow()), [HOLDERS, [["demo", 1, "meadow"], ["demo", 2, "harbor"]]]);
+  });
 });
+
+/** The line folder under the home folder of the moment, which has to be one of this file's. */
+function getLinePath(): string {
+  assert.ok(os.homedir().startsWith(WORK_DIR), "the home folder is not the test's own");
+  return path.join(os.homedir(), ".glass-atrium", "data", "ga-waiting-line");
+}
+
+function restoreHome(formerHome: string | undefined): void {
+  if (formerHome === undefined) delete process.env.HOME;
+  else process.env.HOME = formerHome;
+}
 
 async function waitForLine(provider: WaitingLineProvider, isReached: (line: WaitingLine) => boolean): Promise<WaitingLine> {
   let line: WaitingLine | null = null;

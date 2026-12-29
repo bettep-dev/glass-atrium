@@ -1,8 +1,11 @@
 // The machine's waiting line as scripts/ga-wait.sh lists it: who holds a lock or a heavy slot, then who waits, in the order they will be served.
 // Program, argument, folder and environment are fixed here → no value from a request reaches the call.
+// The owner's raise is the one thing written: a small file beside the entry it names, in the form hooks/lib/line-store.sh reads (line_raise_load).
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
@@ -10,13 +13,16 @@ import type { Readable } from "node:stream";
 import { z } from "zod";
 
 import { type TtlCache, createTtlCache } from "../architecture/ttl-cache.js";
+import { logger } from "../logger.js";
 import { killChildGroup } from "./child-group.js";
 import { getCwdSegments } from "./cwd-tail.js";
-import { QueueEnvironmentError } from "./errors.js";
+import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
 import { getDisplayText } from "./prompt-target.js";
 
 /** TIMEOUT_MS: one call, start to end · KEPT_MS: how long an answer serves later reads · NAME_LENGTH: code points a shown name has at most. */
 const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000, STDOUT_BYTES: 1024 * 1024, NAME_LENGTH: 64 } as const;
+/** Below the home folder the listing is called with. */
+const LINE_FOLDER = path.join(".glass-atrium", "data", "ga-waiting-line");
 
 export interface LineHolder {
   /** uncertain → whether its process still runs could not be told · damaged → its record cannot be read; both count as held. */
@@ -41,6 +47,15 @@ export interface WaitingLine {
   readonly waiting: readonly LineEntry[];
 }
 
+/** What the page shows of a waiting call, its place left out, since that changes while the owner looks. */
+export type LineTarget = Pick<LineEntry, "lock" | "project" | "since">;
+
+/** What the audit row names: the entry's file name is its number of arrival and its process. */
+export interface RaisedEntry {
+  readonly lock: string;
+  readonly entry: string;
+}
+
 // a word of the owner's setting may hold a path → its last part alone leaves the server
 const shownName = z.string().transform((text) => getDisplayText(getCwdSegments(text).at(-1) ?? "", LISTING.NAME_LENGTH));
 const common = { lock: shownName.refine((name) => name !== ""), project: shownName.transform((name) => name || null), since: z.iso.datetime() };
@@ -50,19 +65,25 @@ const recordSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("damaged"), lock: common.lock }).transform((record) => ({ ...record, project: null, since: null })),
   z.object({ state: z.literal("waiting"), ...common, place: z.coerce.number().int().positive() }),
 ]);
+// a waiting record as a raise needs it, never answered; the name becomes part of a path → digits and one hyphen alone
+const raisableSchema = z.object({ ...common, entry: z.string().regex(/^\d{10}-[1-9]\d{0,8}$/), start: z.string().min(1), raised: z.coerce.number() });
+type RaisableEntry = z.infer<typeof raisableSchema>;
 
 /** The script under an install's root. */
 export function getWaitScriptPath(gaRoot: string): string {
   return path.join(gaRoot, "scripts", "ga-wait.sh");
 }
 
-/** Reads the line, one call at a time. */
+/** Reads the line and raises an entry of it, one call of the script at a time. */
 export class WaitingLineProvider {
   private readonly kept: TtlCache<WaitingLine, []>;
-  private running: Promise<WaitingLine> | null = null;
+  private running: Promise<string> | null = null;
 
-  constructor(scriptPath: string, { timeoutMs = LISTING.TIMEOUT_MS, keptMs = LISTING.KEPT_MS }: { timeoutMs?: number; keptMs?: number } = {}) {
-    this.kept = createTtlCache(keptMs, () => readLineOrThrow(scriptPath, timeoutMs));
+  constructor(
+    private readonly scriptPath: string,
+    private readonly limits: { timeoutMs?: number; keptMs?: number } = {},
+  ) {
+    this.kept = createTtlCache(limits.keptMs ?? LISTING.KEPT_MS, () => this.readOrThrow(getLine));
   }
 
   /**
@@ -70,18 +91,33 @@ export class WaitingLineProvider {
    * @throws QueueEnvironmentError when the script fails, is late or prints another shape → never an empty line in its place
    */
   async getLineOrThrow(): Promise<WaitingLine> {
-    this.running ??= this.kept.get().finally(() => {
+    return this.kept.get();
+  }
+
+  /**
+   * Puts a waiting call ahead of the line, the latest raise first; whoever holds a lock or a slot keeps it.
+   * Looks at the line itself, never at a kept answer. Of two calls the page cannot tell apart the one further back moves.
+   * @throws QueueRequestError 409 when no such call waits · QueueEnvironmentError when the line cannot be read or written
+   */
+  async putRaise(target: LineTarget): Promise<RaisedEntry> {
+    const entries = await this.readOrThrow(getRaisableEntries);
+    const entry = entries.filter(({ lock, project, since }) => lock === target.lock && project === target.project && since === target.since).at(-1);
+    if (entry === undefined) throw new QueueRequestError(409, "not_waiting", "this entry is no longer waiting");
+    // a clock that was set back would put this raise behind an earlier one
+    await createRaiseOrThrow(entry, Math.max(Date.now(), ...entries.map(({ raised }) => raised + 1)));
+    this.kept.reset();
+    return { lock: entry.lock, entry: entry.entry };
+  }
+
+  private async readOrThrow<T>(getParsed: (text: string) => T): Promise<T> {
+    this.running ??= getListingText(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
       this.running = null;
     });
-    return this.running;
-  }
-}
-
-async function readLineOrThrow(scriptPath: string, timeoutMs: number): Promise<WaitingLine> {
-  try {
-    return getLine(await getListingText(scriptPath, timeoutMs));
-  } catch (error) {
-    throw new QueueEnvironmentError("the waiting line could not be read", { cause: error });
+    try {
+      return getParsed(await this.running);
+    } catch (error) {
+      throw new QueueEnvironmentError("the waiting line could not be read", { cause: error });
+    }
   }
 }
 
@@ -121,17 +157,58 @@ async function getOutputOrThrow(stdout: Readable): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// One record per block of key=value lines, blocks apart by an empty line
 function getLine(text: string): WaitingLine {
-  const blocks = text.split("\n\n").filter((block) => block !== "");
-  const records = blocks.map((block) => recordSchema.parse(Object.fromEntries(block.split("\n").map(getField))));
+  const records = getRecords(text).map((record) => recordSchema.parse(record));
   return {
     holders: records.filter((record) => record.state !== "waiting"),
     waiting: records.filter((record) => record.state === "waiting").map(({ lock, place, project, since }) => ({ lock, place, project, since })),
   };
 }
 
+function getRaisableEntries(text: string): RaisableEntry[] {
+  return getRecords(text).filter(({ state }) => state === "waiting").map((record) => raisableSchema.parse(record));
+}
+
+// One record per block of key=value lines, blocks apart by an empty line
+function getRecords(text: string): Array<Record<string, string>> {
+  const blocks = text.split("\n\n").filter((block) => block !== "");
+  return blocks.map((block) => Object.fromEntries(block.split("\n").map(getField)));
+}
+
 function getField(line: string): [name: string, value: string] {
   const [name = "", ...rest] = line.split("=");
   return [name, rest.join("=")];
+}
+
+/**
+ * The raise of one entry, whole by a rename and for this account alone.
+ * The script's short lock is not needed: a raise whose entry left meanwhile, or whose start is another's, raises nothing and is cleared by the next waiting call.
+ */
+async function createRaiseOrThrow({ entry, start }: RaisableEntry, raised: number): Promise<void> {
+  const linePath = path.join(homedir(), LINE_FOLDER);
+  const entriesPath = path.join(linePath, "entries");
+  try {
+    await checkOwnFolderOrThrow(linePath);
+    await checkOwnFolderOrThrow(entriesPath);
+    await putFileOrThrow(path.join(entriesPath, `raise-${entry}`), `start=${start}\nraised=${raised}\n`);
+  } catch (error) {
+    throw new QueueEnvironmentError("the raise could not be written", { cause: error });
+  }
+}
+
+async function checkOwnFolderOrThrow(folderPath: string): Promise<void> {
+  const stats = await lstat(folderPath);
+  if (!stats.isDirectory() || stats.uid !== process.getuid?.()) throw new Error("the line's folder is a link or another account's");
+}
+
+// The draft is always a new file under a name the script never looks for; the rename replaces a link and writes through none
+async function putFileOrThrow(filePath: string, text: string): Promise<void> {
+  const draftPath = path.join(path.dirname(filePath), `.raise-draft.${randomUUID()}`);
+  try {
+    await writeFile(draftPath, text, { flag: "wx", mode: 0o600 });
+    await rename(draftPath, filePath);
+  } catch (error) {
+    await unlink(draftPath).catch((cause: unknown) => logger.debug({ err: cause }, "no draft of a raise left to remove"));
+    throw error;
+  }
 }
