@@ -1,16 +1,14 @@
 #!/usr/bin/env bats
-# track-outcome-transcript-parse-once.bats — PERF-INVARIANT for the single-parse consolidation
-# (doc#4 T9). track-outcome.sh formerly open()+json.loads'd the SUBAGENT's OWN transcript up to
-# FOUR times per SubagentStop fire (terminal-text ~ _last_assistant_text_from_transcript, tool_use
-# count ~ count_tool_use_current_turn, write-targets ~ collect_write_targets_current_turn, and the
-# StructuredOutput classification ~ _read_transcript_items). They now share ONE memoized parse
-# (_read_subagent_transcript_once). This suite proves the subagent transcript is open()'d EXACTLY
-# ONCE on the common (settled, non-race) path.
+# track-outcome-transcript-parse-once.bats — PERF-INVARIANT: on the common (settled, non-race) path the
+# SUBAGENT's OWN transcript is open()'d EXACTLY ONCE per SubagentStop fire. Every per-stop collector
+# (terminal text, tool calls, write targets, terminal StructuredOutput, effort tier) reads the turn that
+# just ended through _read_subagent_turn_once; what needs older entries (the calls of the whole run, the
+# delegation prompt) reads _read_subagent_transcript_once. Both share the one memoized parse.
 #
 # Division of proof: the byte-identical OUTCOME (result/task_type/metric_pass/confidence/attribution)
 # is pinned by the 4 sibling suites (schema-mode-completion / budget-truncation / transcript-source /
 # workflow-root-synthesis, incl. the RACE flush-race retry). THIS suite proves the PERF property they
-# do not measure — a revert to the 4-open form would land 3-4 here and fail.
+# do not measure — a collector that opens the file for itself counts 2 or more here and fails.
 #
 # Method: a python3 stand-in on PATH runs the recorder's main parser script under a preamble that
 # wraps builtins.open and appends one line to a counter file for every open() whose path ends in the
