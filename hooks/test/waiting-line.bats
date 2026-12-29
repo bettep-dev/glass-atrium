@@ -12,7 +12,7 @@ STORE_LIB="${GA}/hooks/lib/line-store.sh"
 source "${BATS_TEST_DIRNAME}/lib/machine-stand-in.bash"
 
 setup() {
-  unset CLAUDE_PROJECT_DIR CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
+  unset CLAUDE_PROJECT_DIR CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID GA_ROOT ATRIUM_CONFIG_TOML
   # physical: ps and the settings lookup see resolved paths
   BASE="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)"
   export HOME="${BASE}/home" GA_DATA_ROOT="${BASE}/root"
@@ -95,6 +95,29 @@ print_account_line() { (unset HOME && printf '%s/.glass-atrium/data/ga-waiting-l
   [ "${output}" = "${GA_DATA_ROOT}|user" ]
 }
 
+# The settings file as a script with working directory $1 finds it.
+print_config_file() {
+  (cd -- "$1" && bash -c 'set -Eeuo pipefail; source "$1"; line_get_config_file' _ "${STORE_LIB}")
+}
+
+@test "the settings are the install's own file: a variable a project's settings name does not move it, and inside a session none does" {
+  local own="${HOME}/.glass-atrium/config.toml" row name value where mark
+  for row in "ATRIUM_CONFIG_TOML|/tmp/elsewhere.toml" "GA_ROOT|/tmp/elsewhere"; do
+    IFS='|' read -r name value <<<"${row}"
+    export "${name}=${value}"
+    write_settings "${PROJECT}" '{"permissions":{}}'
+    [[ "$(print_config_file "${PROJECT}")" == /tmp/elsewhere* ]] || { echo "${name}: the user's own does not count"; return 1; }
+    write_settings "${PROJECT}" "{\"env\":{\"${name}\":\"${value}\"}}"
+    for where in "${PROJECT}" "${PROJECT}/a/b"; do
+      [ "$(print_config_file "${where}")" = "${own}" ] || { echo "${name}, from ${where}"; return 1; }
+    done
+    for mark in CLAUDECODE CLAUDE_CODE_SESSION_ID; do
+      [ "$(export "${mark}=1"; print_config_file "${BASE}")" = "$(unset HOME; printf '%s/.glass-atrium/config.toml' ~)" ] || { echo "${name}, in a session"; return 1; }
+    done
+    unset "${name}"
+  done
+}
+
 open_line() { bash -c 'set -Eeuo pipefail; source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open' _ "${STORE_LIB}"; }
 
 @test "the folder and what is in it are made for the user only, whatever the umask, and an open one is closed" {
@@ -146,6 +169,8 @@ until_true() {
   return 1
 }
 has_entries() { [ "$(find "${LINE}/entries" -name '[0-9]*' 2>/dev/null | wc -l)" -eq "$1" ]; }
+# A call's entry shows before the call lets go of the short lock: stopped or killed in between, it keeps all others out.
+is_unlocked() { [ ! -e "${LINE}/.apply-lock" ]; }
 is_free() { "${CMD}" ask "$1" >/dev/null 2>&1; }
 is_gone() { ! kill -0 "$1" 2>/dev/null; }
 
@@ -177,7 +202,7 @@ copy_command() {
   TREE="${BASE}/tree"
   mkdir -p "${TREE}/hooks/lib" "${TREE}/scripts/lib"
   cp "${GA}"/hooks/lib/{line-store,line-process,project-settings-guard}.sh "${TREE}/hooks/lib/"
-  cp "${GA}"/scripts/lib/{apply-lock,path-guard}.sh "${TREE}/scripts/lib/"
+  cp "${GA}"/scripts/lib/{apply-lock,path-guard,atrium-config}.sh "${TREE}/scripts/lib/"
   cp "${CMD}" "${TREE}/scripts/"
 }
 
@@ -648,7 +673,7 @@ copy_command() {
   local holder="${STARTED_PID}" first entry
   start "${CMD}" run build -- touch "${BASE}/first"
   first="${STARTED_PID}"
-  until_true has_entries 1 || return 1
+  until_true has_entries 1 && until_true is_unlocked || return 1
   kill -STOP "${first}"
   entry="$(find "${LINE}/entries" -name '[0-9]*')"
   sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
@@ -657,6 +682,146 @@ copy_command() {
   [ "${status}" -eq 0 ] && [ -e "${entry}" ] || { echo "${status}: ${output}"; return 1; }
   kill -CONT "${first}"
   until_true test -e "${BASE}/first"
+}
+
+# ── the order and the listing ──
+
+# A repository with the main folder $1 and, with $2, a linked worktree of it there.
+make_repository() {
+  git init -q "$1" || return 1
+  [ -n "${2:-}" ] || return 0
+  git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first && git -C "$1" worktree add -q --detach "$2"
+}
+
+# The settings the line goes by: $1 = the lines of [load_limit].
+set_limits() {
+  export ATRIUM_CONFIG_TOML="${BASE}/config.toml"
+  printf '[load_limit]\n%s\n' "$1" >"${ATRIUM_CONFIG_TOML}.new" && mv "${ATRIUM_CONFIG_TOML}.new" "${ATRIUM_CONFIG_TOML}"
+}
+
+# From folder $1 a call of command $2 joins the line for lock $3, and notes its name $4 once it has its turn.
+join_from() {
+  local count
+  count="$(find "${LINE}/entries" -name '[0-9]*' | wc -l)"
+  start bash -c 'cd -- "$1" && exec "$2" run --session hidden-session "$3" -- bash -c '\''echo "$1" >>"$2"'\'' _ "$4" "$5"' _ "$1" "$2" "$3" "$4" "${BASE}/log"
+  until_true has_entries "$((count + 1))" && until_true is_unlocked || { cat "${BASE}/started.out"; return 1; }
+}
+
+print_entry() { find "${LINE}/entries" -name "[0-9]*-$1"; }
+
+# Raises the entry of process $1 at time $2 the way the monitor does: a file of its own beside the entry, whole at
+# once. $3 = another start than the entry's.
+raise() {
+  local entry
+  entry="$(print_entry "$1")"
+  printf 'start=%s\nraised=%s\n' "${3:-$(sed -n 's/^start=//p' "${entry}")}" "$2" >"${LINE}/entries/.raise" \
+    && mv "${LINE}/entries/.raise" "${LINE}/entries/raise-${entry##*/}"
+}
+
+# The names noted by the calls of this test, once all of them have ended.
+print_served() {
+  local pid
+  for pid in "${STARTED[@]}"; do until_true is_gone "${pid}" || return 1; done
+  tr '\n' ' ' <"${BASE}/log"
+}
+
+@test "of two waiting projects the one the setting names first goes first, whoever came first, and without the setting arrival decides" {
+  local row name limits want served
+  make_machine 5
+  # the setting's word stands in the path of the main folder alone, in another case
+  make_repository "${BASE}/Acme" "${BASE}/linked" && make_repository "${BASE}/beta" && mkdir -p "${BASE}/plain" "${BASE}/beta/sub" || return 1
+  for row in 'with it|project_order = " acme ,beta"|acme beta-1 beta-2 plain ' 'without it||plain beta-1 acme beta-2 '; do
+    IFS='|' read -r name limits want <<<"${row}"
+    set_limits "${limits}"
+    start_heavy || return 1
+    join_from "${BASE}/plain" "${HEAVY}" heavy plain && join_from "${BASE}/beta" "${HEAVY}" heavy beta-1 \
+      && join_from "${BASE}/linked" "${HEAVY}" heavy acme && join_from "${BASE}/beta/sub" "${HEAVY}" heavy beta-2 || return 1
+    kill -9 "${SLOT_PID}"
+    served="$(print_served)" && [ "${served}" = "${want}" ] || { echo "${name}: ${served}"; return 1; }
+    mv "${BASE}/log" "${BASE}/log.${name// /-}"
+  done
+}
+
+@test "an entry of a version that names no project comes after the named ones" {
+  local old
+  set_limits 'project_order = "acme"'
+  make_repository "${BASE}/acme" || return 1
+  start_holder build
+  join_from "${BASE}/acme" "${CMD}" build old || return 1
+  kill -STOP "${STARTED_PID}"
+  old="$(print_entry "${STARTED_PID}")"
+  grep -v '^repository=' "${old}" >"${BASE}/entry" && mv "${BASE}/entry" "${old}"
+  join_from "${BASE}/acme" "${CMD}" build new || return 1
+  run "${CMD}" list
+  [ "${status}" -eq 0 ] && [[ "${output}" == *$'\nplace=1\n'*$'\nproject=acme\n'*$'\nplace=2\n'*$'\nproject=\n'* ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a raised call is next, through its renewals and past the project order, the latest raise ahead, and one raised under another start is not" {
+  local first second third fourth entry sign served
+  set_limits 'project_order = "acme"'
+  make_repository "${BASE}/acme" && mkdir -p "${BASE}/plain" || return 1
+  start_holder build
+  local holder="${STARTED_PID}"
+  join_from "${BASE}/acme" "${CMD}" build first && first="${STARTED_PID}" || return 1
+  join_from "${BASE}/plain" "${CMD}" build second && second="${STARTED_PID}" || return 1
+  join_from "${BASE}/plain" "${CMD}" build third && third="${STARTED_PID}" || return 1
+  join_from "${BASE}/plain" "${CMD}" build fourth && fourth="${STARTED_PID}" || return 1
+  raise "${second}" 3000000000000 another_start && raise "${third}" 1798006776123 && raise "${fourth}" 1798006776124 || return 1
+  entry="$(print_entry "${fourth}")"
+  sign="$(grep '^sign=' "${entry}")"
+  until_true bash -c '! grep -qx "$1" "$2"' _ "${sign}" "${entry}" || return 1
+  kill -9 "${holder}"
+  served="$(print_served)" && [ "${served}" = "fourth third first second " ] || { echo "${served}"; return 1; }
+  # no raise outlives its entry
+  [ -z "$(ls "${LINE}/entries")" ] || { ls "${LINE}/entries"; return 1; }
+}
+
+@test "a raise goes with its entry: with a call that leaves the line, and at the next look with one that was killed" {
+  start_holder build
+  join_from "${BASE}" "${CMD}" build leaves && raise "${STARTED_PID}" 1000 || return 1
+  kill -TERM "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  [ -z "$(ls "${LINE}/entries")" ] || { echo "after a call that left: $(ls "${LINE}/entries")"; return 1; }
+  join_from "${BASE}" "${CMD}" build killed && raise "${STARTED_PID}" 1000 || return 1
+  kill -9 "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  run "${CMD}" run --max-wait 0 build -- true
+  [ "${status}" -eq 75 ] && [ -z "$(ls "${LINE}/entries")" ] || { echo "after a killed one: ${status}: ${output}: $(ls "${LINE}/entries")"; return 1; }
+}
+
+@test "the listing shows the holder and then every waiting call in the order they will be served, with no path, session or command" {
+  local raised entry want
+  run "${CMD}" list
+  [ "${status}" -eq 0 ] && [ -z "${output}" ] && [ ! -e "${LINE}" ] || { echo "no line: ${status}: ${output}"; return 1; }
+  set_limits 'project_order = "Acme"'
+  # a line break in a folder's name makes no line of its own
+  make_repository "${BASE}/acme-site" && mkdir -p "${BASE}/beta"$'\n'"place=9" || return 1
+  cd -- "${BASE}/acme-site"
+  start_holder build
+  join_from "${BASE}/beta"$'\n'"place=9" "${CMD}" build one && join_from "${BASE}/beta"$'\n'"place=9" "${CMD}" build two && raised="${STARTED_PID}" || return 1
+  join_from "${BASE}/acme-site" "${CMD}" build three && raise "${raised}" 1000 || return 1
+  run "${CMD}" list
+  [ "${status}" -eq 0 ] || { echo "${status}: ${output}"; return 1; }
+  want="state=held lock=build project=Acme state=waiting lock=build place=1 raised=1000 project=betaplace=9 state=waiting lock=build place=2 raised=0 project=Acme state=waiting lock=build place=3 raised=0 project=betaplace=9 "
+  [ "$(grep -E '^(state|lock|place|project|raised)=' <<<"${output}" | tr '\n' ' ')" = "${want}" ] || { echo "${output}"; return 1; }
+  entry="$(print_entry "${raised}")"
+  [[ "${output}" == *$'\n'"entry=${entry##*/}"$'\n'* && "${output}" == *$'\n'"$(grep '^start=' "${entry}")"$'\n'* ]] || { echo "not to be told by its entry: ${output}"; return 1; }
+  [[ "${output}" != *"${BASE}"* && "${output}" != *hidden* && "${output}" != *echo* ]] || { echo "${output}"; return 1; }
+}
+
+@test "the listing names a holder that cannot be judged, hides nobody behind it, and ends in an error when the line cannot be read" {
+  start_holder build
+  start_holder other
+  join_from "${BASE}" "${CMD}" build waits || return 1
+  printf 'nothing\n' >"${LINE}/leases/other"
+  make_tool ps 'exit 1'
+  run env PATH="${BASE}/bin:${PATH}" "${CMD}" list
+  [ "${status}" -eq 0 ] && [[ "${output}" == *$'state=uncertain\nlock=build\n'* && "${output}" == *$'state=damaged\nlock=other\n'* && "${output}" == *$'state=waiting\nlock=build\nplace=1\n'* ]] || { echo "${status}: ${output}"; return 1; }
+  run "${CMD}" list build
+  [ "${status}" -eq 64 ] || { echo "a word behind it: ${status}: ${output}"; return 1; }
+  mv "${LINE}/entries" "${BASE}/entries"
+  run "${CMD}" list
+  [ "${status}" -eq 69 ] && [[ "${output}" == *"state=unreadable"* ]] || { echo "without its entries: ${status}: ${output}"; return 1; }
 }
 
 # ── heavy commands ──
@@ -744,6 +909,31 @@ start_heavy() {
     run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
     [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${cores} cores, one more: ${status}: ${output}"; return 1; }
   done
+}
+
+@test "a set number of heavy slots wins over the cores, and a missing or broken one is that of the cores" {
+  local row name limits slots n
+  make_machine 10
+  for row in "missing||2" "fewer|heavy_slots = 1|1" "more|heavy_slots = 3|3" "none|heavy_slots = 0|2" "a word|heavy_slots = \"two\"|2" \
+    "empty|heavy_slots = \"\"|2" "past the last|heavy_slots = 1000|2"; do
+    IFS='|' read -r name limits slots <<<"${row}"
+    set_limits "${limits}"
+    export GA_DATA_ROOT="${BASE}/root.${name// /-}"
+    for ((n = 1; n <= slots; n++)); do
+      start_heavy || { echo "${name}: no slot ${n}"; return 1; }
+    done
+    run "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
+    [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${name}, one more: ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "a changed number of heavy slots reaches a call that waits already" {
+  make_machine 5
+  start_heavy || return 1
+  start "${HEAVY}" run heavy -- touch "${BASE}/ran"
+  until_true has_entries 1 || return 1
+  set_limits 'heavy_slots = 2'
+  until_true test -e "${BASE}/ran"
 }
 
 @test "a heavy wait that runs out has the status of a wait that ran out, starts nothing and leaves the line" {

@@ -14,7 +14,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Added
 
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
-  order of arrival and ask who holds it; agents can read the folder that records
+  line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
   `--max-wait` counts from the end of the first try, however long that took.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
@@ -25,9 +25,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
   jobs it may run side by side. A wait of nine minutes, the default for every
   form, ends with status 75 and nothing started.
+- Calls that wait in `scripts/ga-wait.sh` go by your order of projects, then by
+  arrival: `project_order` in the `[load_limit]` table of `config.toml` names the
+  projects by words in their folders' paths. `heavy_slots` there sets how many
+  heavy commands run at once, and `ga-wait.sh list` shows every holder and every
+  waiting call in the order they will be served.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
-  fits.
+  fits; `join` merges that set in a new worktree on a new branch. A project
+  names in `.ga-bundle` the files whose conflicts it may settle.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -160,6 +166,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The test runner `scripts/run-bats-parallel.sh` waits for a heavy slot of
+  `scripts/ga-wait.sh`, an hour at most, and runs as many jobs side by side as
+  `GA_HEAVY_JOBS` says, so the other cores stay free. When no slot comes free it
+  ends with status 17 and no test has run; it ends with 17 as well when the run
+  in the slot was cut short or its own status is not the one the helper passed
+  on. Without the helper it starts at once and says so; without that count it
+  uses every core.
+- The self-improvement apply step stops at once when the test suite gave no
+  verdict, and names an unusable tool, a missing heavy slot or a lost status as
+  the reason. Such a run counts neither as a failed suite nor as a passed one.
 - Relay limits are higher, the same for every session: 60 copies from one session, 20 to one peer and 120 on the whole Mac in a rolling hour, up from 10, 5 and 30. Relays that follow one another with no owner answer in between are refused after the 24th, up from the third.
 - The self-improvement daemon's log lines name the step they come from: a
   refused or repaired diff reads `DIFF GATE` (or `normalization`), the
@@ -437,6 +453,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A diagram stays drawn in the monitor's document viewer when an edit of the open
+  document leaves it alone.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
@@ -1181,6 +1199,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   reads file names and lines as bytes, whatever the locale. It uses this machine's
   host name as a pattern only from six characters on; a shorter one is skipped
   with a note.
+- `scripts/pii-scan.sh` ends with exit status 2 and no clean result when it could
+  not read a file, a folder or the history. A history hit prints the short hash
+  of the commit only. Grep options, `CDPATH` and git repository variables in the
+  caller's environment do not change the result. A name that is not ASCII is
+  searched in both Unicode forms, an accented letter as one character and as
+  letter and accent; for such a name the scan needs `python3`.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
@@ -1193,6 +1217,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   The viewer also ends a value where the browser ends it (comments, decimal
   points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
   a value and comes out as a rule for the whole page.
+- A stored document's utility classes style the document alone in the monitor's
+  viewer: every rule written for them is tied to the document's body, the
+  keyframes of an animation class give way to the page's own of that name, and a
+  bracket variant counts when it is a condition or when it starts or ends at its
+  own element (`[&_p]:`, `[.open_&]:`, `min-[900px]:`).
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
