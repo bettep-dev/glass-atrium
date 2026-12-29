@@ -24,6 +24,7 @@ readonly KEY_ID=AQgPFh0kKzI5QEdOVVxjag
 readonly OTHER_KEY_ID=AgkQFx4lLDM6QUhPVl1kaw
 
 setup() {
+  export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data"
   # shellcheck source=hooks/lib/permission-unlock.sh
   source "${LIB}"
   public="$(create_key owner)"
@@ -404,13 +405,15 @@ create_planted() {
 }
 
 # <row name> <taken | refused> <function> <argument>... → fails naming the row when a hook that calls it by itself sees
-# otherwise, or when a refusal prints anything. The hook's traps end in exit 0, and it ignores letter case.
+# otherwise, or when a refusal prints anything. The hook's traps end in exit 0, and it ignores letter case. Its RETURN trap,
+# which functions inherit, does so in subshells alone, as it runs in the hook's own shell too, each time a function returns.
 assert_direct_call() {
   local name="$1" expected="$2" call_form found
   shift 2
   # shellcheck disable=SC2016  # expanded by the inner shell
   for call_form in '"$@"; printf "\ntaken"' 'if "$@"; then printf "\ntaken"; fi'; do
-    found="$(/bin/bash -p -c 'set -Eeuo pipefail; shopt -s nocasematch; trap "exit 0" ERR EXIT; source "$1"; shift; '"${call_form}" _ \
+    found="$(/bin/bash -p -c 'set -Eeuo pipefail; shopt -s nocasematch; trap "exit 0" ERR EXIT; source "$1"; shift
+      set -T; trap "((BASH_SUBSHELL == 0)) || exit 0" RETURN; '"${call_form}" _ \
       "${LIB}" "$@" <"${MESSAGE}")" || return 1
     [[ "${found##*$'\n'}" == "${expected#refused}" ]] || {
       printf '%s, %s in "%s": expected %s, found %s\n' "$1" "${name}" "${call_form}" "${expected}" "${found:-nothing}"

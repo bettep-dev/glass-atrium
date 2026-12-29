@@ -89,6 +89,22 @@
       "challenge": "SjFcJnTW29xNre3xCQKjuHNeMZW93ojSQ4a5GkIQrOE"
     },
     {
+      "name": "a low surrogate alone, in the command",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoiZWNobyBcdWRjNGQifX0=",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:47ce0d74d0f1d08080564fd6426dfa9b121819127127a598b865b7d7c80e64e9,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "2oU-VQpGrCPvTQQ16HJpv9ge0Lk2HmPSGHNsUFwsD2k"
+    },
+    {
+      "name": "an escaped backslash before the letters ud83d, in the command",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoiZWNobyBcXHVkODNkIn19",
+      "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
+      "random": "5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885",
+      "encoded": "32:glass-atrium/permission-unlock/1,5:allow,36:3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3,36:8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13,0:,4:Bash,9:/srv/shop,64:858adba6293facafa16413c5d8b79f6952a6298db5f5ddd8f851dc0365bd9ee0,64:5e1f0c9ab7d24836e2705fbb91c4d83a6f1e0d72c95b48a3fe60179c2ad4b885,",
+      "challenge": "So4zJ6VFDeMKhcYKViz8ECsfmSrqCiG8twxImQ6TueA"
+    },
+    {
       "name": "no session id",
       "base64": "eyJjd2QiOiIvc3J2L3Nob3AiLCJob29rX2V2ZW50X25hbWUiOiJQZXJtaXNzaW9uUmVxdWVzdCIsInRvb2xfbmFtZSI6IkJhc2giLCJ0b29sX2lucHV0Ijp7ImNvbW1hbmQiOiJucG0gdGVzdCJ9fQ==",
       "call": "3d9a6f04-71be-4c52-9e0d-5b8f12c7a6e3",
