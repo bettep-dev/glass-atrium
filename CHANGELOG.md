@@ -1473,6 +1473,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   folder of the call and in the newest 32 folders the command may have entered
   with `cd`. A path held in a variable stays outside it;
   `hooks/detect-secret-file-write.sh` names the other known limits.
+- The secret gate refuses, and the check after a command reports, a credential
+  written to a secrets file by `>|`, `>&` and `&>>` as by `>`, with or without a
+  space, and in a command continued over several lines. After a `cd` with no
+  folder the check looks in the home folder too.
 
 ## [1.0.5] - 2026-11-27
 
