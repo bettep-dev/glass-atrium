@@ -14,6 +14,7 @@ import {
   getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
+import type { LineEntry } from "../src/server/queue/waiting-line.js";
 
 type PageWindow = Window & typeof globalThis;
 interface Root {
@@ -1155,8 +1156,8 @@ describe("the machine's waiting line above the desk", () => {
       rows: [
         "atrium · heavy command · running since 05:02",
         "harbor · heavy command · waiting 4m · place 1",
-        "atrium · heavy command · waiting 1h · place 2",
-        "meadow · heavy command · waiting now · place 3",
+        "atrium · heavy command · waiting 1h · place 2 Move to front",
+        "meadow · heavy command · waiting now · place 3 Move to front",
       ],
     },
     {
@@ -1233,5 +1234,118 @@ describe("the machine's waiting line above the desk", () => {
     await land();
 
     assert.deepEqual({ isNewsSaid, ...reads }, { isNewsSaid: true, items: 2, line: 1 });
+  });
+
+  describe("moving a waiting call to the front", () => {
+    const [harbor, atrium, meadow] = BUSY_LINE.waiting as [LineEntry, LineEntry, LineEntry];
+    const MEADOW = /^(Move to front|Moving…): meadow$/;
+    const GONE = "This entry is no longer waiting.";
+    const getLine = (...waiting: LineEntry[]) => ({ ...BUSY_LINE, waiting: waiting.map((entry, index) => ({ ...entry, place: index + 1 })) });
+    const getProjects = () => getRows().slice(BUSY_LINE.holders.length).map((words) => words?.split(" · ")[0]);
+    // the server's answer to a press, and the line it lists from then on
+    const setReply = (line: QueueFixture["line"], body: unknown = { ok: true }, status = 200) => {
+      page.reply = () => {
+        page.fixture.line = line;
+        return answer(body, status);
+      };
+    };
+
+    async function openRows(line: QueueFixture["line"] = BUSY_LINE): Promise<void> {
+      await openLine(line);
+      await press(/ this machine$/);
+    }
+
+    test("a press sends the three values the row shows of the call, and the next read lists it first and says so", async () => {
+      setReply(getLine(meadow, harbor, atrium));
+      await openRows();
+
+      await press(MEADOW);
+
+      assert.deepEqual(page.posts, [{ path: "/line/raise", body: { lock: "heavy", project: "meadow", since: meadow.since } }]);
+      assert.deepEqual(getProjects(), ["meadow", "harbor", "atrium"]);
+      assert.deepEqual({ isSaid: isShown("✓ Moved to front"), front: getControls(MEADOW).length }, { isSaid: true, front: 0 });
+    });
+
+    const refusals = [
+      { name: "the call no longer waits", reply: () => answer({ error: "not_waiting", reason: "this entry is no longer waiting" }, 409), says: GONE },
+      { name: "no audit row could be written", reply: () => answer({ error: "audit_unavailable" }, 503), says: "The server hit an error. Retry in a moment." },
+      { name: "the server takes no such act from here", reply: () => answer({ error: "forbidden" }, 403), says: "The monitor refused this action. Try again." },
+      { name: "no answer at all", reply: () => { throw new TypeError("Failed to fetch"); }, says: "The monitor server did not answer. Check that it is running, then retry." },
+    ];
+    for (const refusal of refusals) {
+      test(`a refused press says why, and the call can be pressed again: ${refusal.name}`, async () => {
+        page.reply = refusal.reply;
+        await openRows();
+
+        await press(MEADOW);
+
+        assert.deepEqual({ isSaid: isShown(`✕ ${refusal.says}`), isMoved: isShown("Moved to front") }, { isSaid: true, isMoved: false });
+        assert.equal(getName(getControl(MEADOW)), "Move to front: meadow");
+      });
+    }
+
+    test("pressed twice, it is sent once, and says that it is under way until the new order shows", async () => {
+      const { held, land } = hold<Response>();
+      page.reply = () => held;
+      await openRows();
+
+      await press(MEADOW);
+      await press(MEADOW);
+      const during = { name: getName(getControl(MEADOW)), isSaid: isShown("Moved to front") };
+      page.fixture.line = getLine(meadow, harbor, atrium);
+      await land(answer({ ok: true }));
+
+      assert.deepEqual(during, { name: "Moving…: meadow", isSaid: false });
+      assert.deepEqual({ posts: page.posts.length, projects: getProjects() }, { posts: 1, projects: ["meadow", "harbor", "atrium"] });
+    });
+
+    test("a read asked before the press brings the old order; the line is read again behind it", async () => {
+      await openRows();
+      const land = holdReads((url) => getPath(url) === "/line");
+      await checkPage();
+      setReply(getLine(meadow, harbor, atrium));
+
+      await press(MEADOW);
+      const isSaidEarly = isShown("Moved to front");
+      await land();
+
+      assert.deepEqual({ isSaidEarly, projects: getProjects() }, { isSaidEarly: false, projects: ["meadow", "harbor", "atrium"] });
+    });
+
+    test("the answer still shows when the refused call was the last one there, and leaves with a later check", async () => {
+      setReply(EMPTY_LINE, { error: "not_waiting" }, 409);
+      await openRows();
+
+      await press(MEADOW);
+      const isSaid = isShown(GONE);
+      page.now = new Date(FIXTURE_NOW + CHECK_MS).toISOString();
+      await checkPage();
+
+      assert.equal(isSaid, true);
+      assert.doesNotMatch(document.body.textContent ?? "", new RegExp(`${LINE_WORDS.source}|${GONE}`));
+    });
+
+    test("the focus stays on the pressed call when one before it leaves, and goes to the list once the call is first", async () => {
+      setReply(getLine(harbor, meadow), { error: "forbidden" }, 403);
+      await openRows();
+      getControl(MEADOW).focus();
+
+      await press(MEADOW);
+      const refused = getName(document.activeElement!);
+      setReply(getLine(meadow, harbor));
+      await press(MEADOW);
+
+      assert.deepEqual([refused, getName(document.activeElement!)], ["Move to front: meadow", "Running, then waiting in the order they start"]);
+    });
+
+    test("of two calls that show the same values one moves, and each stays listed once", async () => {
+      setReply(getLine(meadow, harbor, meadow));
+      await openRows(getLine(harbor, meadow, meadow));
+      const acts = getControls(MEADOW).length;
+
+      await press(MEADOW);
+
+      assert.deepEqual({ acts, projects: getProjects() }, { acts: 2, projects: ["meadow", "harbor", "meadow"] });
+    });
   });
 });
