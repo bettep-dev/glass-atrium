@@ -373,6 +373,16 @@ warning_steps() {
   }
 }
 
+@test "installer step: an unreachable backup folder resolver is shown as a warning" {
+  eval "$(sed -n '/^ga_resolve_backup_dir() {/,/^}/p' "${GA}/lib/ga-db.sh"; grep '^log() {' "${GA}/lib/ga-env.sh")"
+  export ATRIUM_CONFIG_LIB="${SANDBOX}/no-such-lib.sh"
+  run_shown_step install ga_resolve_backup_dir
+  [[ "${STEP_RC}" -eq 0 && "${SCREEN}" == *"! WARN: backup-dir resolver unavailable (${ATRIUM_CONFIG_LIB})"* ]] || {
+    printf 'status %s: %s\n' "${STEP_RC}" "${SCREEN}" >&2
+    return 1
+  }
+}
+
 # run_panel_steps STEP… — each STEP as a menu install runs it, then two returns to the menu: the real panel step,
 # runner, classifier and cooked prompt; only the painters and the terminal modes are stubbed. SCREEN gets what is
 # written to the terminal, STEP_RC the last failing status; step logs go below LOGS, emptied first.
