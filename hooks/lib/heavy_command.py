@@ -15,7 +15,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from process_listing import (  # noqa: E402
     KEYWORDS,
-    MARK,
     PREFIXES,
     SHELLS,
     WORD,
@@ -110,7 +109,7 @@ def get_behind_lock(words):
 
 
 def main():
-    text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").replace(MARK, "")
+    text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     return 0 if is_text_heavy(text, get_entries(sys.argv[1])) else 1
 
 

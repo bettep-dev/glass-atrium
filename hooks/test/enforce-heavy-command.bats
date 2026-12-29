@@ -30,21 +30,6 @@ setup() {
   WAIT_CALL="$(cd -P -- "${STAND_IN_CHECKOUT}" && pwd)/scripts/ga-wait.sh run heavy -- <command>"
 }
 
-# <state> — the readings of a machine in that state
-set_machine() {
-  local source
-  stand_in_macos
-  case "$1" in
-    free) ;;
-    busy) stand_in_iostat 1 70 && stand_in_iostat 9 70 70 70 70 70 70 70 70 70 ;;
-    cpu-full) stand_in_iostat 1 99 && stand_in_iostat 9 99 99 99 99 99 99 99 99 99 ;;
-    strained) printf 'com.apple.system.thermalpressurelevel 1\n' >"${STAND_IN}/heat" ;;
-    over-limit) printf 'com.apple.system.thermalpressurelevel 2\n' >"${STAND_IN}/heat" ;;
-    unknown) for source in sysctl vm_stat heat disk iostat.1; do : >"${STAND_IN}/${source}"; done ;;
-    *) return 1 ;;
-  esac
-}
-
 # <command> → the call that runs it
 bash_call() {
   jq -nc --arg command "$1" '{hook_event_name: "PreToolUse", tool_name: "Bash", session_id: "S1", tool_input: {command: $command}}'
@@ -97,14 +82,14 @@ assert_judged() {
 }
 
 @test "a heavy command is refused on the machines the machine gate refuses a workflow on, and on no other" {
-  local state codes
+  local state code
   for state in free cpu-full strained over-limit unknown; do
     set_machine "${state}"
     run --separate-stderr "${STAND_IN_TREE}/hooks/enforce-machine-load.sh" <<<'{"tool_name":"Workflow","tool_input":{}}'
-    codes="${status}"
+    code="${status}"
     run --separate-stderr "${GUARD}" <<<"$(bash_call "npm test")"
-    [[ "${status}" -eq "${codes}" ]] || {
-      echo "${state}: the machine gate ended with ${codes}, this one with ${status}: ${output} ${stderr}"
+    [[ "${status}" -eq "${code}" ]] || {
+      echo "${state}: the machine gate ended with ${code}, this one with ${status}: ${output} ${stderr}"
       return 1
     }
   done
