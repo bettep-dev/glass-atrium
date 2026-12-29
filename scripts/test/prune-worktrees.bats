@@ -143,6 +143,25 @@ mark_live_agent() {
   printf '%s\n' "${LIVE_DIR}/${1}"
 }
 
+# Puts a ps and an lsof in front of the real ones: the process list also holds the rows of foreign.ps (number,
+# parent, real user number, account), and foreign.lsof answers a cwd question about FOREIGN_PID; empty = the
+# silence and status 1 lsof gives for a cwd it may not read.
+stand_in_foreign_processes() {
+  FOREIGN_PID=99999999
+  mkdir -p "${PW_TMP}/shim"
+  cat >"${PW_TMP}/shim/ps" <<SHIM
+#!/usr/bin/env bash
+"$(command -v ps)" "\$@" || exit
+[[ "\$*" != *ruid=* ]] || cat -- "${PW_TMP}/foreign.ps"
+SHIM
+  cat >"${PW_TMP}/shim/lsof" <<SHIM
+#!/usr/bin/env bash
+[[ "\$*" == *"-p ${FOREIGN_PID} "* ]] || exec "$(command -v lsof)" "\$@"
+grep . "${PW_TMP}/foreign.lsof"
+SHIM
+  chmod +x "${PW_TMP}/shim/ps" "${PW_TMP}/shim/lsof"
+}
+
 is_registered() {
   [[ "$(git -C "${REPO}" worktree list --porcelain)" == *"worktree ${1}"$'\n'* ]]
 }
@@ -294,6 +313,78 @@ is_registered() {
       || { echo "${name}: part or program not named: ${output}"; return 1; }
     [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
     rm -- "${marker}"
+  done
+}
+
+@test "--apply keeps a worktree while a program this account started runs under another account in a folder it cannot read" {
+  local first=99999999 second=99999998 row name rows cwd named wt n=0
+  local -a table=(
+    "started by this account|${first} $$ 4242421 dbowner||1 process(es) this account started under another account: pid=${first} account=dbowner)"
+    "started by one that was|${first} $$ 4242421 dbowner\n${second} ${first} 4242422 worker||2 process(es) this account started under another account: pid=${first} account=dbowner pid=${second} account=worker)"
+    "lsof names the refusal in place of the folder|${first} $$ 4242421 dbowner|p${first}\nfcwd\nn/proc/${first}/cwd (readlink: Permission denied)|pid=${first} account=dbowner)"
+  )
+  stand_in_foreign_processes
+  for row in "${table[@]}"; do
+    IFS='|' read -r name rows cwd named <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '%b\n' "${rows}" >"${PW_TMP}/foreign.ps"
+    printf '%b\n' "${cwd}" >"${PW_TMP}/foreign.lsof"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot read the folder of "*"${named}"* ]] \
+      || { echo "${name}: number or account not named: ${output}"; return 1; }
+    [[ $'\n'"${output}" != *$'\n'ERROR* ]] || { echo "${name}: ERROR line for a handled answer: ${output}"; return 1; }
+  done
+}
+
+@test "--apply removes a worktree beside a program of another account it can place elsewhere or did not start, and says what it cannot see" {
+  local row name rows cwd wt n=0
+  local -a table=(
+    'a service with no parent of this account|99999999 1 4242421 dbowner|'
+    "its folder reads as another one|99999999 $$ 4242421 dbowner|p99999999\nfcwd\nn/var/empty"
+  )
+  stand_in_foreign_processes
+  for row in "${table[@]}"; do
+    IFS='|' read -r name rows cwd <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '%b\n' "${rows}" >"${PW_TMP}/foreign.ps"
+    printf '%b\n' "${cwd}" >"${PW_TMP}/foreign.lsof"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [[ "${output}" == *"removed: ${wt}"* ]] || { echo "${name}: kept: ${output}"; return 1; }
+    [[ "${output}" == *"processes: pass (none of this account's seen inside; "*"would not be seen)"* ]] \
+      || { echo "${name}: limit not named: ${output}"; return 1; }
+  done
+}
+
+@test "--apply keeps a worktree when the process list fails or leaves out the processes of other accounts" {
+  local row name answer wt n=0
+  local -a table=(
+    'the list fails|exit 1'
+    'only this account is listed|printf "%s 1 %s owner\n" "$$" "${UID}"'
+  )
+  mkdir -p "${PW_TMP}/shim"
+  for row in "${table[@]}"; do
+    IFS='|' read -r name answer <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '#!/usr/bin/env bash\n[[ "$*" == *ruid=* ]] || exec "%s" "$@"\n%s\n' "$(command -v ps)" "${answer}" \
+      >"${PW_TMP}/shim/ps"
+    chmod +x "${PW_TMP}/shim/ps"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot list the processes of other accounts"* ]] \
+      || { echo "${name}: reason missing: ${output}"; return 1; }
   done
 }
 
