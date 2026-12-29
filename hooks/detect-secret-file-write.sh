@@ -22,8 +22,8 @@
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
-#      in the payload folder and in the newest 32 folders the literal `cd` steps before it may
-#      have entered.
+#      in the payload folder, in the newest 32 folders the literal `cd` steps before it may
+#      have entered and, after a `cd` with no folder, in the home folder.
 #   3. Alert (never the value): on a match emit a SEC-017 stderr WARNING with FILE
 #      PATH + pattern-TYPE label ONLY — NEVER the value (core-security: secrets
 #      must never be logged). Exit 0.
@@ -84,8 +84,10 @@ readonly SECRETS_FILE='[^ ]*(\.env(\.[a-zA-Z0-9]+)?|\.envrc|secrets?(\.[a-zA-Z0-
 # REDIRECT — every operator bash and zsh write a file with, and the blanks behind it.
 readonly REDIRECT='>>?&?[|!]?[[:blank:]]*'
 
-# CD_STEP — a `cd <folder>` with its flags; Stage 2 reads the last word.
-readonly CD_STEP='(^| )cd( +-[^ ]*)* +[^ ]+'
+# CD_STEP — a `cd <folder>` with its flags, or a `cd` that ends its line; Stage 2 reads the last word.
+readonly CD_STEP='(^| )cd(( +-[^ ]*)* +[^ ]+| *$)'
+# CD_HOME — a step with no folder: nothing, a flag of cd or a comment behind it. Goes to the home folder.
+readonly CD_HOME='^ ?cd(( +-[LPeqs@-]+)*( +#[^ ]*)?) *$'
 
 # WRITE_TARGET — Stage-1 scope-gate discriminator. A bare .env-class PATH MENTION
 # is NOT enough (fired a false SEC-017 on read-only cat/source/grep/--env-file
@@ -164,7 +166,7 @@ get_command_words() {
   printf '%s\n' "${1}" | LC_ALL=C tr '<>|&;()`\t' '[\n*]' | LC_ALL=C tr -d "\"'"
 }
 
-# `cd` steps and .env-class words in the order written, one per line; only a `cd` line holds a space.
+# `cd` steps and .env-class words in the order written, one per line; a line with a space is a `cd` step.
 # Args: $1 = command text
 get_command_steps() {
   get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
@@ -185,18 +187,21 @@ set_entered() {
 
 # Existing files the command's .env-class words may name, one path per line.
 # Relative word or `cd` → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
+# The home folder of a `cd` with none stands beside the newest 32. What reads as a flag or a comment is tried as a
+# folder too: quoted, it may be a name.
 # Word splitting, never a here-string: a matched word can hold a value, and bash 3.2 spills a here-string to a file.
 # Args: $1 = command text, $2 = payload folder
 get_target_paths() (
-  entered=""
+  entered="" home=""
   set -f
   IFS=$'\n'
   for step in $(get_command_steps "${1}"); do
+    [[ "${step}" =~ ${CD_HOME} ]] && home=~/ && [[ -z "${BASH_REMATCH[1]}" ]] && continue
     path="${step##* }"
     path="${path#of=}"
     [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}"
     # shellcheck disable=SC2206  # split into one folder per line, globbing off
-    bases=(${entered} "${2%/}/")
+    bases=(${entered} ${home} "${2%/}/")
     [[ "${path}" == /* ]] && bases=("")
     found=""
     for base in "${bases[@]}"; do

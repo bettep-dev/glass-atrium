@@ -113,6 +113,12 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd to a relative folder#proj/app/leak.env#cd app && echo x > leak.env"
     "after a cd to a sibling folder#other/leak.env#cd ../other; echo x > leak.env"
     "after a cd to the home folder#home/leak.env#cd ~ && echo x > leak.env"
+    "after a cd with no folder#home/leak.env#cd && echo x > leak.env"
+    "after a cd with no folder that a semicolon ends#home/leak.env#cd; echo x > leak.env"
+    "after a cd with a flag and no folder#home/leak.env#cd -P && echo x > leak.env"
+    "after a cd with a comment and no folder#home/leak.env#cd # home"$'\n'"echo x > leak.env"
+    "below the home folder after a cd with no folder#home/sub/leak.env#cd; cd sub && echo x > leak.env"
+    "after a cd to a folder whose quoted name reads as a comment#proj/app/leak.env#cd '#app' && echo x > leak.env"
     "after a cd with a flag and a quoted folder#other/leak.env#cd -P \"${other}\"&&echo x >leak.env"
     "after a cd on an earlier line#other/leak.env#cd ${other}"$'\n'"echo x > leak.env"
     "after two cd steps#proj/app/conf/leak.env#cd app && cd conf && echo x > leak.env"
@@ -122,6 +128,7 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd to the last of forty folders#proj/pkg/40/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})echo x > leak.env"
     "after a cd to a name that the last of forty folders shares with the rest#proj/pkg/40/src/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})cd src; echo x > leak.env"
     "back in an earlier folder after forty subshells in one other#proj/app/leak.env#cd app; $(printf '(cd ../docs && ls %d); ' {1..40})echo x > leak.env"
+    "back in an earlier folder after a cd with no folder and thirty-one others#proj/app/leak.env#cd app; (cd ); $(printf '(cd ../pkg/%d && ls); ' {1..31})echo x > leak.env"
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
     "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
@@ -132,6 +139,8 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
       rows+=("${operator}${gap}, then the path#proj/leak.env#echo x ${operator}${gap}leak.env")
     done
   done
+  mkdir -p "${SANDBOX}/home/sub"
+  ln -s app "${proj}/#app"
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true
     printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${file}"
@@ -204,11 +213,21 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   }
 }
 
+@test "benign content: a file named cd is not read as a secrets file for a cd with no folder" {
+  printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/cd"
+  run_hook_in_proj "cd; echo x > leak.env"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+}
+
 @test "benign content: a folder the command enters only after its write is not searched for the written name" {
   local step
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
-  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
-  for step in " cd ${SANDBOX}/other" " \\"$'\n'"  cd ${SANDBOX}/other"; do
+  printf '%s\n' "${AWS_FIXTURE}" | tee "${SANDBOX}/other/leak.env" >"${SANDBOX}/home/leak.env"
+  for step in " cd ${SANDBOX}/other" " \\"$'\n'"  cd ${SANDBOX}/other" " cd"; do
     run_hook_in_proj "echo x > leak.env &&${step}"
     [[ "${status}" -eq 0 && -z "${output}" ]] || {
       echo "step '${step}': status ${status}, output: ${output}"
