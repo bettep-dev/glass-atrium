@@ -190,3 +190,10 @@ signs = "pressure,swap,heat"
 #
 # How many heavy commands may run at the same time. Missing: one for every five processor cores, at least one.
 # heavy_slots = <number>
+#
+# Which commands count as heavy: a list separated by commas, each entry a program with the words it is called with.
+# Options may stand between those words: "npm run build" counts for `npm --prefix web run build` too. When an agent
+# starts one directly, hooks/enforce-heavy-command.sh names the `ga-wait.sh run heavy` call to use, and on a full
+# machine, or one under strain, refuses the command. Missing: the list shown here. "none" → no command counts.
+# ga:optional
+heavy_commands = "bats, pytest, python -m pytest, python3 -m pytest, python -m unittest, python3 -m unittest, node --test, tsx --test, npx tsx --test, npm test, npm run test, npm run build, npm run typecheck, pnpm test, pnpm build, yarn test, yarn build, npx vitest, npx jest, npx playwright test, npx tsc, tsc, cargo build, cargo test, go build, go test, swift build, swift test, xcodebuild, gradlew, docker build"

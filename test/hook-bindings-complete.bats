@@ -71,10 +71,10 @@ drive_engine() {
   fi
 }
 
-@test "the machine gate is bound once, to both calls it judges" {
+@test "each gate on the machine's load is bound once, to the calls it judges" {
   local rows
-  rows="$(array_rows | grep -F enforce-machine-load.sh)" || true
-  [[ "${rows}" == $'PreToolUse\tenforce-machine-load.sh\tAgent|Workflow' ]] || {
+  rows="$(array_rows | grep -F -e enforce-heavy-command.sh -e enforce-machine-load.sh)" || true
+  [[ "${rows}" == $'PreToolUse\tenforce-heavy-command.sh\tBash\nPreToolUse\tenforce-machine-load.sh\tAgent|Workflow' ]] || {
     echo "binding rows: ${rows:-none}"
     return 1
   }
