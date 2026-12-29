@@ -34,6 +34,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `scripts/ga-wait.sh` start beyond the fixed number while the machine has clear
   room, one at a time: a whole number, or `room` for as many as it has room for.
   Without the setting there are none.
+- The monitor's Queue page shows how many commands run on this machine and how
+  many wait for it, in one line above the desk; opened, it lists them in the order
+  they will be served, with project, time and place.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
   fits; `join` merges that set in a new worktree on a new branch. A project

@@ -15,6 +15,7 @@ import { getSenderKey, getSessionIdPrefix, getSessionKey } from "../../src/serve
 import { TERMINAL } from "../../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineDisplay, getLineHash } from "../../src/server/queue/scan-approvals.js";
 import type { OwnerSessionRow } from "../../src/server/queue/owner-sessions.js";
+import type { WaitingLine } from "../../src/server/queue/waiting-line.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSET_ROOT = resolve(HERE, "..", "..", "..", "docs", "assets");
@@ -41,7 +42,21 @@ export interface QueueFixture {
   done?: OwnerItemView[];
   /** The owner read of a waiting secret approval's captured lines, by item id; unset or absent → the request is gone. */
   scanReads?: Record<number, ScanApprovalLines>;
+  /** The machine's waiting line; unset → nobody holds and nobody waits, null → the listing cannot be read. */
+  line?: WaitingLine | null;
 }
+
+export const EMPTY_LINE: WaitingLine = { holders: [], waiting: [] };
+
+/** One holder and three waiting calls, in the server's order. */
+export const BUSY_LINE: WaitingLine = {
+  holders: [{ state: "held", lock: "heavy", project: "atrium", since: getAt(58) }],
+  waiting: [
+    { lock: "heavy", place: 1, project: "harbor", since: getAt(4) },
+    { lock: "heavy", place: 2, project: "atrium", since: getAt(75) },
+    { lock: "heavy", place: 3, project: "meadow", since: getAt(0) },
+  ],
+};
 
 const SESSION_IDS = {
   harbor: "25a65a54-3c1e-4f0a-9b2d-6e7f8a9b0c11",
