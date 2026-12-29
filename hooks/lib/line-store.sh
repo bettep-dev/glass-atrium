@@ -120,6 +120,8 @@ _GA_LINE_VERDICT=""
 # How many heavy commands may run at once where no setting says so: set by the caller before it waits for a slot.
 _GA_LINE_SLOTS_DEFAULT=1
 _GA_LINE_SLOTS=1
+# How many more may run while the machine has clear room.
+_GA_LINE_EXTRA_LIMIT=0
 _GA_LINE_WORDS=()
 _GA_LINE_WORD=""
 _GA_LINE_RANK=1
@@ -127,6 +129,8 @@ _GA_LINE_ORDER=""
 _GA_LINE_GONE=()
 _GA_LINE_RAISED=0
 _GA_LINE_LEASE=""
+# Which extra slot _GA_LINE_LEASE is, counted among those that run: 0 = none, 1 = the first.
+_GA_LINE_EXTRA=0
 
 # A lock's name: lower-case letters, digits and inner hyphens, 64 at most.
 line_is_name() {
@@ -230,14 +234,19 @@ line_unlock() {
 
 # ── settings ──
 
-# Reads the two settings of [load_limit] the line goes by: the project order as _GA_LINE_WORDS, the number of heavy slots
-# as _GA_LINE_SLOTS. At every look at the line: two callers that went by different orders could each wait for the other.
+# Reads the settings of [load_limit] the line goes by: the project order as _GA_LINE_WORDS, the number of heavy slots as
+# _GA_LINE_SLOTS, that of the extra ones as _GA_LINE_EXTRA_LIMIT. At every look at the line: two callers that went by
+# different orders could each wait for the other.
 line_settings_load() {
   local value word words
-  _GA_LINE_WORDS=() _GA_LINE_SLOTS="${_GA_LINE_SLOTS_DEFAULT}"
+  _GA_LINE_WORDS=() _GA_LINE_SLOTS="${_GA_LINE_SLOTS_DEFAULT}" _GA_LINE_EXTRA_LIMIT=0
   [[ -n "${_GA_LINE_CONFIG}" ]] || return 0
   value="$(line_get_setting heavy_slots)"
   if [[ "${value}" =~ ^[1-9][0-9]{0,2}$ ]]; then _GA_LINE_SLOTS="${value}"; fi
+  value="$(line_get_setting extra_heavy_slots)"
+  # room: more than there can be processes, so the machine alone is the limit
+  [[ "${value}" != room ]] || _GA_LINE_EXTRA_LIMIT=999999999
+  if [[ "${value}" =~ ^[1-9][0-9]{0,2}$ ]]; then _GA_LINE_EXTRA_LIMIT="${value}"; fi
   value="$(line_get_setting project_order)"
   IFS=',' read -r -a words <<<"${value}"
   for word in ${words[@]+"${words[@]}"}; do
@@ -405,11 +414,11 @@ line_lease_check() {
 }
 
 # Sets _GA_LINE_LEASE to the lease a caller who wants lock $1 would take: the lock's own, or the first free slot of
-# heavy. Status as line_lease_check. With no slot free it is the one that leaves most to wait for: a damaged slot ends
-# the wait only when every slot is damaged.
+# heavy, an extra one behind every fixed one. Status as line_lease_check. With no slot free it is the one that leaves
+# most to wait for: a damaged slot ends the wait only when every fixed slot is damaged.
 line_lease_find() {
   local slot state least=3
-  _GA_LINE_LEASE="$1"
+  _GA_LINE_LEASE="$1" _GA_LINE_EXTRA=0
   if [[ "$1" != heavy ]]; then
     line_lease_check "$1"
     return
@@ -420,7 +429,35 @@ line_lease_find() {
     ((state != 1)) || return 1
     ((state >= least)) || least="${state}"
   done
+  ((least == 3)) || ! line_extra_find || return 1
   return "${least}"
+}
+
+# Sets _GA_LINE_LEASE to the first free extra slot and _GA_LINE_EXTRA to which one it is; status 1 = as many extra
+# commands run as the setting allows. One that runs on above a lowered number of fixed slots counts as an extra one.
+line_extra_find() {
+  local file slot state running=0
+  for file in "${_GA_LINE_DIR}"/leases/heavy.*; do
+    slot="${file##*.}" state=0
+    if ! [[ "${slot}" =~ ^[1-9][0-9]{0,8}$ ]] || ((slot <= _GA_LINE_SLOTS)); then continue; fi
+    line_lease_check "heavy.${slot}" || state=$?
+    ((state == 1)) || running=$((running + 1))
+  done
+  ((running < _GA_LINE_EXTRA_LIMIT)) || return 1
+  _GA_LINE_EXTRA=$((running + 1))
+  # ends at a free slot: more of them than run are looked at
+  for ((slot = _GA_LINE_SLOTS + 1; ; slot++)); do
+    _GA_LINE_LEASE="heavy.${slot}" state=0
+    line_lease_check "${_GA_LINE_LEASE}" || state=$?
+    ((state != 1)) || return 0
+  done
+}
+
+# Prints which kind of slot line_lease_find found and every record of a heavy slot. Two looks under the short lock that
+# print the same have no start of a heavy command between them that still runs.
+line_slots_print() {
+  printf '%s\n' "${_GA_LINE_EXTRA}"
+  cat -- "${_GA_LINE_DIR}"/leases/heavy.* 2>/dev/null || true
 }
 
 # Removes the record of lease $1 if it still names process $2 with start $3: read once more right before.
