@@ -167,6 +167,7 @@ scope_rules = "reference"
 # submission. The processor does not count for that hook, and swap counts neither for it nor for `ga-wait.sh` so far.
 # `project_order` and `heavy_slots` set which waiting call of `ga-wait.sh` goes next and how many heavy ones run at once
 # (hooks/lib/line-store.sh → line_settings_load).
+# `extra_heavy_slots`, read there as well, sets how many more heavy ones may run while this machine has room for them.
 #
 # Memory is full from this share on: what programs hold, plus the system's fixed and its compressed part.
 # ga:optional
@@ -190,3 +191,8 @@ signs = "pressure,swap,heat"
 #
 # How many heavy commands may run at the same time. Missing: one for every five processor cores, at least one.
 # heavy_slots = <number>
+#
+# How many more heavy commands than that may run while this machine is free: a whole number, or "room" for as many as it
+# has room for. The first also needs 40 % of the memory free, every further one 50 %. They start one at a time. Missing
+# or 0: none.
+# extra_heavy_slots = <number or "room">

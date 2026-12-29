@@ -19,6 +19,9 @@ readonly _GA_WAIT_MAX_DEFAULT=540
 # TUNE: the cores one heavy slot stands for. Another project's measurement, not ours: on ten cores two whole test runs
 # side by side passed, and four lost tests to time-outs.
 readonly _GA_WAIT_SLOT_CORES=5
+# TUNE: the percent of the memory that has to be free for the first extra heavy slot, and for every further one. Another
+# project's measurement, not ours.
+readonly _GA_WAIT_EXTRA_FREE_FIRST=40 _GA_WAIT_EXTRA_FREE_NEXT=50
 readonly _GA_WAIT_EXIT_HELD=1 _GA_WAIT_EXIT_USAGE=64 _GA_WAIT_EXIT_UNREADABLE=69
 readonly _GA_WAIT_EXIT_CALLER_GONE=70 _GA_WAIT_EXIT_RAN_OUT=75 _GA_WAIT_EXIT_REFUSED=77
 
@@ -65,6 +68,9 @@ nothing.
 one, unless heavy_slots of [load_limit] sets another number. The first in the line starts once a slot is free and the
 machine is neither full nor under strain (machine-state.sh shows its state). GA_HEAVY_JOBS tells the command how many
 jobs it may run side by side.
+
+extra_heavy_slots of [load_limit] allows more: with every slot taken, the first in the line starts in an extra one while
+the machine is free and ${_GA_WAIT_EXTRA_FREE_FIRST} percent of its memory is, ${_GA_WAIT_EXTRA_FREE_NEXT} once an extra one runs. Extra ones start one at a time.
 
 Inside a lease of the same lock, or inside a heavy slot for heavy, a call goes at once. A second lock beside a held one
 is refused. A caller that holds a lock may wait for a heavy slot; one inside a heavy slot gets no lock.
@@ -210,34 +216,63 @@ settle_round() {
 }
 
 # Whoever is first with a slot free reads the machine, and takes the slot only if there is room. A busy machine takes
-# ten seconds to read, too long to hold the short lock: the turn is settled once more behind it.
+# ten seconds to read, too long to hold the short lock: the turn is settled once more behind it. An extra slot is taken
+# on that reading only if no heavy command started since: two calls must not start on the same calm moment.
 settle_room() {
+  local before after
+  before="$(line_slots_print)"
   line_unlock
   _GA_LINE_VERDICT=no-room
-  if has_room; then settle_round; fi
+  has_room || return 0
+  settle_round
+  [[ "${_GA_LINE_VERDICT}" == turn ]] || return 0
+  after="$(line_slots_print)"
+  if ((_GA_LINE_EXTRA > 0)) && [[ "${after}" != "${before}" ]]; then
+    line_unlock
+    _GA_LINE_VERDICT=no-room
+  fi
 }
 
-# False on a full machine and on one under strain, whose state stays in _GA_WAIT_MACHINE. One that cannot be read shows
-# neither. The sign of life is given right before and after: the reading takes most of the time a sign holds.
+# Whether the slot found may be taken: an extra one on clear room alone, a fixed one unless the machine is full or under
+# strain, whose state then stays in _GA_WAIT_MACHINE. One that cannot be read shows neither. The sign of life is given
+# right before and after: the reading takes most of the time a sign holds.
 has_room() {
+  local machine
   renew_sign
-  _GA_WAIT_MACHINE="$(print_machine_state)" \
-    || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=machine-unreadable"
+  machine="$(print_machine)" || machine=""
   renew_sign
-  case "${_GA_WAIT_MACHINE}" in
-    cpu-full | strained | over-limit) return 1 ;;
-    *) _GA_WAIT_MACHINE="" ;;
+  if ((_GA_LINE_EXTRA > 0)); then
+    has_clear_room "${machine}"
+    return
+  fi
+  [[ -n "${machine}" ]] || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=machine-unreadable"
+  case "${machine%% *}" in
+    cpu-full | strained | over-limit)
+      _GA_WAIT_MACHINE="${machine%% *}"
+      return 1
+      ;;
+    *) ;;
   esac
 }
 
-# The two that read the machine run in a subshell with no input: the libraries set variables and take some of the
-# caller's away, and the caller's environment and input belong to the command.
-print_machine_state() (
+# Whether $1, as print_machine prints it, shows room for the extra slot found.
+has_clear_room() {
+  local least="${_GA_WAIT_EXTRA_FREE_NEXT}"
+  ((_GA_LINE_EXTRA > 1)) || least="${_GA_WAIT_EXTRA_FREE_FIRST}"
+  [[ "$1" =~ ^free\ ([0-9]+)$ ]] && ((100 - BASH_REMATCH[1] >= least))
+}
+
+# Prints the machine's state and the percent of its memory in use, `failed` when any reading failed. The two that read
+# the machine run in a subshell with no input: the libraries set variables and take some of the caller's away, and the
+# caller's environment and input belong to the command.
+print_machine() (
   load_machine
   settings="$(machine_get_settings)"
   readings="$(machine_get_readings "${settings}")"
   state="$(machine_get_state "${settings}" <<<"${readings}")"
-  printf '%s\n' "${state%% *}"
+  memory="$(machine_get_word "${readings}" memory)"
+  [[ "${readings}" != *=failed* ]] || memory=failed
+  printf '%s %s\n' "${state%% *}" "${memory}"
 ) </dev/null
 
 print_cores() (

@@ -94,6 +94,13 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "copy destination in double quotes#proj/leak.env#cp x \"${proj}/leak.env\""
     "move destination in single quotes#proj/leak.env#mv x '${proj}/leak.env'"
     "in-place edit of a quoted path after an empty argument#proj/leak.env#sed -i \"\" s/a/b/ \"${proj}/leak.env\""
+    "copy destination after a line break#proj/leak.env#cp x \\"$'\n'"  leak.env"
+    "copy destination after a cd and a line break#proj/app/leak.env#cd app && cp x \\"$'\n'"  leak.env"
+    "install destination after a line break#proj/leak.env#install -m 600 x \\"$'\n'"  leak.env"
+    "install destination after a line break behind the cd#other/leak.env#cd ${other} && \\"$'\n'"  install x \\"$'\n'"  leak.env"
+    "folder on the line after its cd#proj/app/leak.env#cd \\"$'\n'"  app && echo x > leak.env"
+    "quoted copy destination below a comment that ends in a backslash#proj/leak.env## x\\"$'\n'"cp x 'leak.env'"
+    "after a cd below a comment that ends in a backslash#other/leak.env## x\\"$'\n'"cd ${other} && cp x leak.env"
     "copy source named cd#proj/leak.env#cp cd ${proj}/leak.env"
     "inline open call#proj/leak.env#python3 -c \"open('${proj}/leak.env','w').write(k)\""
     "tilde#home/leak.env#cp x ~/leak.env"
@@ -130,10 +137,51 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   done
 }
 
-@test "violating: a home-folder word beside the written file does not hide it when HOME is unset" {
+@test "violating: a harmless file of the written name in one searched folder does not hide the credential in another" {
+  local row name written other command
+  # name # written file, with a credential # harmless file of the same name # command
+  local rows=(
+    "written in the folder entered last#proj/app/leak.env#proj/leak.env#cd app && echo x > leak.env"
+    "written in a folder entered before the last one#proj/app/leak.env#proj/docs/leak.env#cd app; (cd ../docs && ls); echo x > leak.env"
+    "written in the payload folder#proj/leak.env#proj/app/leak.env#(cd app && ls); echo x > leak.env"
+    "moved to the payload folder, then made again#proj/leak.env#proj/app/leak.env#(cd app && echo x > leak.env) && mv app/leak.env . && echo y > app/leak.env"
+    "written in a payload folder that a link named like one of its folders leads to#proj/leak.env#proj/cur/leak.env#cd cur && echo x > leak.env && echo y > cur/leak.env"
+  )
+  mkdir -p "${SANDBOX}/proj/cur"
+  for row in "${rows[@]}"; do
+    IFS='#' read -r name written other command <<<"${row}"
+    printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${written}"
+    printf 'FOO=bar\n' >"${SANDBOX}/${other}"
+    run_hook_in_proj "${command}"
+    [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+      echo "${name}: status ${status}, output: ${output}"
+      return 1
+    }
+    mv -- "${SANDBOX}/${written}" "${SANDBOX}/found"
+    mv -- "${SANDBOX}/${other}" "${SANDBOX}/found"
+  done
+}
+
+@test "violating: a home-folder word beside the written file does not hide it when HOME is unset, with or without a data root" {
+  local data_root
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
-  run env -u HOME GA_DATA_ROOT="${SANDBOX}" bash "${HOOK_SH}" \
-    <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
+  # Without either variable the data root is the account's own: this leg relies on the hook writing no file.
+  for data_root in "GA_DATA_ROOT=${SANDBOX}" -uGA_DATA_ROOT; do
+    run env -u HOME "${data_root}" bash "${HOOK_SH}" \
+      <<<"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cp ~/ga-secdetect-absent.env '${SANDBOX}/leak.env'\"}}"
+    [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+      echo "${data_root}: status ${status}, output: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "violating: a relative path in a command continued over two lines raises the alert when awk fails" {
+  mkdir -p "${SANDBOX}/bin"
+  printf '#!/bin/sh\nexit 2\n' >"${SANDBOX}/bin/awk"
+  chmod +x "${SANDBOX}/bin/awk"
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/app/leak.env"
+  PATH="${SANDBOX}/bin:${PATH}" run_hook_in_proj "cd app && \\"$'\n'"  echo x > 'leak.env'"
   [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
     echo "status ${status}, output: ${output}"
     return 1
@@ -150,13 +198,16 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 }
 
 @test "benign content: a folder the command enters only after its write is not searched for the written name" {
+  local gap
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
-  run_hook_in_proj "echo x > leak.env && cd ${SANDBOX}/other"
-  [[ "${status}" -eq 0 && -z "${output}" ]] || {
-    echo "status ${status}, output: ${output}"
-    return 1
-  }
+  for gap in ' ' " \\"$'\n'"  "; do
+    run_hook_in_proj "echo x > leak.env &&${gap}cd ${SANDBOX}/other"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "gap '${gap}': status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "violating: a file the command names in two spellings raises one alert" {
@@ -173,10 +224,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 @test "scope gate: read-only mention of a credential-bearing .env → silent, exit 0" {
   # No WRITE channel on the command → stage-1 gate exits before any content scan,
   # even though the named file DOES contain a credential pattern.
+  local gap
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/leak.env"
-  run_hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat ${SANDBOX}/leak.env\"}}"
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ -z "${output}" ]] || return 1
+  for gap in ' ' ' \\\n  '; do
+    run_hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat${gap}${SANDBOX}/leak.env\"}}"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "gap '${gap}': status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "trigger gate: non-Bash tool envelope → silent, exit 0" {

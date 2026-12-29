@@ -30,6 +30,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   projects by words in their folders' paths. `heavy_slots` there sets how many
   heavy commands run at once, and `ga-wait.sh list` shows every holder and every
   waiting call in the order they will be served.
+- `extra_heavy_slots` in the `[load_limit]` table lets heavy commands of
+  `scripts/ga-wait.sh` start beyond the fixed number while the machine has clear
+  room, one at a time: a whole number, or `room` for as many as it has room for.
+  Without the setting there are none.
 - The monitor's Queue page shows how many commands run on this machine and how
   many wait for it, in one line above the desk; opened, it lists them in the order
   they will be served, with project, time and place.
@@ -463,6 +467,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   applied; it is never counted as applied. When the file cannot be put back
   safely, or the log cannot take the record of an apply that did finish, the run
   stops with exit 31, changes nothing and names what to do.
+- The nightly refresh of waiting agent-file improvements leaves one whose text is
+  already in its agent file as it is: approving it marks it applied and adds
+  nothing twice. Text that an unfinished apply left in the file does not count as
+  applied. The refresh goes on past an agent file that is not UTF-8.
+- An agent or roster file whose update fails part-way is put back to the text it
+  had before the update. When that fails too, the update output says so and points to the kept
+  copy.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
@@ -1429,9 +1440,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   however its address is spelled.
 - The check that warns when a command has left a credential in a secrets file
   finds the file by a quoted, a `~/` or a relative path too, also as the target
-  of a `cp`, `mv`, `sed -i` or `install`: it looks in the folder of the call and
-  in the folders the command enters with `cd`. A path held in a variable stays
-  outside it; `hooks/detect-secret-file-write.sh` names the other known limits.
+  of a `cp`, `mv`, `sed -i` or `install` and in a command continued over several
+  lines, with or without a home folder set. It looks for a relative path in the
+  folder of the call and in the newest 32 folders the command may have entered
+  with `cd`. A path held in a variable stays outside it;
+  `hooks/detect-secret-file-write.sh` names the other known limits.
 
 ## [1.0.5] - 2026-11-27
 

@@ -19,9 +19,10 @@
 # WHY this is git-free (the linchpin refactor): the transaction no longer relies
 # on a git worktree. Instead of a WIP snapshot commit + soft-reset/checkout
 # rollback, it captures a BEFORE-IMAGE copy of the single target into a
-# caller-provided backup dir, runs apply, runs verify, and on verify failure
-# ATOMICALLY restores the target from that before-image (sibling temp + rename,
-# same-FS, no EXDEV). No commit/checkout/reset/stash/rev-parse anywhere. The
+# caller-provided backup dir, runs apply, runs verify, and on a failed verify, or
+# an apply that failed after it changed the target, ATOMICALLY restores the target
+# from that before-image (sibling temp + rename, same-FS, no EXDEV).
+# No commit/checkout/reset/stash/rev-parse anywhere. The
 # patch-application mechanism itself lives in the injected apply callback (the
 # daemon's apply_diff still uses `git apply --recount`, which works outside a git
 # repo) — this lib invokes NO git subcommand of any kind.
@@ -108,19 +109,21 @@ readonly GIT_TXN_OK=0
 # captured copy failed its post-write existence/readability check). Hard
 # pre-apply abort: NOTHING was applied, so there is nothing to restore.
 readonly GIT_TXN_BACKUP_CAPTURE_FAIL=10
-# apply callback returned 3 (a located diff that will not land, no bytes written).
+# apply callback returned 3 (a located diff that will not land). The target is the
+# caller's to check: daemon-apply.sh undoes a write cut short from its own journal.
 readonly GIT_TXN_APPLY_REGEN=11
-# apply callback returned non-0/non-3 (malformed, no bytes written), OR the diff
-# spanned more than one file (rejected by the single-file scope guard).
+# apply callback returned non-0/non-3, OR a guard refused the diff before any apply
+# (more than one file, another file, an orphan header). The target holds its pre-apply
+# bytes: untouched, or restored when the callback changed it before it failed.
 readonly GIT_TXN_APPLY_FAIL=12
 # verify callback failed AND the atomic restore SUCCEEDED — the target is back to
 # its pristine pre-apply bytes via the sibling-temp + rename swap.
 readonly GIT_TXN_VERIFY_FAIL=13
-# verify callback failed AND the atomic restore ALSO failed — the target may still
-# hold the applied bytes (unrecovered in place). Distinct from GIT_TXN_VERIFY_FAIL
-# so the RC value itself discriminates restore-succeeded from restore-failed on a
-# verify failure, and the caller can route this escalated outcome; the before-image
-# stays in the backup dir as the recovery anchor.
+# apply or verify callback failed AND the atomic restore ALSO failed — the target may
+# still hold applied bytes, whole or cut short (unrecovered in place). Distinct from
+# GIT_TXN_APPLY_FAIL and GIT_TXN_VERIFY_FAIL so the RC value itself discriminates
+# restore-succeeded from restore-failed, and the caller can route this escalated
+# outcome; the before-image stays in the backup dir as the recovery anchor.
 readonly GIT_TXN_RESTORE_FAIL=14
 
 # _git_txn_valid_callback — assert an injected callback name is a defined function.
@@ -321,7 +324,8 @@ git_txn_restore() {
 #                     lib only receives + uses it; retention/prune is the caller's.
 #   $6 apply_fn     — apply callback NAME. Called: apply_fn target diff label
 #                     diff_target. Return contract (mirrors apply_diff): 0=applied,
-#                     3=located-diff-won't-land (no bytes written), other=malformed.
+#                     3=located-diff-won't-land (target left as it is), other=failed
+#                     (target restored when it changed).
 #   $7 verify_fn    — verify callback NAME. Called: verify_fn target. 0=ok, non-0=fail.
 #   $8 label        — OPTIONAL, attribution passed through to apply_fn (3rd arg).
 #   $9 diff_target  — OPTIONAL, attribution passed through to apply_fn (4th arg).
@@ -418,9 +422,9 @@ git_txn_apply() {
   GIT_TXN_BEFORE_IMAGE="${before_image}"
 
   # -- Apply. Branch on the callback's rc: 0=applied · 3=located diff rejected
-  #    (kept pending, no bytes) · other=malformed (no bytes). On 3 and other the
-  #    callback wrote NO bytes, so the live file is untouched — no restore needed;
-  #    the before-image simply stays in the backup dir (caller retention prunes).
+  #    (kept pending) · other=failed. A callback can fail after it wrote — a copy that
+  #    runs out of space leaves the target cut short — so on other the target is
+  #    compared with its before-image, and restored unless the two are equal.
   local apply_rc=0
   "${apply_fn}" "${target}" "${diff}" "${label}" "${diff_target}" || apply_rc=$?
   if [[ "${apply_rc}" -eq 3 ]]; then
@@ -429,6 +433,11 @@ git_txn_apply() {
   fi
   if [[ "${apply_rc}" -ne 0 ]]; then
     GIT_TXN_RC="${GIT_TXN_APPLY_FAIL}"
+    # shellcheck disable=SC2310  # the rc IS the branch; the restore reports its own failure
+    if ! cmp -s -- "${real_target}" "${before_image}" \
+      && ! git_txn_restore "${real_target}" "${before_image}" "${install_root}"; then
+      GIT_TXN_RC="${GIT_TXN_RESTORE_FAIL}"
+    fi
     return 0
   fi
 
