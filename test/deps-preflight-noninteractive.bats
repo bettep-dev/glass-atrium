@@ -296,7 +296,7 @@ run_shown_step() {
   STEP_RC=0
   SCREEN="$(
     exec 3>&1 >/dev/null
-    for fn in run_step classify_step_log _classify_reprint_live _dump_step_log; do extract_launcher_fn "${fn}"; done
+    for fn in run_step classify_step_log _is_warning_line _classify_reprint_live _dump_step_log; do extract_launcher_fn "${fn}"; done
     c() { printf '%s' "$2"; }
     start_step_spinner() { :; }
     stop_step_spinner() { :; }
@@ -308,7 +308,9 @@ run_shown_step() {
   )" || STEP_RC=$?
 }
 
-@test "installer step: the live row and the scrolling output show a refused download and a refused right as warnings, whatever the step's status" {
+# The installer steps that warn, over stub tools; each ends with the status STUB_NPM_RC holds.
+# WARNING_ROWS: name | step | what the warning says
+warning_steps() {
   installer_stubs
   export STUB_NPM_RC
   install_claude_without_sha256_tool() {
@@ -320,14 +322,17 @@ run_shown_step() {
     sed -n 's/^\\warn \(.*\):rolename /\1tester /p' >&2
     return "${STUB_NPM_RC}"
   }
-  local row name step said mode
-  # name | step | what the warning says
-  local rows=(
+  WARNING_ROWS=(
     'another content under the address|ga_claude_install|claude CLI installer not run: the download from '
     'no sha256 tool on the machine|install_claude_without_sha256_tool|claude CLI installer not run: no shasum or sha256sum'
     'a grant PostgreSQL refuses|ga_pg_ensure_role|PostgreSQL role tester still may not create databases'
   )
-  for row in "${rows[@]}"; do
+}
+
+@test "installer step: the live row and the scrolling output show a refused download and a refused right as warnings, whatever the step's status" {
+  warning_steps
+  local row name step said mode
+  for row in "${WARNING_ROWS[@]}"; do
     IFS='|' read -r name step said <<<"${row}"
     for mode in install ''; do
       for STUB_NPM_RC in 0 1; do
@@ -356,6 +361,93 @@ run_shown_step() {
     printf '%s\n' "${SCREEN}" >&2
     return 1
   }
+}
+
+@test "installer step: an indented error right below a warning is shown as an error, with what follows it" {
+  warn_then_fail() { printf 'WARN: first\n  its detail\n  FATAL: second\n    after it\n' >&2; }
+  run_shown_step '' warn_then_fail
+  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq 2 && "${SCREEN}" == *"      ! WARN: first"* \
+    && "${SCREEN}" == *"      !   its detail"* && "${SCREEN}" == *"      x   FATAL: second"* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
+# run_panel_steps STEP… — each STEP as a menu install runs it, then two returns to the menu: the real panel step,
+# runner, classifier and cooked prompt; only the painters and the terminal modes are stubbed. SCREEN gets what is
+# written to the terminal, STEP_RC the last failing status; step logs go below LOGS, emptied first.
+run_panel_steps() {
+  LOGS="$(mktemp -d "${SANDBOX}/logs.XXXXXX")"
+  STEP_RC=0
+  printf 'k' >"${SANDBOX}/tty"
+  (
+    for fn in preflight_panel_step preflight_run_cmd run_step classify_step_log _is_warning_line _keep_warned_log \
+      enter_nav_state _show_warning_notes _run_cooked _tui_ask; do extract_launcher_fn "${fn}"; done
+    eval "$(sed -n '/^delete_temp_file() {/,/^}/p' "${GA}/lib/ga-env.sh")"
+    for fn in draw_workbox build_run_bar build_counter_str build_install_progress_body paint_workbox_body_inner redraw_frame_inplace \
+      paint_workbox_body_row2_inner start_step_spinner stop_step_spinner tp stty reset_plate_geometry \
+      apply_plate_geometry; do eval "${fn}() { :; }"; done
+    c() { printf '%s' "$2"; }
+    TTY="${SANDBOX}/tty" TMPDIR="${LOGS}" TTY_SAVED="" GA_VERBOSE="" G_OK=ok G_FAIL=x G_DOT=. C_ACCENT="" STEP_LAST_FAIL_LOG=""
+    rc=0
+    for step in "$@"; do preflight_panel_step "step ${step}" "" "${step}" || rc=$?; done
+    enter_nav_state
+    enter_nav_state
+    exit "${rc}"
+  ) || STEP_RC=$?
+  SCREEN="$(cat "${SANDBOX}/tty")"
+}
+
+@test "installer panel: a refused download and a refused right leave their count and the log to read, mode 0600, whatever the step's status" {
+  warning_steps
+  local row name step said kept
+  for row in "${WARNING_ROWS[@]}"; do
+    IFS='|' read -r name step said <<<"${row}"
+    for STUB_NPM_RC in 0 1; do
+      run_panel_steps "${step}"
+      kept="$(sed -n 's/^  1 warning(s) in this step\. Read them in \(.*\)\.$/\1/p' <<<"${SCREEN}")"
+      [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"step ${step}"* && "${SCREEN}" != *"${said}"* ]] \
+        && [[ -f "${kept}" && "$(find "${LOGS}" -type f -perm 600)" == "${kept}" && "$(find "${LOGS}" -type f)" == "${kept}" ]] \
+        && grep -qF "WARN: ${said}" "${kept}" || {
+        printf '%s, status %s of %s, kept "%s": %s\n' "${name}" "${STEP_RC}" "${STUB_NPM_RC}" "${kept}" "${SCREEN}" >&2
+        return 1
+      }
+    done
+  done
+}
+
+@test "installer panel: each step that warns gets its own count, a step that does not leaves neither a sentence nor a log" {
+  quiet_step() { printf 'changed 3 packages\nnpm error noise\n' >&2; }
+  twice() { printf '  warn : dropdb failed\nWARN: first\n  its detail\n' >&2; }
+  once() { printf 'COLLISION: a file\n' >&2; }
+  run_panel_steps quiet_step
+  [[ "${SCREEN}" == k && -z "$(find "${LOGS}" -type f)" ]] || {
+    printf 'without a warning: %s\n' "${SCREEN}" >&2
+    return 1
+  }
+  run_panel_steps twice quiet_step once
+  [[ "$(grep -c 'warning(s)' <<<"${SCREEN}")" -eq 2 && "$(find "${LOGS}" -type f | wc -l)" -eq 2 \
+    && "${SCREEN}" == *"step twice"$'\n'"  2 warning(s) in this step. Read them in "*"step once"$'\n'"  1 warning(s) in this step. Read them in "* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
+@test "installer panel: warnings whose log cannot be kept are still counted on the screen, and no part of the log stays" {
+  extract_launcher_fn _keep_warned_log
+  eval "$(sed -n '/^delete_temp_file() {/,/^}/p' "${GA}/lib/ga-env.sh")"
+  local copies="${SANDBOX}/copies" row name folder log
+  mkdir -p "${copies}"
+  # name | folder of the copy | the step's log
+  for row in "no folder for the copy|${copies}/none|${DEPS_SH}" "a log that cannot be read|${copies}|${copies}/none"; do
+    IFS='|' read -r name folder log <<<"${row}"
+    STEP_LABEL_ACTIVE_CUR="a step" STEP_WARNING_NOTES=""
+    TMPDIR="${folder}" _keep_warned_log "${log}" 1
+    [[ "${STEP_WARNING_NOTES}" == $'a step\n  1 warning(s) in this step. Their log could not be kept.\n' && -z "$(ls -A "${copies}")" ]] || {
+      printf '%s: %s; left: %s\n' "${name}" "${STEP_WARNING_NOTES}" "$(ls -A "${copies}")" >&2
+      return 1
+    }
+  done
 }
 
 @test "consent summary labels name each installer's source and the pinned claude CLI version" {

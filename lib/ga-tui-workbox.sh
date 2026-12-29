@@ -135,12 +135,41 @@ _classify_reprint_live() {
   redraw_install_progress "${CLASSIFY_LIVE_GLYPH}" "${CLASSIFY_LIVE_COUNTER}" "${CLASSIFY_LIVE_LABEL}" "${STEP_SUPPRESSED_COUNT}"
 }
 
+# _is_warning_line — the one list of lines a step prints as a warning; $1 = the line without its indent.
+_is_warning_line() {
+  case "$1" in
+    WARN:* | warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# _keep_warned_log — copy a panel step's log for the user alone (mktemp: mode 0600) and note its warnings for the
+# return to the menu. The note holds the step's label, the count and the copy's path, never a line of the log.
+# $1 = the step's log · $2 = its warning count.
+_keep_warned_log() {
+  local kept said="$2 warning(s) in this step."
+  if { kept="$(mktemp "${TMPDIR:-/tmp}/ga-warn.XXXXXX")" && cat -- "$1" >"${kept}"; } 2>/dev/null; then
+    said="${said} Read them in ${kept}."
+  else
+    delete_temp_file "${kept}"
+    said="${said} Their log could not be kept."
+  fi
+  STEP_WARNING_NOTES="${STEP_WARNING_NOTES:-}${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${said}"$'\n'
+}
+
 classify_step_log() {
   local log_file="$1"
   STEP_SUPPRESSED_COUNT=0
   [[ -f "${log_file}" ]] || return 0
-  local line trimmed is_in_warning=false
+  local line trimmed is_in_warning=false warnings=0
   while IFS= read -r line || [[ -n "${line}" ]]; do
+    # classify on a leading-whitespace-trimmed copy (wire_hooks indents its per-item
+    # `  skip (already wired)` / `  wired:` lines, so prefix matches must ignore indent).
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    # PANEL mode counts a warning by its mark alone → one that quotes an error word counts too
+    if [[ "${CLASSIFY_PANEL}" == "true" ]] && _is_warning_line "${trimmed}"; then
+      warnings=$((warnings + 1))
+    fi
     # GA_VERBOSE firehose: every line LIVE-DIM, no classification (current behavior).
     if [[ "${GA_VERBOSE:-}" == "1" ]]; then
       printf '\r\033[2K      %s\n' "$(c "${C_DIM}" "${line}")" >"${TTY}"
@@ -153,13 +182,10 @@ classify_step_log() {
       STEP_SUPPRESSED_COUNT=$((STEP_SUPPRESSED_COUNT + 1))
       continue
     fi
-    # classify on a leading-whitespace-trimmed copy (wire_hooks indents its per-item
-    # `  skip (already wired)` / `  wired:` lines, so prefix matches must ignore indent).
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    # WARN: opens a warning; the indented lines right below it belong to it
+    # WARN: opens a warning; the indented lines right below it belong to it, up to an error
     if [[ "${trimmed}" == WARN:* ]]; then
       is_in_warning=true
-    elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
+    elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" && "${trimmed}" != FATAL:* ]]; then
       trimmed="WARN: ${trimmed}"
     else
       is_in_warning=false
@@ -169,12 +195,17 @@ classify_step_log() {
       FATAL:* | *[Ee]rror* | *[Ff]ailed*)
         printf '\r\033[2K      %s %s\n' "$(c "${C_ALERT}" "${G_FAIL}")" "$(c "${C_ALERT}" "${line}")" >"${TTY}"
         _classify_reprint_live
+        continue
         ;;
-      # 1 LIVE-LOUD — warnings (literal `!` carrier).
-      WARN:* | warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*)
-        printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
-        _classify_reprint_live
-        ;;
+      *) : ;;
+    esac
+    # 1 LIVE-LOUD — warnings (literal `!` carrier).
+    if _is_warning_line "${trimmed}"; then
+      printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
+      _classify_reprint_live
+      continue
+    fi
+    case "${trimmed}" in
       # 2 LIVE-DIM — section banners + embedded aggregate summaries.
       ==\ *==* | wire_hooks:*)
         printf '\r\033[2K      %s\n' "$(c "${C_DIM}" "${line}")" >"${TTY}"
@@ -197,6 +228,7 @@ classify_step_log() {
         ;;
     esac
   done <"${log_file}"
+  [[ "${warnings}" -eq 0 ]] || _keep_warned_log "${log_file}" "${warnings}"
   return 0
 }
 
@@ -584,10 +616,20 @@ enter_run_state() {
   redraw_frame_inplace
 }
 
-# enter_nav_state — the un-dim / return-to-nav transition (REDRAW_MODEL): clear WORK_STATE to nav +
-# MENU_DIMMED=false, then full-frame redraw. The box reverts to the selected item's description + the
+# _show_warning_notes — the warnings of the panel run that just ended, one sentence per step, shown once. On the
+# normal screen, with a key to go on: the path is wider than the work box, and the text stays in the scrollback.
+_show_warning_notes() {
+  local notes="${STEP_WARNING_NOTES:-}"
+  [[ -n "${notes}" ]] || return 0
+  STEP_WARNING_NOTES=""
+  _run_cooked _tui_ask printf '%s\n' "${notes}"
+}
+
+# enter_nav_state — the un-dim / return-to-nav transition (REDRAW_MODEL): show what the run warned of,
+# clear WORK_STATE to nav + MENU_DIMMED=false, then full-frame redraw. The box reverts to the selected item's description + the
 # bottom row to the move/select/quit legend; the full clear leaves no doubled keyhint / leftover status / orphan rail.
 enter_nav_state() {
+  _show_warning_notes
   WORK_STATE=nav
   MENU_DIMMED=false
   redraw_frame_inplace
