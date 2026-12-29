@@ -349,13 +349,31 @@ except Exception:
 _SUBAGENT_TPATH_CACHE = {}
 
 
+def _get_session_patterns(payload_d, session_val):
+    # Glob patterns of the folder that holds this session's agents, best first: the one the parent's
+    # transcript path names, then the session under the config folder of the running profile
+    # (spawn_type.py → get_config_dir) and under ~/.claude.
+    import glob as _glob
+    patterns = []
+    parent = payload_d.get('transcript_path')
+    if isinstance(parent, str) and os.path.isabs(parent):
+        patterns.append(_glob.escape(parent.removesuffix('.jsonl')))
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'own transcript sought under ~/.claude')
+    config_dirs = [owner.get_config_dir()] if owner is not None else []
+    for config_dir in dict.fromkeys(config_dirs + [os.path.expanduser('~/.claude')]):
+        patterns.append(os.path.join(
+            _glob.escape(config_dir), 'projects', '*', _glob.escape(str(session_val))))
+    return patterns
+
+
 def _resolve_subagent_transcript(payload_d):
     # Resolve the SUBAGENT's OWN transcript — the one source every transcript
-    # collector reads. Never the payload transcript_path: this hook is bound to
-    # SubagentStop only, where that path is the PARENT with or without an agent_id,
-    # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Bounded glob on session_id+agent_id over two
-    # layouts: the flat subagents/ dir + the workflow-nested
+    # collector reads. The payload transcript_path only names the session's folder and is
+    # never read itself: this hook is bound to SubagentStop only, where that path is the
+    # PARENT with or without an agent_id, so reading it would attribute the parent's
+    # tool_use / summary to this row and scale with the parent's size. Bounded glob on
+    # session_id+agent_id over two layouts: the flat subagents/ dir + the workflow-nested
     # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
@@ -368,15 +386,12 @@ def _resolve_subagent_transcript(payload_d):
     _key = (agent_id_val, session_val)
     if _key in _SUBAGENT_TPATH_CACHE:
         return _SUBAGENT_TPATH_CACHE[_key]
-    filename = f'agent-{agent_id_val}.jsonl'
-    patterns = (
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/{filename}'
-        ),
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/workflows/wf_*/{filename}'
-        ),
-    )
+    filename = _glob.escape(f'agent-{agent_id_val}.jsonl')
+    patterns = [
+        _os.path.join(session, *layout, filename)
+        for session in _get_session_patterns(payload_d, session_val)
+        for layout in (('subagents',), ('subagents', 'workflows', 'wf_*'))
+    ]
     result = ''
     for pattern in patterns:
         for match in _glob.glob(pattern):

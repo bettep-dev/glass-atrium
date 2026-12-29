@@ -341,3 +341,29 @@ get_turn_row() {
     }
   done
 }
+
+# Each row: name | the profile folder that holds the session | the parent transcript the stop names it by |
+# the config folder of the running session
+@test "a stop's own transcript is found in the profile folder its session ran in" {
+  local row name profile parent config got
+  local rows=(
+    "named by the parent's transcript|profiles/second|own|"
+    "named by the config folder alone|.claude-second|none|.claude-second"
+    "in the home's own folder under another config folder|.claude|none|.claude-second"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name profile parent config <<<"${row}"
+    open_stop_sandbox "${name//[^a-zA-Z]/-}"
+    [[ -z "${config}" ]] || OS_CONFIG_DIR="${OS_HOME}/${config}"
+    OS_PROJECT="${OS_HOME}/${profile}/projects/proj"
+    mkdir -p "${OS_PROJECT}/S1/subagents"
+    write_turn_entries prompt new block >"${OS_PROJECT}/S1/subagents/agent-${TURN_AGENT}.jsonl"
+    [[ "${parent}" == own ]] || OS_PROJECT="/nonexistent"
+    stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1
+    got="$(get_turn_row)"
+    [[ "${got}" == "hook-input,done,,xhigh,false" ]] || {
+      echo "${name}: ${got}"
+      return 1
+    }
+  done
+}
