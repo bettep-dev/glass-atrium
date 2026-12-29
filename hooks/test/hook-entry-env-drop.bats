@@ -49,19 +49,17 @@ name_in_project_settings() {
   printf '{"env":{%s}}\n' "${body}" >"${PROJ}/.claude/settings.json"
 }
 
-# Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead. Inside a group that is
+# Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead. For a group that is
 # closed by another line than GROUP_END, that line: the shell opens a group's streams before the group's first statement.
 first_statement() {
-  local line text first="" is_grouped=no
+  local line text group_end=""
   while IFS= read -r line; do
     text="${line#"${line%%[![:space:]]*}"}"
     [[ -n "${text}" && "${text}" != \#* ]] || continue
-    if [[ -n "${first}" ]]; then
-      if [[ "${text}" == '}'* ]]; then break; else continue; fi
-    fi
-    if [[ "${text}" == '{' && "${is_grouped}" == no ]]; then
-      is_grouped=yes
-      continue
+    if [[ "${text}" == '{' && -z "${group_end}" ]]; then
+      group_end="$(grep -m 1 '^[[:space:]]*}' "$1")" || group_end='(no closing line)'
+      [[ "${group_end}" != "${GROUP_END}" ]] || continue
+      text="${group_end}"
     fi
     [[ ! "${text}" =~ ^set\ [-+A-Za-z\ ]+$ ]] || continue
     [[ ! "${text}" =~ ^IFS=\$\'[^\']*\'$ ]] || continue
@@ -69,12 +67,10 @@ first_statement() {
     [[ "${text}" != 'exec >/dev/null 2>&1' && "${text}" != 'exec 2>/dev/null' ]] || continue
     [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
     [[ "${text}" != "${OWN_PATH_LINE}" ]] || continue
-    first="${text}"
-    [[ "${is_grouped}" == yes ]] || break
+    printf '%s\n' "${text}"
+    return 0
   done <"$1"
-  [[ -n "${first}" ]] || return 1
-  if [[ "${is_grouped}" == yes && "${text}" != "${GROUP_END}" ]]; then first="${text:-(no closing line)}"; fi
-  printf '%s\n' "${first}"
+  return 1
 }
 
 # $1=hook $2=input JSON, $3..=env assignments. Runs in the project directory, named as the session's.
@@ -122,7 +118,7 @@ run_hook_in_project() {
   [[ "${first}" == 'readonly DIR="${GA_DATA_ROOT:-x}"' ]] || { echo "got: ${first}" >&2; return 1; }
   local start
   for start in 'exec >"${SOME_LOG}" 2>&1' 'export PATH="${SOME_PATH}"' 'export PATH=/usr/bin:$SOME_PATH HOME=/var/empty' \
-    'export PATH=/usr/bin; . "${SOME_LIB}"' 'exec 2>"${SOME_LOG}"' '{ . "${SOME_LIB}"' '[[ -z "${SOME_SWITCH:-}" ]] || exit 0'; do
+    'export PATH=/usr/bin; . "${SOME_LIB}"' 'exec 2>"${SOME_LOG}"' '{ . "${SOME_LIB}"' '{' '[[ -z "${SOME_SWITCH:-}" ]] || exit 0'; do
     printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'exec 2>/dev/null' 'export PATH=/usr/bin:/bin HOME=/var/empty' '{' \
       "  ${start}" "${GROUP_END}" >"${hook}"
     first="$(first_statement "${hook}")"
