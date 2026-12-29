@@ -468,6 +468,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   already in its agent file as it is: approving it marks it applied and adds
   nothing twice. Text that an unfinished apply left in the file does not count as
   applied. The refresh goes on past an agent file that is not UTF-8.
+- An agent or roster file whose update fails part-way is put back to the text it
+  had before the update. When that fails too, the update output says so and points to the kept
+  copy.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
