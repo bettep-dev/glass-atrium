@@ -1155,14 +1155,14 @@ describe("the machine's waiting line above the desk", () => {
       rows: [
         "atrium · heavy command · running since 05:02",
         "harbor · heavy command · waiting 4m · place 1",
-        "atrium · heavy command · waiting 1h 15m · place 2",
-        "meadow · heavy command · waiting 0s · place 3",
+        "atrium · heavy command · waiting 1h · place 2",
+        "meadow · heavy command · waiting now · place 3",
       ],
     },
     {
       name: "calls that wait for two locks while nothing runs", fold: "2 waiting for this machine",
       line: { holders: [], waiting: [{ lock: "release-notes", place: 1, project: null, since: SINCE }, { lock: "heavy", place: 1, project: "quartz", since: SINCE }] },
-      rows: ["Unknown project · lock release-notes · waiting 57m · place 1", "quartz · heavy command · waiting 57m · place 1"],
+      rows: ["Unknown project · lock release-notes · waiting 58m · place 1", "quartz · heavy command · waiting 58m · place 1"],
     },
     {
       name: "a holder of another day and one whose process cannot be told", fold: "2 running on this machine",

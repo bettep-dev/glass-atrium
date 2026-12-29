@@ -1,8 +1,8 @@
 // The machine's waiting line above the Queue desk: who runs in a heavy slot or under a lock, then who waits, in the server's order.
 // queue.jsx draws the part and reads it on its own tick; nobody there → nothing drawn.
 import {
-  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, formatDuration, formatKstDate,
-  formatKstDateTime, formatKstFull, formatKstTime, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
+  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, formatKstDate, formatKstDateTime,
+  formatKstFull, formatKstTime, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
 } from "../ui.js";
 
 const { useCallback: useCallbackQL, useEffect: useEffectQL, useRef: useRefQL, useState: useStateQL } = React;
@@ -50,8 +50,9 @@ async function getLineOrThrowQL() {
 /**
  * The latest read decides: failed → the failure alone, since counts of a line that moves on would mislead · somebody there → one folded line.
  * @param line - what useWaitingLine returns
+ * @param getAge - the desk rows' own wording of a time's age, so a wait reads as they do
  */
-function WaitingLine({ line: { region, read } }) {
+function WaitingLine({ line: { region, read }, getAge }) {
 	if (region.error !== null) {
 		return (
 			<div className="card queue-line">
@@ -67,7 +68,7 @@ function WaitingLine({ line: { region, read } }) {
 		<Disclosure className="queue-line" title={getCountsQL(holders.length, waiting.length)} tone={tone}>
 			<ol className="queue-line-list" role="list" tabIndex={0} aria-label="Running, then waiting in the order they start">
 				{holders.map((holder, index) => <HolderRowQL key={`holder-${index}`} holder={holder} />)}
-				{waiting.map((entry, index) => <LineRowQL key={`waiting-${index}`} entry={entry} when={`waiting ${getWaitedQL(entry.since)}`} place={entry.place} />)}
+				{waiting.map((entry, index) => <LineRowQL key={`waiting-${index}`} entry={entry} when={`waiting ${getAge(entry.since)}`} place={entry.place} />)}
 			</ol>
 		</Disclosure>
 	);
@@ -101,12 +102,6 @@ function LineRowQL({ entry: { project, lock, since }, when, place = null, warnin
 function getSinceQL(since) {
 	const isToday = formatKstDate(since) === formatKstDate(new Date().toISOString());
 	return isToday ? formatKstTime(since) : formatKstDateTime(since);
-}
-
-// the shared duration without the seconds after its minutes; a clock behind the server's → a wait of 0s
-function getWaitedQL(since) {
-	const seconds = Math.max(0, (Date.now() - Date.parse(since)) / 1000);
-	return formatDuration(seconds).replace(/m \d+s$/, "m");
 }
 
 export { WaitingLine, useWaitingLine };

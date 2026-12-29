@@ -669,7 +669,7 @@ function ScreenQueue({ onRetryHarness, onReadQueueCount, onOpenMenu }) {
 		<div className="queue-screen">
 			<TypeScaleStyle />
 			<QueueHeaderQ queue={queue} onOpenMenu={onOpenMenu} />
-			<WaitingLine line={queue.line} />
+			<WaitingLine line={queue.line} getAge={getRowAgeQ} />
 			<QueueDeskQ queue={queue} />
 		</div>
 	);
@@ -2192,7 +2192,7 @@ function RowTagsQ({ tags }) {
 	})}</>;
 }
 
-// the age column's 32 (spec §4.2): the shared relative time without `ago`, under a minute `now`
+// the age column's 32 (spec §4.2) and a wait on the waiting line: the shared relative time without `ago`, under a minute `now`
 function getRowAgeQ(iso) {
 	const label = formatRelativeTime(iso).replace(/ ago$/, "");
 	return /^\d+s$/.test(label) ? "now" : label;
