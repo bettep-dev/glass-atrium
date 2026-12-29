@@ -192,7 +192,7 @@ run_hook_beside_namesake() {
     "folder left before a here-document#proj/app/leak.env#proj/leak.env#cd app && cat > leak.env <<EOF"$'\n'"it's x"$'\n'"EOF"
     "folder left by a cd below an open list#proj/app/leak.env#proj/leak.env#ls && # app"$'\n'"cd app && echo x > leak.env"
     "folder left before a pipeline#proj/app/leak.env#proj/leak.env#cd app && make 2>&1 | tee leak.env"
-    "folder left before a clobbering redirect#proj/app/leak.env#proj/leak.env#cd app && echo x >| leak.env"
+    "folder left before a clobbering redirect#proj/app/leak.env#proj/leak.env#cd app && echo x >|leak.env"
     "folder left before an output operand#proj/app/leak.env#proj/leak.env#cd app && echo x | dd of=leak.env"
     "folder left before a copy#proj/app/leak.env#proj/leak.env#cd app && cp x 'leak.env'"
     "folder left before a variable whose name ends in HOME#proj/app/leak.env#proj/leak.env#cd app && JAVA_HOME=/opt/jdk make && echo x > leak.env"
