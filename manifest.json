@@ -2316,7 +2316,7 @@
     "monitor/public/src/data/pricing.js": "67a253041244ce05309a5cdf87699dae52375cceac1bb4593c7054f22448b2af",
     "monitor/public/src/screens/agents.jsx": "ec3a2789513d2dc6e7af2619b4e3b8e5b86d6810ccc54e64fb18b3964e951e85",
     "monitor/public/src/screens/architecture.jsx": "fdfc248d50f492848d53521bc264e4fba33633ab51b6311f803a40a5b4c22599",
-    "monitor/public/src/screens/clauded-docs.jsx": "958a8a4aed44f4f6bdaa0bc7843977a18df60e1d0369d561f8e7657b7257afed",
+    "monitor/public/src/screens/clauded-docs.jsx": "e97db15e459725b7ee43db2309a197bdaa089ee34440b3b88c84a15e33ae05e1",
     "monitor/public/src/screens/cost.jsx": "79ae6023055392758b8a185d25e6e6c4b73eeeed7a54c79a78cb0e96d67e3c29",
     "monitor/public/src/screens/dashboard.jsx": "4c0e133a7a1ab4f8ba650a80a3bf205469103a9af34fe7ea045b2af8b3f9d18a",
     "monitor/public/src/screens/improvement-instrumentation.jsx": "b87ca870985a297ad36dc03b7a13b4e7d4724e08acef24fce56e19057e317127",

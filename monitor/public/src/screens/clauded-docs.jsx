@@ -901,7 +901,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation pre.mermaid, .doc-body-isolation .mermaid { overflow-x: auto; }
         .doc-body-isolation pre.mermaid > svg, .doc-body-isolation .mermaid > svg { max-width: none; }
         /* where mermaid draws and measures before a diagram mounts — as wide as the page, out of sight, no part of the scroll area */
-        .doc-diagram-draft { position: absolute; top: 0; right: 100%; width: 100vw; height: 0; overflow: hidden; }
+        .doc-fs-diagram-draft { position: absolute; top: 0; right: 100%; width: 100vw; height: 0; overflow: hidden; }
         /* Size presets — body width (default) · wide · full width. The reference box for wide/full width is the inline size of the scroll container (.doc-fs-body-wrap), not the viewport (cqi).
            With the viewport as reference, in fullscreen the body column is offset left by the meta rail, so the breakout leaves the scroll origin, and that region is unreachable because scrollLeft cannot go negative.
            Negative margin-inline is the breakout out of the column — only the width detaches from the column; the center stays aligned with it.
@@ -2499,7 +2499,7 @@ function ViewerBodyCD({ state, onRetry }) {
 		const elkReady = window.ensureElkLayout ? window.ensureElkLayout() : Promise.resolve();
 		// a label is measured where mermaid draws it → inside the viewer's box, where the rules of the label's classes hold
 		const draft = document.createElement("div");
-		draft.className = "doc-diagram-draft";
+		draft.className = "doc-fs-diagram-draft";
 		container.parentElement.append(draft);
 		const drawings = nodes.map((n, i) => {
 			// detectType fix: if an acc directive sits above the type line, normalization moves the type line to the first line (mermaid-normalize.ts SYNC).
@@ -3769,8 +3769,8 @@ function parseInlineStyleCD(cssText) {
 //     written with an escape); '@layer a, b;' stays, it only orders the document's own layers
 //   - inside a rule's block: a nested rule whose selector uses '&' anywhere but at its start (':not(&)' is every
 //     element the rule does not match), and any at-rule that is not a condition on the rule's own declarations
-// A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
-// gives the container no sibling.
+// A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one. The container has
+// a sibling only while diagrams are drawn: the drawing element stands beside it, inside .doc-fs-body-inner.
 // Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
 // Text is passed on with its trailing blanks: the last one can end an unclosed string or belong to an escape.
 const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
