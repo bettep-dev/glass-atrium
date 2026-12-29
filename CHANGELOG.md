@@ -458,6 +458,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   applied; it is never counted as applied. When the file cannot be put back
   safely, or the log cannot take the record of an apply that did finish, the run
   stops with exit 31, changes nothing and names what to do.
+- The nightly refresh of waiting agent-file improvements leaves one whose text is
+  already in its agent file as it is: approving it marks it applied and adds
+  nothing twice. Text that an unfinished apply left in the file does not count as
+  applied. The refresh goes on past an agent file that is not UTF-8.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
