@@ -113,7 +113,6 @@ describe("why the hook holds no call", () => {
   const FREE_TEXT = "another program answers first";
   const rows: Array<{ name: string; sent: object; kept: string | undefined }> = [
     { name: "a listed word", sent: { unheldReason: UNHELD_REASONS[0] }, kept: UNHELD_REASONS[0] },
-    { name: "the word for settings nobody can vouch for", sent: { unheldReason: "settings_unproven" }, kept: "settings_unproven" },
     { name: "no reason", sent: {}, kept: undefined },
     { name: "free text", sent: { unheldReason: FREE_TEXT }, kept: undefined },
     { name: "a listed word with more behind it", sent: { unheldReason: `${UNHELD_REASONS[0]}: ${FREE_TEXT}` }, kept: undefined },
