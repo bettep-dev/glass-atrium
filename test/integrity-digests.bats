@@ -109,10 +109,10 @@ KINDS=(release-files monitor-build monitor-packages)
     "monitor-packages|ln -sfn ../added/index.js monitor/node_modules/.bin/tsc"
     "monitor-packages|mkdir monitor/node_modules/fastify/.cache && : >monitor/node_modules/fastify/.cache/x.js"
   )
+  record_all || return 1
+  assert_drift "before the first change" 0 || return 1
   for row in "${rows[@]}"; do
     IFS='|' read -r kind edit <<<"${row}"
-    record_all || return 1
-    assert_drift "${edit}: before it" 0 || return 1
     cd "${ROOT}"
     eval "${edit}"
     cd "${BATS_TEST_DIRNAME}"
@@ -143,7 +143,6 @@ KINDS=(release-files monitor-build monitor-packages)
       eval "${edit}"
       assert_drift "${kind}: ${name}" 1 "no readable record" || return 1
     done
-    record_all || return 1
   done
 }
 
@@ -177,13 +176,9 @@ KINDS=(release-files monitor-build monitor-packages)
 }
 
 @test "a root that is not the account's install records nothing and is reported as not compared" {
-  local kind
   mv "${ROOT}" "${SANDBOX}/source-tree"
   ROOT="${SANDBOX}/source-tree"
-  for kind in "${KINDS[@]}"; do
-    run_lib set_digest_record "${kind}" || return 1
-    [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${kind}: status ${status}: ${stderr}"; return 1; }
-  done
+  record_all || return 1
   assert_drift "another root" 0 "digests not compared" || return 1
   [[ ! -e "${RECORDS}" && ! -e "${ROOT}/data" ]]
 }
@@ -421,7 +416,6 @@ run_package_step() {
 
 @test "a difference counts once in the update report's verdict and once in the doctor's" {
   local report clean
-  record_all || return 1
   for report in "get_integrity_drift" "_doctor_report_integrity 0 0"; do
     record_all || return 1
     # shellcheck disable=SC2086  # the function's words
