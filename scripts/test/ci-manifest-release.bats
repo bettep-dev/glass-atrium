@@ -351,6 +351,7 @@ get_longest_ci_path() {
     "still running beside an older green, then red|58211461070@14:02:11=success|58211461071@15:20:43=|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
     "not started beside an older green, then red|58211461070@14:02:11=success|58211461071@=|58211461071@15:20:43=failure|1|concluded 'failure' (not success)"
     "not started beside an older red, then green|58211461070@14:02:11=failure|58211461071@=|58211461071@15:20:43=success|0|ok: ${check} concluded success"
+    "not started beside an older green, then cancelled without a start|58211461070@14:02:11=success|58211461071@=|58211461071@=cancelled|1|concluded 'cancelled' (not success)"
     "a finished green without a start time beside a red|58211461070@14:02:11=failure|58211461071@=success||1|concluded 'failure' (not success)"
     "no run of the check on either page||||1|within the poll window"
     "green from another app alone, then red from GitHub Actions||58211461071@14:02:11=success:release-helper|58211461072@14:09:30=failure|1|concluded 'failure' (not success)"
@@ -469,6 +470,26 @@ get_longest_ci_path() {
   for row in "${table[@]}"; do
     IFS='|' read -r name tagged want text <<<"${row}"
     VERSION="${tagged}" run_step "${RELEASE_YML}" "Assert tag matches manifest version"
+    [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
+      || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
+  done
+}
+
+@test "release: a tag written neither vN.N.N nor vN.N.N-<suffix> stops the job" {
+  local row name version want text
+  # <condition>|<version of the manifest and the tag>|<exit>|<text>
+  local -a table=(
+    "a release|1.10.0|0|ok: v1.10.0 == v1.10.0"
+    "a pre-release|1.10.0-rc.1|0|ok: v1.10.0-rc.1 == v1.10.0-rc.1"
+    "a suffix without its hyphen|1.10.0rc1|1|FATAL: tag v1.10.0rc1 is neither"
+    "a hyphen without a suffix|1.10.0-|1|FATAL: tag v1.10.0- is neither"
+    "two numbers|1.10|1|FATAL: tag v1.10 is neither"
+    "four numbers|1.10.0.1|1|FATAL: tag v1.10.0.1 is neither"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name version want text <<<"${row}"
+    jq -n --arg version "${version}" '{version: $version}' >"${REPO}/manifest.json"
+    VERSION="${version}" run_step "${RELEASE_YML}" "Assert tag matches manifest version"
     [[ "${status}" -eq "${want}" && "${output}" == *"${text}"* ]] \
       || { echo "${name}: exit ${status}, want ${want} and '${text}': ${output}"; return 1; }
   done

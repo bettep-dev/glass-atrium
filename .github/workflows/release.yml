@@ -111,10 +111,11 @@ jobs:
                 --paginate \
                 --jq ".check_runs[]
                       | select(.name == \"${required_check}\" and .app.slug == \"github-actions\")
-                      | [(.started_at // if .conclusion then \"\" else \"not started\" end), .id, .conclusion]
+                      | [(.started_at // if .conclusion == \"success\" then \"\" else \"not started\" end), .id, .conclusion]
                       | @tsv"
             )"
             # newest run of all pages: "not started" sorts after every time; no conclusion → unfinished
+            # a run that failed without a start time is newest too, so no older green one decides for it
             newest="$(LC_ALL=C sort -t $'\t' -k 1,1 -k 2,2n <<<"${runs}" | tail -n 1)"
             conclusion="${newest##*$'\t'}"
             case "${conclusion}" in
@@ -226,13 +227,19 @@ jobs:
           fi
 
       # The pushed tag MUST equal v<manifest.version> so the release version of
-      # record cannot drift from the asset it ships.
+      # record cannot drift from the asset it ships. It MUST be a release, vN.N.N, or a
+      # pre-release, vN.N.N-<suffix>: the hyphen is what ranks a pre-release below its
+      # release, in the tag sort above and in the monitor's update check.
       - name: Assert tag matches manifest version
         run: |
           manifest_version="$(jq -r '.version' manifest.json)"
           expected="v${manifest_version}"
           if [[ "${GITHUB_REF_NAME}" != "${expected}" ]]; then
             echo "tag ${GITHUB_REF_NAME} != manifest version tag ${expected}" >&2
+            exit 1
+          fi
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "FATAL: tag ${GITHUB_REF_NAME} is neither a release (vN.N.N) nor a pre-release (vN.N.N-<suffix>) — refusing to publish" >&2
             exit 1
           fi
           echo "ok: ${GITHUB_REF_NAME} == ${expected}"
