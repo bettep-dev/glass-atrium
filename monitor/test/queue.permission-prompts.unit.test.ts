@@ -128,15 +128,15 @@ describe("why the hook holds no call", () => {
     });
   }
 
-  test("the permission hook sends listed words alone, all but the two it has no case for", () => {
+  test("the permission hook sends listed words alone, all but the one it has no case for", () => {
     const hookSource = readFileSync(new URL("../../hooks/queue-permission-prompt.sh", import.meta.url), "utf8");
-    // a check's own word, the filter's, the one without a check, the one behind the monitor's look
+    // a check's own word, the filter's, the one without a check, those behind the monitor's answer
     const forms = [/printf '([a-z_]+)\\n'/g, /(?:then|else) "([a-z_]+)"/g, /\bverdict=([a-z_]+)\b/g, /\bsend_owed ([a-z_]+)\b/g];
     const sent = new Set(forms.flatMap((form) => [...hookSource.matchAll(form)].map(([, word]) => word)));
     assert.ok(sent.delete("hold"), "the hook's one word for a call it may hold");
     const listed = new Set<string | undefined>(UNHELD_REASONS);
     assert.deepEqual([...sent].filter((word) => !listed.has(word)), []);
-    assert.deepEqual(UNHELD_REASONS.filter((word) => !sent.has(word)), ["untrusted_program", "held_calls_full"]);
+    assert.deepEqual(UNHELD_REASONS.filter((word) => !sent.has(word)), ["untrusted_program"]);
   });
 
   test("each call of a turn keeps its own", async () => {

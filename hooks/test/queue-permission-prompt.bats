@@ -207,6 +207,11 @@ get_sent_report() {
     "${BATS_TEST_TMPDIR}/requests.log" | tail -n 1
 }
 
+# → the last word of each request's route, in their order, on one line
+get_routes() {
+  jq -rs 'map(.path | split("/") | last) | join(" ")' "${BATS_TEST_TMPDIR}/requests.log"
+}
+
 # <the check's word> → the requests such a prompt makes while the stand-in answers every one of them like a report: the
 # report, and for a call that may be held its opening, which that answer does not open
 get_prompt_requests() {
@@ -1160,6 +1165,8 @@ build_reply() {
     gone) printf '200\n{"isHeld":false,"hasAnswer":false}' ;;
     taken) printf '200\n{"reportId":null}' ;;
     failing) printf '503\n{"error":"internal"}' ;;
+    # behind the hook's own limit for a request, and soon enough for the next one to be heard
+    late) printf '201 3\n%s' "${CLAIM}" ;;
     silent) printf 'hang\n' ;;
     *) printf '%s\n%s' "${1%% *}" "${1#* }" ;;
   esac
@@ -1181,17 +1188,17 @@ start_replying() {
 }
 
 # <the opening's reply> <the replies to the asks and the collect> → start_replying for a call of the main session, whose report
-# comes first
+# follows its opening
 start_held_stub() {
-  start_replying "taken;$1;$2"
+  start_replying "$1;taken;$2"
 }
 
-# <row name> <asks> [collects] → fails unless the stand-in got one report, one opening behind it, that many asks and then that
+# <row name> <asks> [collects] → fails unless the stand-in got one opening, one report behind it, that many asks and then that
 # many collects, none by default, each with the claim of that opening and nothing else
 assert_asked() {
   local want sent
   want="$(jq -nc --arg claim "${CLAIM}" --argjson asks "$2" --argjson collects "${3:-0}" \
-    '"/api/queue/permission-prompts", "/api/queue/held-calls/open",
+    '"/api/queue/held-calls/open", "/api/queue/permission-prompts",
       ((range($asks) | "ask"), (range($collects) | "collect") | "/api/queue/held-calls/" + . + $claim)')"
   sent="$(jq -c '.path + (if .path | test("/(ask|collect)$") then .body else "" end)' "${BATS_TEST_TMPDIR}/requests.log")"
   [[ "${sent}" == "${want}" ]] || {
@@ -1230,7 +1237,7 @@ a monitor that started anew and holds nothing|claim|held;failing;failing;gone|4
 an opening refused|409 {"error":"answering_off"}|held|0
 an opening the monitor fails at|failing|held|0
 an opening without its one-time value|201 {"id":"5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95"}|held|0
-an opening without a reply|silent|held|0
+an opening answered too late|late|held|0
 ROWS
 }
 
@@ -1242,24 +1249,107 @@ ROWS
     start_replying "${replies/RELEASE/$(build_release "${event}" "${RELEASE}")}"
     run_hook "${event}"
     "assert_${end}" "${name}" || return 1
-    sent="$(jq -rs 'map(.path | split("/") | last) | join(" ")' "${BATS_TEST_TMPDIR}/requests.log")"
+    sent="$(get_routes)"
     [[ "${sent}" == "${want}" && "$(get_report | jq -r '"\(.agent.id) \(.target) \(.unheldReason)"')" == "a7c3e9f1d2b4c6e8 make ${reason}" ]] || {
       echo "${name}: ${sent}; $(get_report)"
       return 1
     }
   done <<'ROWS'
 let go at the look|silent|open ask permission-prompts|background_agent|claim;gone;taken
-let go at the look, behind an ask without an answer|silent|open ask ask permission-prompts|background_agent|claim;failing;gone;taken
+let go behind an ask without an answer, by a monitor that may have started anew|silent|open ask ask permission-prompts|null|claim;failing;gone;taken
 held behind the look, then let go|silent|open ask permission-prompts ask|null|claim;held;taken;gone
 held behind the look, then denied|denied|open ask permission-prompts ask collect|null|claim;held;taken;answered;RELEASE
 no answer to any ask|silent|open ask ask ask ask permission-prompts|null|claim;failing;failing;failing;failing;taken
-an opening refused|silent|open permission-prompts|null|409 {"error":"held_call_cap"};taken
 ROWS
   run_hook "$(build_end Stop "${AGENT}")"
   [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .path)" == /api/queue/permission-prompts/end ]] || {
     echo "its end was not told"
     return 1
   }
+}
+
+@test "a call the monitor refuses to hold is reported once, behind its opening, and says why for a full store and for answering switched off alone" {
+  local name reason reply more sent
+  start_holding || return 1
+  while IFS='|' read -r name reason reply; do
+    for more in '{}' "${AGENT}"; do
+      start_replying "${reply};taken"
+      run_hook "$(build_event Bash '{"command":"make"}' "${more}")"
+      assert_silent "${name}" || return 1
+      sent="$(get_routes)"
+      [[ "${sent}" == "open permission-prompts" && "$(get_report | jq -r '"\(.target) \(.unheldReason)"')" == "make ${reason}" ]] || {
+        echo "${name}, ${more}: ${sent}; $(get_report)"
+        return 1
+      }
+    done
+  done <<'ROWS'
+no room for one more call|held_calls_full|429 {"error":"held_call_cap","reason":"run this first"}
+answering switched off meanwhile|answering_off|409 {"error":"answering_off"}
+another refusal|null|409 {"error":"session_not_live"}
+a refusal in the words of a report|null|409 {"error":"held_calls_full"}
+ROWS
+}
+
+@test "an end that comes while its report is still owed is told at once, and the report never follows it" {
+  local sent
+  start_holding || return 1
+  build_end PostToolBatch "${AGENT}" >"${BATS_TEST_TMPDIR}/end"
+  put_asks 1 "'${ROOT}/${HOOK}' <'${BATS_TEST_TMPDIR}/end' >/dev/null 2>&1"
+  start_replying 'claim;taken;held;gone'
+  run_hook "$(build_event Bash '{"command":"make"}' "${AGENT}")"
+  assert_silent "an end ahead of its report" || return 1
+  sent="$(get_routes)"
+  [[ "${sent// ask/}" == "open end" ]] || {
+    echo "sent: ${sent}"
+    return 1
+  }
+}
+
+@test "a held call whose mark cannot be written is reported all the same" {
+  local more sent
+  start_holding || return 1
+  # a file where the marks' folder would stand
+  : >"${ROOT}/data/queue"
+  for more in '{}' "${AGENT}"; do
+    start_replying 'claim;taken;gone'
+    run_hook "$(build_event Bash '{"command":"make"}' "${more}")"
+    assert_silent "${more}" || return 1
+    sent="$(get_routes)"
+    [[ "${sent// ask/}" == "open permission-prompts" ]] || {
+      echo "${more}: ${sent}"
+      return 1
+    }
+  done
+}
+
+# start_owner, with a process whose parent never waits for it → once ended it stays listed for as long as that parent, OWNER_PID,
+# runs
+start_unwaited_owner() {
+  local child="${BATS_TEST_TMPDIR}/unwaited"
+  python3 -I -c 'import subprocess, time
+print(subprocess.Popen(["sleep", "300"]).pid, flush=True)
+time.sleep(300)' >"${child}" 2>/dev/null 3>&- &
+  OWNER_PID=$!
+  poll_until 200 test -s "${child}"
+  CLAUDE_PID="$(<"${child}")"
+}
+
+@test "a hold ends with the session's process, and an answer that waits then is not collected" {
+  local name start replies event
+  start_holding || return 1
+  event="$(build_event Bash '{"command":"make"}')"
+  while IFS='|' read -r name start replies; do
+    "${start}"
+    put_asks 2 "kill -KILL ${CLAUDE_PID}"
+    start_held_stub claim "${replies/RELEASE/$(build_release "${event}" "${RELEASE}")}"
+    run_hook "${event}"
+    assert_silent "${name}" || return 1
+    assert_asked "${name}" 2 || return 1
+  done <<'ROWS'
+gone under a hold|:|held
+gone while the owner answered|start_owner|held;answered;RELEASE
+ended under a hold, and still listed|start_unwaited_owner|held
+ROWS
 }
 
 @test "a monitor that stays away or falls silent under a hold ends it without a word" {
@@ -1488,7 +1578,7 @@ NOTER
   } >"${noter}"
   chmod +x "${noter}"
   # one that env starts is noted among env's own arguments
-  for program in curl jq /usr/bin/{env,jq,perl,python3,shasum,sha256sum} /bin/bash "${BATS_TEST_TMPDIR}/pause"; do
+  for program in curl jq /usr/bin/{env,jq,perl,python3,shasum,sha256sum} /bin/{bash,ps} "${BATS_TEST_TMPDIR}/pause"; do
     # shellcheck disable=SC2016  # functions of the copy
     printf '%s() { %q %s "$@" </dev/null && command %s "$@"; }\n' "${program}" "${noter}" "${program}" "${program}"
   done >>"${ROOT}/scripts/lib/queue-session.sh"
@@ -1504,7 +1594,7 @@ NOTER
     return 1
   }
   # the pause stands in /bin/sleep's place, and bash runs the secret scan
-  for program in curl env jq perl python3 'sha(256)?sum' bash pause; do
+  for program in curl env jq perl python3 'sha(256)?sum' bash ps pause; do
     # one started without an argument ends its line
     grep -qE "(^|/)${program}( |$)" "${seen}" || {
       echo "${program} was never noted"

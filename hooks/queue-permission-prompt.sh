@@ -167,27 +167,26 @@ report_event() {
 }
 
 # <report> <mark> <message, empty with answering off> <agent's id, empty for the main session> → the prompt's one report goes
-# out behind the check of its call, with the reason when nothing is held; a second one would stand as a second call. Only an
-# agent's call that may be held is not reported here: the monitor's look at the agent settles it (await_answer).
-# The status of report_event, and its output: the port to hold the call at, the mark and the report still owed or an empty
-# line, each on a line of its own, then every byte of the message with one dot behind them.
+# out behind the check of its call, with the reason when nothing is held; a second one would stand as a second call. For a
+# call that may be held it stays owed, as the monitor settles that (send_owed); its mark stands from here on → an end that
+# comes first is told and takes it.
+# The status of report_event, and its output: the port to hold the call at, the agent and the mark, empty for one that cannot
+# be written, on the first line, the report on the next, then every byte of the message with one dot behind them.
 # shellcheck disable=SC2329  # invoked through report_event
 report_prompt() {
-  local report="$1" verdict=answering_off
+  local report="$1" mark="$2" verdict=answering_off
   if [[ -n "$3" ]]; then
     # shellcheck disable=SC2310  # a check cut off or failed gives no verdict → nothing is held, and no reason is known
     verdict="$(run_with_deadline "${CHECK_DEADLINE_S}" get_hold_verdict "$3" "${QUEUE_PINNED_PORT}")" || verdict=""
   fi
   if [[ "${verdict}" != hold ]]; then
-    send_opened "${report}" "$2" "${verdict}" >/dev/null
+    send_opened "${report}" "${mark}" "${verdict}" >/dev/null
     return 1
   fi
-  if [[ -z "$4" ]]; then
-    send_opened "${report}" "$2" >/dev/null
-    report=""
-  fi
+  put_mark "${mark}"
+  [[ -f "${mark}" ]] || mark=""
   # a shell without a child of its own → no signal of one cuts the write short
-  (printf '%s\n%s\n%s\n%s.' "${QUEUE_PINNED_PORT}" "$2" "${report}" "$3")
+  (printf '%s\x1f%s\x1f%s\n%s\n%s.' "${QUEUE_PINNED_PORT}" "$4" "${mark}" "${report}" "$3")
 }
 
 # stdin → the caller's `event`, what EVENT_JQ makes of the whole message, and with answering on the caller's `message`, its
@@ -386,38 +385,57 @@ is_target_clean() {
 # <the output of report_event> → the call held, and its report sent if it is still owed. Status 0 only once the monitor handed
 # out the owner's deny of this very call.
 hold_call() {
-  local message="$1" mark report is_denied=no
-  QUEUE_PINNED_PORT="${message%%$'\n'*}"
-  message="${message#*$'\n'}"
-  mark="${message%%$'\n'*}"
+  local message="$1" agent mark report is_denied=no
+  # the first line alone: a here-string may stand in a file, where neither the call nor its report belongs
+  IFS=$'\x1f' read -r QUEUE_PINNED_PORT agent mark <<<"${message%%$'\n'*}"
   message="${message#*$'\n'}"
   report="${message%%$'\n'*}"
   message="${message#*$'\n'}"
   # shellcheck disable=SC2310  # the status is the verdict
   if await_deny "${QUEUE_PINNED_PORT}" "${message%.}"; then is_denied=yes; fi
-  # the hold may end without the monitor's look
+  # the hold may end before the monitor settled anything
   send_owed
   [[ "${is_denied}" == yes ]]
 }
 
-# [reason] → the report in hold_call's `report` goes out, and is owed no more. In a shell of its own → the pause under way
-# stays the last job of the hook's, the one its wait names.
+# [reason] → the report in hold_call's `report` goes out, and is owed no more. Its mark is gone → the end was told, and a
+# report behind it would raise a prompt that is over. In a shell of its own → the pause under way stays the last job of the
+# hook's, the one its wait names.
 send_owed() {
   [[ -n "${report}" ]] || return 0
-  # shellcheck disable=SC2310  # a report cut off or refused decides nothing
-  (run_with_deadline "${REPORT_DEADLINE_S}" send_opened "${report}" "${mark}" "${1:-}") || true
+  if [[ -z "${mark}" || -f "${mark}" ]]; then
+    # shellcheck disable=SC2310  # a report cut off or refused decides nothing
+    (run_with_deadline "${REPORT_DEADLINE_S}" send_opened "${report}" "${mark}" "${1:-}") || true
+  fi
   report=""
+}
+
+# <the monitor's word> <asks before it> → an agent's report goes out behind the monitor's first word, which follows its look at
+# the agent: a call let go there is that of one in the background. Behind an ask without an answer it may be the word of a
+# monitor that started anew, which says nothing of the agent.
+report_agent() {
+  case "$1" in
+    held | answered) send_owed ;;
+    gone) (($2 > 0)) || send_owed background_agent ;;
+    *) ;;
+  esac
 }
 
 # <port> <the message> → the call opened once at the monitor of that port, and the hook kept until the monitor or a limit of its
 # own lets go; the status of hold_call
 await_deny() {
-  local message="$2" clock digest claim
+  local message="$2" clock digest claim status=0
   clock="$(get_clock)"
-  # shellcheck disable=SC2310  # without a digest or a claim nothing is held
+  # shellcheck disable=SC2310  # without a digest nothing is held
   digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 1
-  # shellcheck disable=SC2310  # as above
-  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || return 1
+  # shellcheck disable=SC2310  # the status is judged below
+  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || status=$?
+  case "${status} ${claim}" in
+    '2 full') send_owed held_calls_full ;;
+    '2 off') send_owed answering_off ;;
+    *) ;;
+  esac
+  ((status == 0)) || return 1
   # shellcheck disable=SC2310  # the status is the verdict
   await_answer "$1" "${claim}" "${clock}" || return 1
   # asked once, as the monitor hands a deny out once → after a lost or unclear reply the question stays at the terminal
@@ -425,26 +443,24 @@ await_deny() {
 }
 
 # <port> <claim> <the clock at the start> → 0 once an answer waits at the monitor; 1 when the hold ended without one: let go,
-# refused, out of time, or no answer to ASK_MAX_FAILS asks. A pause runs beside its ask → a slow monitor stretches nothing;
-# the last one ends by itself. The first answer is behind the monitor's look at an agent: a call let go there is that of one in
-# the background.
+# refused, out of time, the session's process gone, or no answer to ASK_MAX_FAILS asks. A pause runs beside its ask, and the
+# first one beside the main session's report → a slow monitor stretches nothing; the last one ends by itself.
 await_answer() {
   local asks fails=0 state status clock
   /bin/sleep "${ASK_PACE_S}" &
+  [[ -n "${agent}" ]] || send_owed
   for ((asks = 0; asks < HOLD_MAX_ASKS; asks++)); do
     wait "$!" || return 1
     /bin/sleep "${ASK_PACE_S}" &
     status=0
     # shellcheck disable=SC2310  # the status is judged below
     state="$(run_with_deadline "${ASK_PACE_S}" queue_ask_held_call "$1" "$2")" || status=$?
-    case "${state}" in
-      held | answered) send_owed ;;
-      gone) send_owed background_agent ;;
-      *) ;;
-    esac
+    report_agent "${state}" "${asks}"
     clock="$(get_clock)"
-    # shellcheck disable=SC2310  # the status is the verdict; it stands between an answer and its use
+    # shellcheck disable=SC2310  # the status is the verdict; both stand between an answer and its use
     is_hold_in_time "$3" "${clock}" || return 1
+    # shellcheck disable=SC2310  # as above
+    is_host_running || return 1
     case "${status} ${state}" in
       '0 held') fails=0 ;;
       '0 answered') return 0 ;;
@@ -453,6 +469,14 @@ await_answer() {
     esac
   done
   return 1
+}
+
+# → 0 while the session's process runs: past its end nobody takes a deny, and the hook would hold a place at the monitor for
+# hours. One that ended stays listed until its parent has seen it. Asked every round → no other process gets the number unseen.
+is_host_running() {
+  local state
+  state="$(/bin/ps -o stat= -p "${CLAUDE_PID:-}")" || return 1
+  [[ -n "${state}" && "${state}" != *Z* ]]
 }
 
 # → "<seconds since the system started, its sleeps among them> <seconds of them slept>", from two clocks that setting the time
