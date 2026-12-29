@@ -77,12 +77,17 @@ test("classifyDbFailure: non-input, non-connection SQLSTATE (42601) and a generi
   assert.strictEqual(classifyDbFailure(null).kind, "unknown");
 });
 
-test("classifyDbFailure: the Prisma raw-query error code itself is not mistaken for a SQLSTATE", () => {
-  // An error with only code=P2010 and no adapter cause — the P-prefix exclusion guard.
-  const bare = new Error("Raw query failed.");
-  Object.assign(bare, { code: "P2010" });
-  assert.strictEqual(classifyDbFailure(bare).kind, "unknown");
-});
+const nonSqlStateRows = [
+  { name: "a broken pipe", code: "EPIPE", kind: "outage" },
+  { name: "an errno name outside the outage list", code: "EPERM", kind: "unknown" },
+  { name: "the Prisma raw-query code with no adapter cause", code: "P2010", kind: "unknown" },
+];
+for (const row of nonSqlStateRows) {
+  test(`classifyDbFailure: ${row.name} (${row.code}) is ${row.kind}, never reported as a SQLSTATE`, () => {
+    const { kind, sqlState } = classifyDbFailure(Object.assign(new Error("query failed"), { code: row.code }));
+    assert.deepStrictEqual({ kind, sqlState }, { kind: row.kind, sqlState: null });
+  });
+}
 
 // respondDbFailure status code/log level mapping — minimal stub (records calls only).
 function makeReplyStub(): { reply: FastifyReply; codes: number[] } {

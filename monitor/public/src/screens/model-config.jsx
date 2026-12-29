@@ -4,7 +4,7 @@
 // Budget = per-call HARD CAP (claude -p --max-budget-usd), not a monthly billing cap under the OAuth subscription → stops a single runaway call.
 // Hooks MC-suffix aliased → no window-scope collision.
 import {
-  AgentName, AlarmRow, AlertCard, Badge, Card, Checkbox, DetailSurface, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp,
+  AgentName, AlarmRow, AlertCard, Badge, Card, Checkbox, ConfirmDialog, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp,
   INITIAL_REGION_STATE, Icon, Link, MachineString, NOT_LOADED_TEXT, PageHeader, RefreshButton, RegionUnavailable,
   SectionLabel, Select, SkeletonRows, SplitColumn, SplitRow, Stack, TONE_GLYPH, Table, TableCell, TableRow,
   TypeScaleStyle, formatKstTime, getAgentDisplayName, getDisplayName, getErrorCopy, getFetchError, getFreshnessVerdict,
@@ -544,8 +544,6 @@ function ScreenModelConfig({ onUnsavedInput, onSaveProblem }) {
 				</div>
 			)}
 
-			{/* Discard confirmation dialog — destructive (edits lost), so the confirm variant +
-          consequence text + red-OUTLINE confirm button (not a filled .btn.danger) + secondary cancel. */}
 			{discardConfirm && (
 				<DiscardConfirmMC
 					onConfirm={discard}
@@ -2025,50 +2023,21 @@ function getMigrationCopyMC() {
 	};
 }
 
-// Discard confirmation dialog — DetailSurface confirm variant. Explicit consequence text +
-// red-OUTLINE confirm button (not a filled .btn.danger — destructive emphasis via outline) + secondary cancel.
 function DiscardConfirmMC({ onConfirm, onCancel }) {
-
-	const footer = (
-		<>
-			<button
-				type="button"
-				className="btn ghost sm"
-				onClick={onCancel}
-				aria-label="Keep editing"
-			>
-				Keep editing
-			</button>
-			<button
-				type="button"
-				className="btn sm"
-				onClick={onConfirm}
-				style={{
-					borderColor: "rgb(var(--crit))",
-					color: "rgb(var(--crit))",
-					background: "transparent",
-				}}
-				aria-label="Discard all unsaved changes"
-			>
-				Discard changes
-			</button>
-		</>
-	);
-
 	return (
-		<DetailSurface
-			open={true}
-			variant="confirm"
-			onClose={onCancel}
-			suppressOutsideClose
+		<ConfirmDialog
 			title="Discard unsaved changes?"
-			footer={footer}
+			cancelLabel="Keep editing"
+			commit={{ label: "Discard changes", name: "Discard all unsaved changes" }}
+			isDestructive
+			onCommit={onConfirm}
+			onCancel={onCancel}
 		>
 			<p className="fs-body text-dim">
 				This reverts every field back to the last saved values. Any edits you
 				have not saved will be lost — this cannot be undone.
 			</p>
-		</DetailSurface>
+		</ConfirmDialog>
 	);
 }
 

@@ -29,6 +29,7 @@ import { REMOTE_TIMEOUTS, closeRemoteApp, setRemoteSocketLimits } from "../src/s
 import type { NetworkIdentity, NetworkLink } from "../src/server/remote/network.js";
 import type { RemoteSettings } from "../src/server/remote/settings.js";
 import {
+  type AccessStep,
   type AccessSwitchDeps,
   type SwitchedController,
   CONFIRM_TTL_MS,
@@ -92,7 +93,8 @@ class StandInController {
 interface SwitchCase {
   readonly booted?: RemoteSettings;
   readonly written?: RemoteSettings;
-  readonly step?: AccessStepOutcome;
+  /** one outcome for every act's step, or one per act; an act left out writes */
+  readonly step?: AccessStepOutcome | Partial<Record<AccessStep["act"], AccessStepOutcome>>;
   readonly isDeviceOff?: boolean;
   readonly isOpenFailing?: boolean;
   /** how the booted listener's close goes */
@@ -147,7 +149,7 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
       steps.push(step.act);
       if (step.act === "trust") handed.push(step.shown);
       input.afterStep?.(step.act, network);
-      return input.step ?? "written";
+      return (typeof input.step === "object" ? input.step[step.act] : input.step) ?? "written";
     },
     readSettings: async () => {
       input.readHold?.entered();
@@ -447,6 +449,47 @@ describe("turning access off from the Mac page", () => {
     await access.close();
     const on = await confirmThen(access, (confirm) => access.turnOn(confirm));
     assert.deepEqual([on.outcome, opened.map((controller) => controller.isOpen), access.isListening], ["written", [false, true], true]);
+  });
+
+  // arrange → the confirm value the refused turn-on carries
+  const refusals: { name: string; arrange: (built: BuiltSwitch) => Promise<string | null>; expected: string }[] = [
+    { name: "a stale confirm value", arrange: async () => "a-value-no-read-returned", expected: "confirm_stale" },
+    {
+      name: "a network other than the one shown",
+      arrange: async ({ access, network }) => {
+        const { confirm } = await access.getConfirmFacts();
+        network.current = { ...OFFICE_NETWORK, interface: "en0" };
+        return confirm;
+      },
+      expected: "network_changed",
+    },
+    { name: "a write step that refuses", arrange: async ({ access }) => (await access.getConfirmFacts()).confirm, expected: "config_malformed" },
+  ];
+  for (const row of refusals) {
+    test(`a turn-on refused for ${row.name} leaves the off in force, so a later trust opens nothing`, async () => {
+      const built = await buildSwitch({ booted: ON, written: ON, step: { on: "config_malformed" } });
+      await built.access.close();
+      const on = await built.access.turnOn(await row.arrange(built));
+      const trust = await confirmThen(built.access, (confirm) => built.access.trust(confirm));
+      assert.deepEqual([on.outcome, trust.outcome, built.opened.map((controller) => controller.isOpen), built.access.isListening], [
+        row.expected,
+        "written",
+        [false],
+        false,
+      ]);
+    });
+  }
+
+  test("an off that comes while the on's step is running keeps the listener closed once that step has written", async () => {
+    const built: BuiltSwitch = await buildSwitch({
+      booted: OFF,
+      written: ON,
+      afterStep: (act) => {
+        if (act === "on") void built.access.close();
+      },
+    });
+    const on = await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
+    assert.deepEqual([on.outcome, built.opened.length, built.access.isListening], ["written", 0, false]);
   });
 });
 

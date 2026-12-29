@@ -94,6 +94,43 @@ run_render() {
   grep -qF '<string>Asia/Seoul</string>' "${OUT}/com.glass-atrium.autoagent-cycle.plist"
 }
 
+@test "the monitor's plist starts Node with its debugger shut, for the signal and for an option from outside" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  # Node reads an option only in front of the file it runs
+  run grep -B1 -A2 '<string>--disable-sigusr1</string>' "${OUT}/com.glass-atrium.monitor.plist"
+  [[ "${lines[0]:-}" == *"/node</string>" && "${lines[2]:-}" == *"<string>--no-inspect</string>" \
+    && "${lines[3]:-}" == *"/dist/server/main.js</string>" ]] || { echo "${output}"; return 1; }
+}
+
+# The names of a plist's EnvironmentVariables, sorted: NAME= for an empty value, NAME=given for any other.
+get_plist_environment() {
+  awk '/<key>EnvironmentVariables<\/key>/ { inside = 1; next }
+       inside && /<\/dict>/ { exit }
+       inside && /<key>/ { gsub(/^[[:space:]]*<key>|<\/key>[[:space:]]*$/, ""); name = $0; getline
+         print name "=" (/<string><\/string>/ ? "" : "given") }' "$1" | sort
+}
+
+@test "the monitor's plist holds its own variables alone, with an empty one for each of the loader's, Node's and OpenSSL's that it has no use for" {
+  local name expected found outside=() given=(HOME NODE_ENV PATH PGTZ TZ)
+  local empty=(
+    DYLD_FALLBACK_FRAMEWORK_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_IMAGE_SUFFIX
+    DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_VERSIONED_FRAMEWORK_PATH DYLD_VERSIONED_LIBRARY_PATH
+    NODE_COMPILE_CACHE NODE_DEBUG NODE_DEBUG_NATIVE NODE_ICU_DATA NODE_NO_WARNINGS NODE_OPTIONS NODE_PATH
+    NODE_PENDING_DEPRECATION NODE_PRESERVE_SYMLINKS NODE_PRESERVE_SYMLINKS_MAIN NODE_REDIRECT_WARNINGS
+    NODE_SKIP_PLATFORM_CHECK NODE_TLS_REJECT_UNAUTHORIZED NODE_V8_COVERAGE
+    OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
+  )
+  for name in "${empty[@]}" LD_PRELOAD; do outside+=("${name}=/srv/outside"); done
+  # The system's loader ends a process whose inserted library is not there, so this one is given a library that is.
+  outside+=(DYLD_INSERT_LIBRARIES=/usr/lib/libSystem.B.dylib)
+  run env "${outside[@]}" GA_CONFIG_TOML="${FAKE_CONFIG}" GA_PLIST_OUT="${OUT}" "${REAL_RENDERER}"
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  expected="$({ printf '%s=given\n' "${given[@]}"; printf '%s=\n' "${empty[@]}"; } | sort)"
+  found="$(get_plist_environment "${OUT}/com.glass-atrium.monitor.plist")"
+  [[ "${found}" == "${expected}" ]] || { diff <(echo "${expected}") <(echo "${found}"); return 1; }
+}
+
 @test "the renderer writes exactly the active roster's plists" {
   # load_launchd_jobs FATALs on any LAUNCHD_JOBS label the renderer did not write
   run_render

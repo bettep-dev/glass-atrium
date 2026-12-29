@@ -27,7 +27,7 @@ setup() {
   STUB_BIN="${BATS_TEST_TMPDIR}/bin"
   STATE="${BATS_TEST_TMPDIR}/state.json"
   POSTS="${BATS_TEST_TMPDIR}/posts.log"
-  GATE_NAME="$(awk '/^  ci-pass:$/ { on = 1 } on && sub(/^    name: /, "") { print; exit }' "${CI_YML}")"
+  GATE_NAME="$(get_job_name "${CI_YML}" ci-pass)"
   get_step_run_body "${RERUN_YML}" rerun-unassigned >"${BODY}"
   _create_gh_stub
 }

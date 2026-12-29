@@ -226,6 +226,29 @@ set_link() {
   [[ "${ANSWER_SETTINGS_LEVEL}${ANSWER_SETTINGS_PORT}${ANSWER_SETTINGS_KEYS}${ANSWER_SETTINGS_CHECK_DATE}${ANSWER_SETTINGS_CHECK_FILES}" == off ]]
 }
 
+@test "an answer of off names what it failed at, and nothing when the file itself says off" {
+  local name change want
+  while IFS='|' read -r name change want; do
+    set_example deny own
+    case "${change}" in
+      open) chmod g+w "${SETTINGS}" ;;
+      absent) mv "${SETTINGS}" "${SETTINGS}.away" ;;
+      no-half) mv "${HALVES}/switch" "${HALVES}/away" ;;
+      # the form the owner's command writes: no digest of a half nobody needs
+      says-off) perl -ni -e 's/^level=.*/level=off/; print unless /^switch=/' "${SETTINGS}" && mv "${HALVES}/switch" "${HALVES}/away" ;;
+      *) ;;
+    esac
+    set_answer_settings_from "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}"
+    assert_answer "${name}" "${want}" "${ANSWER_SETTINGS_LEVEL} ${ANSWER_SETTINGS_FAULT:-none}" || return 1
+  done <<'ROWS'
+a file its group can write|open|off file
+no file|absent|off file
+no half|no-half|off half
+a file that says off, with no half|says-off|off none
+an answer that is on, behind those|none|deny none
+ROWS
+}
+
 @test "programs planted first in the search path are not run" {
   local bin="${BATS_TEST_TMPDIR}/bin" name
   mkdir "${bin}"
@@ -288,6 +311,19 @@ get_production_arguments() {
     answered="$(REPORTED_SYSTEM="${system}" bash -c "${fake}; ${SHOW_PRODUCTION}" _ "${LIB}")"
     assert_answer "on '${system}'" "off||||${expected}" "${answered}" || return 1
   done
+}
+
+@test "an account whose home folder cannot be asked for has no half, on the one system the settings are read on" {
+  local system want answered
+  while IFS='|' read -r system want; do
+    # shellcheck disable=SC2016  # expanded by the child shell
+    answered="$(REPORTED_SYSTEM="${system}" bash -c '/usr/bin/env() { [[ "$*" == *uname* ]] && printf "%s\n" "${REPORTED_SYSTEM}"; }
+      source "$1"; set_permission_answer_settings; printf "%s %s" "${ANSWER_SETTINGS_LEVEL}" "${ANSWER_SETTINGS_FAULT:-none}"' _ "${LIB}")"
+    assert_answer "on ${system}" "${want}" "${answered}" || return 1
+  done <<'ROWS'
+Darwin|off half
+Linux|off none
+ROWS
 }
 
 @test "a strict caller outlives an answer of off, and gets no output from it" {

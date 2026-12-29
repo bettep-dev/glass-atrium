@@ -155,6 +155,8 @@ This body reaches two readers, told apart by their tool grant.
 ### Master Index = Single Source of Truth
 - `index/master-index.md` is generated: `wiki-sync.sh` rewrites it from `wiki.sqlite` alone, so a hand-written line is erased at the next regeneration.
 - A note is registered by running the sync; the hand-edit ban and the grading of a missing registration: Guardrails → **Index post-check**.
+- `wiki-sync.sh` exit 5 means only the database mirror was skipped: the written notes stand, and `wiki.sqlite` and `index/master-index.md` are current (`scripts/wiki-sync.sh` → `Exit status`).
+  - A later sync does not send an unchanged note to the database again.
 
 ### Index Regeneration Triggers
 

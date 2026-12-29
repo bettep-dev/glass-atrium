@@ -6,7 +6,7 @@
 
 ## API
 
-- `halflife`: time to halve the distance (seconds) — larger = slower, softer follow
+- `halflife`: time for the distance to fall to about 60 %, starting from rest (seconds) — larger = slower, softer follow
 - `dt`: delta time (seconds, clamped to `1/30`)
 - Returns `[newPos, newVel]` — feed back into next frame
 
@@ -29,7 +29,7 @@ function criticalSpringDamperExact(
 
 ## Notes
 
-- `4 * ln2 / halflife` is the damping coefficient that yields the requested halflife
+- `4 * ln2 / halflife` is the damping coefficient: after one `halflife` from rest, `(1 + 2 * ln2) / 4` ≈ 59.7 % of the distance is left, and half is left after about `1.21 * halflife`
 - Call once per frame per tracked axis
 - For phase transitions: capture current `pos` and `vel` in `enter`, then continue spring update toward new target
 

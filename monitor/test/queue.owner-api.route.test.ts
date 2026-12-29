@@ -695,7 +695,7 @@ describe("permission prompt item", () => {
   const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
   const TOKEN = { lead: ["gh", "p_"].join(""), tail: "c3".repeat(18) };
   const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
-  type ReportedCall = Pick<PromptReportInput, "tool" | "target">;
+  type ReportedCall = Pick<PromptReportInput, "tool" | "target" | "unheldReason">;
   const COMMAND: ReportedCall = { tool: "Bash", target: "npm" };
 
   /** One agent's report as the store holds it after these calls of one turn; no call → one only the host's listing showed. */
@@ -762,8 +762,28 @@ describe("permission prompt item", () => {
         assert.deepEqual([detail.askedAt, calls.map((call: { reportedAt: string }) => call.reportedAt)], [report.openedAt.toISOString(), report.calls.map((call) => call.reportedAt.toISOString())]);
         assert.deepEqual(
           [detail.kind, detail.status, detail.title, detail.body],
-          ["report", "open", "Waiting at a permission prompt", "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot."],
+          ["report", "open", "Waiting at a permission prompt", "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page can at most deny it."],
         );
+      });
+    }
+  });
+
+  describe("says why the hook holds nothing for the agent's newest call, while it is open", () => {
+    const FOREIGN: ReportedCall = { ...COMMAND, unheldReason: "foreign_hook" };
+    const rows: Array<{ name: string; calls: ReportedCall[]; reason: string | null }> = [
+      { name: "the word the hook gave", calls: [FOREIGN], reason: "foreign_hook" },
+      { name: "the newest call's word, not an older one's", calls: [FOREIGN, { ...COMMAND, unheldReason: "too_large" }], reason: "too_large" },
+      { name: "nothing where the newest call came without one", calls: [FOREIGN, COMMAND], reason: null },
+      { name: "nothing where no call was reported", calls: [], reason: null },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const report = await buildReport(await seedSession(), row.calls);
+        const id = await raise(report);
+        const open = await getView(id);
+        await withdrawPromptItems({ promptReportId: report.id });
+        const closed = await getView(id);
+        assert.deepEqual([open.prompt.unheldReason, closed.status, closed.prompt.unheldReason], [row.reason, "withdrawn", null]);
       });
     }
   });
@@ -830,7 +850,7 @@ describe("permission prompt item", () => {
     const seen = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
 
     assert.deepEqual([reply.statusCode, reply.json().error], [409, "not_replyable"], reply.body);
-    assert.equal(reply.json().reason, "a permission prompt is answered in the session's terminal; this page cannot answer it");
+    assert.equal(reply.json().reason, "a permission prompt takes no reply; answer it in the session's terminal");
     assert.deepEqual(untouched, raised);
     assert.deepEqual([seen.statusCode, (await getItemRow(BigInt(id))).status], [200, "seen"]);
   });
@@ -900,7 +920,7 @@ describe("permission prompt item", () => {
       [[id, "withdrawn", "prompt_closed", true, false]],
     );
     assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
-    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing");
+    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt was reported closed; the withdrawal allowed and denied nothing");
   });
 
   describe("a closed item keeps what each call was, in order, and drops the target of every one", () => {

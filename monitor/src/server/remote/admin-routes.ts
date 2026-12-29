@@ -136,7 +136,7 @@ export interface RemoteAccessActs {
   trust(confirm: string | null): Promise<AccessApplyResult>;
   /** persists the off only → the route revokes and closes */
   setOff(): Promise<AccessStepOutcome>;
-  /** the off: marks access off before its first await → no open starts after it, a pending one closes on landing; stays off until the next on */
+  /** the off: marks access off before its first await → no open starts after it, a pending one closes on landing; stays off until an on begun after it has written its step */
   close(): Promise<void>;
   /** a remote listener of this process still listens, a closing one included */
   readonly isListening: boolean;

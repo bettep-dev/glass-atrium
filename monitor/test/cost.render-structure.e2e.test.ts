@@ -772,6 +772,47 @@ describe("the KPI read fails alone — the Spend card speaks for it", () => {
   });
 });
 
+describe("a windowed read whose first load failed", () => {
+  const MODEL_READ = "/api/cost/by-model";
+  let ctx: RenderContext;
+
+  before(async () => {
+    ctx = await openRenderContext({ ...getFixture(1, 0), failedPrefix: MODEL_READ });
+  });
+
+  after(async () => {
+    await closeRenderContext(ctx);
+  });
+
+  const acts = [
+    { name: "a Retry keeps the failure on screen while it reads", button: "Retry", isTold: true },
+    { name: "a newly chosen period never stands under the last period's failure while it reads", button: "Last 7d", isTold: false },
+  ];
+  for (const row of acts) {
+    test(row.name, async () => {
+      const { page } = ctx;
+      const failure = page.locator("#cost-region-models").getByText("Couldn't load");
+      // the address keeps the last test's period → each test opens the page at its defaults
+      await page.evaluate(() => history.replaceState(null, "", "#cost"));
+      await page.reload({ waitUntil: "load" });
+      await failure.first().waitFor({ timeout: 30_000 });
+      // the period buttons wait for the whole wave
+      await page.locator('.seg button:not([aria-pressed="true"]):enabled').first().waitFor({ timeout: 30_000 });
+      await page.route(`**${MODEL_READ}?*`, () => new Promise(() => {}));
+      const nextRead = page.waitForRequest(`**${MODEL_READ}?*`);
+
+      await page.getByRole("button", { name: row.button }).first().click();
+      await nextRead;
+      // two frames → the render the press started is painted
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+      const isTold = (await failure.count()) > 0;
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      assert.equal(isTold, row.isTold);
+    });
+  }
+});
+
 describe("unpriced ledger — the models carry tokens but no priced cost", () => {
   let ctx: RenderContext;
 

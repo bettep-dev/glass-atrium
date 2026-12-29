@@ -163,6 +163,42 @@ readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
 readonly DATA_LOG_DIR
 
+# The variables of the system's loader, Node and OpenSSL that act on the monitor and that it has no use for. launchd
+# cannot leave out one that its own environment holds, so the monitor is given each of them empty. Not in the list:
+# - a network's own trust files and proxy, the host's to set: NODE_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY,
+#   NODE_USE_SYSTEM_CA, SSL_CERT_DIR, SSL_CERT_FILE
+# - two that act when empty: UV_THREADPOOL_SIZE (Node keeps one thread), NODE_TEST_CONTEXT (the monitor takes itself
+#   for a test and refuses its database)
+readonly -a MONITOR_EMPTY_VARIABLES=(
+  DYLD_FALLBACK_FRAMEWORK_PATH
+  DYLD_FALLBACK_LIBRARY_PATH
+  DYLD_FRAMEWORK_PATH
+  DYLD_IMAGE_SUFFIX
+  DYLD_INSERT_LIBRARIES
+  DYLD_LIBRARY_PATH
+  DYLD_VERSIONED_FRAMEWORK_PATH
+  DYLD_VERSIONED_LIBRARY_PATH
+  NODE_COMPILE_CACHE
+  NODE_DEBUG
+  NODE_DEBUG_NATIVE
+  NODE_ICU_DATA
+  NODE_NO_WARNINGS
+  NODE_OPTIONS
+  NODE_PATH
+  NODE_PENDING_DEPRECATION
+  NODE_PRESERVE_SYMLINKS
+  NODE_PRESERVE_SYMLINKS_MAIN
+  NODE_REDIRECT_WARNINGS
+  NODE_SKIP_PLATFORM_CHECK
+  NODE_TLS_REJECT_UNAUTHORIZED
+  NODE_V8_COVERAGE
+  OPENSSL_CONF
+  OPENSSL_CONF_INCLUDE
+  OPENSSL_ENGINES
+  OPENSSL_MODULES
+  SSLKEYLOGFILE
+)
+
 # XML escaping
 xml_escape() {
   local s="$1"
@@ -244,12 +280,13 @@ XML
 render_job() {
   local job="$1"
   local label="${LABEL_PREFIX}.${job}"
-  local args_xml env_xml workdir out_log err_log lifecycle cmd
+  local args_xml env_xml workdir out_log err_log lifecycle cmd name
   lifecycle="$(lifecycle_xml "${job}")"
 
   case "${job}" in
     monitor)
-      args_xml="$(arg_xml "${E_NODE}" "${E_MONITOR}/dist/server/main.js")"
+      # Node's debugger opens at SIGUSR1 or by launchd's own NODE_OPTIONS, both open to any process of the account → both shut
+      args_xml="$(arg_xml "${E_NODE}" --disable-sigusr1 --no-inspect "${E_MONITOR}/dist/server/main.js")"
       # TZ/PGTZ=UTC pin the server clock; [meta].timezone applies to schedules
       env_xml="$(
         env_kv HOME "${E_HOME}"
@@ -257,6 +294,7 @@ render_job() {
         env_kv PATH "${E_PATH}"
         env_kv PGTZ UTC
         env_kv TZ UTC
+        for name in "${MONITOR_EMPTY_VARIABLES[@]}"; do env_kv "${name}" ""; done
       )"
       workdir="${E_MONITOR}"
       out_log="${E_LOGROOT}/monitor.out.log"

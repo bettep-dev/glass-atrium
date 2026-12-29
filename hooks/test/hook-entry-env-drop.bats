@@ -9,8 +9,9 @@
 #
 # THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement is the hook-utils.sh source or the
 # project-env-drop.sh one. Ahead of it stand only lines that read nothing — `set`, a literal IFS, a trap, both
-# outputs closed, an export of literal folders — and OWN_PATH_LINE, which ends a hook whose environment names
-# the path its loads start from. A new hook that starts any other way fails here by name.
+# outputs closed or the error output alone, an export of literal folders, the lone `{` of the group the loads
+# stand in, closed by GROUP_END — and OWN_PATH_LINE, which ends a hook whose environment names the path its loads
+# start from. A new hook that starts any other way fails here by name.
 # THE EFFECT (b): three hooks that read a variable before hook-utils.sh loads, or never load it,
 # act on the user's own value and not on one a project's settings name. Each row has its control:
 # the same variable from the user's own environment is honoured.
@@ -22,6 +23,7 @@ bats_require_minimum_version 1.5.0
 
 HOOKS="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 readonly DROP_LINE='[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"'
+readonly GROUP_END='} </dev/null >/dev/null'
 readonly OWN_PATH_LINE="[[ \"\$(declare -p BASH_SOURCE)\" == 'declare -a'* ]] || exit 0"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
@@ -47,16 +49,22 @@ name_in_project_settings() {
   printf '{"env":{%s}}\n' "${body}" >"${PROJ}/.claude/settings.json"
 }
 
-# Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead.
+# Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead. For a group that is
+# closed by another line than GROUP_END, that line: the shell opens a group's streams before the group's first statement.
 first_statement() {
-  local line text
+  local line text group_end=""
   while IFS= read -r line; do
     text="${line#"${line%%[![:space:]]*}"}"
     [[ -n "${text}" && "${text}" != \#* ]] || continue
+    if [[ "${text}" == '{' && -z "${group_end}" ]]; then
+      group_end="$(grep -m 1 '^[[:space:]]*}' "$1")" || group_end='(no closing line)'
+      [[ "${group_end}" != "${GROUP_END}" ]] || continue
+      text="${group_end}"
+    fi
     [[ ! "${text}" =~ ^set\ [-+A-Za-z\ ]+$ ]] || continue
     [[ ! "${text}" =~ ^IFS=\$\'[^\']*\'$ ]] || continue
     [[ ! "${text}" =~ ^trap\ \'[^\']*\'\ [A-Z\ ]+$ ]] || continue
-    [[ "${text}" != 'exec >/dev/null 2>&1' ]] || continue
+    [[ "${text}" != 'exec >/dev/null 2>&1' && "${text}" != 'exec 2>/dev/null' ]] || continue
     [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
     [[ "${text}" != "${OWN_PATH_LINE}" ]] || continue
     printf '%s\n' "${text}"
@@ -110,11 +118,21 @@ run_hook_in_project() {
   [[ "${first}" == 'readonly DIR="${GA_DATA_ROOT:-x}"' ]] || { echo "got: ${first}" >&2; return 1; }
   local start
   for start in 'exec >"${SOME_LOG}" 2>&1' 'export PATH="${SOME_PATH}"' 'export PATH=/usr/bin:$SOME_PATH HOME=/var/empty' \
-    'export PATH=/usr/bin; . "${SOME_LIB}"'; do
-    printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'export PATH=/usr/bin:/bin HOME=/var/empty' "${start}" >"${hook}"
+    'export PATH=/usr/bin; . "${SOME_LIB}"' 'exec 2>"${SOME_LOG}"' '{ . "${SOME_LIB}"' '{' '[[ -z "${SOME_SWITCH:-}" ]] || exit 0'; do
+    printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'exec 2>/dev/null' 'export PATH=/usr/bin:/bin HOME=/var/empty' '{' \
+      "  ${start}" "${GROUP_END}" >"${hook}"
     first="$(first_statement "${hook}")"
     [[ "${first}" == "${start}" ]] || { echo "'${start}' was passed over, got: ${first}" >&2; return 1; }
   done
+  # the shell opens a group's streams before the load inside it runs
+  for start in '} </dev/null >"${SOME_LOG}"' '} <"${SOME_FILE}" >/dev/null' '}' "${GROUP_END}; . \"\${SOME_LIB}\"" '# no closing line'; do
+    printf '%s\n' '#!/bin/bash -p' '{' "  ${DROP_LINE}" "  source \"\${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh\"" "${start}" >"${hook}"
+    first="$(first_statement "${hook}")"
+    [[ "${first}" != "${DROP_LINE}" ]] || { echo "a group closed by '${start}' was passed over" >&2; return 1; }
+  done
+  printf '%s\n' '#!/bin/bash -p' '{' "  ${DROP_LINE}" "${GROUP_END}" >"${hook}"
+  first="$(first_statement "${hook}")"
+  [[ "${first}" == "${DROP_LINE}" ]] || { echo "the group's own closing line was refused: ${first}" >&2; return 1; }
 }
 
 @test "rule: sourcing the drop file unsets a variable the project names and keeps one it does not" {

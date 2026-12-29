@@ -8,7 +8,7 @@
 // restore is exercised against a real tempdir. Route-level integration (prefix
 // preservation on the live handler) stays covered by the pinned html-export tests.
 
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +29,8 @@ import {
   restoreHtmlBody,
   type HtmlRestoreArgs,
 } from "../src/server/routes/clauded-docs.js";
+import { Prisma } from "../src/generated/prisma/client.js";
+import { sha256Hex } from "../src/server/clauded-docs/storage.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
 // A path that must NEVER appear in any client-facing error body (info leak).
@@ -121,40 +123,74 @@ test("#20 updateClaudedDocRow: guarded-WHERE miss (0 rows) → typed cas_conflic
   assert.deepStrictEqual(result, { kind: "cas_conflict" });
 });
 
-test("#20 replyUpdateCasConflict: concurrent hash race → 409 + loser's body restored on disk (no DB/FS divergence)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cas-conflict-"));
-  try {
-    const htmlPath = join(dir, "doc.html");
-    // The loser's PUT already overwrote the body before its guarded UPDATE missed.
-    writeFileSync(htmlPath, "LOSER_NEW_CONTENT", "utf8");
-    const restoreArgs: HtmlRestoreArgs = {
-      htmlPath,
-      previousHtmlContent: "PREVIOUS_ORIGINAL_CONTENT",
-    };
-    // Re-SELECT finds the row present with the WINNER's hash.
-    const prisma = makePrisma(async () => [{ content_hash: "WINNER_HASH" }]);
-    const reply = makeReply();
+describe("updateClaudedDocRow: only a save that moves the status writes the status and its actor", () => {
+  const rows = [
+    { name: "a save that names no status writes neither", named: {}, written: [] },
+    {
+      name: "a save that names the status it read writes neither",
+      named: { doc_status: "implementing", last_status_model: "model-saving" },
+      written: [],
+    },
+    {
+      name: "a save that names another status writes both",
+      named: { doc_status: "impl_review", last_status_model: "model-saving" },
+      written: [["doc_status", "impl_review"], ["last_status_model", "model-saving"]],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      let statement = Prisma.empty;
+      const prisma = makePrisma(async (strings, values) => {
+        statement = Prisma.sql(strings, ...values);
+        return [{ content_hash: "SERVER_NEW_HASH" }];
+      });
 
-    const body = await replyUpdateCasConflict(
-      makeRequest(),
-      reply.asReply,
-      prisma,
-      123,
-      "CLIENT_EXPECTED",
-      restoreArgs,
-    );
+      await updateClaudedDocRow(prisma, makeArgs({
+        parsed: { expected_hash: "CLIENT_EXPECTED_HASH", ...row.named },
+        existing: {
+          title: "t", html_path: "/root/x.html", audience: null, doc_status: "implementing", last_status_model: "model-stored",
+        },
+      }));
 
-    assert.strictEqual((reply.asReply as unknown as { statusCode: number }).statusCode, 409);
-    // `actual` is the freshly-selected winner hash, not the self-contradictory expected.
-    assert.deepStrictEqual(body, {
-      error: "hash_conflict",
-      expected: "CLIENT_EXPECTED",
-      actual: "WINNER_HASH",
+      const assigned = [...statement.text.matchAll(/(\w+) = \$(\d+)/g)].map(
+        ([, column, position]) => [column, statement.values[Number(position) - 1]],
+      );
+      assert.deepStrictEqual(
+        assigned.filter(([column]) => column === "doc_status" || column === "last_status_model"),
+        row.written,
+      );
     });
-    // Loser's content is gone — file restored to the pre-write snapshot.
-    assert.strictEqual(readFileSync(htmlPath, "utf8"), "PREVIOUS_ORIGINAL_CONTENT");
-  } finally {
-    deleteDirectory(dir);
+  }
+});
+
+describe("replyUpdateCasConflict: a lost save answers 409 and leaves the winner's body on disk", () => {
+  const rows = [
+    { name: "the winner wrote before this save took its snapshot → the snapshot goes back", onDisk: "LOSER_BODY", snapshot: "WINNER_BODY" },
+    { name: "the winner wrote after this save took its snapshot → the file is left alone", onDisk: "WINNER_BODY", snapshot: "OLDER_BODY" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "cas-conflict-"));
+      try {
+        const htmlPath = join(dir, "doc.html");
+        writeFileSync(htmlPath, row.onDisk, "utf8");
+        const winnerHash = sha256Hex("WINNER_BODY");
+        const prisma = makePrisma(async () => [{ content_hash: winnerHash }]);
+        const reply = makeReply();
+
+        const body = await replyUpdateCasConflict(makeRequest(), reply.asReply, prisma, 123, "CLIENT_EXPECTED", {
+          htmlPath,
+          previousHtmlContent: row.snapshot,
+        });
+
+        assert.strictEqual((reply.asReply as unknown as { statusCode: number }).statusCode, 409);
+        // `actual` is the freshly-selected winner hash, not the self-contradictory expected.
+        assert.deepStrictEqual(body, { error: "hash_conflict", expected: "CLIENT_EXPECTED", actual: winnerHash });
+        assert.strictEqual(readFileSync(htmlPath, "utf8"), "WINNER_BODY");
+      } finally {
+        deleteDirectory(dir);
+      }
+    });
   }
 });
 
@@ -184,7 +220,7 @@ test("#20 replyUpdateCasConflict: concurrent delete (row gone) → 404 not_found
   }
 });
 
-test("#20 replyUpdateCasConflict: re-SELECT DB failure → 503 database_unavailable (restore still ran first)", async () => {
+test("replyUpdateCasConflict: re-SELECT DB failure → 503 database_unavailable + body restored", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cas-dberr-"));
   try {
     const htmlPath = join(dir, "doc.html");
@@ -206,7 +242,7 @@ test("#20 replyUpdateCasConflict: re-SELECT DB failure → 503 database_unavaila
 
     assert.strictEqual((reply.asReply as unknown as { statusCode: number }).statusCode, 503);
     assert.strictEqual(body.error, "database_unavailable");
-    // restoreHtmlBody runs BEFORE the re-SELECT, so the disk is reverted regardless.
+    // no row to compare the snapshot with → the bytes this save replaced go back
     assert.strictEqual(readFileSync(htmlPath, "utf8"), "ORIGINAL");
   } finally {
     deleteDirectory(dir);

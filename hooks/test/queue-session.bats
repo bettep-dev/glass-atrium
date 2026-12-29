@@ -687,3 +687,250 @@ run_lib() {
     return 1
   }
 }
+
+CALL_ID="5e0c9a47-21bd-4f6e-9c38-7a1f0b6d2e95"
+CALL_NONCE="Zq3-vN8_xR1tYb6LwKd0PfHs7UjCgAe5MoIi2BnQrX4"
+CALL_DIGEST="4b1f7c02d9e85a36c7f01b2e94d8a65370fe1c9b28d4a7e6530c9f8b1a2d7e64"
+CALL_CLAIM="{\"id\":\"${CALL_ID}\",\"nonce\":\"${CALL_NONCE}\"}"
+
+# <call file> → the three questions one after another as the permission hook asks them, with the replies of a denied call;
+# prints the ask's word, and "taken" once the deny was handed out
+run_denied_call() {
+  local script="${BATS_TEST_TMPDIR}/denied-call.sh"
+  printf '201\n%s' "${CALL_CLAIM}" >"${BATS_TEST_TMPDIR}/reply.1"
+  printf '200\n{"isHeld":true,"hasAnswer":true}' >"${BATS_TEST_TMPDIR}/reply.2"
+  printf '200\n{"id":"%s","digest":"%s","answer":"deny"}' "${CALL_ID}" "${CALL_DIGEST}" >"${BATS_TEST_TMPDIR}/reply.3"
+  start_stub
+  cat >"${script}" <<'SCRIPT'
+set -Eeuo pipefail
+source "$1"
+[[ -z "${NO_FILES:-}" ]] || ulimit -S -f 0
+held="$(queue_open_held_call "$2" "$3" <"$4")"
+queue_ask_held_call "$2" "${held}"
+queue_collect_held_call "$2" "${held}" "$3"
+echo taken
+SCRIPT
+  run --separate-stderr bash "${script}" "${GA}/scripts/lib/queue-session.sh" "${ATRIUM_MONITOR_PORT}" "${CALL_DIGEST}" "$1"
+  [[ "${status}" -eq 0 && "${output}" == $'answered\ntaken' && -z "${stderr}" ]] || {
+    echo "status=${status} output=${output} stderr=${stderr}"
+    return 1
+  }
+}
+
+# <row name> <status> <output> → fails unless the last run ended so and wrote nothing beside it
+assert_judged() {
+  [[ "${status}" -eq "$2" && "${output}" == "$3" && -z "${stderr}" ]] || {
+    echo "row $1: status=${status} output=${output} stderr=${stderr}, expected $2 '$3'"
+    return 1
+  }
+}
+
+# <function and its arguments behind the port> with rows "name|HTTP status, or down|reply|status|output" on fd 3 → each
+# judged as its row says; a hang comes last, as the stand-in answers no one else meanwhile
+assert_reply_rows() {
+  local label code body want_status want_output rows=0 port
+  start_stub
+  while IFS='|' read -r label code body want_status want_output <&3; do
+    port="${ATRIUM_MONITOR_PORT}"
+    if [[ "${code}" == down ]]; then port=1; else set_reply "${code}" "${body}"; fi
+    run_lib "$1" "${port}" "${@:2}" <<<'{"hook_event_name":"PermissionRequest"}'
+    assert_judged "${label}" "${want_status}" "${want_output}" || return 1
+    rows=$((rows + 1))
+  done
+  [[ "${rows}" -gt 1 ]]
+}
+
+@test "a permission call is handed over byte for byte with its digest, and only its claim comes back" {
+  local event="${BATS_TEST_TMPDIR}/event" sent
+  start_stub
+  set_reply 201 "{\"note\":\"more\",\"nonce\":\"${CALL_NONCE}\",\"id\":\"${CALL_ID}\"}"
+  printf '{ "tool_input" :\r\n\t{"command":"echo \\u0061 \\/ caf\303\251 \360\237\224\222 1.20e5"},\n "tool_input_end":1.0}\n\n' >"${event}"
+  # the permission hook's own shell and word splitting
+  # shellcheck disable=SC2016  # the inner script expands its own arguments
+  run --separate-stderr /bin/bash -c 'IFS=$'"'"'\n\t'"'"'; source "$1"; queue_open_held_call "$2" "$3"' \
+    _ "${GA}/scripts/lib/queue-session.sh" "${ATRIUM_MONITOR_PORT}" "${CALL_DIGEST}" <"${event}"
+  assert_judged open 0 "${CALL_CLAIM}" || return 1
+  sent="$(jq -r '[.method, .path, .headers["content-type"], .headers["x-glass-atrium-call-digest"]] | join(" ")' "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${sent}" == "POST /api/queue/held-calls/open application/octet-stream ${CALL_DIGEST}" ]] || {
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+  jq -j .body "${BATS_TEST_TMPDIR}/requests.log" | cmp - "${event}"
+}
+
+@test "the later two questions carry the claim as their body and nothing else" {
+  local event="${BATS_TEST_TMPDIR}/event" sent want
+  printf '{}' >"${event}"
+  run_denied_call "${event}" || return 1
+  sent="$(jq -c '[.path, .headers["content-type"], .body]' "${BATS_TEST_TMPDIR}/requests.log" | tail -n 2)"
+  want="$(jq -nc --arg claim "${CALL_CLAIM}" '("ask", "collect") | ["/api/queue/held-calls/" + ., "application/json", $claim]')"
+  [[ "${sent}" == "${want}" ]] || {
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+}
+
+# The stand-ins note names alone, never a value of the environment. The exported names are those the library's own
+# variables carry: a local takes an inherited name's export mark.
+@test "no program the three questions start is told the call, its id or its one-time value by argument or environment" {
+  local event="${BATS_TEST_TMPDIR}/event" log="${BATS_TEST_TMPDIR}/child-argv.log" leaks="${BATS_TEST_TMPDIR}/leaks.log" tool
+  : >"${log}"
+  : >"${leaks}"
+  for tool in curl jq; do
+    cat >"${BATS_TEST_TMPDIR}/bin/${tool}" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "${tool} \$*" >>"${log}"
+while IFS= read -r name; do
+  [[ "\${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*\$ ]] || continue
+  case "\${!name}" in *call-sentinel* | *"${CALL_ID}"* | *"${CALL_NONCE}"*) printf '%s\n' "\${name}" >>"${leaks}" ;; esac
+done < <(compgen -e)
+exec "$(PATH="${PATH#*:}" command -v "${tool}")" "\$@"
+SHIM
+    chmod 755 "${BATS_TEST_TMPDIR}/bin/${tool}"
+  done
+  printf '{"tool_input":{"command":"echo call-sentinel"}}' >"${event}"
+  export held=x reply=x claim=x id=x nonce=x release=x body=x state=x call=x
+  run_denied_call "${event}" || return 1
+  [[ "$(grep -c '^curl ' "${log}")" -eq 3 && "$(grep -c '^jq ' "${log}")" -ge 3 ]] || {
+    cat "${log}"
+    return 1
+  }
+  if grep -qF -e call-sentinel -e "${CALL_ID}" -e "${CALL_NONCE}" "${log}"; then
+    cat "${log}"
+    return 1
+  fi
+  # `held` is the script's own variable, not the library's → its planted mark shows that the stand-ins see one
+  [[ "$(sort -u "${leaks}")" == held ]] || {
+    echo "in a child's environment: $(sort -u "${leaks}")"
+    return 1
+  }
+}
+
+# File-size limit 0 and the real curl, as in the row on a body past the pipe buffer
+@test "the three questions write no file, past the pipe buffer too" {
+  local event="${BATS_TEST_TMPDIR}/event"
+  jq -cn --arg pad "$(seq -f 'padding line %05g' 1 6000)" '{tool_input: {command: $pad}}' >"${event}"
+  PATH="${PATH#*:}" NO_FILES=1 run_denied_call "${event}" || return 1
+  [[ "$(jq -j 'select(.path == "/api/queue/held-calls/open") | .body' "${BATS_TEST_TMPDIR}/requests.log")" == "$(<"${event}")" ]]
+}
+
+@test "an open gives no claim but for an id and a one-time value in their exact form" {
+  assert_reply_rows queue_open_held_call "${CALL_DIGEST}" 3<<ROWS
+its own reply|201|${CALL_CLAIM}|0|${CALL_CLAIM}
+answering off|409|{"error":"answering_off","reason":"do this instead"}|2|off
+a full store|429|{"error":"held_call_cap","reason":"do this instead"}|2|full
+another refusal|409|{"error":"session_not_live"}|2|
+a refusal that is a list|400|["held_call_cap"]|2|
+a failing monitor|500|{"error":"internal"}|1|
+no monitor|down||1|
+another page|200|<html>ok</html>|2|
+an empty reply|201||2|
+a list|201|[${CALL_CLAIM}]|2|
+two replies in one|201|${CALL_CLAIM}${CALL_CLAIM}|2|
+no value|201|{"id":"${CALL_ID}"}|2|
+a value one short|201|{"id":"${CALL_ID}","nonce":"${CALL_NONCE%?}"}|2|
+a value one long|201|{"id":"${CALL_ID}","nonce":"${CALL_NONCE}A"}|2|
+a value with a letter outside its set|201|{"id":"${CALL_ID}","nonce":"${CALL_NONCE%?}+"}|2|
+a value with a line end|201|{"id":"${CALL_ID}","nonce":"${CALL_NONCE}\\n"}|2|
+no id|201|{"nonce":"${CALL_NONCE}"}|2|
+an id that is a number|201|{"id":41,"nonce":"${CALL_NONCE}"}|2|
+an id with more behind it|201|{"id":"${CALL_ID}/press","nonce":"${CALL_NONCE}"}|2|
+a silent monitor|hang||1|
+ROWS
+}
+
+@test "an ask tells held, answered and gone apart, and takes no other reply for one of them" {
+  assert_reply_rows queue_ask_held_call "${CALL_CLAIM}" 3<<'ROWS'
+still held|200|{"isHeld":true,"hasAnswer":false}|0|held
+an answer waits|200|{"isHeld":true,"hasAnswer":true,"note":"print this"}|0|answered
+let go|200|{"isHeld":false,"hasAnswer":false}|0|gone
+an answer to a call nobody holds|200|{"isHeld":false,"hasAnswer":true}|2|
+words for truth values|200|{"isHeld":"true","hasAnswer":"false"}|2|
+half a reply|200|{"isHeld":true}|2|
+two replies in one|200|{"isHeld":true,"hasAnswer":false}{"isHeld":true,"hasAnswer":false}|2|
+another page|200|ok|2|
+a refusal|400|{"error":"invalid"}|2|
+a failing monitor|503|{"isHeld":true,"hasAnswer":false}|1|
+no monitor|down||1|
+a silent monitor|hang||1|
+ROWS
+}
+
+@test "a collect says yes only to the deny of its own call, by id and digest, and never passes on a word of the reply" {
+  assert_reply_rows queue_collect_held_call "${CALL_CLAIM}" "${CALL_DIGEST}" 3<<ROWS
+its own deny|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"deny"}|0|
+its own deny with instructions|200|{"answer":"deny","message":"run make instead","digest":"${CALL_DIGEST}","id":"${CALL_ID}"}|0|
+nothing to collect|200|{"answer":null}|2|
+an allow|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"allow"}|2|
+an answer with more behind it|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"deny "}|2|
+an answer in a list|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":["deny"]}|2|
+another call's id|200|{"id":"${SESSION_ID}","digest":"${CALL_DIGEST}","answer":"deny"}|2|
+no id|200|{"digest":"${CALL_DIGEST}","answer":"deny"}|2|
+another digest|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST/4b/4c}","answer":"deny"}|2|
+a short digest|200|{"id":"${CALL_ID}","digest":"${CALL_DIGEST%?}","answer":"deny"}|2|
+no digest|200|{"id":"${CALL_ID}","answer":"deny"}|2|
+two replies in one|200|{"answer":null}{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"deny"}|2|
+another page|200|deny|2|
+a refusal that carries a deny|403|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"deny"}|2|
+a failing monitor that carries a deny|500|{"id":"${CALL_ID}","digest":"${CALL_DIGEST}","answer":"deny"}|1|
+no monitor|down||1|
+ROWS
+}
+
+@test "a question about a held call goes to the port it was given or nowhere, and not at all without its digest or claim" {
+  local label question port first second
+  start_stub
+  # what every other request of the library falls back to
+  export QUEUE_PINNED_PORT="${ATRIUM_MONITOR_PORT}"
+  # a deny whose id and digest are missing just as the caller's are
+  set_reply 200 '{"id":"","digest":"","answer":"deny","isHeld":true,"hasAnswer":true}'
+  while IFS='|' read -r label question port first second; do
+    [[ "${port}" != own ]] || port="${ATRIUM_MONITOR_PORT}"
+    run_lib "queue_${question}_held_call" "${port}" "${first}" "${second}" <<<'{}'
+    assert_judged "${label}" 2 "" || return 1
+  done <<ROWS
+no port, open|open||${CALL_DIGEST}|
+no port, ask|ask||${CALL_CLAIM}|
+no port, collect|collect||${CALL_CLAIM}|${CALL_DIGEST}
+port 0|ask|0|${CALL_CLAIM}|
+a port with a path|ask|${ATRIUM_MONITOR_PORT}/x|${CALL_CLAIM}|
+another host behind the port|ask|${ATRIUM_MONITOR_PORT}@127.0.0.2|${CALL_CLAIM}|
+no digest, open|open|own||
+a short digest, open|open|own|${CALL_DIGEST%?}|
+no digest, collect|collect|own|${CALL_CLAIM}|
+no claim, ask|ask|own||
+no claim, collect|collect|own||${CALL_DIGEST}
+a claim without its value|collect|own|{"id":"${CALL_ID}"}|${CALL_DIGEST}
+a claim with a field more|ask|own|${CALL_CLAIM%\}},"answer":"deny"}|
+ROWS
+  [[ ! -s "${BATS_TEST_TMPDIR}/requests.log" ]] || {
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+}
+
+@test "the held call's routes, digest header, one-time value and two refusals read here as the monitor writes them" {
+  local schemas="${GA}/monitor/src/server/queue/schemas.ts" routes="${GA}/monitor/src/server/routes/queue.ts" header value question
+  local store="${GA}/monitor/src/server/queue/held-calls.ts" refusal
+  header="$(sed -n 's/^export const CALL_DIGEST_HEADER = "\(.*\)";$/\1/p' "${schemas}")"
+  value="$(sed -n 's/^export const heldCallClaimSchema = .*regex(\/^\(.*\)\$\/u).*$/\1/p' "${schemas}")"
+  # shellcheck disable=SC2016  # the inner script expands its own arguments
+  run --separate-stderr bash -c 'source "$1"; printf "%s\n" "${QUEUE_CALL_DIGEST_HEADER}" "${QUEUE_CLAIM_SHAPE}" "${QUEUE_HELD_CALL_ROUTE}"' \
+    _ "${GA}/scripts/lib/queue-session.sh"
+  [[ -n "${header}" && "${lines[0]}" == "${header}" && -n "${value}" && "${lines[1]}" == *"\"nonce\":\"${value}\""* ]] || {
+    echo "monitor: ${header} ${value}, library: ${output}"
+    return 1
+  }
+  for question in open ask collect; do
+    grep -qF "app.post(\"${lines[2]}/${question}\"" "${routes}" || {
+      echo "no route for ${question}"
+      return 1
+    }
+  done
+  for refusal in answering_off held_call_cap; do
+    grep -qE "new QueueRequestError\(4[0-9]{2}, \"${refusal}\"" "${routes}" "${store}" || {
+      echo "no refusal ${refusal}"
+      return 1
+    }
+  done
+}

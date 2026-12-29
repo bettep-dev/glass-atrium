@@ -15,7 +15,7 @@
 
 import type { IncomingHttpHeaders } from "node:http";
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { getMonitorPort } from "./monitor-port.js";
 
@@ -50,6 +50,8 @@ export const BODY_LIMIT_BYTES = 1024 * 1024;
 // fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
 export const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 export const API_PREFIX = "/api/";
+// the page files' one route (app.ts → registerSurface) → a GET or HEAD no other route claims lands here, an /api/ one included
+const STATIC_WILDCARD = "/*";
 const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
 const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
 
@@ -97,7 +99,7 @@ export function registerRequestGuards(
 
   // API reads: a cross-site page's <img> or fetch, or a stored document's image tag pointed at an expensive read, is refused
   app.addHook("onRequest", async (request, reply) => {
-    if (isAllowedRead(request.method, request.url, request.headers, getOwnOrigins(request.headers.host, pageOrigins))) {
+    if (isAllowedRead(request, getOwnOrigins(request.headers.host, pageOrigins))) {
       return;
     }
     request.log.warn(
@@ -203,15 +205,40 @@ export function isAllowedRequest(method: string, headers: IncomingHttpHeaders, p
 }
 
 /**
+ * Whether the router took the request for an API path, however its address was spelled: judged on the matched route, or where
+ * only the static wildcard or no route took it, on the path the router decoded.
+ */
+export function isApiRequest(request: FastifyRequest): boolean {
+  return getMatchedPath(request).startsWith(API_PREFIX);
+}
+
+function getMatchedPath(request: FastifyRequest): string {
+  const route = getClaimingRoute(request);
+  if (route !== null) {
+    return route;
+  }
+  // the router's own shape: "*" holds the decoded rest under a wildcard; absent on a not-found "/", null on an address it rejects
+  const rest = (request.params as { "*"?: string } | null)?.["*"];
+  return rest === undefined ? request.url : `/${rest}`;
+}
+
+/** The matched route that names the request's path → null where no route matched, or only the static wildcard. */
+export function getClaimingRoute(request: FastifyRequest): string | null {
+  const route = request.routeOptions.url;
+  return route === undefined || route === STATIC_WILDCARD ? null : route;
+}
+
+/**
  * Decision table for API reads (GET/HEAD under /api/). Header absence is allowed, as for mutations: curl, hooks and agents
  * send no fetch metadata. A browser always does → its site must be same-origin or none, and its destination one the page uses.
  * An older browser sends an Origin on a cross-origin fetch and no fetch metadata → that Origin must be a page origin.
  * @param pageOrigins - the monitor page's own origins
  */
-export function isAllowedRead(method: string, url: string, headers: IncomingHttpHeaders, pageOrigins: ReadonlySet<string>): boolean {
-  if (!READ_METHODS.has(method.toUpperCase()) || !url.startsWith(API_PREFIX)) {
+export function isAllowedRead(request: FastifyRequest, pageOrigins: ReadonlySet<string>): boolean {
+  if (!READ_METHODS.has(request.method.toUpperCase()) || !isApiRequest(request)) {
     return true;
   }
+  const { headers } = request;
   const site = getHeader(headers, "sec-fetch-site");
   if (site !== undefined && !ALLOWED_FETCH_SITES.has(site.trim().toLowerCase())) {
     return false;
@@ -224,7 +251,8 @@ export function isAllowedRead(method: string, url: string, headers: IncomingHttp
   if (dest === undefined || ALLOWED_READ_DESTS.has(dest)) {
     return true;
   }
-  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => url.startsWith(prefix));
+  // an exception, so it takes both: the image route matched, at its plain address → another spelling stays refused
+  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => getMatchedPath(request).startsWith(prefix) && request.url.startsWith(prefix));
 }
 
 /** Media type only: parameters and case never let a form type through. */

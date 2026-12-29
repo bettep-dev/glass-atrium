@@ -33,11 +33,12 @@ from typing import Any  # Any: registry entry is a heterogeneous JSON object
 from . import gate_roster_sync
 from .atomic import load_json
 from .lock import mutation_lock
-from .paths import NON_DEV_BLOCK_LIST, StorePaths
+from .paths import NON_DEV_BLOCK_LIST, StorePaths, trash_path
 from .readers import ReaderError, load_registry_agents, parse_scope_dev_roster
 from .registry_ops import add_entry, remove_entry
 from .stanza import atomic_write_text, insert_name_in_text, remove_name_in_text
 from .subproc import (
+    get_skipped_steps,
     git_add,
     git_unstage,
     prune_farm_symlink,
@@ -96,12 +97,6 @@ def _is_dev_member(paths: StorePaths, name: str) -> bool:
             f"for {name!r}: {exc} — fail-closed HALT (a swallowed read failure would "
             f"skip the roster prune and leave a dangling half-deleted name)"
         ) from exc
-
-
-def _trash_path(name: str) -> Path:
-    """~/.Trash target for the deleted .md (GLOBAL_RULES: source files use mv, not rm)."""
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return Path.home() / ".Trash" / f"{name}.md.al-deleted-{ts}"
 
 
 def authorize_delete(paths: StorePaths, name: str) -> DeleteAuthorization:
@@ -189,7 +184,7 @@ def _backup_rows(paths: StorePaths, name: str, entry: dict[str, Any]) -> Path:
 
 
 def render_dry_run(paths: StorePaths, auth: DeleteAuthorization) -> str:
-    """Render the dry-run report: the 4 targets + the authorization verdict.
+    """Render the dry-run report: the numbered targets + the authorization verdict.
 
     Mutates nothing — shows every location the delete WOULD touch and whether
     the policy permits it, so the operator sees the full surface first.
@@ -197,33 +192,37 @@ def render_dry_run(paths: StorePaths, auth: DeleteAuthorization) -> str:
     md = paths.agent_md(auth.name)
     verdict = "ALLOWED" if auth.allowed else "REFUSED"
     is_dev = _is_dev_member(paths, auth.name)
+    targets = [
+        f"real .md      {md}  -> mv ~/.Trash",
+        f"registry row  agents.{auth.name}  (backed up, then removed)",
+        *(
+            get_skipped_steps(paths)
+            or ["manifest      regenerated from git ls-files (path drops out)"]
+        ),
+        f"symlink farm  glass-atrium agents-only swap, then unlink the {auth.name} farm symlink",
+    ]
+    if is_dev:
+        targets.append(f"scope-dev.md  roster stanza pruned of {auth.name} (DEV only)")
     lines = [
         f"delete dry-run: {auth.name} -> {verdict}",
         f"  reason: {auth.reason}",
         "  targets (nothing mutated):",
-        f"    1. real .md      {md}  -> mv ~/.Trash",
-        f"    2. registry row  agents.{auth.name}  (backed up, then removed)",
-        "    3. manifest      regenerated from git ls-files (path drops out)",
-        f"    4. symlink farm  glass-atrium agents-only swap, then unlink the {auth.name} farm symlink",
+        *(f"    {number}. {target}" for number, target in enumerate(targets, start=1)),
+        "  (dry-run: no file written)",
     ]
-    if is_dev:
-        lines.append(
-            f"    5. scope-dev.md  roster stanza pruned of {auth.name} (DEV only)"
-        )
-    lines.append("  (dry-run: no file written)")
     return "\n".join(lines)
 
 
 def run_delete(paths: StorePaths, req: DeleteRequest) -> str:
-    """Execute the gated DELETE; return a one-line summary. Raises DeleteRefused.
+    """Execute the gated DELETE; return a summary line + one per skipped step.
 
     The flow: validate name -> authorize (block list / fail-closed / policy) ->
     dry-run short-circuit -> --confirm hard gate -> back up rows -> mv .md to
-    ~/.Trash -> reverse-clean the derived chain (git add, manifest regen, symlink
-    swap) inside the Wave-1 transaction so a mid-cleanup failure STOPs with a
-    recovery marker. Raises DeleteRefused on any gate; TransactionError /
-    RollbackFailedError surface a cleanup failure to the CLI; MutationLockHeld
-    when a concurrent add/delete holds the single-owner lock.
+    ~/.Trash -> reverse-clean the derived chain (git add and manifest regen on a
+    git work tree only, symlink swap) inside the Wave-1 transaction so a
+    mid-cleanup failure STOPs with a recovery marker. Raises DeleteRefused on any
+    gate; TransactionError / RollbackFailedError surface a cleanup failure to the
+    CLI; MutationLockHeld when a concurrent add/delete holds the single-owner lock.
     """
     # Gate — <name> validation + realpath-inside-agents BEFORE path composition.
     md_path = validated_agent_md(paths.agents_dir, req.name)
@@ -264,7 +263,8 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
 
     backup = _backup_rows(paths, req.name, entry if isinstance(entry, dict) else {})
     rel_md = f"agents/{req.name}.md"
-    trash_dest = _trash_path(req.name)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    trash_dest = trash_path(req.name, f".al-deleted-{ts}")
 
     tx = Transaction(name=f"delete:{req.name}", marker_dir=paths.ga_root)
 
@@ -293,7 +293,8 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
         # with ADD's git_unstage undo.
         git_unstage(paths.ga_root, rel_md)
 
-    tx.run("git stage removal", do=_git_stage_removal, undo=_git_unstage_removal)
+    if paths.has_work_tree:
+        tx.run("git stage removal", do=_git_stage_removal, undo=_git_unstage_removal)
 
     # Step 2b — DEV only: prune the scope-dev.md roster stanza (reverse of ADD
     # step-3, which inserts the DEV name). Without this the deleted name survives
@@ -337,11 +338,12 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
     tx.run("remove registry row", do=_remove_row, undo=_restore_row)
 
     # Step 4 — regenerate manifest from git ls-files (the path drops out).
-    tx.run(
-        "manifest regenerate",
-        do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
-        undo=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
-    )
+    if paths.has_work_tree:
+        tx.run(
+            "manifest regenerate",
+            do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
+            undo=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
+        )
 
     # Step 5 — rebuild the symlink farm from the (now manifest-pruned) files array.
     tx.run(
@@ -365,11 +367,12 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
 
     tx.run("farm symlink prune", do=_prune_symlink, undo=_restore_symlink)
 
-    return (
+    summary = (
         f"deleted {req.name} (origin={auth.origin}); "
         f".md -> {trash_dest}; rows backed up at {backup}; "
         f"{len(tx.written_labels())} cleanup steps committed."
     )
+    return "\n".join([summary, *get_skipped_steps(paths)])
 
 
 __all__ = [

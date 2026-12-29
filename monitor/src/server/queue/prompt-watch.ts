@@ -8,7 +8,7 @@ import { getErrorFacts } from "../errno.js";
 import { logger } from "../logger.js";
 import { HELD_CALL_LIMIT, heldCalls } from "./held-calls.js";
 import { type HeldWait, type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, getHeldWaitVerdict, getSessionKind, getWaitVerdict, isAtPrompt } from "./host-state.js";
-import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
+import { type PromptItemReport, putPromptItem, putPromptItemConfirmed, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
 import { PROMPT_LIMIT, getNewestAt, permissionPrompts } from "./permission-prompts.js";
 
@@ -253,11 +253,15 @@ async function putVerdict(reportId: string, reading: PromptReading): Promise<Ver
 }
 
 async function putItem({ report, item }: PromptEntry, confirmedAt: Date | null, scopeWhere: PromptCheck["scopeWhere"]): Promise<VerdictOutcome> {
-  const isHeld = permissionPrompts.find(report.id) !== null;
+  if (permissionPrompts.find(report.id) === null) {
+    // these calls are the item's own, read earlier in the pass → written back they would undo a press recorded since
+    if (confirmedAt !== null) await putPromptItemConfirmed(report.id, confirmedAt);
+    return "kept";
+  }
   if (item === null && !(await hasItemRoom(report, scopeWhere))) return "capped";
   await putPromptItem(report, confirmedAt);
   // an end that arrived while the item was being written found nothing to withdraw
-  return isHeld && permissionPrompts.find(report.id) === null ? closeItem(report.id) : "kept";
+  return permissionPrompts.find(report.id) === null ? closeItem(report.id) : "kept";
 }
 
 async function closeItem(reportId: string): Promise<VerdictOutcome> {

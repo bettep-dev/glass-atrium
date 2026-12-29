@@ -1,0 +1,16 @@
+{
+  "disableAutoMode": "disable",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 20,
+            "command": "/bin/bash -p ~/.glass-atrium/hooks/lib/host-check-gate.sh || exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

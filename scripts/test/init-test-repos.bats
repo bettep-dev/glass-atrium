@@ -13,6 +13,8 @@ source "${BATS_TEST_DIRNAME}/../lib/path-guard.sh"
 setup() {
   [[ -f "${SCRIPT}" ]] || skip "init-test-repos.sh not found: ${SCRIPT}"
   WORK="$(mktemp -d -t init-test-repos-bats.XXXXXX)"
+  # Canonical spelling (/private/var on macOS) — the one git reports.
+  WORK="$(cd -P -- "${WORK}" && pwd -P)"
   export GA_ROOT="${WORK}/ga"
   mkdir -p "${GA_ROOT}/test" "${GA_ROOT}/hooks/test" "${GA_ROOT}/scripts/test"
   printf 'fixture-a\n' >"${GA_ROOT}/test/a.txt"
@@ -74,6 +76,29 @@ teardown() {
   # The other two corpora still get initialized.
   [[ "$(git -C "${GA_ROOT}/hooks/test" rev-list --count HEAD)" -eq 1 ]]
   [[ "$(git -C "${GA_ROOT}/scripts/test" rev-list --count HEAD)" -eq 1 ]]
+}
+
+@test "unfinished: a corpus repo without a first commit gets it, wherever its setup stopped" {
+  # test/ was initialized only, hooks/test/ was staged too, scripts/test/ holds an empty .git inside a
+  # root that is a repo of its own, so git finds the root's HEAD from there.
+  git -C "${GA_ROOT}" init --quiet
+  git -C "${GA_ROOT}" commit --quiet --allow-empty -m 'root history'
+  git -C "${GA_ROOT}/test" init --quiet
+  git -C "${GA_ROOT}/hooks/test" init --quiet
+  git -C "${GA_ROOT}/hooks/test" add -A
+  mkdir "${GA_ROOT}/scripts/test/.git"
+  local root_head rel dir
+  root_head="$(git -C "${GA_ROOT}" rev-parse HEAD)"
+
+  run bash "${SCRIPT}"
+  [[ "${status}" -eq 0 ]] || { echo "status=${status} output=${output}"; return 1; }
+  for rel in test hooks/test scripts/test; do
+    dir="${GA_ROOT}/${rel}"
+    [[ "$(git -C "${dir}" rev-parse --show-toplevel)" == "${dir}" ]] || { echo "${rel}: not a repo of its own"; return 1; }
+    [[ "$(git -C "${dir}" rev-list --count HEAD)" -eq 1 ]] || { echo "${rel}: no first commit: ${output}"; return 1; }
+    [[ -z "$(git -C "${dir}" status --porcelain)" ]] || { echo "${rel}: content left out of the commit"; return 1; }
+  done
+  [[ "$(git -C "${GA_ROOT}" rev-parse HEAD)" == "${root_head}" ]] || { echo "the root repo got a commit"; return 1; }
 }
 
 @test "missing dir: loud-fail exit 3 with zero partial side effects" {

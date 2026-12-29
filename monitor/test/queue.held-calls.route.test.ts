@@ -29,7 +29,7 @@ import { QueueRequestError } from "../src/server/queue/errors.js";
 import { type CallCard, HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { putPromptItem } from "../src/server/queue/items.js";
 import { putPress } from "../src/server/queue/owner-items.js";
-import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { type UnheldReason, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { type QueueRouteOptions, registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -201,6 +201,7 @@ interface PromptBody {
   calls: Array<{ tool: string; summary: string | null }>;
   heldCall: { id: string; digest: string; card: CallCard } | null;
   press: { state: string; notice: string; card: CallCard } | null;
+  unheldReason: string | null;
 }
 
 async function getPrompt(itemId: number): Promise<PromptBody> {
@@ -218,8 +219,8 @@ async function getPromptOnce(itemId: number, isReady: (prompt: PromptBody) => bo
 }
 
 /** The hook's display report of a call of the session's main agent. */
-async function reportCall(sessionId: string, promptId: string, target: string): Promise<void> {
-  assert.equal((await post("/api/queue/permission-prompts", { sessionId, promptId, agent: null, tool: "Bash", target })).statusCode, 200);
+async function reportCall(sessionId: string, promptId: string, target: string, unheldReason?: UnheldReason): Promise<void> {
+  assert.equal((await post("/api/queue/permission-prompts", { sessionId, promptId, agent: null, tool: "Bash", target, unheldReason })).statusCode, 200);
 }
 
 /** What a sweep pass writes: the session's one report as its item. */
@@ -569,17 +570,20 @@ describe("the whole-call view for the page on this Mac", () => {
   });
 
   test("of a call that closes while its text is scanned says closed, without the text", async (t) => {
-    const slowScanner = await createClaude("cat > /dev/null; sleep 0.5; exit 0");
-    const instance = await createApp({ scannerPath: slowScanner });
+    const [startedPath, releasePath] = [path.join(tmpRoot, "scan-started"), path.join(tmpRoot, "scan-release")];
+    const heldScanner = await createClaude(`cat > /dev/null; touch '${startedPath}'; while [ ! -e '${releasePath}' ]; do sleep 0.05; done`);
+    const instance = await createApp({ scannerPath: heldScanner });
     t.after(() => instance.close());
     const held = await openCall(buildEvent(await seedSession()));
 
     const reading = read(getViewUrl(held.id), { instance });
-    await delay(150);
-    heldCalls.close(held.id, "session_end");
+    for (let attempt = 0; attempt < 500 && !existsSync(startedPath); attempt += 1) await delay(20);
+    assert.ok(existsSync(startedPath), "the scan never started, so this proves nothing");
+    heldCalls.close(held.id, "listing");
+    await writeFile(releasePath, "");
     const response = await reading;
 
-    assert.deepEqual([response.json().state, response.json().reason], ["closed", "session_end"]);
+    assert.deepEqual([response.json().state, response.json().reason], ["closed", "listing"]);
     assert.ok(!response.body.includes("npm test"));
   });
 
@@ -706,6 +710,21 @@ describe("a press on the page of this Mac", () => {
     for (const claim of forgedClaims) assert.deepEqual([(await ask(claim) as typeof HELD).hasAnswer, await collect(claim)], [false, NOTHING_TO_COLLECT]);
     assert.deepEqual([await ask(held), (await collect(held)).answer, await collect(held)], [ANSWERED, "deny", NOTHING_TO_COLLECT]);
     assert.deepEqual(await ask(forged), HELD);
+  });
+
+  test("is offered whatever reason for holding nothing a report claims; the reason shows once no call is held", async () => {
+    const sessionId = await seedSession();
+    const held = await openCall(buildEvent(sessionId));
+    await reportCall(sessionId, randomUUID(), "npm", "foreign_hook");
+    const itemId = await writeReportItem(sessionId);
+
+    const offered = await getPrompt(itemId);
+    const isHeld = heldCalls.find(held.id) !== null;
+    heldCalls.close(held.id, "lapse");
+    const after = await getPrompt(itemId);
+
+    assert.deepEqual([isHeld, offered.heldCall?.id, offered.unheldReason], [true, held.id, null]);
+    assert.deepEqual([after.heldCall, after.unheldReason], [null, "foreign_hook"]);
   });
 
   test("not collected in time: the item says not taken and points to the terminal, and the call takes no other press", async (t) => {
@@ -953,11 +972,14 @@ describe("the look at the host's listing after an open", () => {
       const main = await openCall(buildEvent(sessionId), instance);
       const sinceMs = performance.now();
       const inAgent = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
+      // as long as the call's own timer and set after it → it fires after it, however slow the machine
+      const isGoneInTime = delay(HELD_CALL_LIMIT.CONFIRM_MS).then(() => heldCalls.find(inAgent.id) === null);
       const atFirst = await ask(inAgent);
 
       const heldMs = await getHeldMs(inAgent.id, sinceMs);
 
-      assert.ok(heldMs >= HELD_CALL_LIMIT.CONFIRM_MS - 5 && heldMs < HELD_CALL_LIMIT.CONFIRM_MS + 1_500, `let go after ${heldMs} ms`);
+      assert.ok(heldMs >= HELD_CALL_LIMIT.CONFIRM_MS - 5, `let go after ${heldMs} ms`);
+      assert.ok(await isGoneInTime, "the call was still held once its three seconds were over");
       assert.deepEqual([atFirst, await ask(inAgent), (await post(ROUTE.collect, inAgent)).json(), await ask(main)], [HELD, GONE, NOTHING_TO_COLLECT, HELD]);
       assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId: SUBAGENT.id }), { unconfirmed: 1 });
       assert.deepEqual((await findCallRows(inAgent.id, 2)).at(-1)?.payload, { change: { sessionId, callId: inAgent.id, reason: "unconfirmed" } });

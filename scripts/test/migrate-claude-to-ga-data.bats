@@ -121,21 +121,85 @@ run_migrate() {
   [[ "${status}" -eq 0 ]] || { echo ".apply-lock not found in Trash" >&2; return 1; }
 }
 
-@test "migrate: a stale duplicate file is Trashed (dest wins), never rm'd" {
-  mkdir -p "${SRC}/data" "${DST}/data"
-  printf 'source-copy\n' >"${SRC}/data/wiki-dedup-verified-hashes.json"
-  printf 'dest-copy\n' >"${DST}/data/wiki-dedup-verified-hashes.json"
+# Print every entry of tree $1 with its type and its content (a link: its target), one per line.
+get_tree() {
+  local entry
+  (cd -- "$1" && find . -mindepth 1 | LC_ALL=C sort) | while IFS= read -r entry; do
+    if [[ -L "$1/${entry}" ]]; then
+      printf 'link %s %s\n' "${entry}" "$(readlink -- "$1/${entry}")"
+    elif [[ -f "$1/${entry}" ]]; then
+      printf 'file %s %s\n' "${entry}" "$(cat -- "$1/${entry}")"
+    else
+      printf 'dir %s\n' "${entry}"
+    fi
+  done
+}
+
+@test "migrate: a source whose target holds the same content goes to the Trash" {
+  mkdir -p "${SRC}/data/audit" "${DST}/data/audit"
+  printf 'same\n' >"${SRC}/data/wiki-dedup-verified-hashes.json"
+  printf 'same\n' >"${DST}/data/wiki-dedup-verified-hashes.json"
+  ln -s run-7.json "${SRC}/data/audit/latest"
+  ln -s run-7.json "${DST}/data/audit/latest"
+  local before name
+  before="$(get_tree "${DST}")"
 
   run_migrate
   [[ "${status}" -eq 0 ]] || { echo "status=${status} output=${output}" >&2; return 1; }
-  # dest is authoritative — unchanged …
-  run cat "${DST}/data/wiki-dedup-verified-hashes.json"
-  [[ "${output}" == "dest-copy" ]] || { echo "dest overwritten: ${output}" >&2; return 1; }
-  # … the source dup is gone from the legacy root …
-  [[ ! -e "${SRC}/data/wiki-dedup-verified-hashes.json" ]] || { echo "stale source dup not removed" >&2; return 1; }
-  # … and recoverable in Trash.
-  run bash -c 'ls -A "$1" 2>/dev/null | grep -q wiki-dedup-verified-hashes.json' _ "${TRASH}"
-  [[ "${status}" -eq 0 ]] || { echo "stale dup not found in Trash" >&2; return 1; }
+  [[ "$(get_tree "${DST}")" == "${before}" ]] || { echo "target changed" >&2; return 1; }
+  [[ "$(get_tree "${SRC}")" == "dir ./data" ]] || { echo "duplicates left: $(get_tree "${SRC}")" >&2; return 1; }
+  for name in wiki-dedup-verified-hashes.json latest; do
+    [[ "$(find "${TRASH}" -name "${name}.*" | wc -l)" -eq 1 ]] || { echo "${name} not in the Trash" >&2; return 1; }
+  done
+}
+
+@test "migrate: a source and a target that differ both stay and the status names the leftovers" {
+  mkdir -p "${SRC}/data/outcomes" "${DST}/data/outcomes" "${SRC}/data/audit" "${SRC}/data/learning" "${DST}/data/learning"
+  # a top-level file and a nested one, two contents each
+  printf 'source\n' >"${SRC}/data/wiki-dedup-verified-hashes.json"
+  printf 'target\n' >"${DST}/data/wiki-dedup-verified-hashes.json"
+  printf 'source\n' >"${SRC}/data/outcomes/rec 1.json"
+  printf 'target\n' >"${DST}/data/outcomes/rec 1.json"
+  # a directory against a file, and a file against a directory
+  printf 'source\n' >"${SRC}/data/audit/run.json"
+  printf 'target\n' >"${DST}/data/audit"
+  printf 'source\n' >"${SRC}/data/learning/state"
+  mkdir "${DST}/data/learning/state"
+  # links to two targets, and a link against a file with the content it points at
+  ln -s run-1.json "${SRC}/data/outcomes/latest"
+  ln -s run-2.json "${DST}/data/outcomes/latest"
+  ln -s "rec 1.json" "${SRC}/data/outcomes/alias"
+  printf 'source\n' >"${DST}/data/outcomes/alias"
+  local pairs=(data/wiki-dedup-verified-hashes.json "data/outcomes/rec 1.json" data/audit data/learning/state
+    data/outcomes/latest data/outcomes/alias)
+  local source_before target_before mode rel
+  source_before="$(get_tree "${SRC}")"
+  target_before="$(get_tree "${DST}")"
+
+  for mode in --dry-run ""; do
+    run_migrate ${mode}
+    [[ "${status}" -eq 3 ]] || { echo "[${mode}] status=${status} output=${output}" >&2; return 1; }
+    [[ "$(get_tree "${SRC}")" == "${source_before}" ]] || { echo "[${mode}] source changed" >&2; return 1; }
+    [[ "$(get_tree "${DST}")" == "${target_before}" ]] || { echo "[${mode}] target changed" >&2; return 1; }
+    [[ -z "$(ls -A "${TRASH}")" ]] || { echo "[${mode}] something went to the Trash" >&2; return 1; }
+    for rel in "${pairs[@]}"; do
+      [[ "${output}" == *"both stay, they differ: ${SRC}/${rel} and ${DST}/${rel}"* ]] \
+        || { echo "[${mode}] ${rel} not named: ${output}" >&2; return 1; }
+    done
+    [[ "${lines[${#lines[@]} - 1]}" == *"done with leftovers: ${#pairs[@]} "* ]] \
+      || { echo "[${mode}] last line names no leftovers: ${output}" >&2; return 1; }
+  done
+}
+
+@test "migrate: a leftover does not hold back the other entries" {
+  mkdir -p "${SRC}/data/audit" "${SRC}/data/outcomes" "${DST}/data"
+  printf 'source\n' >"${SRC}/data/audit/run.json"
+  printf 'target\n' >"${DST}/data/audit"
+  printf 'rec\n' >"${SRC}/data/outcomes/rec1.json"
+
+  run_migrate
+  [[ "${status}" -eq 3 ]] || { echo "status=${status} output=${output}" >&2; return 1; }
+  [[ -f "${DST}/data/outcomes/rec1.json" ]] || { echo "outcomes not moved: ${output}" >&2; return 1; }
 }
 
 @test "migrate: --dry-run mutates nothing" {
@@ -175,8 +239,8 @@ get_roster() {
 }
 
 # Run the op without GA_MIGRATE_SRC_ROOT (host lifecycle on) against recording launchctl/tmux stubs.
-# Every retired label has a deployed plist and every retired session is present, so resume and
-# quiesce both see the residue a not-yet-cleaned install holds.
+# Every active and retired label has a deployed plist and every retired session is present, so resume
+# and quiesce both see the residue a not-yet-cleaned install holds.
 run_migrate_host_lifecycle() {
   local bin="${SANDBOX}/bin" agents="${SANDBOX}/Library/LaunchAgents" job
   REC="${SANDBOX}/rec"
@@ -185,22 +249,23 @@ run_migrate_host_lifecycle() {
   printf '#!/bin/bash\nprintf "launchctl %%s\\n" "$*" >>"%s"\n' "${REC}" >"${bin}/launchctl"
   printf '#!/bin/bash\nprintf "tmux %%s\\n" "$*" >>"%s"\n' "${REC}" >"${bin}/tmux"
   chmod +x "${bin}/launchctl" "${bin}/tmux"
+  ACTIVE="$(get_roster LAUNCHD_JOBS)" || { echo "lib/ga-env.sh defines no LAUNCHD_JOBS"; return 1; }
   RETIRED="$(get_roster LAUNCHD_RETIRED_JOBS)" || { echo "lib/ga-env.sh defines no LAUNCHD_RETIRED_JOBS"; return 1; }
   SESSIONS="$(get_roster GA_DAEMON_SESSIONS)" || { echo "lib/ga-env.sh defines no GA_DAEMON_SESSIONS"; return 1; }
-  for job in ${RETIRED} monitor; do
+  for job in ${ACTIVE} ${RETIRED}; do
     printf 'plist\n' >"${agents}/com.glass-atrium.${job}.plist"
   done
   run env -u GA_MIGRATE_SRC_ROOT GA_MIGRATE_DEST_ROOT="${DST}" GA_MIGRATE_TRASH_DIR="${TRASH}" \
     HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium" PATH="${bin}:${PATH}" "${SCRIPT}"
 }
 
-@test "migrate: quiesce boots out every retired label and kills every retired session" {
+@test "migrate: quiesce boots out every active and retired label and kills every retired session" {
   run_migrate_host_lifecycle
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   local job sess
-  for job in ${RETIRED}; do
+  for job in ${ACTIVE} ${RETIRED}; do
     grep -qxF "launchctl bootout gui/${UID}/com.glass-atrium.${job}" "${REC}" \
-      || { echo "retired ${job} not booted out"; cat "${REC}"; return 1; }
+      || { echo "${job} not booted out"; cat "${REC}"; return 1; }
   done
   for sess in ${SESSIONS}; do
     grep -qxF "tmux kill-session -t ${sess}" "${REC}" \
@@ -208,16 +273,32 @@ run_migrate_host_lifecycle() {
   done
 }
 
-@test "migrate: resume restarts an active writer but never a retired label whose plist is deployed" {
+@test "migrate: resume restarts every active job but never a retired label whose plist is deployed" {
   run_migrate_host_lifecycle
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  grep -qxF "launchctl bootstrap gui/${UID} ${SANDBOX}/Library/LaunchAgents/com.glass-atrium.monitor.plist" "${REC}" \
-    || { echo "active writer monitor not resumed"; cat "${REC}"; return 1; }
   local job
+  for job in ${ACTIVE}; do
+    grep -qxF "launchctl bootstrap gui/${UID} ${SANDBOX}/Library/LaunchAgents/com.glass-atrium.${job}.plist" "${REC}" \
+      || { echo "active ${job} not resumed"; cat "${REC}"; return 1; }
+  done
   for job in ${RETIRED}; do
     ! grep -qE "^launchctl (bootstrap|kickstart) .*com\.glass-atrium\.${job}(\.plist)?$" "${REC}" \
       || { echo "retired ${job} restarted"; cat "${REC}"; return 1; }
   done
+}
+
+@test "migrate: moves and stops nothing when the job list cannot be read" {
+  mkdir -p "${SANDBOX}/ga/scripts" "${SANDBOX}/ga/lib" "${SRC}/data"
+  cp -p "${SCRIPT}" "${SANDBOX}/ga/scripts/"
+  cp -p "${GA}/lib/ga-tier-a-subpaths.sh" "${SANDBOX}/ga/lib/"
+  printf '{}\n' >"${SRC}/data/wiki-dedup-verified-hashes.json"
+  SCRIPT="${SANDBOX}/ga/scripts/migrate-claude-to-ga-data.sh"
+
+  run_migrate_host_lifecycle
+  [[ "${status}" -eq 1 ]] || { echo "status=${status} output=${output}"; return 1; }
+  [[ "${output}" == *"cannot read the background job list"* ]] || { echo "no reason given: ${output}"; return 1; }
+  [[ ! -s "${REC}" ]] || { echo "a job or session was touched:"; cat "${REC}"; return 1; }
+  [[ -f "${SRC}/data/wiki-dedup-verified-hashes.json" ]] || { echo "the source was moved"; return 1; }
 }
 
 # --- ga-doctor.sh D6 data_sep_leftover_scan (sourced, stub log) ----------------

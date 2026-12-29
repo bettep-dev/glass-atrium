@@ -21,6 +21,36 @@ export const PROMPT_LIMIT = {
   NAME_LENGTH: 200,
 } as const;
 
+/**
+ * Why the hook holds nothing for a call, so that its item has no button: words for display alone, picked by the hook's report.
+ * - answering_off: the owner's settings say off · project_settings: the project's own settings reach for the harness
+ * - port_unproven: the two port records differ, or the administrator's cannot be vouched for
+ * - settings_unproven: a settings file cannot be read, or the account's half of the answer settings is missing or does not match
+ * - foreign_hook: another hook on the same event could answer first
+ * - untrusted_program: a program the hook runs lies outside the system's own folders
+ * - unknown_dialog: no dialog is known to open for this kind of session, agent or permission mode
+ * - background_agent: an agent in the background or a teammate, whose dialog opens only once its hook has returned
+ * - other_tool: neither a shell command nor a file change
+ * - unclear_call: cut off, undecodable, not matching its digest, or a name given twice outside the tool input
+ * - too_large · held_calls_full: past a limit of the held-call store (held-calls.ts → HELD_CALL_LIMIT)
+ */
+export const UNHELD_REASONS = [
+  "answering_off",
+  "project_settings",
+  "port_unproven",
+  "settings_unproven",
+  "foreign_hook",
+  "untrusted_program",
+  "unknown_dialog",
+  "background_agent",
+  "other_tool",
+  "unclear_call",
+  "too_large",
+  "held_calls_full",
+] as const;
+
+export type UnheldReason = (typeof UNHELD_REASONS)[number];
+
 /** The waiting agent inside a session; `type` is free text (a subagent's type, or a teammate's own name). */
 export interface PromptAgent {
   readonly id: string;
@@ -37,6 +67,8 @@ export interface PromptReportInput {
   readonly tool: string;
   /** The one short field an item shows, by tool (prompt-target.ts → TARGET_FORM); absent → a tool that shows one is withheld. */
   readonly target?: string | undefined;
+  /** absent → the hook holds the call, or its report gave no listed word. */
+  readonly unheldReason?: UnheldReason | undefined;
 }
 
 type PromptIdentity = Pick<PromptReport, "sessionId" | "promptId" | "agent">;
@@ -58,6 +90,8 @@ export interface PromptCall {
   readonly reportedAt: Date;
   /** A press made while this was the agent's newest reported call; absent → none was. */
   readonly press?: PromptPress | undefined;
+  /** As reported, a claim like the rest: it holds, releases and closes nothing. */
+  readonly unheldReason?: UnheldReason | undefined;
 }
 
 export interface PromptReport {
@@ -99,6 +133,7 @@ export class PermissionPromptRepository {
       target: null,
       isWithheld: hasShownTarget(input.tool),
       reportedAt: this.now(),
+      unheldReason: input.unheldReason,
     };
     const previous = this.findByAgent(input.sessionId, input.agent?.id ?? null);
     const opened = previous?.promptId === input.promptId ? this.putCall(previous, call) : this.putReport(input, [call], call.reportedAt, previous);
