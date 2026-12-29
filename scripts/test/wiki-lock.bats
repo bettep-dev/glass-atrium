@@ -40,7 +40,10 @@ seed_dead_holder_lock() {
   printf '%s\n' "$$" >"${LOCK_DIR}/pid"
   printf '%s Thu Jan  1 00:00:00 1970\n' "$$" >"${LOCK_DIR}/holder"
   run bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- test -d "${LOCK_DIR}"
-  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  [ "${status}" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
   [[ "${output}" == *"reaped stale lock (pid=$$ now belongs to another process)"* ]]
 }
 
@@ -52,7 +55,10 @@ seed_dead_holder_lock() {
     # The command run under the lock is the other caller, so the holder is alive while it is judged.
     run env TZ=JST-9 LC_ALL=C bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- \
       env TZ="${caller_tz}" LC_ALL="${caller_locale}" bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
-    [[ "${status}" -eq 2 && "${output}" != *reaped* ]] || { echo "${name}: ${output}"; return 1; }
+    [[ "${status}" -eq 2 && "${output}" != *reaped* ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
   done
 }
 
@@ -63,7 +69,10 @@ seed_dead_holder_lock() {
   for name in "a lock from a version that recorded none" "the start time of another number"; do
     [[ "${name}" != *"another number" ]] || printf '%s Thu Jan  1 00:00:00 1970\n' "${DEAD_PID}" >"${LOCK_DIR}/holder"
     run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
-    [[ "${status}" -eq 2 && "$(cat "${LOCK_DIR}/pid")" == "$$" ]] || { echo "${name}: ${output}"; return 1; }
+    [[ "${status}" -eq 2 && "$(cat "${LOCK_DIR}/pid")" == "$$" ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
   done
 }
 
