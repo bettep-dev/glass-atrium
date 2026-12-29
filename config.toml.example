@@ -164,8 +164,8 @@ scope_rules = "reference"
 # to 100. `machine-state.sh` in scripts/ shows the state, its reason and the readings; a heavy command of `ga-wait.sh`
 # there waits while the machine is full or under strain.
 # On a full machine, or one under strain, hooks/enforce-machine-load.sh refuses a new agent that builds and a workflow
-# submission, and hooks/enforce-heavy-command.sh a heavy command. The processor does not count for these two hooks, and
-# swap counts neither for them nor for `ga-wait.sh` so far.
+# submission. The processor does not count for that hook, and swap counts neither for it nor for `ga-wait.sh` so far.
+# On the same machines hooks/enforce-heavy-command.sh refuses a heavy command started outside `ga-wait.sh run heavy`.
 # `project_order` and `heavy_slots` set which waiting call of `ga-wait.sh` goes next and how many heavy ones run at once
 # (hooks/lib/line-store.sh → line_settings_load).
 #
