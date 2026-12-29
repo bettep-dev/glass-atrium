@@ -9,8 +9,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 
 # <a>|<b>|<verdict on "a is older than b">
 PAIRS=(
-  "1.0.0|2.0.0|older" "1.9.0|1.10.0|older" "1.2|1.2.1|older" "0.9.9-rc1|1.0.0|older" "1.0.08|1.0.9|older" "9|10.0|older"
-  "2.0.0|1.0.0|not-older" "1.10.0|1.9.0|not-older" "1.0.0|1.0.0|not-older" "1.0|1.0.0|not-older" "1.0.09|1.0.9|not-older"
+  "1.0.0|2.0.0|older" "1.9.9|2.0.0|older" "1.9.0|1.10.0|older" "1.2|1.2.1|older" "0.9.9-rc1|1.0.0|older" "1.0.08|1.0.9|older" "9|10.0|older"
+  "2.0.0|1.0.0|not-older" "2.0.0|1.9.9|not-older" "1.10.0|1.9.0|not-older" "1.0.0|1.0.0|not-older" "1.0|1.0.0|not-older" "1.0.09|1.0.9|not-older"
   "1.0.0|1.0.0-test|not-older" "1.0.0-test|1.0.0|not-older" "1.0.0+build.7|1.0.0|not-older"
   "nightly|1.0.0|unordered" "1.0.0|unknown|unordered" "|1.0.0|unordered" "1.0.0||unordered"
   "v1.0.0|2.0.0|unordered" "1..0|2.0.0|unordered" "1.0.|2.0.0|unordered" "1.x|2.0.0|unordered" "-1|2.0.0|unordered"
