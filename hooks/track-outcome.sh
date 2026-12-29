@@ -349,13 +349,31 @@ except Exception:
 _SUBAGENT_TPATH_CACHE = {}
 
 
+def _get_session_patterns(payload_d, session_val):
+    # Glob patterns of the folder that holds this session's agents, best first: the one the parent's
+    # transcript path names, then the session under the config folder of the running profile
+    # (spawn_type.py → get_config_dir) and under ~/.claude.
+    import glob as _glob
+    patterns = []
+    parent = payload_d.get('transcript_path')
+    if isinstance(parent, str) and os.path.isabs(parent):
+        patterns.append(_glob.escape(parent.removesuffix('.jsonl')))
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'own transcript sought under ~/.claude')
+    config_dirs = [owner.get_config_dir()] if owner is not None else []
+    for config_dir in dict.fromkeys(config_dirs + [os.path.expanduser('~/.claude')]):
+        patterns.append(os.path.join(
+            _glob.escape(config_dir), 'projects', '*', _glob.escape(str(session_val))))
+    return patterns
+
+
 def _resolve_subagent_transcript(payload_d):
     # Resolve the SUBAGENT's OWN transcript — the one source every transcript
-    # collector reads. Never the payload transcript_path: this hook is bound to
-    # SubagentStop only, where that path is the PARENT with or without an agent_id,
-    # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Bounded glob on session_id+agent_id over two
-    # layouts: the flat subagents/ dir + the workflow-nested
+    # collector reads. The payload transcript_path only names the session's folder and is
+    # never read itself: this hook is bound to SubagentStop only, where that path is the
+    # PARENT with or without an agent_id, so reading it would attribute the parent's
+    # tool_use / summary to this row and scale with the parent's size. Bounded glob on
+    # session_id+agent_id over two layouts: the flat subagents/ dir + the workflow-nested
     # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
@@ -368,15 +386,12 @@ def _resolve_subagent_transcript(payload_d):
     _key = (agent_id_val, session_val)
     if _key in _SUBAGENT_TPATH_CACHE:
         return _SUBAGENT_TPATH_CACHE[_key]
-    filename = f'agent-{agent_id_val}.jsonl'
-    patterns = (
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/{filename}'
-        ),
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/workflows/wf_*/{filename}'
-        ),
-    )
+    filename = _glob.escape(f'agent-{agent_id_val}.jsonl')
+    patterns = [
+        _os.path.join(session, *layout, filename)
+        for session in _get_session_patterns(payload_d, session_val)
+        for layout in (('subagents',), ('subagents', 'workflows', 'wf_*'))
+    ]
     result = ''
     for pattern in patterns:
         for match in _glob.glob(pattern):
@@ -1953,20 +1968,19 @@ detect_budget_truncation() {
 # keyword inference. Four distinguishable attribution values can hold on entry here:
 #   truncated_completion     — a tier-2 open-no-close block ALREADY relabelled above (:1121)
 #   structuredoutput-derived — terminal successfully-consumed StructuredOutput (schema-mode emit)
-#   budget-truncation        — the on-disk tool_use counter confirms a budget/turn HARD-KILL
+#   budget-truncation        — the tool_use count detect_budget_truncation judges reached the budget: a
+#                              HARD-KILL (the turn's own count once an older turn made calls)
 #   completion-synthesized   — the default: work delivered, [COMPLETION] simply absent (daemon signal)
 if [[ "${HAS_STRUCTURED}" != "true" ]]; then
   # MONOTONIC single precedence ladder — no synthesis label ever clobbers an EXISTING one.
   # truncated_completion (set at the :1121 tier-2 relabel) is ALREADY-claimed: it takes top precedence
-  # so a later arm cannot flip it. The pre-fix bug was exactly this clobber — a tier-2 open block
-  # (HAS_STRUCTURED=false) fell through to completion-synthesized (or budget-truncation), erasing the
-  # truncation signal. Below the guard the order holds: structuredoutput-derived > budget-truncation >
-  # completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the budget counter is a
-  # cumulative >=40 HEURISTIC, while a terminal consumed StructuredOutput is DIRECT non-truncation
-  # evidence — a hard-kill cannot leave a paired non-error tool_result in terminal position, and
-  # successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly those rows +
-  # pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3 and
-  # truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
+  # so a later arm cannot flip it. Below the guard the order holds: structuredoutput-derived >
+  # budget-truncation > completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the
+  # budget arm is a >=40 HEURISTIC on that tool_use count, while a terminal consumed StructuredOutput is
+  # DIRECT non-truncation evidence: a hard-kill cannot leave a paired non-error tool_result in terminal
+  # position, and successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly
+  # those rows + pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3
+  # and truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
   # budget-truncation (both co-occur on a tier-2 block at/over budget). if/elif keeps the four mutually exclusive.
   if [[ "${ATTRIBUTION_SOURCE}" = "truncated_completion" ]]; then
     : # keep the existing tier-2 truncation label — never downgraded to a synthesis label
@@ -2705,6 +2719,26 @@ if [[ "${AGENT_PROVIDED_CORRECTION}" -eq 1 ]] && [[ "${T9_DETECTOR_VERDICT:-}" =
     "${AGENT_TYPE}" >&2
 fi
 
+# Status 0 when a path of list $2 lies outside SCOPE_ALLOWED and no exemption covers it. $1 = own (the
+# agent's Write/Edit history) or claimed (its files: field): a tool's output can only be claimed, so the
+# artifact shapes exempt nothing the agent wrote itself.
+scope_list_has_excess() {
+  local origin="${1}" path
+  while IFS= read -r path; do
+    path="$(printf '%s' "${path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -n "${path}" ]] || continue
+    # shellcheck disable=SC2310
+    #   Exemption predicates, each called for its exit status.
+    match_file_against_allowed "${path}" "${SCOPE_ALLOWED}" && continue
+    [[ "${origin}" == claimed ]] && _cbg_path_is_tool_artifact "${path}" && continue
+    scope_path_is_test_sibling "${path}" "${SCOPE_ALLOWED}" && continue
+    scope_concerns_exempts_path "${path}" "${CONCERNS}" && continue
+    scope_path_is_handoff_file "${path}" && continue
+    return 0
+  done <<<"${2}"
+  return 1
+}
+
 # scope-excess — authored paths outside the delegation's record-0 `[SCOPE] files=` declaration.
 # MECHANICAL computation, ADVISORY result: it raises review_flag and touches no writer field.
 # Detects Write/Edit-AUTHORED excess only — a Bash-authored write (sed -i, redirection, git mv, a
@@ -2742,28 +2776,15 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
-  SCOPE_CANDIDATES="${SCOPE_WRITE_PATHS}"
-  # shellcheck disable=SC2310
-  #   Predicate call in an if-condition — the exit status IS the answer.
-  if scope_task_type_is_code "${TASK_TYPE}"; then
-    SCOPE_CANDIDATES="${SCOPE_CANDIDATES}
-$(printf '%s' "${FILES}" | tr ',' '\n')"
-  fi
-
+  # shellcheck disable=SC2310,SC2312
+  #   Predicate calls in an if-condition — the exit status IS the answer. tr over a held string cannot fail.
   if [[ -n "${SCOPE_ALLOWED}" ]]; then
-    while IFS= read -r _scope_path; do
-      _scope_path="$(printf '%s' "${_scope_path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-      [[ -n "${_scope_path}" ]] || continue
-      # shellcheck disable=SC2310
-      #   Five exemption predicates, each called for its exit status.
-      match_file_against_allowed "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      _cbg_path_is_tool_artifact "${_scope_path}" && continue
-      scope_path_is_test_sibling "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      scope_concerns_exempts_path "${_scope_path}" "${CONCERNS}" && continue
-      scope_path_is_handoff_file "${_scope_path}" && continue
+    if scope_list_has_excess own "${SCOPE_WRITE_PATHS}"; then
       SCOPE_EXCESS_FOUND=1
-      break
-    done <<<"${SCOPE_CANDIDATES}"
+    elif scope_task_type_is_code "${TASK_TYPE}" \
+      && scope_list_has_excess claimed "$(printf '%s' "${FILES}" | tr ',' '\n')"; then
+      SCOPE_EXCESS_FOUND=1
+    fi
   fi
 fi
 if [[ "${SCOPE_EXCESS_FOUND}" -eq 1 ]]; then
@@ -2993,30 +3014,64 @@ circuit_breaker_dir_ensure() {
   return 1
 }
 
-# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout.
-streak_increment() {
-  local counter_file="${1}" count=0
-  if [[ -r "${counter_file}" ]]; then
-    count="$(cat "${counter_file}" 2>/dev/null)"
-  fi
-  case "${count}" in
-    '' | *[!0-9]*) count=0 ;;
-  esac
-  count=$((count + 1))
-  printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
-  printf '%s' "${count}"
+# Take the lock every streak change runs under: a flock on the state dir, held open as fd 9 of the subshell
+# that calls this. The lock belongs to that open file, so it outlives this python3 and the kernel frees it
+# when the subshell ends, a killed hook's included. Dir not openable, or no lock within the deadline → the
+# change goes on without it.
+streak_lock() {
+  { exec 9<"${CIRCUIT_BREAKER_DIR}"; } 2>/dev/null \
+    && python3 -I -S -c '
+import fcntl, sys, time
+
+deadline = time.monotonic() + 5
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.02)
+' 2>/dev/null \
+    || (printf '[outcome-record] streak lock not taken, the streak changes without it: %s\n' "${CIRCUIT_BREAKER_DIR}") >&2 \
+    || true
 }
 
-# Remove streak state files; no state dir = nothing was ever written (the happy-path common case).
+# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout. Stops of two
+# agents of one type run side by side: without the lock both read the same count and one is lost.
+streak_increment() {
+  local counter_file="${1}" count=0
+  (
+    streak_lock
+    if [[ -r "${counter_file}" ]]; then
+      count="$(cat "${counter_file}" 2>/dev/null)"
+    fi
+    case "${count}" in
+      '' | *[!0-9]*) count=0 ;;
+    esac
+    count=$((count + 1))
+    printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
+    printf '%s' "${count}"
+  )
+}
+
+# Remove streak state files. Nothing to remove (the common case) takes no lock; otherwise the lock keeps
+# an increment that already read the old count from writing it back after the removal.
 streak_clear() {
-  [[ -d "${CIRCUIT_BREAKER_DIR}" ]] || return 0
-  local f
+  local f has_state=0
   for f in "$@"; do
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${f}"; then
-      rm -f -- "${f:?}"
-    fi || true
+    [[ ! -e "${f}" ]] || has_state=1
   done
+  ((has_state == 1)) || return 0
+  (
+    streak_lock
+    for f in "$@"; do
+      # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+      if ga_guard_path "${f}"; then
+        rm -f -- "${f:?}"
+      fi || true
+    done
+  )
   return 0
 }
 

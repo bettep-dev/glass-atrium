@@ -142,19 +142,24 @@ scope_drift_write_cache() {
 # Drain stdin once — capture file_path before any branch (needed for the system-path
 # short-circuit). Non-zero/empty input → fail-open.
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT FILE_PATH PAYLOAD_AGENT_ID PAYLOAD_SESSION_ID SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
+export -n INPUT FILE_PATH PAYLOAD_AGENT_ID PAYLOAD_SESSION_ID PAYLOAD_TRANSCRIPT SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
 INPUT=$(cat 2>/dev/null) || exit 0
-# One jq parse for the three payload fields this hook reads (file_path here, agent_id and
-# session_id in the subagent and cache legs below). Each field reads as a `jq -r '.x // ""'`
+# One jq parse for the four payload fields this hook reads (file_path here, agent_id, session_id and
+# transcript_path in the subagent and cache legs below). Each field reads as a `jq -r '.x // ""'`
 # call of its own would read it: a field that fails to read is empty on its own, NULs are
 # dropped and trailing newlines trimmed as a $() capture would.
-FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
-{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' PAYLOAD_AGENT_ID; IFS= read -r -d '' PAYLOAD_SESSION_ID; } \
+FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID='' PAYLOAD_TRANSCRIPT=''
+{
+  IFS= read -r -d '' FILE_PATH
+  IFS= read -r -d '' PAYLOAD_AGENT_ID
+  IFS= read -r -d '' PAYLOAD_SESSION_ID
+  IFS= read -r -d '' PAYLOAD_TRANSCRIPT
+} \
   < <(echo "${INPUT}" | jq -j '
         def field(f): (try (f // "") catch "")
           | (if type == "string" then . else tojson end)
           | gsub("\u0000"; "") | sub("\n+$"; "") | . + "\u0000";
-        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true) \
+        field(.tool_input.file_path), field(.agent_id), field(.session_id), field(.transcript_path)' 2>/dev/null || true) \
   || true # a payload jq prints no field for (empty, not JSON) ends the reads at EOF → fields stay empty, fail-open
 
 # Branch-root grammar, single-sited in lib/ — the config-dir predicate below covers every
@@ -173,15 +178,26 @@ if [[ -n "${FILE_PATH}" ]] \
   exit 0
 fi
 
-# The spawning subagent's own transcript for ($1=agent_id, $2=session_id), or empty when none exists.
+# The spawning subagent's own transcript for ($1=agent_id, $2=session_id), or empty when none exists:
+# in the session folder the payload's transcript path names, else in that session under any config root
+# of the home (lib/claude-config-dirs.sh), so every profile's agents are found.
 get_subagent_transcript() {
-  local tpath
-  for tpath in "${HOME}/.claude/projects/"*"/${2}/subagents/agent-${1}.jsonl" \
-    "${HOME}/.claude/projects/"*"/${2}/subagents/workflows/wf_"*"/agent-${1}.jsonl"; do
-    if [[ -f "${tpath}" ]]; then
-      printf '%s' "${tpath}"
-      return 0
-    fi
+  local root session tpath
+  local -a sessions=()
+  [[ "${PAYLOAD_TRANSCRIPT}" != /* ]] || sessions+=("${PAYLOAD_TRANSCRIPT%.jsonl}")
+  for root in "${HOME}/.claude"*/; do
+    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+    claude_config_is_branch_path "/${root#"${HOME}/"}" || continue
+    sessions+=("${root}projects/"*"/${2}")
+  done
+  # The guarded expansion: bash 3.2 calls an empty array unbound under set -u.
+  for session in ${sessions[@]+"${sessions[@]}"}; do
+    for tpath in "${session}/subagents/agent-${1}.jsonl" "${session}/subagents/workflows/wf_"*"/agent-${1}.jsonl"; do
+      if [[ -f "${tpath}" ]]; then
+        printf '%s' "${tpath}"
+        return 0
+      fi
+    done
   done
 }
 

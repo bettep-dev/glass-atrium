@@ -497,6 +497,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   synthesized record of its own tool calls and files, or none when it called no
   tool; an earlier turn's block is recorded once, for that turn. The
   `budget-truncation` label counts the tool calls of that turn only.
+- The outcome recorder marks an agent's own write to a `manifest.json` or to a
+  file under the install root as scope excess when the delegation did not list
+  it, counts two stops of one agent type that end together as two, and finds an
+  agent's transcript in whichever profile folder its session ran in. The scope
+  check at an edit finds it there too.
 - A queue session receives an owner's text whole whatever its length, on Linux
   too. A text its machine cannot prepare is not acknowledged and is listed to
   claim again. An attachment also uploads with a curl older than 7.87.
