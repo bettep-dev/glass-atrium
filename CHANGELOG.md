@@ -25,6 +25,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
   jobs it may run side by side. A wait of nine minutes, the default for every
   form, ends with status 75 and nothing started.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -34,6 +37,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   at a main-session commit. The limits are the new `[load_limit]` table of
   `config.toml`; the script itself holds nothing back, but a heavy command of
   `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -438,6 +447,22 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An agent-file improvement whose apply is stopped in the middle is undone byte
+  for byte, by the stopped run itself or by the next one, before anything else is
+  applied; it is never counted as applied. When the file cannot be put back
+  safely, or the log cannot take the record of an apply that did finish, the run
+  stops with exit 31, changes nothing and names what to do.
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
 - The two checks before a builder starts, and the one that compares an edit with the
   plan's file list, agree on what names a plan: `plan` has to begin a word of the
   page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
@@ -534,6 +559,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay you redacted no longer offers `Redact text` when you
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
+- On the Queue page, a relay to several sessions names every recipient and counts
+  how many received it while a copy is still on its way. Its open sheet stays
+  open when one of them receives it, and a reload of the page opens it again.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
@@ -1051,6 +1079,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- A pre-release never becomes the latest release: the release workflow marks a
+  `vN.N.N-<suffix>` tag as a pre-release and stops at a tag that is neither that
+  nor a plain `vN.N.N`. It publishes only while the tag still names the commit it
+  built, and drafts only when GitHub says the tag has no release. It waits up to
+  an hour for the required check of the tagged commit, a run that has not started
+  yet included, and counts only the check GitHub Actions sent. The retired-file
+  map comes from the last earlier version whose release has a manifest.
 - The nightly self-improvement cycle keeps a rotated spawn log until the record
   of its close is stored and closes it on the next run otherwise, puts its
   signing key in place only when the whole key is written, and counts the weeks
