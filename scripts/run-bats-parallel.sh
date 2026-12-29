@@ -38,7 +38,7 @@
 # daemon reaches the suite ONLY through this script and consumes only its exit code
 # (autoagent/daemon-apply.sh green-suite gate), so a python-stage failure becomes a
 # gate failure with no extra wiring. The ONE rc that is not a stage verdict is
-# TOOLCHAIN_PRECONDITION_RC, raised before stage 1 (rationale at the constant).
+# TOOLCHAIN_PRECONDITION_RC, which stands for no verdict (rationale at the constant).
 #
 # Every stage prints a banner carrying its DURATION, because that gate re-runs the
 # WHOLE runner once on a first failure (daemon-apply.sh green_gate_flaky_retry): the
@@ -73,16 +73,17 @@ readonly SCRIPTS_TEST_ROOT=scripts/test
 
 # The exit code RESERVED for a run that gives no verdict: a toolchain precondition
 # failure — a tool present but UNUSABLE, which is neither an absent binary nor a red
-# suite — or no heavy slot for the stages. Chosen outside every
-# rc a stage can fold into WORST_RC (pytest returns 1-5, bats and unittest 1) and
-# below the shell's 126+ band, so no suite can produce it. autoagent/daemon-apply.sh
+# suite — no heavy slot for the stages, or a run in the slot whose final rc is unsure
+# (run_in_heavy_slot). Chosen outside every rc a stage can fold into WORST_RC (pytest
+# returns 1-5, bats and unittest 1) and below the shell's 126+ band, so no suite can
+# produce it. autoagent/daemon-apply.sh
 # mirrors the value to pick its abort clause, and scripts/test/run-bats-parallel.bats
 # pins it, so a probe later moved into a folding position cannot promote it silently.
 readonly TOOLCHAIN_PRECONDITION_RC=17
 # TUNE: the longest wait for a heavy slot. A whole run outlasts a session's foreground call anyway, so the bound is
 # set for the unattended one: long enough for a few whole runs ahead in the line, short beside the day between cycles.
 readonly HEAVY_WAIT_SECS=3600
-# Internal first argument of the run in the slot; the second is the sign it leaves (run_in_heavy_slot).
+# Internal first argument of the run in the slot; the second is the folder it leaves as its sign (run_in_heavy_slot).
 readonly IN_SLOT_OPTION=--in-heavy-slot
 
 # The env autoagent/daemon-cycle.sh EXPORTS before daemon-apply.sh shells this runner,
@@ -217,24 +218,35 @@ probe_test_python() {
   exit "${TOOLCHAIN_PRECONDITION_RC}"
 }
 
+# exit_without_verdict — say why the run gives no verdict and exit with the rc reserved for that.
+# $1 = the reason
+exit_without_verdict() {
+  (printf 'run-bats-parallel: %s\n' "${1}") >&2 || true
+  exit "${TOOLCHAIN_PRECONDITION_RC}"
+}
+
 # run_in_heavy_slot — run this script again in a heavy slot of the machine and exit with that run's rc, or with
-# TOOLCHAIN_PRECONDITION_RC when no such run began. Returns only on an install without the helper: the stages then run
+# TOOLCHAIN_PRECONDITION_RC when it gave no verdict. Returns only on an install without the helper: the stages then run
 # without a slot. The helper knows a caller that stands in a slot already and starts the command at once.
-# Its own statuses for "nothing started" can equal a stage's, so the sign of the inner run tells the two apart.
+# Its own statuses for "nothing started" can equal a stage's, so the sign of the inner run tells the two apart. The
+# final rc in that sign has to match the one passed on: a red run whose rc got lost on the way must not read as green.
 run_in_heavy_slot() {
-  local wait_script="${SCRIPT_DIR}/ga-wait.sh" rc=0
+  local wait_script="${SCRIPT_DIR}/ga-wait.sh" rc=0 left_rc="" sign
   if [[ ! -x "${wait_script}" ]]; then
     printf 'run-bats-parallel: WARN — %s is not there or not executable; starting without a heavy slot\n' \
       "${wait_script}" >&2
     return 0
   fi
   SLOT_SIGN_DIR="$(mktemp -d -t run-bats-parallel-slot.XXXXXX)"
+  sign="${SLOT_SIGN_DIR}/began"
   "${wait_script}" run --max-wait "${HEAVY_WAIT_SECS}" heavy -- \
-    "${BASH}" "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" "${IN_SLOT_OPTION}" "${SLOT_SIGN_DIR}/began" || rc=$?
-  if [[ ! -e "${SLOT_SIGN_DIR}/began" ]]; then
-    (printf 'run-bats-parallel: no heavy slot (ga-wait.sh exit %s, rc %s) — the suite never ran; this is NOT a red suite\n' \
-      "${rc}" "${TOOLCHAIN_PRECONDITION_RC}") >&2 || true
-    rc="${TOOLCHAIN_PRECONDITION_RC}"
+    "${BASH}" "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" "${IN_SLOT_OPTION}" "${sign}" || rc=$?
+  if [[ ! -e "${sign}" ]]; then
+    exit_without_verdict "no heavy slot (ga-wait.sh exit ${rc}, rc ${TOOLCHAIN_PRECONDITION_RC}) — the suite never ran; this is NOT a red suite"
+  fi
+  left_rc="$(cat -- "${sign}/rc" 2>/dev/null || true)" # GA-ABSORB[handled@the comparison below]: no file reads as no rc
+  if [[ "${left_rc}" != "${rc}" ]]; then
+    exit_without_verdict "the run in the heavy slot left rc ${left_rc:-none}, ga-wait.sh passed on ${rc} (rc ${TOOLCHAIN_PRECONDITION_RC}) — the two do not match, so there is no verdict"
   fi
   exit "${rc}"
 }
@@ -265,11 +277,11 @@ raise_open_file_limit() {
 }
 
 main() {
-  local is_in_slot=0
+  local sign=""
   if [[ "${1:-}" == "${IN_SLOT_OPTION}" ]]; then
+    sign="${2:?}"
     # mkdir, not a redirect: a path given by hand is never emptied
-    mkdir -- "${2:?}"
-    is_in_slot=1
+    mkdir -- "${sign}"
   fi
 
   # Exported at main entry so EVERY child — bats, unittest, pytest and anything they
@@ -301,7 +313,7 @@ main() {
   probe_git_usable
   probe_test_python
   # Behind the probes, so an unusable toolchain is refused without a wait.
-  if ((is_in_slot == 0)); then run_in_heavy_slot; fi
+  if [[ -z "${sign}" ]]; then run_in_heavy_slot; fi
   raise_open_file_limit
 
   local job_count="${GA_HEAVY_JOBS:-}"
@@ -405,6 +417,8 @@ main() {
 
   printf 'run-bats-parallel: stages complete rc=%s (total %ss)\n' \
     "${WORST_RC}" "$((SECONDS - total_t0))" >&2
+  # left at the end alone, so a run cut short leaves no rc
+  if [[ -n "${sign}" ]]; then printf '%s\n' "${WORST_RC}" >"${sign}/rc"; fi
   exit "${WORST_RC}"
 }
 

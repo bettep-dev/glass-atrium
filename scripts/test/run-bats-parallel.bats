@@ -131,7 +131,8 @@ run_runner_expecting() {
 
 # Writes a stand-in for scripts/ga-wait.sh into the sandbox. It records each call, one line `slot` or `inside` and
 # the call's own words, and starts the command as the helper does: at once for a caller that stands in a slot, else
-# with the job count of a slot. STUB_WAIT_RC set = it ends with that status and starts nothing.
+# with the job count of a slot. STUB_WAIT_RC set = it ends with that status and starts nothing. STUB_WAIT_PASSES
+# set = it ends with that status after the command, whatever the command's own was.
 write_wait_stand_in() {
   cat >"${SANDBOX}/scripts/ga-wait.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -142,7 +143,9 @@ printf '%s %s\n' "${place}" "$*" >>"${STUB_LOG_DIR}/wait.log"
 while [[ "$1" != -- ]]; do shift; done
 shift
 [[ "${place}" == inside ]] || export STUB_IN_SLOT=1 GA_HEAVY_JOBS=2
-exec "$@"
+[[ -n "${STUB_WAIT_PASSES:-}" ]] || exec "$@"
+"$@"
+exit "${STUB_WAIT_PASSES}"
 STUB
   chmod +x "${SANDBOX}/scripts/ga-wait.sh"
 }
@@ -282,6 +285,8 @@ fi
 if [[ -n "${STUB_BATS_FAIL_ROOT:-}" && "${*: -1}" == "${STUB_BATS_FAIL_ROOT}" ]]; then
   exit 3
 fi
+# Ends the runner itself, whose shell starts each call, in the middle of stage 1.
+[[ -z "${STUB_BATS_ENDS_RUNNER:-}" ]] || kill -TERM "${PPID}"
 exit "${STUB_BATS_RC:-0}"
 STUB
 
@@ -912,6 +917,25 @@ STUB
     STUB_BATS_RC="${rc}" run_runner_expecting "${rc}" || return 1
     [[ "${stderr}" != *"no heavy slot"* ]] || {
       echo "stage rc ${rc} read as a missing slot: ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "(20b) a run in the slot whose own final rc is missing or not the one passed on ends on the reserved rc" {
+  write_wait_stand_in
+  local row name stage_rc is_cut passed left
+  # name | rc of stage 1 | 1 = ended in stage 1 | status the helper passes on | rc the run left
+  local rows=("a red run passed on as green|1||0|1" "a green run passed on as red|0||1|0" "a run cut short|0|1|0|none")
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name stage_rc is_cut passed left <<<"${row}"
+    STUB_BATS_RC="${stage_rc}" STUB_BATS_ENDS_RUNNER="${is_cut}" STUB_WAIT_PASSES="${passed}" \
+      run_runner_expecting 17 || {
+      echo "${name}"
+      return 1
+    }
+    [[ "${stderr}" == *"left rc ${left}, ga-wait.sh passed on ${passed} (rc 17)"*"no verdict"* ]] || {
+      echo "${name}: no line that names both: ${stderr}"
       return 1
     }
   done
