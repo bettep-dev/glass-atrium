@@ -237,3 +237,19 @@ ROWS
   wait_for_check
   is_run_gone || { echo "the first run did not end"; return 1; }
 }
+
+is_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+@test "a program the check bounds ends by itself when its guard is killed, under a caller that ignores the alarm" {
+  local program guard
+  perl -pi -e 's{^(readonly CHECK_ANSWER_S=).*}{${1}2}' "${CODE}/host-check-lib.sh"
+  # shellcheck disable=SC2016  # for the programs started here
+  run_deaf /bin/bash -p -c 'source "$0"; run_bounded /bin/bash -p -c "$1" "$2"' "${CODE}/host-check-lib.sh" 'echo "$$" >"$0"; exec sleep 60' "${ACCOUNT_HOME}/program" 3>&- &
+  wait_for 10 test -s "${ACCOUNT_HOME}/program" || { echo "nothing was started"; return 1; }
+  program="$(<"${ACCOUNT_HOME}/program")"
+  printf '%s\n' "${program}" >>"${ACCOUNT_HOME}/pids"
+  guard="$(ps -o ppid= -p "${program}")"
+  kill -KILL "${guard//[[:space:]]/}"
+  # its own alarm comes five seconds after the limit
+  wait_for 20 is_gone "${program}" || { echo "it lives on"; return 1; }
+}
