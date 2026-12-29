@@ -426,7 +426,9 @@ require_contained_release_keys() {
 # downgrade guard (before verify_bundle; nothing written)
 # version_is_older <a> <b> — rc 0 when a's dotted-numeric core is lower than b's,
 # rc 1 when it is not, rc 2 when either is not dotted-numeric (a suffix after `-` or
-# `+`, e.g. 1.0.0-test, is ignored for ordering). Builtins only, bash 3.2.
+# `+`, e.g. 1.0.0-test, is ignored for ordering). Builtins only, bash 3.2. Inline because the
+# bundle's spine_is_older_version is untrusted until verify_bundle; version-order-parity.bats
+# extracts this definition verbatim and holds the two to one table.
 version_is_older() {
   local a="${1%%[-+]*}" b="${2%%[-+]*}" i n x y
   local -a pa pb

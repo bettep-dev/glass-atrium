@@ -109,6 +109,9 @@
 #   --restore-editable-reset ID [--allow-live-moved]
 #                        restore the bodies request ID reset, and their base entries,
 #                        from that request's durable before-images.
+#   --allow-downgrade    apply a release older than the installed one (also
+#                        GA_ALLOW_DOWNGRADE=1). A headless run never holds this opt-in:
+#                        the flag is refused (exit 2) and the variable is not read.
 #   The four reset modes are operator-only: each takes the apply-lock and is refused
 #   with --headless (exit 2), so the web Update button can never stage a reset.
 #
@@ -141,7 +144,9 @@
 # migration drops or renames what the running monitor reads and is not the contract half of an
 # expand → contract pair whose expand half is installed (update_check_migration_contract) — caught
 # after verify, before the swap, nothing applied; ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1 applies
-# past it with a WARN.
+# past it with a WARN · 21 the release is older than the installed version and the run holds no downgrade
+# opt-in (update_refuse_downgrade) — caught right after the fetch, before any merge or staging, nothing
+# applied; the installer's exit 21 names the same refusal.
 # After an exit that leaves the files APPLIED (9, 11, 12, 15, 18) the next update repeats every
 # post-apply step (step 4b).
 # The record subcommand also exits 16, writing nothing, for a pending request, an
@@ -341,6 +346,8 @@ _update_job_id=""
 _update_job_final=0
 _update_target_version=""
 _update_script_dir=""
+# 1 → an older release may replace the installed one (update_set_downgrade_opt_in).
+_update_allow_downgrade=0
 
 # Agent EDITABLE-region merge (E4 / T19) run state. The merge lib dir + update
 # state dir are resolved once (update_main / the merge fn); the per-candidate
@@ -1562,6 +1569,28 @@ update_fetch_release() {
 
   tar -xzf "${bundle}" -C "${new_dir}" \
     || update_die "bundle extraction failed: ${bundle}"
+}
+
+# Refuse a release older than the install (exit 21) unless the run holds the downgrade opt-in. A version
+# without an order passes with a note, as in the installer; an install root without a manifest is one, never
+# a fresh install. Both versions are quoted for the log: a suffix the order ignores can hold any character.
+# $1 = the release's version · $2 = install root.
+update_refuse_downgrade() {
+  local release="$1" root="$2" installed refusal rc=0
+  installed="$(jq -r '.version // "unknown"' -- "${root}/manifest.json" 2>/dev/null || printf 'unknown')"
+  spine_is_older_version "${release}" "${installed}" || rc=$?
+  [[ "${rc}" -ne 1 ]] || return 0
+  printf -v release '%q' "${release}"
+  printf -v installed '%q' "${installed}"
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "Cannot order versions '${installed}' and '${release}' — downgrade check skipped."
+  elif [[ "${_update_allow_downgrade}" -eq 1 ]]; then
+    update_log "Downgrading ${root}: ${installed} -> ${release} (--allow-downgrade)."
+  else
+    refusal="The release (${release}) is older than the installed version (${installed}). No installed file was changed. To install it anyway, run \"glass-atrium update --allow-downgrade\" in a terminal."
+    update_job_fail "${refusal}"
+    update_die_code 21 "${refusal}"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -4368,6 +4397,8 @@ Usage:
   glass-atrium update --restore-editable-reset ID [--allow-live-moved]
                                          restore the bodies reset request ID landed, and their base
                                          entries; a body edited since is refused without the flag.
+  glass-atrium update --allow-downgrade  apply the release even when it is older than the installed
+                                         version (also GA_ALLOW_DOWNGRADE=1; never with --headless).
   glass-atrium update --render-oneshot   render the decoupled one-shot launchd plist, print its path (no writes elsewhere).
   glass-atrium update --help             show this help
 
@@ -4981,6 +5012,8 @@ update_run() {
   _update_modes_manifest="${manifest}"
   # Record the resolved release version on the job row (INSERT used a placeholder).
   update_job_set_version "$(jq -r '.version // "unknown"' "${manifest}" 2>/dev/null || printf 'unknown')"
+  # Downgrade guard — exit 21 ahead of every merge, the roster gate and the up-to-date return.
+  update_refuse_downgrade "${_update_target_version}" "${root}"
   update_heartbeat
 
   # Step 2.2 — hash check of the files the two merges read, which Step 4 never stages. It
@@ -5191,11 +5224,30 @@ update_check_reset_argv() {
   return 0
 }
 
+# Settle the run's downgrade opt-in; the web Update button's run is headless and never holds it. rc 1 after
+# naming a misplaced flag; the caller prints usage and exits 2. $1 = mode · $2 = flag given (0|1).
+update_set_downgrade_opt_in() {
+  local mode="$1" flag="$2"
+  if [[ "${flag}" -eq 1 && "${mode}" != 'run' ]]; then
+    update_log "--allow-downgrade is only valid with an update that applies a release"
+    return 1
+  fi
+  if [[ "${_update_headless}" -eq 1 ]]; then
+    [[ "${flag}" -eq 1 ]] || return 0
+    update_log "--allow-downgrade is refused with --headless — nothing was changed"
+    return 1
+  fi
+  if [[ "${flag}" -eq 1 || "${GA_ALLOW_DOWNGRADE:-}" == 1 ]]; then
+    _update_allow_downgrade=1
+  fi
+}
+
 update_main() {
   # Mode selection (entry-point invariance — CLI + web button both land here).
   # Default = the CLI apply; subflags select headless / restore / render-oneshot.
   local mode="run" restore_cycle="" arg
   local reset_reason="" reset_reason_given=0 reset_names="" reset_restore_id="" allow_live_moved=0
+  local allow_downgrade=0
   while [[ $# -gt 0 ]]; do
     arg="$1"
     case "${arg}" in
@@ -5259,6 +5311,10 @@ update_main() {
         allow_live_moved=1
         shift
         ;;
+      --allow-downgrade)
+        allow_downgrade=1
+        shift
+        ;;
       --)
         shift
         break
@@ -5274,7 +5330,8 @@ update_main() {
         ;;
     esac
   done
-  if ! update_check_reset_argv "${mode}" "${reset_reason}" "${reset_reason_given}" "${reset_names}" "${allow_live_moved}"; then
+  if ! update_check_reset_argv "${mode}" "${reset_reason}" "${reset_reason_given}" "${reset_names}" "${allow_live_moved}" \
+    || ! update_set_downgrade_opt_in "${mode}" "${allow_downgrade}"; then
     update_usage >&2
     return 2
   fi
