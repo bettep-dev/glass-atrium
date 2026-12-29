@@ -6,8 +6,8 @@
 # Storage:   <atrium_backup_dir>/glass_atrium-YYYYMMDD-HHMMSS.dump (custom -F c) — the
 #            directory is resolved by the shared ADR-6 resolver, never derived here.
 #            A dump gets this name only once pg_dump has finished; until then it ends in .partial.
-# Retention: keep 14 newest dumps; older ones moved to ~/.Trash/, or deleted for good
-#            on a computer that has no such folder.
+# Retention: keep 14 newest dumps and always the one this run made; older ones moved to
+#            ~/.Trash/, or deleted for good on Linux when the home has no such folder.
 #            The .partial file of a failed run holds no usable dump and is deleted.
 # Auth:      peer authentication via Unix socket (/tmp). Socket-only absolute —
 #            NEVER use -h, -p, or any TCP form. listen_addresses='' by design.
@@ -81,21 +81,30 @@ delete_partial() {
   if ga_guard_path "${PARTIAL_PATH}"; then rm -f -- "${PARTIAL_PATH:?}"; fi
 }
 
-# rotate_dump <dump> — to the trash folder, or deleted for good where nothing has that folder's name.
-# A trash folder that cannot take the dump is a failure, never a reason to delete.
+# is_trash_missing — true only on Linux, in a home of this user's own that can be searched.
+# A failed lookup looks like a missing folder → every other case counts as not known.
+is_trash_missing() {
+  # shellcheck disable=SC2312  # no answer is no "Linux"
+  [[ "$(uname -s)" == "Linux" ]] || return 1
+  [[ "${HOME}" == /* && -d "${HOME}" && -x "${HOME}" && -O "${HOME}" ]] || return 1
+  [[ ! -e "${TRASH_DIR}" && ! -L "${TRASH_DIR}" ]]
+}
+
+# rotate_dump <dump> — deleted for good where the trash folder is known to be missing, else moved there.
+# A move that fails is a failure, never a reason to delete.
 rotate_dump() {
   local dump="$1" base trash_target
   base="$(basename "${dump}")"
-  if [[ -e "${TRASH_DIR}" || -L "${TRASH_DIR}" ]]; then
-    trash_target="${TRASH_DIR}/${base}.$(date +%s)" # suffix → no collision with an earlier Trash entry
-    mv "${dump}" "${trash_target}" || return 1
-    log "rotated to trash: ${base} → ${trash_target}"
+  # shellcheck disable=SC2310  # pure predicates — nothing inside them for errexit to catch
+  if is_trash_missing; then
+    if ga_guard_path "${dump}"; then rm -f -- "${dump:?}"; fi
+    [[ ! -e "${dump}" ]] || return 1
+    log "no trash folder, deleted for good: ${base}"
     return 0
   fi
-  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-  if ga_guard_path "${dump}"; then rm -f -- "${dump:?}"; fi
-  [[ ! -e "${dump}" ]] || return 1
-  log "no trash folder, deleted for good: ${base}"
+  trash_target="${TRASH_DIR}/${base}.$(date +%s)" # suffix → no collision with an earlier Trash entry
+  mv "${dump}" "${trash_target}" || return 1
+  log "rotated to trash: ${base} → ${trash_target}"
 }
 
 # 1. Ensure backup directory exists. mkdir -p is idempotent.
@@ -170,6 +179,8 @@ if ((dump_total > RETAIN_COUNT)); then
   rotation_targets="$(printf '%s\n' "${all_dumps[@]}" | sort -r | awk -v keep="${RETAIN_COUNT}" 'NR>keep')"
   failed_count=0
   while IFS= read -r old_path; do
+    # a clock set back stamps this run's dump older than the window
+    [[ "${old_path}" != "${DUMP_PATH}" ]] || continue
     # shellcheck disable=SC2310  # each step inside checks its own status
     if ! rotate_dump "${old_path}"; then
       log "WARN: failed to rotate ${old_path} (continuing)"

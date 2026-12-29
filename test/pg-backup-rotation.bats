@@ -112,6 +112,12 @@ stub_failing() {
   chmod +x "${FAKE_BIN}/$1"
 }
 
+# stub_system <name> — the system the script runs on, by the name uname gives.
+stub_system() {
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$1" >"${FAKE_BIN}/uname"
+  chmod +x "${FAKE_BIN}/uname"
+}
+
 # run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
 # can move the backup dir unset or pinned: one left to the caller would rotate that caller's real dumps.
 # A library path that does not exist exercises the fallback arm.
@@ -161,8 +167,9 @@ run_backup() {
 
 # --- where an old dump goes, and what a rotation that fails says ---------------
 
-@test "a home without a trash folder keeps the newest 14 dumps and deletes the older ones for good" {
+@test "on Linux a home without a trash folder keeps the newest 14 dumps and deletes the older ones for good" {
   local kept
+  stub_system Linux
   rmdir -- "${TRASH_DIR}"
   seed_nightly "$((RETAIN_COUNT + 2))"
   seed_preuninstall
@@ -183,13 +190,75 @@ run_backup() {
   }
 }
 
+@test "where the trash folder is not known to be missing, no old dump is deleted and the run fails" {
+  local row name cause
+  local -a rows=(
+    'a Mac without the folder|mac'
+    'a broken link stands in its place|link'
+    'no home folder is named|unnamed'
+    'the named home folder does not exist|absent'
+    'the named home folder is no absolute path|relative'
+    'the home folder that holds it cannot be searched|closed'
+    'the named home folder belongs to someone else|foreign'
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" cause="${row##*|}"
+    FAKE_HOME="${SANDBOX}/${cause}"
+    # The dumps lie outside every home → a wrong home does not move them.
+    BACKUP_DIR="${SANDBOX}/${cause}-dumps"
+    printf '[paths]\nbackup_dir = "%s"\n' "${BACKUP_DIR}" >"${SANDBOX}/config.toml"
+    mkdir -- "${FAKE_HOME}"
+    stub_system Linux
+    case "${cause}" in
+      mac) stub_system Darwin ;;
+      link) ln -s "${SANDBOX}/nowhere" "${FAKE_HOME}/.Trash" ;;
+      unnamed) FAKE_HOME="" ;;
+      absent) FAKE_HOME="${SANDBOX}/nowhere" ;;
+      relative) FAKE_HOME="." ;;
+      closed)
+        [[ "$(id -u)" -ne 0 ]] || skip "root searches every folder and owns the foreign one; the rows before this passed"
+        mkdir -- "${FAKE_HOME}/.Trash" && chmod 600 "${FAKE_HOME}"
+        ;;
+      foreign) FAKE_HOME="/usr" ;;
+    esac
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    run_backup_with "${SANDBOX}/config.toml" "${GA}/scripts/lib/atrium-config.sh"
+    [[ "${cause}" != "closed" ]] || chmod 700 "${FAKE_HOME}"
+    # 16 seeds and today's dump
+    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + 3))" ]] || {
+      echo "${name}: $(count_nightly) dumps left, expected $((RETAIN_COUNT + 3)): ${output}"
+      return 1
+    }
+    [[ "${status}" -eq 1 ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "the dump a run has just made is kept when a clock set back stamps it older than the window" {
+  stub_system Linux
+  rmdir -- "${TRASH_DIR}"
+  seed_nightly "$((RETAIN_COUNT + 2))"
+  printf '#!/usr/bin/env bash\nprintf "20250101-000000\\n"\n' >"${FAKE_BIN}/date"
+  chmod +x "${FAKE_BIN}/date"
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  [[ -s "${BACKUP_DIR}/glass_atrium-20250101-000000.dump" && "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" ]] || {
+    echo "left: $(ls "${BACKUP_DIR}"); out=${output}"
+    return 1
+  }
+}
+
 @test "a rotation step that fails keeps the dumps it could not move and fails the run after the new dump is stored" {
   local row name cause want_left
   # name|cause|old dumps still there of the three past the window
   local -a rows=(
     'one dump cannot be moved|mv|1'
     'the dumps cannot be listed by age|sort|3'
-    'a broken link stands where the trash folder belongs|link|3'
     'no trash folder, and one dump cannot be deleted|rm|1'
   )
   for row in "${rows[@]}"; do
@@ -202,8 +271,7 @@ run_backup() {
     case "${cause}" in
       mv) mkdir -- "${TRASH_DIR}" && stub_failing mv 20260101 ;;
       sort) mkdir -- "${TRASH_DIR}" && stub_failing sort ;;
-      link) ln -s "${SANDBOX}/nowhere" "${TRASH_DIR}" ;;
-      rm) stub_failing rm 20260101 ;;
+      rm) stub_system Linux && stub_failing rm 20260101 ;;
     esac
     seed_nightly "$((RETAIN_COUNT + 2))"
     run_backup
