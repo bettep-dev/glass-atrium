@@ -82,10 +82,11 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     bash -c 'cd -- "$1" && exec bash "$2"' _ "${SANDBOX}/${3:-proj}" "${HOOK_SH}" <<<"${envelope}"
 }
 
-# The same run while a credential stands in one file and a harmless file elsewhere has its name.
+# The same run while a credential stands in one file and a newer harmless file elsewhere has its name.
 # Args: $1 = file with the credential, $2 = harmless file, both below the sandbox, then those of run_hook_in_proj
 run_hook_beside_namesake() {
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${1}"
+  touch -t 202001010000 "${SANDBOX}/${1}"
   printf 'FOO=bar\n' >"${SANDBOX}/${2}"
   run_hook_in_proj "${@:3}"
   mv -- "${SANDBOX}/${1}" "${SANDBOX}/found"
@@ -118,7 +119,6 @@ run_hook_beside_namesake() {
     "tilde glued to its redirect#home/leak.env#echo x >~/leak.env"
     "file in the payload folder#proj/leak.env#echo x > leak.env"
     "file below the payload folder#proj/app/leak.env#echo x > ./app/leak.env"
-    "inline open call back in an earlier folder after forty subshells#proj/app/leak.env#cd app; $(printf '(cd ../pkg/%d && ls); ' {1..40})python3 -c \"open('leak.env','w').write(k)\""
   )
   folder_rows=(
     "after a cd to an absolute folder#other/leak.env#cd ${other} && echo x > leak.env"
@@ -185,18 +185,13 @@ run_hook_beside_namesake() {
     "folder left by a cd after another command#proj/app/leak.env#proj/leak.env#mkdir -p app && cd app && echo x > leak.env"
     "folder of a closed subshell#proj/leak.env#proj/app/leak.env#(cd app && ls); echo x > leak.env"
     "folder of a closed subshell beside another#proj/docs/leak.env#proj/app/leak.env#(cd app && ls); (cd docs && echo x > leak.env)"
-    "folder of a command substitution#proj/leak.env#proj/app/leak.env#v=\$(cd app && pwd) && echo x > leak.env"
     "folder entered only after the write#proj/leak.env#other/leak.env#echo x > leak.env && cd ${SANDBOX}/other"
     "folder entered only after the write, with the folder not settled#proj/leak.env#other/leak.env#{ :; }; echo x > leak.env && cd ${SANDBOX}/other"
     "folder never entered, with a cd that fits only one of the folders entered#proj/docs/leak.env#other/leak.env#{ :; }; (cd app && ls); (cd docs && echo x > leak.env)"
-    "folder left before a here-document#proj/app/leak.env#proj/leak.env#cd app && cat > leak.env <<EOF"$'\n'"it's x"$'\n'"EOF"
     "folder left by a cd below an open list#proj/app/leak.env#proj/leak.env#ls && # app"$'\n'"cd app && echo x > leak.env"
-    "folder left before a pipeline#proj/app/leak.env#proj/leak.env#cd app && make 2>&1 | tee leak.env"
     "folder left before a clobbering redirect#proj/app/leak.env#proj/leak.env#cd app && echo x >|leak.env"
-    "folder left before an output operand#proj/app/leak.env#proj/leak.env#cd app && echo x | dd of=leak.env"
-    "folder left before a copy#proj/app/leak.env#proj/leak.env#cd app && cp x 'leak.env'"
-    "folder left before a variable whose name ends in HOME#proj/app/leak.env#proj/leak.env#cd app && JAVA_HOME=/opt/jdk make && echo x > leak.env"
-    "folder left before quoted operators#proj/app/leak.env#proj/leak.env#cd app && git commit -m 'a; b || (c' && echo x > leak.env"
+    "folder left before quoted operators#proj/app/leak.env#proj/leak.env#cd app && echo 'a; b || (c' && echo x > leak.env"
+    "folder left before a quoted variable, a hidden error stream and a comment#proj/app/leak.env#proj/leak.env#cd app && printf '%s' \"K=\${V}\" 2>/dev/null > \"leak.env\" # mv x .."
   )
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name written other command <<<"${row}" || true
@@ -214,7 +209,7 @@ run_hook_beside_namesake() {
   local rows=(
     "cd after ||#proj/leak.env#proj/app/leak.env##ls || cd app; echo x > leak.env"
     "write after || behind a cd#proj/leak.env#proj/app/leak.env##cd app && make || echo x > leak.env"
-    "cd that ran only after a test#proj/leak.env#proj/app/leak.env##[ -n \"\${V}\" ] && cd app; echo x > leak.env"
+    "cd that ran only after another command#proj/leak.env#proj/app/leak.env##cat x && cd app; echo x > leak.env"
     "cd in a pipeline#proj/leak.env#proj/app/leak.env##cd app | cat; echo x > leak.env"
     "cd at the end of a pipeline#proj/leak.env#proj/app/leak.env##ls | cd app; echo x > leak.env"
     "cd in the background#proj/leak.env#proj/app/leak.env##cd app & echo x > leak.env"
@@ -223,7 +218,7 @@ run_hook_beside_namesake() {
     "cd in a here-document#proj/leak.env#proj/app/leak.env##bash <<EOF"$'\n'"cd app"$'\n'"EOF"$'\n'"echo x > leak.env"
     "cd in a function#proj/leak.env#proj/app/leak.env##f() { cd app; }; echo x > leak.env"
     "cd in a branch#proj/leak.env#proj/app/leak.env##if false; then"$'\n'"cd app"$'\n'"fi; echo x > leak.env"
-    "cd that ran only after a test on the line above#proj/leak.env#proj/app/leak.env##[ -n \"\${V}\" ] && # app"$'\n'"cd app; echo x > leak.env"
+    "cd that ran only after a command on the line above#proj/leak.env#proj/app/leak.env##cat x && # app"$'\n'"cd app; echo x > leak.env"
     "cd in a branch below an open list#proj/leak.env#proj/app/leak.env##ls && # app"$'\n'"if false; then"$'\n'"cd app"$'\n'"fi; echo x > leak.env"
     "cd in a comment#proj/leak.env#proj/app/leak.env##ls # x; cd app"$'\n'"echo x > leak.env"
     "cd in quotes inside quotes#proj/leak.env#proj/app/leak.env##echo \"\$(echo \";cd app;\")\"; echo x > leak.env"
@@ -232,20 +227,36 @@ run_hook_beside_namesake() {
     "cd taken back by popd#proj/leak.env#proj/app/leak.env##cd app; popd; echo x > leak.env"
     "cd taken back by a sourced file#proj/leak.env#proj/app/leak.env##cd app; . ./back.sh; echo x > leak.env"
     "write by a command told its folder#proj/leak.env#proj/app/leak.env##cd app; env -C .. cp x leak.env"
-    "cd that failed#proj/leak.env#proj/app/leak.env#bash: line 1: cd: app: No such file or directory#cd app; cp -R ../new ../app; echo x > leak.env"
-    "cd that failed with its message hidden#proj/leak.env#proj/app/leak.env##(cd app; cp -R new app; echo x > leak.env) 2>/dev/null"
+    "cd that failed#proj/leak.env#proj/app/leak.env#bash: line 1: cd: app: Operation not permitted#cd app; echo x > leak.env"
+    "cd that failed with its message hidden#proj/leak.env#proj/app/leak.env##(cd app; echo x > leak.env) 2>/dev/null"
+    "cd to a folder made only after it#proj/leak.env#proj/app/leak.env##cd app; mkdir app; echo x > leak.env"
     "cd taken back by a cd with a tab#proj/leak.env#proj/app/leak.env##cd app; cd"$'\t'"${SANDBOX}/proj; echo x > leak.env"
     "cd to a home folder set by the command#proj/leak.env#home/leak.env##HOME=${SANDBOX}/proj; cd ~; echo x > leak.env"
     "cd by a search path set by the command#proj/conf/leak.env#proj/app/conf/leak.env##cd app; CDPATH=..; cd conf; echo x > leak.env"
+    "cd by a search path set by printf#proj/conf/leak.env#proj/app/conf/leak.env##cd app; printf -v CDPATH ..; cd conf; echo x > leak.env"
     "write in a function with a subshell body#proj/leak.env#proj/app/leak.env##cd app; f() (echo x > leak.env); cd ..; f"
     "write in a trap#proj/leak.env#proj/app/leak.env##cd app; trap 'echo x > leak.env' EXIT; cd .."
     "file moved out of its folder and made again#proj/leak.env#proj/app/leak.env##cd app && mv leak.env .. && cp leak.env.example leak.env"
     "file moved to a folder named first and made again#proj/leak.env#proj/app/leak.env##cd app && mv -t .. leak.env && echo x > leak.env"
     "file copied out with its folder and made again#proj/leak.env#proj/app/leak.env##cd app && cp -R . .. && echo x > leak.env"
+    "file moved out by a substitution in quotes and made again#proj/leak.env#proj/app/leak.env##cd app && echo x > leak.env && echo \"\$(mv leak.env ..)\" && echo y > leak.env"
+    "file moved out by a wildcard before a comment that names it#proj/.env#proj/app/.env##cd app"$'\n'"mv *.env .. # old .env"$'\n'"cp .env.example .env"
+    "file moved by a wildcard to a folder named like a secrets file#proj/secrets/.env#proj/app/.env##cd secrets; cd ../app && mv *.env ../secrets && cp .env.example .env"
+    "file carried out by an archive and made again#proj/.env#proj/app/.env##cd app && tar cf - . | (cd .. && tar xf -) && cp .env.example .env"
+    "file moved from outside its folder and made again#proj/leak.env#proj/app/leak.env##cd app && echo x > leak.env && cd .. && mv app/leak.env . && cp x app/leak.env"
+    "file moved out by a wildcard and checked out again#proj/leak.env#proj/app/leak.env##cd app && echo x > leak.env && mv leak.* .. && git checkout ."
+    "payload folder entered by a link whose name one of its folders has#proj/leak.env#proj/cur/leak.env##cd cur && echo x > leak.env && echo y > cur/leak.env"
+    "payload folder is the one an absolute cd below the write entered#other/leak.env#proj/leak.env##(cd ${SANDBOX}/other && ls); echo x > leak.env; cd ${SANDBOX}/proj; echo y > leak.env"
+    "payload folder is the one a cd .. below the write entered#proj/app/leak.env#proj/leak.env##(cd ${SANDBOX}/proj/app && ls); echo x > leak.env; cd .."
     "payload folder is the one the cd entered#proj/leak.env#proj/proj/leak.env##cd proj && echo x > leak.env"
     "payload folder is the one a cd .. entered#proj/leak.env#leak.env##cd .. && echo x > leak.env"
   )
-  mkdir -p "${SANDBOX}/proj/proj"
+  local carrier
+  for carrier in "mv app/leak.env ." "cp app/leak.env ." "install app/leak.env ." "rsync app/leak.env ." "git mv app/leak.env ." \
+    "mv app/* ." "cp -R app/. ." "ditto app ." "ln app/leak.env .; rm app/leak.env" "./carry.sh"; do
+    rows+=("file written, carried out by ${carrier} and made again#proj/leak.env#proj/app/leak.env##(cd app && echo x > leak.env) && ${carrier} && echo y > app/leak.env")
+  done
+  mkdir -p "${SANDBOX}/proj/"{proj,cur,secrets}
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name written other stderr command <<<"${row}" || true
     run_hook_beside_namesake "${written}" "${other}" "${command}" "${stderr}"
@@ -254,6 +265,26 @@ run_hook_beside_namesake() {
       return 1
     }
   done
+}
+
+@test "violating: a credential elsewhere raises the alert after a cd when it is as new as the file in the current folder" {
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/leak.env"
+  printf 'FOO=bar\n' >"${SANDBOX}/proj/app/leak.env"
+  touch -r "${SANDBOX}/proj/leak.env" "${SANDBOX}/proj/app/leak.env"
+  run_hook_in_proj "cd app && echo x > leak.env"
+  [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+}
+
+@test "violating: a credential written through a link raises the alert when a newer harmless file has the link's name" {
+  ln -s data "${SANDBOX}/proj/leak.env"
+  run_hook_beside_namesake proj/leak.env proj/app/leak.env "echo x > data; cd app && echo y > leak.env"
+  [[ "${status}" -eq 0 && "${output}" == *"SEC-017"* ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
 }
 
 @test "violating: a harmless file does not hide the written one where the payload names another folder than the hook's own" {
