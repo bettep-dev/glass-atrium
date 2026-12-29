@@ -1587,7 +1587,7 @@ update_refuse_downgrade() {
   elif [[ "${_update_allow_downgrade}" -eq 1 ]]; then
     update_log "Downgrading ${root}: ${installed} -> ${release} (--allow-downgrade)."
   else
-    refusal="The release (${release}) is older than the installed version (${installed}). Nothing was changed. To install it anyway, run the update with --allow-downgrade."
+    refusal="The release (${release}) is older than the installed version (${installed}). No installed file was changed. To install it anyway, run \"glass-atrium update --allow-downgrade\" in a terminal."
     update_job_fail "${refusal}"
     update_die_code 21 "${refusal}"
   fi

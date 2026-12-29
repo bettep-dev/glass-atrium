@@ -454,9 +454,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Fixed
 
 - `glass-atrium update` refuses a release older than the installed version before any
-  file changes (exit 21) and names both versions; `--allow-downgrade` or
-  `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard never
-  applies an older release, and its job row carries the reason.
+  installed file changes (exit 21) and names both versions; `--allow-downgrade` or
+  `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
+  opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - An agent-file improvement whose apply is stopped in the middle is undone byte

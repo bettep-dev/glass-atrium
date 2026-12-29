@@ -4404,7 +4404,7 @@ run_downgrade_update() {
     bash "${SKILL}" "$@"
 }
 
-DOWNGRADE_REFUSAL="The release (1.0.0) is older than the installed version (2.0.0). Nothing was changed. To install it anyway, run the update with --allow-downgrade."
+DOWNGRADE_REFUSAL='The release (1.0.0) is older than the installed version (2.0.0). No installed file was changed. To install it anyway, run "glass-atrium update --allow-downgrade" in a terminal.'
 
 @test "a release older than the install changes no file and ends with its own status, unless the run asks for it" {
   # name | installed version | GA_ALLOW_DOWNGRADE | flag | release files differ | want status | stderr needle
