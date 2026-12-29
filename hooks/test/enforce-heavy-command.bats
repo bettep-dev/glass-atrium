@@ -170,6 +170,25 @@ assert_judged() {
     'nothing@@'
 }
 
+@test "a heavy command counts behind the same starters as a listing judged by process_listing.py" {
+  local row form expected listing verdict
+  for row in '0|CI=1 %' '0|if ! %; then exit 1; fi' '0|command -p %' '1|command -v %' '1|command -pV %' \
+    '0|sudo -u build %' '0|timeout -k 5 60 %' '0|env CI=1 %' '0|xargs -n 1 %' '0|eval "%"' '0|watch -n 5 %' \
+    '0|bash -lc "%" name' '1|bash -lc : %' '0|bash --rcfile x %' '0|bash -s name <<EOF'$'\n''%'$'\n''EOF' \
+    '1|bash x.sh <<EOF'$'\n''%'$'\n''EOF' '0|ga-wait.sh run build -- %' '0|bash ga-wait.sh run --max-wait 60 build -- %' \
+    '1|ga-wait.sh run build %' '1|ga-wait.sh list -- %' '1|echo %'; do
+    expected="${row%%|*}" form="${row#*|}"
+    listing="$(python3 -I -S "${JUDGE%/*}/process_listing.py" <<<"${form//%/ps aux}")"
+    verdict=1
+    [[ -z "${listing}" ]] || verdict=0
+    [[ "${verdict}" -eq "${expected}" ]] || {
+      echo "${form}: process_listing.py answers [${listing}], wanted status ${expected}"
+      return 1
+    }
+    assert_judged "${expected}" "${form}@@${form//%/npm test}" || return 1
+  done
+}
+
 @test "the list of config.toml stands in place of the template's" {
   local row name line command answer
   set_machine strained
