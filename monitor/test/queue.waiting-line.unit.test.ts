@@ -68,10 +68,10 @@ function writeScript(body: string, filePath = path.join(WORK_DIR, `listing-${(sc
 
 const getListingBody = (text: string): string => `cat <<'LISTING'\n${text}LISTING`;
 
-/** A stand-in that notes each of its calls. */
+/** A stand-in that notes each of its calls; `$call` in its body is the number of the one that runs. */
 function writeCounted(body: string): { scriptPath: string; getCallCount: () => number } {
   const callsPath = path.join(WORK_DIR, `calls-${scriptCount}`);
-  const scriptPath = writeScript(`echo call >> '${callsPath}'\n${body}`);
+  const scriptPath = writeScript(`echo call >> '${callsPath}'\ncall=$(grep -c . '${callsPath}')\n${body}`);
   return { scriptPath, getCallCount: () => (existsSync(callsPath) ? readFileSync(callsPath, "utf8").trim().split("\n").length : 0) };
 }
 
@@ -266,6 +266,32 @@ describe("a raise", () => {
     assert.equal(getCallCount(), 3);
   });
 
+  test("is in every answer after it, though a listing begun before it ends behind it", async () => {
+    const endPath = path.join(WORK_DIR, "second-call-may-end");
+    const { scriptPath, getCallCount } = writeCounted(
+      `while [ "$call" = 2 ] && [ ! -e '${endPath}' ]; do sleep 0.02; done\ncat <<LISTING\n${WAITING.replace("project=harbor", "project=call-$call")}LISTING`,
+    );
+    const provider = new WaitingLineProvider(scriptPath);
+    const raise = provider.putRaise(RAISED);
+    // refused at the end of the look both share → its read begins before the raise is written
+    const during = provider.putRaise({ ...RAISED, since: SINCE.third }).then(() => assert.fail("raised"), () => provider.getLineOrThrow());
+    await raise;
+    const behind = provider.getLineOrThrow();
+    writeFileSync(endPath, "");
+    const lines = [await during, await behind, await provider.getLineOrThrow()];
+    assert.deepEqual([lines.map(({ waiting }) => waiting[0]?.project), getCallCount()], [["call-3", "call-3", "call-3"], 3]);
+  });
+
+  test("a refused one is gone from the next read, whatever answer was kept", async () => {
+    const listingPath = path.join(WORK_DIR, "changing-listing");
+    const provider = new WaitingLineProvider(writeScript(`cat '${listingPath}'`));
+    writeFileSync(listingPath, WAITING);
+    await provider.getLineOrThrow();
+    writeFileSync(listingPath, HOLDER);
+    await assert.rejects(provider.putRaise(RAISED), { code: "not_waiting" });
+    assert.deepEqual((await provider.getLineOrThrow()).waiting, []);
+  });
+
   const gone = [
     { name: "one that began to wait at another time", target: { ...RAISED, since: SINCE.third } },
     { name: "one that waits for another lock", target: { ...RAISED, lock: "release" } },
@@ -302,6 +328,7 @@ describe("a raise", () => {
     { name: "a name that leads out of the folder", listing: WAITING.replace("0000000007-811", "../../0000000007-811") },
     { name: "an entry without its process's start", listing: WAITING.replace("start=Tue_Dec_29_14:09:00_2026", "start=") },
     { name: "an entry without a name", listing: WAITING.replace("entry=0000000007-811\n", "") },
+    { name: "a raise of another entry that no later time can pass", listing: WAITING.replace("raised=1798006776123", "raised=9999999999999999") },
   ];
   for (const { name, listing } of unwritable) {
     test(`${name} is an error, and nothing is written`, async () => {
@@ -345,6 +372,15 @@ describe("a raise", () => {
         [403, "not_page_origin"], [403, "not_page_origin"], [400, "invalid_input"], [400, "invalid_input"],
       ]);
       assert.deepEqual(readdirSync(entriesPath), []);
+    });
+
+    test("the longest name the page shows is taken, and one character more is refused", async () => {
+      // two UTF-16 units each
+      app = await buildApp(getListingBody(WAITING.replace("project=atrium", `project=${"𠮷".repeat(300)}`)));
+      const line = (await app.inject({ method: "GET", url: URL_PATH, headers: PAGE })).json() as WaitingLine;
+      const project = line.waiting[1]?.project;
+      const answers = [await press({ ...RAISED, project }), await press({ ...RAISED, project: `${project}x` })];
+      assert.deepEqual(answers.map(({ status }) => status), [200, 400]);
     });
 
     test("no audit row, no raise", async (t) => {
@@ -409,12 +445,35 @@ describe("the repository's own script", () => {
     await assert.rejects(provider.putRaise(orchard), { code: "not_waiting" });
     assert.deepEqual(getShown(await provider.getLineOrThrow()), [HOLDERS, [["demo", 1, "meadow"], ["demo", 2, "harbor"]]]);
   });
+
+  test("a raise goes ahead of the latest one the script reads or is refused, and never stands behind it unsaid", async () => {
+    await start("atrium", ["sleep", "60"], ({ holders }) => holders.length === 1);
+    await start("harbor", ["true"], ({ waiting }) => waiting.length === 1);
+    const { line } = await start("meadow", ["true"], ({ waiting }) => waiting.length === 2);
+    const [harbor, meadow] = line.waiting;
+    assert.ok(harbor && meadow);
+    const entries = { harbor: (await provider.putRaise(harbor)).entry, meadow: (await provider.putRaise(meadow)).entry };
+
+    for (const digits of [14, 15, 16]) {
+      setRaised(entries.harbor, "9".repeat(digits));
+      setRaised(entries.meadow, "1");
+      const isRefused = await provider.putRaise(meadow).then(() => false, (error: unknown) => error instanceof QueueEnvironmentError);
+      const { waiting } = await provider.getLineOrThrow();
+      assert.equal(waiting[0]?.project, isRefused ? "harbor" : "meadow", `behind a raise of ${digits} digits`);
+    }
+  });
 });
 
 /** The line folder under the home folder of the moment, which has to be one of this file's. */
 function getLinePath(): string {
   assert.ok(os.homedir().startsWith(WORK_DIR), "the home folder is not the test's own");
   return path.join(os.homedir(), ".glass-atrium", "data", "ga-waiting-line");
+}
+
+/** Gives an entry's raise another time, as no act of the monitor would. */
+function setRaised(entry: string, raised: string): void {
+  const raisePath = path.join(getLinePath(), "entries", `raise-${entry}`);
+  writeFileSync(raisePath, readFileSync(raisePath, "utf8").replace(/raised=.*/, `raised=${raised}`));
 }
 
 /** A home folder of the test's own → the user's line is neither read nor written. */

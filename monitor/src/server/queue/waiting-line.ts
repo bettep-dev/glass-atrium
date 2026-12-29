@@ -19,8 +19,10 @@ import { getCwdSegments } from "./cwd-tail.js";
 import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
 import { getDisplayText } from "./prompt-target.js";
 
-/** TIMEOUT_MS: one call, start to end · KEPT_MS: how long an answer serves later reads · NAME_LENGTH: code points a shown name has at most. */
-const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000, STDOUT_BYTES: 1024 * 1024, NAME_LENGTH: 64 } as const;
+/** Code points a shown name has at most → a raise names no longer one. */
+export const LINE_NAME_MAX = 64;
+/** TIMEOUT_MS: one call, start to end · KEPT_MS: how long an answer serves later reads. */
+const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000, STDOUT_BYTES: 1024 * 1024 } as const;
 /** Below the home folder the listing is called with. */
 const LINE_FOLDER = path.join(".glass-atrium", "data", "ga-waiting-line");
 
@@ -57,7 +59,7 @@ export interface RaisedEntry {
 }
 
 // a word of the owner's setting may hold a path → its last part alone leaves the server
-const shownName = z.string().transform((text) => getDisplayText(getCwdSegments(text).at(-1) ?? "", LISTING.NAME_LENGTH));
+const shownName = z.string().transform((text) => getDisplayText(getCwdSegments(text).at(-1) ?? "", LINE_NAME_MAX));
 const common = { lock: shownName.refine((name) => name !== ""), project: shownName.transform((name) => name || null), since: z.iso.datetime() };
 // every other field of a record, its process and its file among them, is dropped here
 const recordSchema = z.discriminatedUnion("state", [
@@ -65,8 +67,15 @@ const recordSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("damaged"), lock: common.lock }).transform((record) => ({ ...record, project: null, since: null })),
   z.object({ state: z.literal("waiting"), ...common, place: z.coerce.number().int().positive() }),
 ]);
-// a waiting record as a raise needs it, never answered; the name becomes part of a path → digits and one hyphen alone
-const raisableSchema = z.object({ ...common, entry: z.string().regex(/^\d{10}-[1-9]\d{0,8}$/), start: z.string().min(1), raised: z.coerce.number() });
+// a waiting record as a raise needs it, never answered
+const raisableSchema = z.object({
+  ...common,
+  // becomes part of a path → digits and one hyphen alone
+  entry: z.string().regex(/^\d{10}-[1-9]\d{0,8}$/),
+  start: z.string().min(1),
+  // a safe integer → the next one up is exact and one the script still reads; past it a raise is refused, never written to be ignored
+  raised: z.coerce.number().int(),
+});
 type RaisableEntry = z.infer<typeof raisableSchema>;
 
 /** The script under an install's root. */
@@ -78,6 +87,8 @@ export function getWaitScriptPath(gaRoot: string): string {
 export class WaitingLineProvider {
   private readonly kept: TtlCache<WaitingLine, []>;
   private running: Promise<string> | null = null;
+  /** The listing that ran while a raise was written: it may lack the raise → it answers nobody. */
+  private outdated: Promise<string> | null = null;
 
   constructor(
     private readonly scriptPath: string,
@@ -87,7 +98,7 @@ export class WaitingLineProvider {
   }
 
   /**
-   * A kept answer, the one a running call brings, or that of a new call; a failure is not kept.
+   * A kept answer, the one a running call brings, or that of a new call, none begun before the last raise; a failure is not kept.
    * @throws QueueEnvironmentError when the script fails, is late or prints another shape → never an empty line in its place
    */
   async getLineOrThrow(): Promise<WaitingLine> {
@@ -101,23 +112,33 @@ export class WaitingLineProvider {
    */
   async putRaise(target: LineTarget): Promise<RaisedEntry> {
     const entries = await this.readOrThrow(getRaisableEntries);
-    const entry = entries.filter(({ lock, project, since }) => lock === target.lock && project === target.project && since === target.since).at(-1);
-    if (entry === undefined) throw new QueueRequestError(409, "not_waiting", "this entry is no longer waiting");
-    // a clock that was set back would put this raise behind an earlier one
-    await createRaiseOrThrow(entry, Math.max(Date.now(), ...entries.map(({ raised }) => raised + 1)));
-    this.kept.reset();
-    return { lock: entry.lock, entry: entry.entry };
+    try {
+      const entry = entries.filter(({ lock, project, since }) => lock === target.lock && project === target.project && since === target.since).at(-1);
+      if (entry === undefined) throw new QueueRequestError(409, "not_waiting", "this entry is no longer waiting");
+      // a clock that was set back would put this raise behind an earlier one
+      await createRaiseOrThrow(entry, Math.max(Date.now(), ...entries.map(({ raised }) => raised + 1)));
+      this.outdated = this.running;
+      return { lock: entry.lock, entry: entry.entry };
+    } finally {
+      // a refusal too: the kept answer still shows the call that is gone
+      this.kept.reset();
+    }
   }
 
   private async readOrThrow<T>(getParsed: (text: string) => T): Promise<T> {
-    this.running ??= getListingText(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
-      this.running = null;
-    });
     try {
-      return getParsed(await this.running);
+      return getParsed(await this.getTextOrThrow());
     } catch (error) {
       throw new QueueEnvironmentError("the waiting line could not be read", { cause: error });
     }
+  }
+
+  private async getTextOrThrow(): Promise<string> {
+    const listing = (this.running ??= getListingText(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
+      this.running = null;
+    }));
+    const text = await listing;
+    return listing === this.outdated ? this.getTextOrThrow() : text;
   }
 }
 
