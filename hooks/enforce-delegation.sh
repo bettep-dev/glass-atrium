@@ -284,17 +284,27 @@ is_harness_settings() {
   fi
   is_trust_place "${1}"
 }
+# Whether the path is one of the given places of a home of HARNESS_HOMES, or below it.
+# Args: $1=lowercased path  $2...=places below the home, lowercased.
+is_in_home() {
+  local path="${1}/" home place
+  shift
+  for home in "${HARNESS_HOMES[@]}"; do
+    for place in "$@"; do
+      [[ "${path}" == "${home}/${place}"/* ]] && return 0
+    done
+  done
+  return 1
+}
 # The project-tools trust file, the approval-lookup port pin and the integrity verdict dir: where this hook's data root
-# has them, and below every home of HARNESS_HOMES, because a project's settings can move HOME and the data root while
-# the reader of the integrity dir asks the account database. Args: $1=lowercased path.
+# has them, and in every home, because a project's settings can move the data root too. Args: $1=lowercased path.
 is_trust_place() {
-  local place home
+  local place
   for place in "${HOOK_PROJECT_TOOLS_TRUST}" "${HOOK_MONITOR_PORT_PIN}" "${HOOK_INTEGRITY_DIR}"; do
     [[ "${1}/" == "$(lowercase "${place}")"/* ]] && return 0
     place="$(lowercase "${place#"${HOOK_DATA_DIR}/"}")"
-    for home in "${HARNESS_HOMES[@]}"; do
-      [[ "${1}/" == "${home}/.glass-atrium/data/${place}"/* ]] && return 0
-    done
+    # shellcheck disable=SC2310  # predicate call
+    is_in_home "${1}" ".glass-atrium/data/${place}" && return 0
   done
   return 1
 }
@@ -306,28 +316,18 @@ is_line_store() {
 # The switch and keys for answering a permission prompt from the Queue page: the administrator's folder and the
 # account's half, as hooks/lib/permission-answer.sh reads them. Args: $1=lowercased path.
 is_answer_settings() {
-  local home
-  for home in "${HARNESS_HOMES[@]}"; do
-    case "${1}/" in
-      /etc/glass-atrium/* | /private/etc/glass-atrium/* | "${home}"/.glass-atrium/data/queue-answer/*) return 0 ;;
-      *) : ;;
-    esac
-  done
-  return 1
+  case "${1}/" in
+    /etc/glass-atrium/* | /private/etc/glass-atrium/*) return 0 ;;
+    *) is_in_home "${1}" .glass-atrium/data/queue-answer ;;
+  esac
 }
 # The live harness code: the hooks, what they and the glass-atrium command load, and the monitor that shows the owner
 # a waiting prompt. Whole folders, because an agent that may edit one guard opens the rest first.
 # Args: $1=lowercased path.
 is_harness_code() {
-  local home config_dir
-  for home in "${HARNESS_HOMES[@]}"; do
-    case "${1}/" in
-      "${home}"/.claude/hooks/* | "${home}"/.glass-atrium/hooks/* | "${home}"/.glass-atrium/lib/* | \
-        "${home}"/.glass-atrium/scripts/lib/* | "${home}"/.glass-atrium/monitor/* | \
-        "${home}"/.glass-atrium/glass-atrium/*) return 0 ;;
-      *) : ;;
-    esac
-  done
+  local config_dir
+  # shellcheck disable=SC2310  # predicate call
+  is_in_home "${1}" .claude/hooks .glass-atrium/{hooks,lib,scripts/lib,monitor,glass-atrium} && return 0
   for config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
     if [[ "${1}/" == "${config_dir}"/hooks/* ]]; then return 0; fi
   done
@@ -335,14 +335,7 @@ is_harness_code() {
 }
 # Args: $1=lowercased path.
 is_delegated_tree() {
-  local home
-  for home in "${HARNESS_HOMES[@]}"; do
-    case "${1}/" in
-      "${home}"/.glass-atrium/rules/* | "${home}"/.glass-atrium/scoped/* | "${home}"/.glass-atrium/scripts/*) return 0 ;;
-      *) : ;;
-    esac
-  done
-  return 1
+  is_in_home "${1}" .glass-atrium/{rules,scoped,scripts}
 }
 # macOS mounts the volume of the home folders under /System/Volumes/Data as well, and no symlink says so: a path
 # there is judged a second time without that prefix.
