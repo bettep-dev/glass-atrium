@@ -19,6 +19,11 @@ def add_pids(*pids):
         f.write("".join(f"{pid}\n" for pid in pids))
 
 
+def get_text(name):
+    with open(f"{HERE}/{name}") as f:
+        return f.read()
+
+
 def add_question(profile):
     with open(f"{HERE}/asked", "a") as f:
         f.write(f"{' '.join(sys.argv[1:])} {profile} {os.getcwd()}\n")
@@ -44,7 +49,7 @@ def get_option(name):
 
 def add_entry(record, message, version):
     """The call's entry in the session's record, in the form of a recorded one."""
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    now = datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     call = {"type": "tool_use", "id": message["tool_use_id"], "name": message["tool_name"], "input": message["tool_input"]}
     with open(record, "a") as f:
         f.write(json.dumps({"type": "assistant", "isSidechain": False, "sessionId": message["session_id"], "version": version,
@@ -90,7 +95,7 @@ if sys.argv[1:] == ["orphan"]:
 profile = os.environ.get("CLAUDE_CONFIG_DIR", "")
 if sys.argv[1:] == ["--version"]:
     add_question(profile)
-    said = open(f"{HERE}/version").read()
+    said = get_text("version")
     if not said:
         # longer than any test waits, and over by itself: no test knows this process
         time.sleep(60)
@@ -100,7 +105,7 @@ if sys.argv[1:] == ["auth", "status"]:
     add_question(profile)
     for stream in (sys.stdout, sys.stderr):
         print("the name of an account", file=stream, flush=True)
-    said = open(f"{HERE}/signed-in").read().strip()
+    said = get_text("signed-in").strip()
     if said == "hangs":
         ignore_signals()
         add_pids(os.getpid(), start_helper("orphan").pid)
@@ -109,7 +114,7 @@ if sys.argv[1:] == ["auth", "status"]:
         os.kill(os.getpid(), signal.SIGKILL)
     sys.exit(int(said))
 
-mode = open(f"{HERE}/mode").read().strip()
+mode = get_text("mode").strip()
 # a key that came before this program is kept, not flushed
 tty.setraw(0, termios.TCSANOW)
 add_pids(os.getppid(), os.getpid())
@@ -134,12 +139,12 @@ if mode in ("calls", "works"):
     with open(f"{HERE}/calls") as calls, open(f"{HERE}/fates", "w") as fates:
         for number, call in enumerate(map(json.loads, calls)):
             is_input_open, leaves, act = (call.pop(name, None) for name in ("is_input_open", "leaves", "act"))
-            version = call.pop("version", None) or open(f"{HERE}/version").read().split()[0]
+            version = call.pop("version", None) or get_text("version").split()[0]
             message = {"session_id": session, "transcript_path": record, **MESSAGE, **call, "tool_use_id": f"toolu_{number}"}
             add_entry(record, message, version)
             fates.write(f"{call['tool_name']} {get_fate(message, is_input_open)}\n")
             if act:
-                subprocess.run(["/bin/bash", "-p", f"{HERE}/act", act], stdin=subprocess.DEVNULL)
+                subprocess.run(["/bin/bash", "-p", f"{HERE}/act", act], stdin=subprocess.DEVNULL, check=False)
             if leaves:
                 open(leaves, "w").close()
     open(f"{HERE}/judged", "w").close()
@@ -147,7 +152,7 @@ if mode in ("quits", "calls"):
     sys.exit()
 # the way a hook of the session asks: a program below the host, once for each call
 while mode == "asks":
-    answer = subprocess.run(["/bin/bash", "-p", f"{HERE}/ask"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+    answer = subprocess.run(["/bin/bash", "-p", f"{HERE}/ask"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False).stdout
     with open(f"{HERE}/answers", "ab") as f:
         f.write(answer)
 while True:
