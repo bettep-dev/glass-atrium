@@ -1115,12 +1115,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
 - The nightly backup ends with status 1 when an older dump cannot be rotated,
-  after the new dump is stored. On a computer without a `~/.Trash` folder it
-  deletes the dumps past the newest 14 for good; elsewhere they go to that
-  folder. The nightly log rotation writes its copy of a log in `/tmp` to the
-  owner-only log folder, refuses a name that exists, goes on with the other logs
-  when one fails and then exits 1, and covers `autoagents-eval.log`, which each
-  evaluation makes readable by the owner only.
+  after the new dump is stored. On Linux, when the home folder has no `~/.Trash`,
+  it deletes the dumps past the newest 14 for good; everywhere else they go to
+  that folder, and one that cannot be moved stays. The dump a run has just made
+  is always kept. The nightly log rotation writes its copy of a log in `/tmp` to
+  the owner-only log folder, refuses a name that exists, goes on with the other
+  logs when one fails and then exits 1, and covers `autoagents-eval.log`, which
+  each evaluation makes readable by the owner only.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
