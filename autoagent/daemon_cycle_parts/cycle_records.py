@@ -93,7 +93,9 @@ class SingleRegenResult:
     """Single-proposal regen+validate result (source-of-truth for the stdout JSON)."""
 
     proposal_id: int
-    action: Literal["regenerated", "already_applied", "unrecoverable", "invalid", "in_trial"]
+    action: Literal[
+        "regenerated", "unfinished", "already_applied", "unrecoverable", "invalid", "in_trial"
+    ]
     preverify_passed: bool | None
     preverify_axes: dict[str, bool] | None
     reason: str

@@ -30,6 +30,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   projects by words in their folders' paths. `heavy_slots` there sets how many
   heavy commands run at once, and `ga-wait.sh list` shows every holder and every
   waiting call in the order they will be served.
+- `extra_heavy_slots` in the `[load_limit]` table lets heavy commands of
+  `scripts/ga-wait.sh` start beyond the fixed number while the machine has clear
+  room, one at a time: a whole number, or `room` for as many as it has room for.
+  Without the setting there are none.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
   fits; `join` merges that set in a new worktree on a new branch. A project
@@ -466,6 +470,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   applied; it is never counted as applied. When the file cannot be put back
   safely, or the log cannot take the record of an apply that did finish, the run
   stops with exit 31, changes nothing and names what to do.
+- The nightly refresh of waiting agent-file improvements leaves one whose text is
+  already in its agent file as it is: approving it marks it applied and adds
+  nothing twice. Text that an unfinished apply left in the file does not count as
+  applied. The refresh goes on past an agent file that is not UTF-8.
+- An agent or roster file whose update fails part-way is put back to the text it
+  had before the update. When that fails too, the update output says so and points to the kept
+  copy.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an

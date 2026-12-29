@@ -924,6 +924,44 @@ applied_row_count() {
   [[ "$(cat "${WORK}/status")" == applied && "$(grep -c 'inserted editable line' "${AGENTS}/probe.md")" -eq 1 ]]
 }
 
+# get_regen_action — the real regen's answer for the cut fixture's row while the target holds its text;
+# it reads the target and the before-image folder of the fixture, no database.
+get_regen_action() {
+  env HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_BACKUP_DIR="${JOURNAL%/*/*}" \
+    PYTHONDONTWRITEBYTECODE=1 python3 - "${GA}/autoagent" "${AGENTS}/probe.md" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import daemon_cycle as dc
+
+print(
+    dc._classify_single_regen(
+        proposal_id=1,
+        stored_diff="@@ -5,1 +5,2 @@\n editable goal line one\n+inserted editable line\n",
+        target_file=Path(sys.argv[2]),
+        pattern=dc.Pattern(date="", label="", frequency="", agent="", status="", tier="", raw_line=""),
+        skip_pre_verify=True,
+        claude_bin="claude",
+    ).action
+)
+PY
+}
+
+@test "the regen calls the text of a killed apply unfinished, and already applied only once an apply has finished" {
+  local killed finished
+  build_cut_fixture verdict
+  cut_apply flip KILL
+  killed="$(get_regen_action)"
+  run_apply
+  finished="$(get_regen_action)"
+  [[ "${status}" -eq 0 && "${killed}" == unfinished && "${finished}" == already_applied ]] || {
+    echo "status=${status} killed=${killed} finished=${finished}"
+    echo "${output}"
+    return 1
+  }
+}
+
 @test "SIGTERM mid-apply undoes the write, releases the .apply-lock and terminates (exit 143, no post-signal work)" {
   local point
   for point in before-write after-write flip; do
