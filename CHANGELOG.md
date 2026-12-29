@@ -1171,8 +1171,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with a note.
 - `scripts/pii-scan.sh` ends with exit status 2 and no clean result when it could
   not read a file, a folder or the history. A history hit prints the short hash
-  of the commit only. Grep options and git repository variables in the caller's
-  environment do not change the result.
+  of the commit only. Grep options, `CDPATH` and git repository variables in the
+  caller's environment do not change the result. A name that is not ASCII is
+  searched in both Unicode forms, an accented letter as one character and as
+  letter and accent; for such a name the scan needs `python3`.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
