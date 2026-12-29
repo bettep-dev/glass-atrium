@@ -1006,23 +1006,29 @@ start_heavy() {
   [ "${count}" -ge 3 ] || { echo "notes: $(cat "${NOTES}")"; return 1; }
 }
 
-@test "while one call reads the machine the line stays open to others, and a slot one of them takes is not given a second time" {
-  local reader entry rc=0
-  make_machine 5
-  export READING="${BASE}/reading"
+@test "while one call reads the machine the line stays open to others: a slot one of them takes is not given a second time, another free fixed one is given" {
+  local row name slots want reader entry rc
+  make_machine
   export -f until_true
-  # the first reading alone lasts until the test ends it
+  # the first reading in each folder READING lasts until the test ends it
   on_reading 'if mkdir "${READING}" 2>/dev/null; then until_true test -e "${READING}/over"; fi'
-  start "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran"
-  reader="${STARTED_PID}"
-  until_true test -d "${READING}" || return 1
-  # a reading that lasts longer than its caller's sign of life holds
-  entry="$(find "${LINE}/entries" -name '[0-9]*')"
-  sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
-  start_heavy || { echo "no turn for another call during the reading"; return 1; }
-  touch "${READING}/over"
-  wait "${reader}" || rc=$?
-  [ "${rc}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "the slot was given twice: ${rc}: $(cat "${BASE}/started.out")"; return 1; }
+  # the slot taken in the first round stays held in the second
+  for row in "the only free slot taken|1|75" "one of two free slots taken|3|0"; do
+    IFS='|' read -r name slots want <<<"${row}"
+    set_limits "heavy_slots = ${slots}"
+    export READING="${BASE}/reading.${slots}"
+    start "${HEAVY}" run --max-wait 0 heavy -- touch "${BASE}/ran.${want}"
+    reader="${STARTED_PID}" rc=0
+    until_true test -d "${READING}" || return 1
+    # a reading that lasts longer than its caller's sign of life holds
+    entry="$(find "${LINE}/entries" -name '[0-9]*')"
+    sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
+    start_heavy || { echo "${name}: no turn for another call during the reading"; return 1; }
+    touch "${READING}/over"
+    wait "${reader}" || rc=$?
+    [ "${rc}" -eq "${want}" ] || { echo "${name}: ${rc}: $(cat "${BASE}/started.out")"; return 1; }
+  done
+  [ -e "${BASE}/ran.0" ] && [ ! -e "${BASE}/ran.75" ]
 }
 
 @test "a heavy command gets the caller's input and environment, though the libraries that read the machine change theirs" {
@@ -1090,27 +1096,36 @@ set_load() {
 }
 
 @test "an extra slot needs a free machine, all its readings and free memory: 40 percent for the first, 50 for every further one" {
-  local row name running memory share heat gone want count=0
+  local row name running memory share heat away want count=0 slots=()
   local rows=(
     "the first, over its limit|1|59|40|0||0" "the first, at its limit|1|60|40|0||0" "the first, under its limit|1|61|40|0||75"
     "busy|1|10|70|0||75" "processor full|1|10|95|0||75" "strained|1|10|40|1||75" "over the limit|1|10|40|2||75"
-    "no processor reading|1|10|40|0|iostat.1|75" "no memory reading|1|10|40|0|vm_stat|75" "no heat reading|1|10|40|0|heat|75"
-    "no reading at all|1|10|40|0|platform|75"
+    "no processor reading|1|10|40|0|iostat.1.failed|75" "no memory reading|1|10|40|0|vm_stat.failed|75"
+    "no heat reading|1|10|40|0|heat.failed|75" "no reading at all|1|10|40|0|platform.failed|75"
+    "a system that has no heat sign|1|10|40|0|heat.absent|0"
     "the second, over its limit|2|49|40|0||0" "the second, at its limit|2|50|40|0||0" "the second, under its limit|2|51|40|0||75"
     "the third, at its limit|3|50|40|0||0" "the third, under its limit|3|51|40|0||75"
   )
   make_machine 5
   set_limits 'extra_heavy_slots = "room"'
   for row in "${rows[@]}"; do
-    IFS='|' read -r name running memory share heat gone want <<<"${row}"
+    IFS='|' read -r name running memory share heat away want <<<"${row}"
     set_load 10
-    for ((; count < running; count++)); do start_heavy || { echo "${name}: ${count} running"; return 1; }; done
+    for ((; count < running; count++)); do
+      start_heavy || { echo "${name}: ${count} running"; return 1; }
+      slots+=("${SLOT_PID}")
+    done
     set_load "${memory}" "${share}" "${heat}"
-    [ -z "${gone}" ] || mv "${STAND_IN}/${gone}" "${BASE}/gone"
+    [ -z "${away}" ] || mv "${STAND_IN}/${away%.*}" "${STAND_IN}/${away}"
     run "${HEAVY}" run --max-wait 0 heavy -- true
     [ "${status}" -eq "${want}" ] || { echo "${name}: ${status}: ${output}"; return 1; }
-    [ -z "${gone}" ] || mv "${BASE}/gone" "${STAND_IN}/${gone}"
+    [ -z "${away}" ] || mv "${STAND_IN}/${away}" "${STAND_IN}/${away%.*}"
   done
+  # which one it is goes by the extra commands that run, not by the number of the free slot
+  kill -9 "${slots[1]}" && until_true is_gone "${slots[1]}" || return 1
+  set_load 55
+  run "${HEAVY}" run --max-wait 0 heavy -- true
+  [ "${status}" -eq 75 ] || { echo "the second, under its limit, with the lowest extra slot free: ${status}: ${output}"; return 1; }
 }
 
 @test "a fixed slot that comes free beside a running extra one needs no clear room" {
