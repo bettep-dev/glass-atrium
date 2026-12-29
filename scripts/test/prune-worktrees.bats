@@ -19,6 +19,7 @@ setup() {
   export GA_DATA_ROOT="${PW_TMP}/ga"
   LIVE_DIR="${GA_DATA_ROOT}/data/live-children"
   unset WORKTREE_LOCK_TTL_SECS
+  leave_out_foreign_processes
   STARTED_PIDS=()
   # A shell that waits for input for good, with no child of its own.
   mkfifo "${PW_TMP}/silent"
@@ -141,6 +142,22 @@ mark_live_agent() {
   mkdir -p "${LIVE_DIR}"
   : >"${LIVE_DIR}/${1}"
   printf '%s\n' "${LIVE_DIR}/${1}"
+}
+
+# Puts a ps in front of the real one for every test: the process list leaves out what other accounts run on the
+# machine under test, process 1 aside. A root program below this account's own, as a check runner has, would keep
+# every worktree here; a test that wants such a row names it in foreign.ps.
+leave_out_foreign_processes() {
+  mkdir -p "${PW_TMP}/host"
+  cat >"${PW_TMP}/host/ps" <<SHIM
+#!/usr/bin/env bash
+[[ "\$*" == *ruid=* ]] || exec "$(command -v ps)" "\$@"
+set -o pipefail
+# The real user is asked for again as the last column: the choice holds whatever columns the caller named.
+"$(command -v ps)" "\$@" -o ruid= | awk -v own="\${UID}" '\$NF == own || \$1 == 1 { \$NF = ""; print }'
+SHIM
+  chmod +x "${PW_TMP}/host/ps"
+  export PATH="${PW_TMP}/host:${PATH}"
 }
 
 # Puts a ps and an lsof in front of the real ones: the process list also holds the rows of foreign.ps (number,
