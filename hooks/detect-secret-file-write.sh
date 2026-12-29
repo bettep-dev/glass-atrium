@@ -22,9 +22,10 @@
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
-#      in the folder that is current at its place in the command. Where the text does not settle
-#      that folder, or no such file is in it: in the payload folder, the hook's own and the newest
-#      32 folders the literal `cd` steps before it may have entered.
+#      in the folder that is current at its place in the command, and in the hook's own folder
+#      where that is not the payload's. Where the text does not settle that folder, or does not
+#      show that the command writes the path there, or no such file is in it: also in the payload
+#      folder and the newest 32 folders the literal `cd` steps before it may have entered.
 #   3. Alert (never the value): on a match emit a SEC-017 stderr WARNING with FILE
 #      PATH + pattern-TYPE label ONLY — NEVER the value (core-security: secrets
 #      must never be logged). Exit 0.
@@ -157,8 +158,10 @@ scan_file_content() {
 #   step         the next `cd` sets the folder
 #   open, close  a subshell starts, ends
 #   lost         folder not settled from here on; no mark follows
-# Settled: a plain `cd <folder>` in a list of ; and &&, subshells included. Anything else that may move the folder, or hide
-# a `cd` that failed → lost: a false alert is better than a missing one.
+#   \037= glued to a word → placed: a file written in the current folder, as the target of an unquoted redirect or the last
+#                word of a command that writes it; any other word may be run, moved or copied in another folder
+# Settled: a plain `cd <folder>` in a list of ; and &&, subshells included. Anything else that may move the folder, hide a
+# `cd` that failed or carry a file it does not name → lost: a false alert is better than a missing one.
 # shellcheck disable=SC2016  # awk source, not shell expansion
 readonly PLACES_AWK='
 function mark(name) { if (!is_lost) printf "\n\037%s\n", name }
@@ -166,12 +169,22 @@ function lose() { mark("lost"); is_lost = 1 }
 
 function is_step(op) {
   return is_free && op !~ /^([&|(]|[|][|])$/ &&
-    cmd ~ /^[ \t]*cd[ \t]+["\047]?[^-"\047 \t\n<>|&;()`][^"\047 \t\n<>|&;()`]*["\047]?[ \t]*$/
+    cmd ~ /^[ \t]*cd +["\047]?[^-"\047 \t\n<>|&;()`][^"\047 \t\n<>|&;()`]*["\047]?[ \t]*$/
 }
 
 function is_unsettling() {
   return cmd ~ /(cd|pushd|popd|eval|source|exec|execdir)([ \t\n"\047<>|&;()`]|$)|chdir|cwd|--directory|[ \t]-[A-Za-z]*C/ ||
+    cmd ~ /(^|[^A-Za-z0-9_])(CDPATH|HOME)=/ ||
     cmd ~ /^[ \t]*((!|time)[ \t]+)*(if|for|while|until|case|select|repeat|foreach|function|coproc|[{]|[.]+)([ \t\n]|$)/
+}
+
+# Last word of cmd = a secrets file it writes → placed. A copy or a move that ends in anything else → lost.
+function place_last() {
+  if (cmd ~ /^[ \t]*(cp|mv|install|tee|dd|sed|ed)[ \t]/ && cmd !~ /[<>]|[ \t]-(-|[A-Za-z]*)t/ &&
+    tolower(cmd) ~ /[ \t]["\047]?'"${SECRETS_FILE}"'["\047]?[ \t]*$/) {
+    match(cmd, /[^ \t]+[ \t]*$/)
+    cmd = substr(cmd, 1, RSTART - 1) "\037=" substr(cmd, RSTART)
+  } else if (cmd ~ /(^|[ \t"\047\/\\])(cp|mv|rsync)[ \t]|^[ \t]*install[ \t]/) lose()
 }
 
 # op          what ends the simple command cmd
@@ -181,6 +194,8 @@ function end_command(op) {
   if (op == "\n" && is_open && cmd ~ /^[ \t]*(#|$)/) { printf "%s\n", cmd; cmd = ""; return }
   if (is_step(op)) { mark("step"); if (is_chained || depth) is_maybe = 1 }
   else if (is_unsettling()) lose()
+  place_last()
+  gsub(/\037=[ \t]+/, "\037=", cmd)
   printf "%s%s", cmd, op
   cmd = ""
   if (op ~ /^(&|[|][|])$/ || (op ~ /^[;\n]$/ && is_maybe) || (op == "\n" && is_here_doc)) lose()
@@ -212,13 +227,16 @@ function is_nested(text) {
 
 function read_token(token) {
   if (token == "\\\n ") return
+  # an empty pair → a function, its body runs in the folder of the call
+  if (token == ")" && last == "(" && cmd ~ /^[ \t]*$/) lose()
+  last = token
   if (token ~ /^(["\047`]|[;&|()]#)$/ || is_nested(token)) lose()
   if (token == "<<") is_here_doc = 1
   if (token == "(") open_level()
   else if (token == ")") close_level()
   else if (token == "|&") end_command("|")
   else if (token ~ /^([;&|\n]|&&|[|][|])$/) end_command(token)
-  else cmd = cmd token
+  else cmd = cmd token (token ~ /^(&>|>[|])$/ ? "\037=" : "")
 }
 
 BEGIN { RS = "\037"; is_free = 1 }
@@ -232,7 +250,7 @@ BEGIN { RS = "\037"; is_free = 1 }
   gsub(/[ \t]#[^\n]*|\\\n |\\.|[$]\047([^\047\\]|\\.)*\047|\047[^\047]*\047|"([^"\\]|\\.)*"|&&|[|][|&]|[<>]&|&>|>[|]|<<<?|[;&|()]#?|[\n"\047`]/, "\037&\037", text)
   pieces = split(text, piece, /\037/)
   for (at = 1; at <= pieces; at++) {
-    if (at % 2) cmd = cmd piece[at]
+    if (at % 2) { gsub(/>+/, "&\037=", piece[at]); cmd = cmd piece[at] }
     else read_token(piece[at])
   }
 }
@@ -246,9 +264,12 @@ get_command_words() {
 }
 
 # `cd` steps, .env-class words and folder marks in the order written, one per line; only a `cd` line holds a space.
+# A failed awk → the whole text once more, with no folder settled.
 # Args: $1 = command text, $2 = 1 when no folder is settled
 get_command_steps() {
-  printf '%s\n' "${1}" | LC_ALL=C awk -v is_wide="${2}" "${PLACES_AWK}" | get_command_words \
+  {
+    printf '%s\n' "${1}" | LC_ALL=C awk -v is_wide="${2}" "${PLACES_AWK}" || printf '\n\037lost\n%s\n' "${1}"
+  } | get_command_words \
     | { grep -oiE -- $'^\037'"[a-z]+\$|${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
 }
 
@@ -265,13 +286,14 @@ put_existing() {
   return "${rc}"
 }
 
-# Print the files `path` may name: in the current folder, else in every folder it may stand in.
+# Print the files `path` may name: a placed word in the current folder, else in every folder it may stand in.
 put_files() {
-  # shellcheck disable=SC2086,SC2310  # one folder per line, globbing off; the status is the verdict
+  # shellcheck disable=SC2086,SC2310  # one folder per line, none when empty, globbing off; the status is the verdict
   if [[ "${path}" == /* ]]; then
     put_existing "" || true
-  elif [[ -z "${here}" ]] || ! put_existing "${here}" ${own}; then
-    put_existing ${entered} "${call}" ${own} || true
+  else
+    if ((!is_placed)) || ! put_existing ${here}; then put_existing ${here} ${entered} "${call}" || true; fi
+    put_existing ${own} || true
   fi
 }
 
@@ -330,13 +352,14 @@ read_step() {
 # Args: $1 = command text, $2 = payload folder, $3 = 1 when no folder is settled
 get_target_paths() (
   own="${PWD%/}/" call="${2%/}/" here="${2%/}/" outer="" entered="" is_settling=0
-  # the hook's own folder → searched beside the others, dropped where it is the payload's
-  [[ "${own}" != "${call}" ]] || own=""
+  # the hook's own folder → searched beside the others, dropped where it is the payload's by any name
+  [[ ! "${own}" -ef "${call}" ]] || own=""
   set -f
   LC_ALL=C # bytes: bash 3.2 matches a long text slowly in another locale
   IFS=$'\n'
   for step in $(get_command_steps "${1}" "${3}"); do
-    path="${step##* }"
+    path="${step##* }" is_placed=0
+    if [[ "${path}" == $'\037='* ]]; then path="${path:2}" is_placed=1; fi
     path="${path#of=}"
     [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}"
     case "${step}" in
