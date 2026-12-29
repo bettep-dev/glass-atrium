@@ -195,24 +195,28 @@ line3"
 }
 
 @test "a log that cannot be rotated keeps its lines and fails the run, and the logs after it still rotate" {
-  local row name step log home
-  # name|step that fails for monitor.out.log, the first log of a run
+  local row name step times log home i
+  # name|step that fails for monitor.out.log, the first log of a run|how many files then hold its lines
   local -a rows=(
-    "a link holds the snapshot's name|link"
-    "the copy stops half way|cp"
-    "the compression fails|gzip"
+    "a link holds the snapshot's name|link|1"
+    "the copy stops half way|cp|1"
+    "the compression fails|gzip|1"
+    "the log can be read but not cut|cut|2"
   )
   for row in "${rows[@]}"; do
-    name="${row%%|*}" step="${row##*|}" home="${MR_TMP}/${row##*|}"
-    log="${home}/.claude/logs/monitor.out.log"
+    IFS='|' read -r name step times <<<"${row}"
+    home="${MR_TMP}/${step}" log="${MR_TMP}/${step}/.claude/logs/monitor.out.log"
     mkdir -p "${home}/.claude/logs" "${home}/.glass-atrium/logs"
     stub_clock "${home}/bin"
     write_oversized "${log}"
-    cp "${log}" "${home}/written"
+    for ((i = 0; i < times; i++)); do cat "${log}"; done >"${home}/written"
     write_oversized "${home}/.glass-atrium/logs/autoagents-eval.log"
     printf 'victim\n' >"${home}/victim.txt"
     if [[ "${step}" == "link" ]]; then
       ln -s "${home}/victim.txt" "${log}.${STAMP}"
+    elif [[ "${step}" == "cut" ]]; then
+      [ "$(id -u)" -ne 0 ] || skip "root writes a read-only log; the rows before this passed"
+      chmod 400 "${log}"
     else
       # The last argument is the file the step writes (cp) or replaces (gzip).
       printf '#!/usr/bin/env bash\n[[ "$*" == *monitor.out.log* ]] || exec %q "$@"\n[[ %q == gzip ]] || printf half >"${!#}"\nexit 1\n' \
