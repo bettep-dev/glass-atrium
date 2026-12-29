@@ -186,18 +186,17 @@ get_subagent_transcript() {
   local -a sessions=()
   [[ "${PAYLOAD_TRANSCRIPT}" != /* ]] || sessions+=("${PAYLOAD_TRANSCRIPT%.jsonl}")
   for root in "${HOME}/.claude"*/; do
-    # shellcheck disable=SC2154  # declared in lib/claude-config-dirs.sh
-    # RHS unquoted — a quoted regex would be matched literally.
-    [[ "${root#"${HOME}/"}" =~ ^${CLAUDE_CONFIG_ROOT_RE}$ ]] || continue
+    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+    claude_config_is_branch_path "/${root#"${HOME}/"}" || continue
     sessions+=("${root}projects/"*"/${2}")
   done
   # The guarded expansion: bash 3.2 calls an empty array unbound under set -u.
   for session in ${sessions[@]+"${sessions[@]}"}; do
     for tpath in "${session}/subagents/agent-${1}.jsonl" "${session}/subagents/workflows/wf_"*"/agent-${1}.jsonl"; do
-      [[ ! -f "${tpath}" ]] || {
+      if [[ -f "${tpath}" ]]; then
         printf '%s' "${tpath}"
         return 0
-      }
+      fi
     done
   done
 }
