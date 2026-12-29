@@ -2705,6 +2705,26 @@ if [[ "${AGENT_PROVIDED_CORRECTION}" -eq 1 ]] && [[ "${T9_DETECTOR_VERDICT:-}" =
     "${AGENT_TYPE}" >&2
 fi
 
+# Status 0 when a path of list $2 lies outside SCOPE_ALLOWED and no exemption covers it. $1 = own (the
+# agent's Write/Edit history) or claimed (its files: field): a tool's output can only be claimed, so the
+# artifact shapes exempt nothing the agent wrote itself.
+scope_list_has_excess() {
+  local origin="${1}" path
+  while IFS= read -r path; do
+    path="$(printf '%s' "${path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -n "${path}" ]] || continue
+    # shellcheck disable=SC2310
+    #   Exemption predicates, each called for its exit status.
+    match_file_against_allowed "${path}" "${SCOPE_ALLOWED}" && continue
+    [[ "${origin}" == claimed ]] && _cbg_path_is_tool_artifact "${path}" && continue
+    scope_path_is_test_sibling "${path}" "${SCOPE_ALLOWED}" && continue
+    scope_concerns_exempts_path "${path}" "${CONCERNS}" && continue
+    scope_path_is_handoff_file "${path}" && continue
+    return 0
+  done <<<"${2}"
+  return 1
+}
+
 # scope-excess — authored paths outside the delegation's record-0 `[SCOPE] files=` declaration.
 # MECHANICAL computation, ADVISORY result: it raises review_flag and touches no writer field.
 # Detects Write/Edit-AUTHORED excess only — a Bash-authored write (sed -i, redirection, git mv, a
@@ -2742,28 +2762,13 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
-  SCOPE_CANDIDATES="${SCOPE_WRITE_PATHS}"
   # shellcheck disable=SC2310
-  #   Predicate call in an if-condition — the exit status IS the answer.
-  if scope_task_type_is_code "${TASK_TYPE}"; then
-    SCOPE_CANDIDATES="${SCOPE_CANDIDATES}
-$(printf '%s' "${FILES}" | tr ',' '\n')"
-  fi
-
-  if [[ -n "${SCOPE_ALLOWED}" ]]; then
-    while IFS= read -r _scope_path; do
-      _scope_path="$(printf '%s' "${_scope_path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-      [[ -n "${_scope_path}" ]] || continue
-      # shellcheck disable=SC2310
-      #   Five exemption predicates, each called for its exit status.
-      match_file_against_allowed "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      _cbg_path_is_tool_artifact "${_scope_path}" && continue
-      scope_path_is_test_sibling "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      scope_concerns_exempts_path "${_scope_path}" "${CONCERNS}" && continue
-      scope_path_is_handoff_file "${_scope_path}" && continue
-      SCOPE_EXCESS_FOUND=1
-      break
-    done <<<"${SCOPE_CANDIDATES}"
+  #   Predicate calls in an if-condition — the exit status IS the answer.
+  if [[ -n "${SCOPE_ALLOWED}" ]] \
+    && { scope_list_has_excess own "${SCOPE_WRITE_PATHS}" \
+      || { scope_task_type_is_code "${TASK_TYPE}" \
+        && scope_list_has_excess claimed "$(printf '%s' "${FILES}" | tr ',' '\n')"; }; }; then
+    SCOPE_EXCESS_FOUND=1
   fi
 fi
 if [[ "${SCOPE_EXCESS_FOUND}" -eq 1 ]]; then
