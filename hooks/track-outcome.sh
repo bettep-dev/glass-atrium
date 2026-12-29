@@ -2998,30 +2998,62 @@ circuit_breaker_dir_ensure() {
   return 1
 }
 
-# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout.
+# Take the lock every streak change runs under: a flock on the state dir, which the caller holds open as
+# fd 9. The lock belongs to that open file, so it outlives this python3 and the kernel frees it when fd 9
+# closes, a killed hook's included. Not taken within the deadline → the change goes on without it.
+streak_lock() {
+  python3 -I -S -c '
+import fcntl, sys, time
+
+deadline = time.monotonic() + 5
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.02)
+' 2>/dev/null \
+    || (printf '[outcome-record] streak lock not taken, the streak changes without it: %s\n' "${CIRCUIT_BREAKER_DIR}") >&2 \
+    || true
+}
+
+# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout. Stops of two
+# agents of one type run side by side: without the lock both read the same count and one is lost.
 streak_increment() {
   local counter_file="${1}" count=0
-  if [[ -r "${counter_file}" ]]; then
-    count="$(cat "${counter_file}" 2>/dev/null)"
-  fi
-  case "${count}" in
-    '' | *[!0-9]*) count=0 ;;
-  esac
-  count=$((count + 1))
-  printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
+  {
+    streak_lock
+    if [[ -r "${counter_file}" ]]; then
+      count="$(cat "${counter_file}" 2>/dev/null)"
+    fi
+    case "${count}" in
+      '' | *[!0-9]*) count=0 ;;
+    esac
+    count=$((count + 1))
+    printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
+  } 9<"${CIRCUIT_BREAKER_DIR}" || true
   printf '%s' "${count}"
 }
 
-# Remove streak state files; no state dir = nothing was ever written (the happy-path common case).
+# Remove streak state files. Nothing to remove (the common case) takes no lock; otherwise the lock keeps
+# an increment that already read the old count from writing it back after the removal.
 streak_clear() {
-  [[ -d "${CIRCUIT_BREAKER_DIR}" ]] || return 0
-  local f
+  local f has_state=0
   for f in "$@"; do
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${f}"; then
-      rm -f -- "${f:?}"
-    fi || true
+    [[ ! -e "${f}" ]] || has_state=1
   done
+  ((has_state == 1)) || return 0
+  {
+    streak_lock
+    for f in "$@"; do
+      # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+      if ga_guard_path "${f}"; then
+        rm -f -- "${f:?}"
+      fi || true
+    done
+  } 9<"${CIRCUIT_BREAKER_DIR}" || true
   return 0
 }
 

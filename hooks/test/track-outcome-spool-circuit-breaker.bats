@@ -76,6 +76,30 @@ writer_exit() {
   sed -n "s/^${1} = \([0-9][0-9]*\).*/\1/p" "${PG_HELPER_SRC}"
 }
 
+# The next run_hook calls are stops of agent number $1 of the same type, with its own id and result $2.
+use_agent() {
+  AGENT_ID="scbaid${$}n${1}"
+  TRANSCRIPT="${TRANSCRIPT_DIR}/agent-${AGENT_ID}.jsonl"
+  PAYLOAD_FILE="${SCB_TMP}/payload-${1}.json"
+  write_transcript "${2}"
+  write_payload
+}
+
+# From here on a read of the fail counter hands its value over only two seconds after the read, and leaves
+# ${SCB_TMP}/counter-read when it has read → another stop falls between the read and the write.
+slow_counter_reads() {
+  local real_cat
+  real_cat="$(type -P cat)"
+  "${real_cat}" >"${SHIM_DIR}/cat" <<SHIM
+#!/usr/bin/env bash
+[[ "\${*: -1}" == *.fails ]] || exec "${real_cat}" "\$@"
+"${real_cat}" "\$@"
+: >"${SCB_TMP}/counter-read"
+sleep 2
+SHIM
+  chmod +x "${SHIM_DIR}/cat"
+}
+
 # Synthetic subagent transcript ending in a terminal [COMPLETION] with the given result, preceded by a
 # tool_use so the turn is deliverable-producing (not conversation-only).
 write_transcript() {
@@ -474,4 +498,40 @@ SHIM
   cnt="$(find "${CB_DIR}" -name '*.fails' 2>/dev/null | wc -l | tr -d ' ')"
   [ "${susp}" = "0" ] || { echo "suspension not cleared on non-fail"; return 1; }
   [ "${cnt}" = "0" ] || { echo "fail counter not reset on non-fail"; return 1; }
+}
+
+@test "two failed stops of one agent type at the same time count as two" {
+  use_agent 1 fail
+  run_hook
+  slow_counter_reads
+
+  use_agent 2 fail
+  run_hook 3>&- &
+  use_agent 3 fail
+  run_hook 3>&- &
+  wait
+
+  local counted
+  counted="$(cat "${CB_DIR}/${UNIQUE_AGENT}.fails")"
+  [ "${counted}" = "3" ] || { echo "counted ${counted} fails of 3"; return 1; }
+}
+
+@test "a success that lands while a failed stop is being counted leaves no count behind" {
+  use_agent 1 fail
+  run_hook
+  slow_counter_reads
+
+  use_agent 2 fail
+  run_hook 3>&- &
+  local tries=0
+  while [[ ! -e "${SCB_TMP}/counter-read" ]] && ((tries < 600)); do
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  [ -e "${SCB_TMP}/counter-read" ] || { echo "the failed stop never read its counter"; return 1; }
+  use_agent 3 done
+  run_hook
+  wait
+
+  [ ! -e "${CB_DIR}/${UNIQUE_AGENT}.fails" ] || { echo "count after the success: $(cat "${CB_DIR}/${UNIQUE_AGENT}.fails")"; return 1; }
 }
