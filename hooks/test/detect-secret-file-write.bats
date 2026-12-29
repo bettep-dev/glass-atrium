@@ -239,7 +239,7 @@ run_hook_beside_namesake() {
     "file moved out of its folder and made again#proj/leak.env#proj/app/leak.env##cd app && mv leak.env .. && cp leak.env.example leak.env"
     "file moved to a folder named first and made again#proj/leak.env#proj/app/leak.env##cd app && mv -t .. leak.env && echo x > leak.env"
     "file copied out with its folder and made again#proj/leak.env#proj/app/leak.env##cd app && cp -R . .. && echo x > leak.env"
-    "file moved out by a substitution in quotes and made again#proj/leak.env#proj/app/leak.env##cd app && echo x > leak.env && echo \"\$(mv leak.env ..)\" && echo y > leak.env"
+    "file moved out by a substitution in quotes and made again#proj/leak.env#proj/app/leak.env##cd app && echo x > leak.env && echo \"\$(mv * ..)\" && echo y > leak.env"
     "file moved out by a wildcard before a comment that names it#proj/.env#proj/app/.env##cd app"$'\n'"mv *.env .. # old .env"$'\n'"cp .env.example .env"
     "file moved by a wildcard to a folder named like a secrets file#proj/secrets/.env#proj/app/.env##cd secrets; cd ../app && mv *.env ../secrets && cp .env.example .env"
     "file carried out by an archive and made again#proj/.env#proj/app/.env##cd app && tar cf - . | (cd .. && tar xf -) && cp .env.example .env"
