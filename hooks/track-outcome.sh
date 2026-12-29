@@ -1974,16 +1974,13 @@ detect_budget_truncation() {
 if [[ "${HAS_STRUCTURED}" != "true" ]]; then
   # MONOTONIC single precedence ladder — no synthesis label ever clobbers an EXISTING one.
   # truncated_completion (set at the :1121 tier-2 relabel) is ALREADY-claimed: it takes top precedence
-  # so a later arm cannot flip it. The pre-fix bug was exactly this clobber — a tier-2 open block
-  # (HAS_STRUCTURED=false) fell through to completion-synthesized (or budget-truncation), erasing the
-  # truncation signal. Below the guard the order holds: structuredoutput-derived > budget-truncation >
-  # completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the budget arm is a >=40
-  # HEURISTIC on a call count — the spawn's counter, or the turn's own count once an older turn made
-  # calls — while a terminal consumed StructuredOutput is DIRECT non-truncation evidence: a hard-kill
-  # cannot leave a paired non-error tool_result in terminal position, and successful schema runs sit
-  # in the 40-52 band, so budget-first would mislabel exactly those rows + pollute daemon_cycle's
-  # clusterable negatives. structuredoutput-derived needs parse_tier=3 and truncated_completion
-  # parse_tier=2 → structurally exclusive; the guard's live interaction is with
+  # so a later arm cannot flip it. Below the guard the order holds: structuredoutput-derived >
+  # budget-truncation > completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the
+  # budget arm is a >=40 HEURISTIC on that tool_use count, while a terminal consumed StructuredOutput is
+  # DIRECT non-truncation evidence: a hard-kill cannot leave a paired non-error tool_result in terminal
+  # position, and successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly
+  # those rows + pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3
+  # and truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
   # budget-truncation (both co-occur on a tier-2 block at/over budget). if/elif keeps the four mutually exclusive.
   if [[ "${ATTRIBUTION_SOURCE}" = "truncated_completion" ]]; then
     : # keep the existing tier-2 truncation label — never downgraded to a synthesis label
@@ -2781,11 +2778,13 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
   # shellcheck disable=SC2310,SC2312
   #   Predicate calls in an if-condition — the exit status IS the answer. tr over a held string cannot fail.
-  if [[ -n "${SCOPE_ALLOWED}" ]] \
-    && { scope_list_has_excess own "${SCOPE_WRITE_PATHS}" \
-      || { scope_task_type_is_code "${TASK_TYPE}" \
-        && scope_list_has_excess claimed "$(printf '%s' "${FILES}" | tr ',' '\n')"; }; }; then
-    SCOPE_EXCESS_FOUND=1
+  if [[ -n "${SCOPE_ALLOWED}" ]]; then
+    if scope_list_has_excess own "${SCOPE_WRITE_PATHS}"; then
+      SCOPE_EXCESS_FOUND=1
+    elif scope_task_type_is_code "${TASK_TYPE}" \
+      && scope_list_has_excess claimed "$(printf '%s' "${FILES}" | tr ',' '\n')"; then
+      SCOPE_EXCESS_FOUND=1
+    fi
   fi
 fi
 if [[ "${SCOPE_EXCESS_FOUND}" -eq 1 ]]; then
