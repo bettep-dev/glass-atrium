@@ -4466,7 +4466,7 @@ DOWNGRADE_REFUSAL="The release (1.0.0) is older than the installed version (2.0.
   seed_downgrade_pair 2.0.0
   local row before
   before="$(get_written_digest)"
-  for row in "--headless --allow-downgrade" "--allow-downgrade --headless" "--allow-downgrade --show-editable-reset"; do
+  for row in "--headless --allow-downgrade" "--allow-downgrade --headless" "--allow-downgrade --render-oneshot"; do
     run_downgrade_update "${row% *}" "${row#* }"
     [[ "${status}" -eq 2 && "${stderr}" == *"] --allow-downgrade is "* ]] \
       || { echo "${row}: status ${status}"; echo "${stderr}"; return 1; }
