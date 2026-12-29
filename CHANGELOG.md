@@ -515,7 +515,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/prune-worktrees.sh` also keeps a worktree while a program your account
   started runs under another account, with `sudo` for example, and its folder
   cannot be read; the line names its number and account. Another account's
-  service is still not seen, and the passing line says so.
+  service, and a program under another account that detached from the one that
+  started it, are still not seen, and the passing line says so.
 - The shell agent's script template ends with status 130 on an interrupt and 143
   on a termination signal, and stops when its own folder cannot be entered. The
   planner, the wiki curator and the spring reference say what the document

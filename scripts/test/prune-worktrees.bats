@@ -359,7 +359,7 @@ is_registered() {
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
     [[ "${output}" == *"removed: ${wt}"* ]] || { echo "${name}: kept: ${output}"; return 1; }
-    [[ "${output}" == *"processes: pass (none of this account's seen inside; "*"would not be seen)"* ]] \
+    [[ "${output}" == *"processes: pass (none of this account's seen inside; another account's service, a program that detached under another account, or a setuid program would not be seen)"* ]] \
       || { echo "${name}: limit not named: ${output}"; return 1; }
   done
 }
@@ -429,9 +429,9 @@ SHIM
 
 @test "an agent marker counts as live only when it is newer than the last boot" {
   local -a rows=(
-    'last boot before the marker|3|1 live agent(s) recorded'
-    'last boot after the marker|1|no live agent recorded'
-    'last boot unreadable|unread|1 live agent(s) recorded'
+    'last boot before the marker|3|1 live agent(s) recorded; no process seen inside runs under a Claude session'
+    'last boot after the marker|1|no live agent recorded; no process seen inside runs under another Claude session'
+    'last boot unreadable|unread|1 live agent(s) recorded; no process seen inside runs under a Claude session'
   )
   local row name hours fact wt marker
   wt="$(add_worktree feat)"
@@ -449,7 +449,7 @@ SHIM
     run bash "${STAND_IN_TREE}/scripts/prune-worktrees.sh" "${wt}"
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
-    [[ "${output}" == *"agents: pass (${fact}"* ]] || { echo "${name}: count wrong: ${output}"; return 1; }
+    [[ "${output}" == *"agents: pass (${fact})"* ]] || { echo "${name}: fact wrong: ${output}"; return 1; }
   done
 }
 

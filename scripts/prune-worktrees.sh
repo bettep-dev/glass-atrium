@@ -337,9 +337,9 @@ check_live_agents() {
     return 1
   fi
   if ((live == 0)); then
-    PART_FACT='no live agent recorded; no process inside runs under another Claude session'
+    PART_FACT='no live agent recorded; no process seen inside runs under another Claude session'
   else
-    PART_FACT="${live} live agent(s) recorded; no process inside runs under a Claude session"
+    PART_FACT="${live} live agent(s) recorded; no process seen inside runs under a Claude session"
   fi
 }
 
@@ -429,7 +429,7 @@ check_foreign_processes() {
     PART_FACT="cannot read the folder of ${count} process(es) this account started under another account:${named}"
     return 1
   fi
-  PART_FACT="none of this account's seen inside; another account's service or a setuid program would not be seen"
+  PART_FACT="none of this account's seen inside; another account's service, a program that detached under another account, or a setuid program would not be seen"
 }
 
 # Sets FOREIGN_DESCENDANTS to a "pid<US>account" line per process of another account with one of this account
