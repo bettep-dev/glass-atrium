@@ -96,12 +96,13 @@ write_agent_notice() {
     prompt: "<task-notification>\n<task-id>\($i)</task-id>\n<tool-use-id>toolu_\($i)</tool-use-id>\n\($s)\n<summary>done</summary>\n</task-notification>"}}'
 }
 
-# <agent id> <name> <session> [last_assistant_message] [stop_hook_active] → the envelope of the agent's
-# SubagentStop: the teammate's name as its type and the PARENT transcript, as the host's does
+# <agent id> <name> <session> [last_assistant_message] [stop_hook_active] [inline messages JSON] → the envelope of
+# the agent's SubagentStop: the teammate's name as its type and the PARENT transcript, as the host's does
 get_stop_envelope() {
-  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" --argjson c "${5:-false}" \
+  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" --argjson c "${5:-false}" --argjson i "${6:-null}" \
     '{hook_event_name: "SubagentStop", agent_id: $a, agent_type: $n, session_id: $s, transcript_path: $t, stop_hook_active: $c}
-     + (if $m == "" then {} else {last_assistant_message: $m} end)'
+     + (if $m == "" then {} else {last_assistant_message: $m} end)
+     + (if $i == null then {} else {messages: $i} end)'
 }
 
 # the arguments of get_stop_envelope → that stop through the recorder, in the profile OS_CONFIG_DIR names (empty

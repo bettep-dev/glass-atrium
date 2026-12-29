@@ -367,3 +367,25 @@ get_turn_row() {
     }
   done
 }
+
+# A payload may carry the agent's messages itself; no transcript of the agent exists here. Each row: name |
+# entries | the row the stop left
+@test "an older turn among the payload's inline messages lends a stop's row nothing" {
+  local row name tokens expect messages got entries
+  local rows=(
+    "older edit, then a prompt|prompt old block prompt new text|completion-synthesized,done_with_concerns,/repo/new.sh,null,null"
+    "older StructuredOutput, then a turn with no tool call|prompt old structured prompt text|none"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name tokens expect <<<"${row}"
+    IFS=' ' read -r -a entries <<<"${tokens}"
+    open_stop_sandbox "inline-${name//[^a-zA-Z]/-}"
+    messages="$(write_turn_entries "${entries[@]}" | jq -sc 'map(.message)')"
+    stop_agent "${TURN_AGENT}" glass-atrium-dev-shell S1 "" false "${messages}"
+    got="$(get_turn_row)"
+    [[ "${got}" == "${expect}" ]] || {
+      echo "${name}: ${got}, want ${expect}"
+      return 1
+    }
+  done
+}
