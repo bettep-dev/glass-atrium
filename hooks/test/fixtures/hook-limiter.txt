@@ -1,0 +1,19 @@
+/usr/bin/env -i /usr/bin/perl -e '
+  my $limit = 10;
+  my ($hook, $is_alive) = (shift, 1);
+  $SIG{URG} = sub { $is_alive = 1 };
+  while ($is_alive) { $is_alive = 0; sleep $limit }
+  $SIG{ALRM} = sub { die };
+  for my $signal ("USR1", "KILL") {
+    my %parent;
+    # the program that hangs may be ps → without its list the hook alone
+    eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
+    my @tree = ($hook);
+    for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
+    # the number of a hook that is gone may be the number of another program
+    getppid == $hook or exit;
+    kill $signal => shift @tree;
+    kill KILL => @tree;
+    sleep 1 }' "$$" </dev/null >/dev/null &
+readonly LIMITER=$!
+trap 'kill "${LIMITER}" || true; exit 0' EXIT USR1

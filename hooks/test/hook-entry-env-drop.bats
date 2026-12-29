@@ -26,29 +26,9 @@ HOOKS="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 readonly DROP_LINE='[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"'
 readonly GROUP_END='} </dev/null >/dev/null'
 readonly OWN_PATH_LINE="[[ \"\$(declare -p BASH_SOURCE)\" == 'declare -a'* ]] || exit 0"
-# started with absolute paths and an empty environment, and handed the hook's own process number alone
+# the text a hook's limiter has to be: absolute paths, an empty environment, the hook's own process number alone
 LIMITER_LINES=()
-while IFS= read -r limiter_line; do LIMITER_LINES+=("${limiter_line}"); done <<'LIMITER'
-/usr/bin/env -i /usr/bin/perl -e '
-  my $limit = 10;
-  my ($hook, $is_alive) = (shift, 1);
-  $SIG{URG} = sub { $is_alive = 1 };
-  while ($is_alive) { $is_alive = 0; sleep $limit }
-  $SIG{ALRM} = sub { die };
-  for my $signal ("USR1", "KILL") {
-    my %parent;
-    # the program that hangs may be ps → without its list the hook alone
-    eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
-    my @tree = ($hook);
-    for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
-    # the number of a hook that is gone may be the number of another program
-    getppid == $hook or exit;
-    kill $signal => shift @tree;
-    kill KILL => @tree;
-    sleep 1 }' "$$" </dev/null >/dev/null &
-readonly LIMITER=$!
-trap 'kill "${LIMITER}" || true; exit 0' EXIT USR1
-LIMITER
+while IFS= read -r limiter_line; do LIMITER_LINES+=("${limiter_line}"); done <"${BATS_TEST_DIRNAME}/fixtures/hook-limiter.txt"
 readonly LIMITER_LINES
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"

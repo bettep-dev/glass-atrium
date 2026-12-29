@@ -2069,7 +2069,7 @@
     "hooks/test/fixtures/scan-approval-vectors.json": "20f05623d8ddc28ddf54534c9726ebe3a3fc649f75e8bfd92eeb9cc1b6210b4e",
     "hooks/test/h2-untrusted-ingest.bats": "40540b6881b1a2adbd66102152588f416ea1e3779b0450a3f3bd23cf6f27eccb",
     "hooks/test/hook-dispatch.bats": "3c8770a0b56b17b1d4db28327cc5852f378265c39fd1b87c86984a21a855bffa",
-    "hooks/test/hook-entry-env-drop.bats": "375e71d75d36cd8ddee6803107bda1f6e7801779bc2a0acafb37aa316f07f9eb",
+    "hooks/test/hook-entry-env-drop.bats": "42168b133af02c40746d689880dc36938ad885cc966618e7a887897cd4da7e1f",
     "hooks/test/hook-field-snapshot.bats": "3515e033721bbf43c97142dfa3a8314de300543cb30675ecf8035660073c1fba",
     "hooks/test/hook-library-load.bats": "458c15b3634cf7977eb7011ac989d0dc7625bf5cfbb6a11d6adf63cf1bfa9713",
     "hooks/test/hook-monitor-requests.bats": "ab913b97c45a9f376e4165cbad9b20a5baaac794905eff1516654a7639a9499c",
