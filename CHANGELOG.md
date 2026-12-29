@@ -30,6 +30,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   projects by words in their folders' paths. `heavy_slots` there sets how many
   heavy commands run at once, and `ga-wait.sh list` shows every holder and every
   waiting call in the order they will be served.
+- The monitor's Queue page shows how many commands run on this machine and how
+  many wait for it, in one line above the desk; opened, it lists them in the order
+  they will be served, with project, time and place.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
   fits; `join` merges that set in a new worktree on a new branch. A project
