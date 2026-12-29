@@ -290,6 +290,7 @@ capture_install_baseline() {
   else
     log "  warn : baseline capture failed (manifest=${MANIFEST}) — next update will re-derive its base"
   fi
+  set_digest_record release-files
 
   # T24 — ALSO seed the base-content STORE: the hash-only baseline above proves a file CHANGED but cannot
   # reconstruct the base region TEXT a 3-way merge needs. Seeding lets the NEXT update do a REAL diff3
@@ -685,7 +686,8 @@ run_bootstrap() {
   # worth the indirection for a one-line snippet whose failure terminal diverges. CLI
   # passthrough DELIBERATELY keeps `exit` (NOT the TUI's `return`): run_bootstrap is a
   # top-level CLI flow, not a run_step-captured TUI step, so `exit` is the correct terminal.
-  (cd -- "${GA_ROOT}/monitor" && { [[ -x node_modules/.bin/tsc ]] || npm ci; } && npm run build) || {
+  # shellcheck disable=SC2310
+  (cd -- "${GA_ROOT}/monitor" && { [[ -x node_modules/.bin/tsc ]] || { npm ci && set_digest_record monitor-packages; }; } && npm run build) || {
     printf 'FATAL: monitor build failed (npm run build) — see output above\n' >&2
     exit "${BOOTSTRAP_EXIT_BUILD}"
   }

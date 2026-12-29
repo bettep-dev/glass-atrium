@@ -215,9 +215,14 @@ project_guard_count_foreign_permission_hooks() {
   _project_guard_run_reader "$1" permission-hooks
 }
 
-# _project_guard_run_reader ARG... — PROJECT_GUARD_PY over its arguments, with the interpreter's own status.
+# _project_guard_run_reader ARG... — PROJECT_GUARD_PY over its arguments, with the interpreter's own status. It is the
+# python3 of the search path and gets HOME alone: it runs before the drop, and a variable can pick the program that
+# python3 is (macOS: DEVELOPER_DIR).
 _project_guard_run_reader() {
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "$@" 2>/dev/null
+  local start=(python3 -I -S -c "${PROJECT_GUARD_PY}" "$@")
+  # empty when there is none, which env answers with a failure
+  start[0]="$(type -P python3 || true)"
+  /usr/bin/env -i ${HOME+"HOME=${HOME}"} "${start[@]}" 2>/dev/null
 }
 
 # project_guard_is_kept NAME — true when NAME is on PROJECT_GUARD_KEPT_ENV, by name or by prefix.

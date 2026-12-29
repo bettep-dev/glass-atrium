@@ -2807,11 +2807,21 @@ update_persist_root_manifest() {
   tmp="${dst}.ga-update.$$"
   if cp -p -- "${src}" "${tmp}" && mv -f -- "${tmp}" "${dst}"; then
     update_log "root manifest persisted (install-parity): ${dst}"
+    update_set_digest_record "${root}" release-files
   else
     update_delete_files "${tmp}" || true # GA-ABSORB[handled@the WARN below]: the removal failure is reported with the persist failure
     update_log "WARN: could not persist the release manifest to ${dst} — root scope stays stale until the next update"
   fi
   return 0
+}
+
+# Record one digest of install root $1 (lib/ga-doctor.sh → set_digest_record), kind $2. Never fails the update: without
+# its record the kind reads as a difference in the integrity report.
+update_set_digest_record() {
+  [[ -f "$1/lib/ga-core.sh" ]] || return 0
+  # shellcheck disable=SC2310
+  update_run_ga_lib "$1" set_digest_record "$2" \
+    || update_log "WARN: digest record '$2' not written — 'glass-atrium doctor' reports it as a difference"
 }
 
 # Persist + refresh, then surface orphan mirrors as a --dry-run ADVISORY only
@@ -2934,8 +2944,8 @@ update_install_monitor_deps() {
 
 # Self-heal need for state no apply set shows (uninstall removes node_modules; the client is
 # git-ignored); nothing when none:
-#   * `install` when the monitor's own tsc or prisma binary is absent, else `generate` when the
-#     client dir (the schema's `output`) is absent
+#   * `install` when the monitor's own tsc or prisma binary is absent, or no clean install of the
+#     packages is on record, else `generate` when the client dir (the schema's `output`) is absent
 #   * skips loudly, naming db-setup, under GA_SKIP_DB_SETUP or with no monitor/.env, where
 #     generate cannot succeed
 #   * offline the heal's `npm ci` fails with exit 18 naming db-setup, files applied
@@ -2950,6 +2960,7 @@ update_get_monitor_heal() {
   elif [[ ! -d "${monitor_dir}/src/generated/prisma" ]]; then
     heal=generate
   fi
+  if [[ "$(update_get_unrecorded_monitor "${monitor_dir}")" == *monitor-packages* ]]; then heal=install; fi
   if [[ -n "${heal}" && -n "${GA_SKIP_DB_SETUP:-}" ]]; then
     reason='GA_SKIP_DB_SETUP set'
   elif [[ -n "${heal}" && ! -e "${monitor_dir}/.env" ]]; then
@@ -2960,6 +2971,17 @@ update_get_monitor_heal() {
     heal=''
   fi
   printf '%s\n' "${heal}"
+}
+
+# The digest records that this run can still make for monitor dir $1, one kind a line: an install last updated by a
+# release that kept none has no record of its packages and its build, and only a clean install and a build write them.
+# Nothing where the self-heal cannot run; there the integrity report names each missing record with its remedy.
+update_get_unrecorded_monitor() {
+  local root
+  root="$(update_ga_root)"
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" || ! -e "$1/.env" || ! -f "${root}/lib/ga-core.sh" ]]; then return 0; fi
+  # GA-ABSORB[benign]: no answer from the library, or no kind left → nothing to heal
+  update_run_ga_lib "${root}" get_unrecorded_digests | grep '^monitor-' || true
 }
 
 # npm's default fetch timeout and retries allow minutes → offline fails in bounded time
@@ -2975,6 +2997,7 @@ update_monitor_npm_ci() {
     update_die_monitor_deps "npm ci" "${rc}" "npm registry unreachable (offline?), or a dependency or its postinstall (playwright install chromium) failed — see the npm output above" "${monitor_dir}"
   fi
   update_log "deps: monitor dependencies installed"
+  update_set_digest_record "$(update_ga_root)" monitor-packages
 }
 
 # prisma generate from the monitor root, so prisma.config.ts is in scope.
@@ -3063,7 +3086,7 @@ update_get_rebuild_note() {
 # half-reverted install is not. In headless mode update_cleanup marks the
 # update_job row failed with the exit code, so the post-step status reflects it.
 #
-# Scope: a run that swapped a file, or one that finds the in-flight marker — so a
+# Scope: a run that swapped a file, that finds the in-flight marker or that makes a missing digest record — so a
 # migration left pending by a FAILED run of this step is retried by the next update.
 # The "already up to date" early return has neither: it ships no new migration, and
 # gating it on a reachable database would fail a run with nothing to do.
@@ -3840,7 +3863,9 @@ update_run_ga_lib() (
   fi
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
   declare -F "${2}" >/dev/null || exit 1
-  "${@:2}"
+  # no slice: bash 3.2 makes one word of it under this script's IFS
+  shift
+  "$@"
 )
 
 # Owner-only PostgreSQL logins for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
@@ -4310,25 +4335,28 @@ update_restore_agents() {
 # Then mark the job completed (a CLI no-op).
 # did_apply=0 (a no-op "already up to date" path) skips both (nothing was applied).
 update_finalize_success() {
-  local did_apply="${1:-0}"
+  local did_apply="${1:-0}" unrecorded=''
   if [[ "${did_apply}" -eq 1 ]]; then
+    unrecorded="$(update_get_unrecorded_monitor "$(update_get_monitor_dir)")"
     if [[ "${_update_headless}" -eq 1 ]]; then
       if ! update_post_step; then
         update_die_monitor_build "install-parity post-step: monitor build failed"
       fi
     else
-      update_build_monitor_cli
+      update_build_monitor_cli "${unrecorded}"
       update_render_parity
       update_reissue_remote_leaf
     fi
+    # the build made a record that the verdict of step 9.5 still counts as missing
+    [[ -z "${unrecorded}" ]] || update_report_integrity after
   fi
   update_job_complete
 }
 
-# CLI apply whose set touches monitor/ → rebuild, so the served bundle is not stale.
-# The restart stays headless-only.
+# CLI apply whose set touches monitor/, or an output with no record ($1 = update_get_unrecorded_monitor) → rebuild,
+# so the served bundle is not stale. The restart stays headless-only.
 update_build_monitor_cli() {
-  [[ $'\n'"${_update_apply_paths}" == *$'\n'monitor/* ]] || return 0
+  [[ $'\n'"${_update_apply_paths}" == *$'\n'monitor/* || "${1:-}" == *monitor-build* ]] || return 0
   if ! update_build_monitor; then
     update_die_monitor_build "monitor build failed"
   fi
@@ -4937,7 +4965,7 @@ update_verify_release_files() {
 
 update_run() {
   local root work dl_dir new_dir manifest staging snapshot baseline_manifest installed_manifest
-  local changed claimed inflight apply_paths rc=0 name
+  local changed claimed inflight unrecorded apply_paths rc=0 name
   local orphan_removes
   root="$(update_ga_root)"
   # git is NOT required — requiring it would loud-fail the
@@ -5049,7 +5077,8 @@ update_run() {
   changed="$(spine_find_changed_files "${manifest}" "${root}")" \
     || update_die "change selection failed (manifest hash gap) — refusing to apply"
   inflight="$(update_get_inflight_paths)"
-  if [[ -z "${changed}" && -z "${inflight}" ]]; then
+  unrecorded="$(update_get_unrecorded_monitor "$(update_get_monitor_dir)")"
+  if [[ -z "${changed}" && -z "${inflight}" && -z "${unrecorded}" ]]; then
     update_log "already up to date — no non-agent files changed"
     # Agent-only release path (finding #9): still advance the anchors for landed
     # merges (outcome-keyed), even with no non-agent content change.
@@ -5093,8 +5122,10 @@ update_run() {
       0) update_log "non-agent sync applied" ;;
       *) update_die "apply failed — the spine rolled back the partial swap (no files changed)" ;;
     esac
-  else
+  elif [[ -n "${inflight}" ]]; then
     update_log "no file differs, but an earlier update stopped before its last step — running the steps after the file swap"
+  else
+    update_log "no file differs, but the monitor's packages or its build have no digest record — running the steps after the file swap, which make them anew"
   fi
   # The dependency and build steps judge by every unfinished path, not by this run's changes alone.
   _update_apply_paths="$(update_get_inflight_paths)"

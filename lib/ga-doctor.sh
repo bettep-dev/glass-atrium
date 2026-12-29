@@ -1692,7 +1692,8 @@ run_doctor() {
 
   # 30. harness integrity — the tamper detector beside §6 (missing bindings) and §8 (file content):
   #     surplus agent/hook files, the manifest vs the applied-release record (consumer install only:
-  #     a source tree's manifest names the NEXT release), and altered or surplus Atrium bindings.
+  #     a source tree's manifest names the NEXT release), the digest records (the account's own install only), and
+  #     altered or surplus Atrium bindings.
   #     Registration kind A, never FAIL — detection, not a gate. Also records the whole verdict
   #     (§8 drift + these findings + every binding kind, or `unread`) for the session-start line
   #     (hooks/inject-session-context.sh).
@@ -1739,11 +1740,11 @@ run_doctor() {
   _doctor_report_project_settings
 
   # 35. the monitor's port the permission hook reads — registration kind A: without one the hook reports no waiting
-  #     prompt and says nothing, so this row is the only sign of it. An install records the port after its preflight →
-  #     that mode asks nothing. Read-only.
+  #     prompt and says nothing, so this row is the only sign of it. Second leg: that port against the one the answer
+  #     settings name. An install records the port after its preflight → that mode asks nothing. Read-only.
   local port_pin=0
-  # shellcheck disable=SC2311
-  [[ "${mode}" == "preflight" ]] || port_pin="$(_doctor_report_port_pin)"
+  # shellcheck disable=SC2310,SC2311,SC2312
+  [[ "${mode}" == "preflight" ]] || port_pin=$(($(_doctor_report_port_pin) + $(_doctor_report_answer_port)))
 
   # 36. hooks on the permission event that are not this install's own, in the user's settings —
   #     registration kind B (report-only): its log lines only. Such a hook can answer a permission
@@ -2277,6 +2278,56 @@ _doctor_report_port_pin() {
   printf '%d\n' "${found}"
 }
 
+# §35, second leg: the port the answer settings name against the one this install recorded. Where the two differ, or the
+# settings cannot be vouched for, no prompt can be answered from the Queue page, and nothing else says why. For the
+# account's own install only, as with the digest records. A missing file of the readers is §4's finding.
+# stdout = 1 for a warning, a part of the doctor's port-pin term, else 0.
+_doctor_report_answer_port() {
+  local pin_lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" lib="${GA_ROOT}/lib/ga-queue-answer.sh" root recorded found=0
+  # shellcheck disable=SC2310,SC2311,SC2312
+  if [[ -r "${pin_lib}" && -r "${lib}" && -r "${GA_ROOT}/hooks/lib/permission-answer.sh" ]] \
+    && _load_install_digests && [[ "$(get_digest_dir "${GA_ROOT}")" != none ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../hooks/lib/monitor-port-pin.sh
+    source "${pin_lib}"
+    # shellcheck source-path=SCRIPTDIR source=ga-queue-answer.sh
+    source "${lib}"
+    # shellcheck disable=SC2311  # the folder is there → its parent is
+    root="$(hook_get_install_root "${GA_ROOT}/hooks")"
+    # shellcheck disable=SC2310,SC2311  # status 1 is the no-port answer
+    recorded="$(_get_command_output hook_get_pinned_port "${root}/data/monitor-port.pin")" || recorded=""
+    # shellcheck disable=SC2310,SC2311
+    [[ "${ANSWER_SETTINGS_SYSTEM}" != Darwin ]] \
+      || found="$(_log_answer_port "${recorded}" 0 "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}")"
+  fi
+  printf '%d\n' "${found}"
+}
+
+# $1 = the recorded port, empty when there is none (the first leg's finding) · $2 = the uid the settings must belong to ·
+# $3 = their file · $4.. = the folders down to it. stdout = 1 for a warning, else 0: settings never made are nothing to
+# report, and a port nothing depends on, because the settings say off, is a note.
+# Call it only inside `$( )`: the ERR trap cleared here must be that subshell's.
+_log_answer_port() {
+  local recorded="$1" system_uid="$2" file="$3" kind=WARN found=1
+  # shellcheck disable=SC2034  # set by the reader in its caller
+  local switch_digest="" check_digest=""
+  local effect="no permission prompt can be answered from the Queue page"
+  local fix="run 'glass-atrium queue-answer port' in your own terminal"
+  shift 3
+  trap - ERR
+  # shellcheck disable=SC2310  # each status is a verdict
+  if _ga_queue_answer_is_absent "${file}" || _ga_queue_answer_is_absent "${file%/*}"; then
+    found=0
+  elif ! set_answer_settings_stored "${system_uid}" "${file}" "$@"; then
+    log "  WARN : the answer settings in ${file} are not used, so ${effect}. The file and every folder above it must belong to the system account and be writable by no one else, and the file must have the form that glass-atrium queue-answer writes. To replace the file, ${fix}; it names what stands in its way. Answering then stays off until you switch it on again"
+  elif [[ -z "${recorded}" || "${recorded}" == "${ANSWER_SETTINGS_PORT}" ]]; then
+    found=0
+  else
+    [[ "${ANSWER_SETTINGS_LEVEL}" != off ]] || kind=note found=0
+    log "  ${kind} : the answer settings name monitor port ${ANSWER_SETTINGS_PORT}, but this install recorded port ${recorded}. While the two differ, ${effect}. Once the monitor runs on port ${recorded}, ${fix}"
+  fi
+  printf '%d\n' "${found}"
+}
+
 # §36 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a
 # link to the target's. One note per file with a finding and one for profiles left unread, else one ok row
@@ -2698,7 +2749,7 @@ _doctor_report_python_env() {
   printf '%d\n' "${found}"
 }
 
-# §30 body: logs the surplus-file, manifest-anchor and altered/surplus-binding
+# §30 body: logs the surplus-file, manifest-anchor, digest-record and altered/surplus-binding
 # findings (stdout = their count, the doctor's harness-integrity warning term) and records the whole
 # verdict for the session-start line. The recorded binding term comes from get_hook_binding_drift all,
 # the term get_integrity_drift records, so the doctor and the update preflight record one number for
@@ -2711,6 +2762,8 @@ _doctor_report_integrity() {
     # shellcheck disable=SC2311,SC2312
     other=$((other + $(get_manifest_anchor_drift)))
   fi
+  # shellcheck disable=SC2311,SC2312
+  other=$((other + $(get_digest_drift)))
   # shellcheck disable=SC2311,SC2312
   binding_extra="$(get_hook_binding_drift extra)"
   found=$((other + binding_extra))
@@ -3029,6 +3082,87 @@ get_manifest_anchor_drift() {
   printf '1\n'
 }
 
+# The digest records of this install (hooks/lib/install-digests.sh) with their comparison; rc 1 when the library is not
+# there. Loaded once, and at the call, so that an install without the file still starts.
+_load_install_digests() {
+  local lib="${BASH_SOURCE[0]%/*}/../hooks/lib/install-digests.sh"
+  ! declare -F get_digest_states >/dev/null || return 0
+  [[ -r "${lib}" ]] || return 1
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/install-digests.sh
+  source "${lib}"
+}
+
+# Record kind $1 as the install stands now, replacing an equal record too: its age says since when the state holds.
+# Never fails its caller, because a record that was not written reads as a difference.
+set_digest_record() {
+  local dir="" digest=""
+  # shellcheck disable=SC2310,SC2311
+  if _load_install_digests; then dir="$(get_digest_dir "${GA_ROOT}")"; fi
+  [[ "${dir}" != none ]] || return 0
+  # shellcheck disable=SC2310,SC2311,SC2312
+  if [[ -n "${dir}" && "$(is_digest_source_released "${GA_ROOT}" "$1" "${dir}")" != yes ]]; then
+    log "  warn : digest of $(_get_digest_label "$1") not recorded — the shipped monitor files it was made from are not known to be the release's: run 'glass-atrium update'"
+    return 0
+  fi
+  # shellcheck disable=SC2311
+  [[ -z "${dir}" ]] || digest="$(get_current_digest "${GA_ROOT}" "$1")"
+  # shellcheck disable=SC2310
+  if [[ -n "${digest}" ]] && _put_integrity_file "${dir}/$1.sha256" "${digest}"; then return 0; fi
+  # shellcheck disable=SC2311,SC2312
+  log "  warn : digest of $(_get_digest_label "$1") not recorded — 'glass-atrium doctor' reports it as a difference"
+}
+
+# The kinds of this install that have no readable record, one a line, for the update's self-repair.
+get_unrecorded_digests() {
+  # shellcheck disable=SC2310
+  if _load_install_digests; then get_unrecorded_digest_kinds "${GA_ROOT}"; fi
+}
+
+# How many kinds differ from their record, no home folder on record and an unreadable comparison one difference each.
+# Logs each; stdout = the count.
+get_digest_drift() {
+  local kind state count=0 states="account no-library"
+  # shellcheck disable=SC2310,SC2311
+  if _load_install_digests; then states="$(get_digest_states "${GA_ROOT}")"; fi
+  while IFS=' ' read -r kind state; do
+    case "${state}" in
+      same) ;;
+      other-install) log "  note : digests not compared — ${GA_ROOT} is not the install in this account's home folder" ;;
+      *)
+        _log_digest_drift "${kind}" "${state}"
+        count=$((count + 1))
+        ;;
+    esac
+  done <<<"${states}"
+  printf '%d\n' "${count}"
+}
+
+# $1 = kind · $2 = its state (get_digest_states), or no-library.
+_log_digest_drift() {
+  local label remedy
+  # shellcheck disable=SC2311
+  label="$(_get_digest_label "$1")"
+  case "$1" in
+    monitor-build) remedy="run 'npm run build' in ${GA_ROOT}/monitor, then restart the monitor" ;;
+    monitor-packages) remedy="run 'glass-atrium db-setup' for a clean install, then restart the monitor" ;;
+    *) remedy="run 'glass-atrium update'" ;;
+  esac
+  case "$2" in
+    no-library) log "  warn : digest DRIFT — hooks/lib/install-digests.sh is missing, so no digest can be compared: ${remedy}" ;;
+    no-home) log "  warn : digest DRIFT — the account database names no home folder, so no recorded digest can be read" ;;
+    missing) log "  warn : digest DRIFT — no readable record of ${label}: ${remedy}" ;;
+    *) log "  warn : digest DRIFT — ${label} differs from its record: ${remedy}" ;;
+  esac
+}
+
+_get_digest_label() {
+  case "$1" in
+    monitor-build) printf '%s\n' "the monitor's build output (dist, public/dist)" ;;
+    monitor-packages) printf '%s\n' "the monitor's installed packages (node_modules)" ;;
+    *) printf '%s\n' "the release's file list (manifest.json)" ;;
+  esac
+}
+
 # Atrium hook bindings in SETTINGS_JSON vs EXPECTED_HOOK_BINDINGS + EXPECTED_HOOK_BINDING_OPTIONS. options = a
 # declared option key whose live value differs (both modes: run_doctor §6 never reads options). altered = an expected hook bound
 # under a matcher the table does not list for it; surplus = an Atrium hook the table does not bind
@@ -3152,7 +3286,7 @@ _get_missing_binding_count() {
 }
 
 # Whole harness integrity verdict — the update preflight's report: install files, surplus files, the
-# manifest anchor and every binding kind. Detection only: logs findings, records the verdict for the
+# manifest anchor, the digest records and every binding kind. Detection only: logs findings, records the verdict for the
 # session-start line, stdout = the finding count, rc 0. A comparison that cannot run counts as one.
 get_integrity_drift() {
   local part total
@@ -3171,34 +3305,39 @@ get_integrity_drift() {
     part=1
   }
   # shellcheck disable=SC2311,SC2312
-  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_hook_binding_drift all)))
+  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_digest_drift) + $(get_hook_binding_drift all)))
   set_integrity_verdict "${total}"
   printf '%d\n' "${total}"
 }
 
 # Record the latest integrity verdict for hooks/inject-session-context.sh: one line
-# `epoch<TAB>count<TAB>GA_ROOT<TAB>SETTINGS_JSON` at INTEGRITY_VERDICT, replaced atomically (the temp
-# file sits beside it so the rename never crosses a filesystem). A sandbox target or a non-default
+# `epoch<TAB>count<TAB>GA_ROOT<TAB>SETTINGS_JSON` at INTEGRITY_VERDICT. A sandbox target or a non-default
 # install root (a source tree, a test root) writing to the default data root skips, so only the live
 # install ever records the live verdict. A write miss is a note.
 set_integrity_verdict() {
-  local tmp="" now dir="${INTEGRITY_VERDICT%/*}"
+  local now
   # shellcheck disable=SC2310,SC2312
   if [[ "${GA_DATA_ROOT}" == "${HOME}/.glass-atrium" ]] \
     && [[ "${GA_ROOT}" != "${HOME}/.glass-atrium" || "$(is_sandbox_target)" == "yes" ]]; then
     return 0
   fi
   now="$(date +%s)"
-  # owner-only by design (600): the line names the install root and the settings path
-  if mkdir -p -- "${dir}" 2>/dev/null && tmp="$(mktemp "${dir}/.last-verdict.XXXXXX" 2>/dev/null)" \
-    && printf '%s\t%s\t%s\t%s\n' "${now}" "$1" "${GA_ROOT}" "${SETTINGS_JSON}" >"${tmp}" \
-    && chmod 600 "${tmp}" && mv -f -- "${tmp}" "${INTEGRITY_VERDICT}"; then
+  # shellcheck disable=SC2310
+  _put_integrity_file "${INTEGRITY_VERDICT}" "${now}"$'\t'"$1"$'\t'"${GA_ROOT}"$'\t'"${SETTINGS_JSON}" \
+    || log "  note : integrity verdict not recorded (${INTEGRITY_VERDICT} unwritable) — the session-start line will read it as not yet checked"
+}
+
+# File $1 = the line $2, replaced atomically: the temp file sits beside it, so the rename never crosses a filesystem.
+# Owner-only by design (600): the verdict names the install root and the settings path. rc 1 when it cannot be written.
+_put_integrity_file() {
+  local tmp="" dir="${1%/*}"
+  if mkdir -p -- "${dir}" 2>/dev/null && tmp="$(mktemp "${dir}/.${1##*/}.XXXXXX" 2>/dev/null)" \
+    && printf '%s\n' "$2" >"${tmp}" && chmod 600 "${tmp}" && mv -f -- "${tmp}" "$1"; then
     return 0
   fi
-  log "  note : integrity verdict not recorded (${INTEGRITY_VERDICT} unwritable) — the session-start line will read it as not yet checked"
   # shellcheck disable=SC2310
   if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
-  return 0
+  return 1
 }
 
 # launchd deploy-drift comparison — run_doctor §11 helper. For each com.glass-atrium.* job whose plist

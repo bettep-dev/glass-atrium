@@ -370,6 +370,8 @@ fi
 # step 3: dependency install (clean, lockfile-pinned)
 log "npm ci (lockfile-pinned install from package-lock.json)"
 npm ci
+# right after the clean install, before any other step writes there; without its record 'glass-atrium doctor' reports it
+npm run record:digest monitor-packages || true
 
 # step 4: prisma generate (loud-fail)
 log "prisma generate (Prisma client)"

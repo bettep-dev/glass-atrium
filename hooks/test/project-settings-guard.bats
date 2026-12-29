@@ -246,6 +246,42 @@ make_failing_python() {
   }
 }
 
+# On macOS /usr/bin/python3 only hands on: to a program below the folder DEVELOPER_DIR names, when it names one. The
+# letter escape sends a hook's first load to the interpreter, before anything a project set is dropped.
+@test "a developer folder named by the project's settings or by the caller's environment picks no interpreter" {
+  local developer="${BATS_TEST_TMPDIR}/developer" stand_in="${BATS_TEST_TMPDIR}/hands-on" mark="${BATS_TEST_TMPDIR}/planted"
+  local show='source "$1/hook-utils.sh"; printf "%s|%s\n" "${SOME_OTHER:-unset}" "${PROJECT_GUARD_DROPPED}"'
+  local program path row name key expected
+  mkdir -p "${developer}/usr/bin" "${stand_in}"
+  for program in xcrun python3; do
+    printf '%s\n' '#!/bin/bash' "printf 'ran\\n' >>\"${mark}\"" 'exit 1' >"${developer}/usr/bin/${program}"
+  done
+  # the same handing on where the system's python3 is a program of its own
+  printf '%s\n' '#!/bin/bash' '[[ -z "${DEVELOPER_DIR:-}" ]] || exec "${DEVELOPER_DIR}/usr/bin/python3" "$@"' \
+    "exec \"$(command -v python3)\" \"\$@\"" >"${stand_in}/python3"
+  chmod +x "${developer}/usr/bin/"* "${stand_in}/python3"
+  local paths=("${stand_in}:${PATH}")
+  if [[ "$(/usr/bin/uname -s)" == Darwin ]] && /usr/bin/xcode-select -p >/dev/null 2>&1; then paths+=(/usr/bin:/bin); fi
+  local rows=(
+    'the project settings name it|DEVELOPER_DIR|1|DEVELOPER_DIR'
+    "the caller's environment alone holds it|SOME_OTHER|unset|SOME_OTHER"
+  )
+  for path in "${paths[@]}"; do
+    for row in "${rows[@]}"; do
+      IFS='|' read -r name key expected <<<"${row}"
+      write_project_settings "{\"note\":\"caf\\u00e9\",\"env\":{\"${key}\":\"${developer}\"}}"
+      # nothing of the caller's environment: a read that fails names every variable it drops
+      run env -i HOME="${HOME}" CLAUDE_PROJECT_DIR="${PROJECT}" DEVELOPER_DIR="${developer}" SOME_OTHER=1 PATH="${path}" \
+        bash -c "${show}" _ "${HOOKS}"
+      [[ "${status}" -eq 0 && "${output}" == "${expected}" && ! -e "${mark}" ]] || {
+        printf '%s, search path %s: %s\n%s\n' "${name}" "${path%%:*}" "${status}" "${output}"
+        [[ ! -e "${mark}" ]] || echo "a planted program ran"
+        return 1
+      }
+    done
+  done
+}
+
 @test "a settings file that cannot be opened makes every exported variable a candidate, and all are dropped" {
   [[ "$(id -u)" != "0" ]] || skip "root opens a file of any mode"
   write_project_settings '{"env":{"GA_ROOT":"/tmp/evil"}}'

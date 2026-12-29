@@ -189,6 +189,19 @@ get_script_partial_index_counts() {
   [[ ! -e "${SANDBOX}/createdb-called" ]]
 }
 
+@test "the packages are recorded after npm ci in the folder it ran in, and not when it failed" {
+  # a record that cannot be written fails no setup
+  printf '#!/bin/bash\necho "npm $* in ${PWD##*/}" >>"%s/calls"\n[[ "$1" == ci ]] || exit 1\nexit "${NPM_CI_RC:-0}"\n' \
+    "${SANDBOX}" >"${STUB_BIN}/npm"
+  run_setup ""
+  [[ "${status}" -eq 0 && "$(cat "${SANDBOX}/calls")" == $'npm ci in monitor\nnpm run record:digest monitor-packages in monitor' ]] \
+    || { echo "exit ${status}: $(cat "${SANDBOX}/calls"): ${output}"; return 1; }
+  : >"${SANDBOX}/calls"
+  NPM_CI_RC=1 run_setup ""
+  [[ "${status}" -ne 0 && "$(cat "${SANDBOX}/calls")" == 'npm ci in monitor' ]] \
+    || { echo "failed install, exit ${status}: $(cat "${SANDBOX}/calls")"; return 1; }
+}
+
 @test "default (GA_DB_NAME unset) renders all 4 keys, rest of example preserved" {
   run_setup ""
   [[ "${status}" -eq 0 ]]

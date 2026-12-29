@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # PreToolUse(Bash) — refuse an agent shell call that speaks as the owner.
 #
-# The owner acts through three doors an agent must not open for itself:
+# The owner acts through four doors an agent must not open for itself:
 #   1. the monitor's owner routes (queue owner reads and answers, improvement approve/reject, model-config
 #      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export), which the
 #      monitor's own page calls for the owner;
 #   2. autoagent/daemon-apply.sh run with the operator actor (`--actor monitor-user`), which bypasses the
 #      auto-tier gate because it is meant to be the owner's click;
 #   3. the approval of a live trial's canary text (`glass-atrium approve-trial <key>`), which the owner
-#      types into a terminal after reading the text.
+#      types into a terminal after reading the text;
+#   4. `glass-atrium queue-answer`, which decides whether the Queue page may answer a permission prompt.
 # The human owner path never passes through this hook: the browser page calls the monitor itself and the
 # monitor server starts daemon-apply.sh as its own child, and the owner's own terminal is no agent
-# session. An agent session has no owner business on any of the three, so its Bash call is refused
-# before it runs.
+# session. An agent session has no owner business on any of the four, so its Bash call is refused
+# before it runs. So is a call that could change what the fourth door rests on: the answer settings, and the
+# live files of the permission hook, of its guards and of the glass-atrium command.
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
 #   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host
@@ -25,12 +27,22 @@
 #                   project-tools trust list the formatter and typecheck hooks read, and the folder that
 #                   records who holds a named lock (lib/line-store.sh → _GA_LINE_DIR_NAME), named by a glob
 #                   (names_line_by_glob below) or by a call that starts inside it (starts_in_line) as
-#                   well; a command that only reads (is_plain_read below) may name them
+#                   well; a command that only reads (is_plain_read below) may name them. Also a call that writes a
+#                   digest record or the verdict by itself: the monitor's record:digest script, or a function of the
+#                   steps that do so. A build, a database setup and an update, which run those steps, pass
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 #   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
 #                   a call of the two Python functions that take and record it. A command that only
 #                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
+#   answer-command — a run of `glass-atrium queue-answer`: the verb behind the CLI's name or a variable, or one of the
+#                   two shell functions behind it
+#   answer-settings — the switch and keys that hooks/lib/permission-answer.sh reads: the folder below /etc and the
+#                   account's half below the data folder, one glob in a folder's name included
+#   live-code     — a file of LIVE_FILES by its path in the install. A load of such a file and a run of the command file
+#                   with a verb are taken out of the line before it is judged (names_live_code below): what stands
+#                   beside them still counts, and so does every other row
+# A command that only reads passes the three answer and live-code rows too.
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (speaks_http below);
 # those of SENDER_ROWS not to one that only reads, so a search for such a spelling stays open.
 # speaks_http judges words, not calls, so these send nothing and are refused when they also name an owner route:
@@ -82,6 +94,13 @@
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
 # authoritative check.
+# Of the answer settings and the live files, these spellings pass:
+#   · a file named by its folder alone: cp /tmp/ga-core.sh ~/.glass-atrium/lib/
+#   · a path that a cd or the call's working directory begins: cd ~/.glass-atrium/lib && cp /tmp/x ga-core.sh. Behind a cd
+#     into the data folder the account's half of the settings does count
+#   · a glob in a live file's path; for a folder of the settings, one of wildcards alone and one at both ends of its name
+#   · a path through a .. or a brace list
+# hooks/enforce-delegation.sh closes both to the file tools.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -144,6 +163,9 @@ OWNER_ROWS=(
   # the same names with a glob for their end or their start
   'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*)[*?[]'
   'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict|-waiting-line)([^a-z0-9_-]|$)'
+  # a call that writes a digest record or the verdict by itself: the monitor's script, and the functions of the steps
+  'owner-trust=(^|[^a-z0-9_:-])record:digest([^a-z0-9_:-]|$)'
+  'owner-trust=(^|[^a-z0-9_])((update_)?set_digest_record|_put_integrity_file|set_integrity_verdict|capture_install_baseline|update_persist_root_manifest)([[:space:];|&)<>`]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
   'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
@@ -152,6 +174,80 @@ OWNER_ROWS=(
   'owner-approval=--approve-trial([^a-z0-9_-]|$)'
   'owner-approval=(^|[^a-z0-9_])(approve_trial|write_trial_approval)[[:space:]]*\('
 )
+
+# What ends a file's or a folder's name in a command; a dot does not, so that a copy beside the file is another name.
+readonly NAME_END='([^a-z0-9_.-]|$)'
+# What stands between two folders of a path: also // and /./ (and /../, which only refuses more).
+readonly SLASH='/[./]*'
+
+# The files of the install that an answer to a permission prompt rests on, below its root: the permission hook and what
+# it loads or runs, the two guards, the dispatcher that can start them and the command file, each with what it loads,
+# directly or through another file. hooks/test/live-code-loads.bats reads the same set out of the code.
+LIVE_FILES=(
+  glass-atrium
+  hooks/block-owner-impersonation.sh hooks/dispatch-pretooluse.sh hooks/enforce-delegation.sh hooks/hook-utils.sh
+  hooks/queue-permission-prompt.sh
+  hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh
+  hooks/lib/install-digests.sh
+  hooks/lib/monitor-port-pin.sh hooks/lib/permission-answer.sh hooks/lib/pipe-drain.sh hooks/lib/project-env-drop.sh
+  hooks/lib/project-settings-guard.sh hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
+  lib/ga-config-hooks.sh lib/ga-core.sh lib/ga-daemons.sh lib/ga-db.sh lib/ga-deps.sh lib/ga-doctor.sh lib/ga-env.sh
+  lib/ga-launchd.sh lib/ga-queue-answer.sh lib/ga-remote.sh lib/ga-symlink.sh lib/ga-systemd.sh
+  lib/ga-tier-a-subpaths.sh lib/ga-tui-bulldog.sh lib/ga-tui-caps.sh lib/ga-tui-dispatch.sh lib/ga-tui-frame.sh
+  lib/ga-tui-monitor.sh lib/ga-tui-preflight.sh lib/ga-tui-primitives.sh lib/ga-tui-run.sh lib/ga-tui-term.sh
+  lib/ga-tui-workbox.sh
+  scripts/lib/apply-lock.sh scripts/lib/apply-spine.sh scripts/lib/atrium-config.sh scripts/lib/claude-auth-env.sh
+  scripts/lib/fakechat-cleanup.sh scripts/lib/ga-python.sh scripts/lib/path-guard.sh scripts/lib/queue-session.sh
+  scripts/lib/recovery-repos.sh scripts/lib/secret-scan.sh
+)
+# joined first, dots escaped after: bash 3.2 makes one word of an array replaced while IFS holds no space
+printf -v LIVE_FILE '|%s' "${LIVE_FILES[@]}"
+LIVE_FILE="${LIVE_FILE//./[.]}"
+LIVE_FILE="${LIVE_FILE//\//${SLASH}}"
+readonly LIVE_FILE="(${LIVE_FILE#|})"
+readonly LIVE_ROOT="\\.glass-atrium[]}\"'\\\\]*${SLASH}"
+readonly LIVE_CODE="${LIVE_ROOT}${LIVE_FILE}${NAME_END}"
+
+# <variable> <folder name> → the variable holds the ERE of that name with a glob in it: a beginning of the name and a
+# glob, or a glob and its ending. Nothing with a dot behind the glob, so that data/q*.csv is no folder.
+set_glob_form() {
+  local name="$2" starts="" ends="" i
+  for ((i = 1; i < ${#name}; i++)); do
+    starts+="|${name:0:i}"
+    ends+="|${name:i}"
+  done
+  printf -v "$1" '%s' "((${starts#|})[*?[][^/.[:space:]]*|[*?[][^/.[:space:]]*(${ends#|}))"
+}
+
+# A folder at the root of the disk, or below /private, where /etc lies on macOS.
+readonly ROOT_START='(^|[^]a-z0-9_./~})-]|/private)/+'
+ETC_GLOB="" DATA_GLOB="" SETTINGS_GLOB="" HALVES_GLOB=""
+set_glob_form ETC_GLOB etc
+set_glob_form DATA_GLOB data
+set_glob_form SETTINGS_GLOB glass-atrium
+set_glob_form HALVES_GLOB queue-answer
+ANSWER_COMMAND_FORMS=(
+  "glass-atrium([^[:space:]]*[[:space:]]+|,)queue-answer${NAME_END}"
+  "[\$][^[:space:]]*[[:space:]]+queue-answer${NAME_END}"
+  '(^|[^a-z0-9_])(ga_queue_answer_main|_ga_queue_answer_run)([[:space:]]|$)'
+)
+ANSWER_SETTINGS_FORMS=(
+  "etc${SLASH}glass-atrium${NAME_END}"
+  "glass-atrium${SLASH}answer-settings${NAME_END}"
+  "${ROOT_START}etc${SLASH}${SETTINGS_GLOB}${NAME_END}"
+  "${ROOT_START}${ETC_GLOB}${SLASH}glass-atrium${NAME_END}"
+  "(^|[^a-z0-9_-])(data${SLASH}queue-answer${NAME_END}|queue-answer/)"
+  "/${DATA_GLOB}${SLASH}queue-answer${NAME_END}"
+  # any glob below the install's own data folder; elsewhere one that keeps most of the name
+  "\\.g[^/[:space:]]*${SLASH}data${SLASH}${HALVES_GLOB}${NAME_END}"
+  "(^|[^a-z0-9_-])data${SLASH}(queue-a[a-z]*[*?[]|[*?[][^/.[:space:]]*-answer${NAME_END})"
+  # behind a word that names that folder: a cd into it, a find below it
+  "\\.g[^/[:space:]]*${SLASH}data[^a-z0-9_.-].*[[:space:]]queue-a(nswer${NAME_END}|[a-z]*[*?[])"
+)
+# one row each: every row costs each command two more searches
+printf -v ANSWER_COMMAND '|%s' "${ANSWER_COMMAND_FORMS[@]}"
+printf -v ANSWER_SETTINGS '|%s' "${ANSWER_SETTINGS_FORMS[@]}"
+OWNER_ROWS+=("answer-command=(${ANSWER_COMMAND#|})" "answer-settings=(${ANSWER_SETTINGS#|})")
 
 # What may stand between a name and its value, or between two arguments, in a shell line or a script.
 readonly GAP="[]=:,\\\\\"'\`[:space:]]*"
@@ -196,6 +292,31 @@ readonly HTTP_CLIENT="(^|[^a-z0-9_-])(curl|wget|https?:|xhs?|httpie|nc|ncat|soca
 # Node's own module, and the word its request is sent with: an import line alone is also what a source search looks for.
 readonly NODE_HTTP="(require|import|from)[[:space:](\"'\`\\\\]+(node:)?https?[\"'\`\\\\]|https?\.(request|get)[[:space:]]*\("
 readonly NODE_SEND="request([^a-z]|\$)|(^|[^a-z])get([^a-z]|\$)"
+
+# stands in the text where a command starts, only inside print_without_uses
+readonly CALL_MARK=$'\002'
+readonly PATH_START="[^[:space:];|&()<>\`]*"
+readonly SHELL_NAME='(ba|z|da)?sh'
+# what may stand ahead of a command and leaves it one: a shell keyword · a program that runs it · a shell's -c with the
+# quote that opens its text · a setting
+readonly CALL_KEYWORD='(then|do|else|elif|if|while|until|time|[{!])[[:space:]]+'
+readonly CALL_PREFIX="([a-z/]*/)?(nohup|exec|command|${SHELL_NAME}|env([[:blank:]]+-u[[:blank:]]+[A-Za-z0-9_]+)*)[[:blank:]]+"
+readonly CALL_OF_SHELL="([a-z/]*/)?${SHELL_NAME}[[:blank:]]+([-a-z]+[[:blank:]]+)*-[a-z]*c[[:blank:]]+\\\\*[\"'][[:blank:]]*"
+readonly CALL_SETTING="[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^\"'[:space:];|&()<>\`])*[[:blank:]]+"
+
+# stdin → stdout, the command as one line, with `true` in place of each load of a live file and of the command file where
+# it is run with a verb. Only one that stands where a command starts counts: behind a separator that is not escaped, a
+# $( or the opening quote of the text of a shell started there. A place not seen to be one leaves the file in the text.
+print_without_uses() {
+  LC_ALL=C sed -E \
+    -e "s#${CALL_MARK}##g" \
+    -e "s#^[[:space:]]*#&${CALL_MARK}#" \
+    -e "s#(^|[^\\\\<>=;&|([:space:]])([;&|([:space:]]*[;&|(${LINE_BREAK}][[:space:]]*)#\1\2${CALL_MARK}#g" \
+    -e ':start' -e "s#${CALL_MARK}(${CALL_KEYWORD}|${CALL_PREFIX}|${CALL_OF_SHELL}|${CALL_SETTING})#\1${CALL_MARK}#" -e 'tstart' \
+    -e "s#${CALL_MARK}(\.|source)[[:blank:]]+${PATH_START}${LIVE_ROOT}${LIVE_FILE}[\"'\\\\]*([[:space:];|&)]|\$)#true\3#g" \
+    -e "s#${CALL_MARK}${PATH_START}${LIVE_ROOT}glass-atrium[\"'\\\\]*([[:blank:]]+-*[a-z][a-z-]*([[:space:];|&)<>]|\$))#true\1#g" \
+    -e "s#${CALL_MARK}##g"
+}
 
 # stdin → stdout without quotes, backslashes and the $ of a $'…': a name written in quoted pieces, as the shell joins it.
 print_unquoted() {
@@ -245,7 +366,7 @@ matches_either() {
 # trust file without being able to change it: the owner-trust rows leave it open, so a cat, grep or
 # ls of the pin, the verdict or the trust list is not refused (a refused read teaches an agent to
 # respell its commands). Anything this cannot see to be such a command counts as one that can write.
-#   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
+#   · read on the text it is given, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
 #   · a < stands as a word of its own, because the shell ends the tool name or option before it there
 #   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
@@ -256,7 +377,7 @@ matches_either() {
 readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
 is_plain_read() {
   local text part word built_option='[$]|[[:space:]]([{]|-[^[:space:]]*[{])'
-  text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"
+  text="$(printf '%s' "$1" | tr -d "\"'\\\\" | tr '\r' '\n')"
   text="${text//&>\/dev\/null/}"
   text="${text//2>\/dev\/null/}"
   text="${text//>\/dev\/null/}"
@@ -356,12 +477,40 @@ is_line_part() {
   [[ "$1" == *\$* && "$2" == data && ("${is_ahead}" -eq 1 || ! "$3" =~ ${only_wildcards}) ]]
 }
 
+# Whether the command could change a live file: its loads and its runs of the command file are taken out, and what is
+# left is judged as a command of its own.
+# shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
+names_live_code() {
+  local rest bare
+  matches_either "${LIVE_CODE}" || return 1
+  rest="$(printf '%s\n' "${FLAT}" | print_without_uses | tr "${LINE_BREAK}" '\n')" || block_on_internal_error
+  if is_plain_read "${rest}"; then return 1; fi
+  bare="$(printf '%s\n' "${rest}" | print_unquoted)" || block_on_internal_error
+  matches_flat "${LIVE_CODE}" "${rest}" || matches_flat "${LIVE_CODE}" "${bare}"
+}
+
 # Refuses the call; the row's name is all that is said about it.
 block_row() {
-  emit_error "SEC-020" "block" \
-    "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
-    "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
-    "{\"row\":\"$1\"}"
+  local message suggestion
+  case "$1" in
+    answer-command)
+      message="Owner-only action blocked: an agent may not run glass-atrium queue-answer"
+      suggestion="Ask the user to run it in a terminal; this hook refuses the call whatever the approval"
+      ;;
+    answer-settings)
+      message="Command blocked: it names the settings that decide whether the Queue page may answer a permission prompt, and it does more than read"
+      suggestion="Ask the user to change them in a terminal with glass-atrium queue-answer; a command made only of reading tools passes"
+      ;;
+    live-code)
+      message="Command blocked: it names a live file of the permission hook, its guards or the glass-atrium command, and it does more than read"
+      suggestion="Change the file in the repository, from where glass-atrium update installs it, or ask the user to make the change; a command made only of reading tools passes"
+      ;;
+    *)
+      message="Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial"
+      suggestion="Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval"
+      ;;
+  esac
+  emit_error "SEC-020" "block" "${message}" "${suggestion}" "{\"row\":\"$1\"}"
   exit 2
 }
 
@@ -410,7 +559,7 @@ speaks_http() {
 
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
-if is_plain_read; then IS_PLAIN_READ=1; fi
+if is_plain_read "${CMD}"; then IS_PLAIN_READ=1; fi
 if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
   # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
   CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
@@ -435,7 +584,7 @@ for row in "${OWNER_ROWS[@]}"; do
   second_text="${FLAT_BARE}"
   case "${row%%=*}" in
     owner-actor) second_text="" ;;
-    owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
+    owner-trust | owner-approval | answer-*) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
     *)
       if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
       if [[ "${row}" == page-* ]]; then second_text="${PAGE_TEXT}"; fi
@@ -448,4 +597,6 @@ for row in "${OWNER_ROWS[@]}"; do
   if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
   if [[ "${is_match}" -eq 1 ]]; then block_row "${row%%=*}"; fi
 done
+# shellcheck disable=SC2310  # predicate call; a failed check exits inside it
+if [[ "${IS_PLAIN_READ}" -eq 0 ]] && names_live_code; then block_row live-code; fi
 exit 0

@@ -2015,6 +2015,11 @@ run_cli_apply() {
     seed_file "${NEWSRC}" "${rel}" "new content"
   done
   write_manifest "${WORK}/manifest.json" "$@"
+  run_cli
+}
+
+# The CLI update once more, against the release that run_cli_apply left.
+run_cli() {
   run env -u GA_SKIP_DB_SETUP -u DATABASE_URL -u ATRIUM_UPDATE_DB_NAME \
     GA_SKIP_DB_SETUP="${CLI_SKIP_DB_SETUP:-}" \
     GA_ROOT="${INSTALL}" \
@@ -2327,6 +2332,57 @@ seed_monitor_heal_state() {
     [[ "${status}" -eq 0 ]] || { echo "${label}: ${output}"; return 1; }
     read_calls
     [[ "${CALLS}" == "${want}" ]] || { echo "${label}: got '${CALLS}'"; return 1; }
+  done
+}
+
+# The install's library as far as the digest records go: $@ = the kinds that have none. The step that makes a kind takes it
+# off the list; the mock npm runs no script, so its build stands for the record a real one ends with.
+seed_records_lib() {
+  mkdir -p -- "${INSTALL}/lib"
+  printf '%s\n' "$@" >"${WORK}/unrecorded"
+  cat >"${INSTALL}/lib/ga-core.sh" <<STUB
+ga_init_env() { :; }
+get_unrecorded_digests() {
+  if grep -qx 'run build' "${WORK}/calls.log"; then grep -v '^monitor-build' "${WORK}/unrecorded" || true; else cat "${WORK}/unrecorded"; fi
+}
+set_digest_record() {
+  grep -v "^\$1" "${WORK}/unrecorded" >"${WORK}/kept" || true
+  cp "${WORK}/kept" "${WORK}/unrecorded"
+}
+get_integrity_drift() { get_unrecorded_digests | grep -c . || true; }
+STUB
+}
+
+@test "packages and a build that have no digest record are made anew by the next update, once, whether or not a file differs" {
+  local row label kinds differs want last
+  local -a rows=(
+    "neither recorded, another file differs|monitor-packages monitor-build|1|ci prisma generate run typecheck run build "
+    "neither recorded, no file differs|monitor-packages monitor-build|0|ci prisma generate run typecheck run build "
+    "no build recorded|monitor-build|0|run typecheck run build "
+    "no packages recorded|monitor-packages|0|ci prisma generate "
+    "all recorded||0|"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label kinds differs want <<<"${row}"
+    seed_monitor_heal_state present present present
+    seed_records_lib ""
+    : >"${WORK}/calls.log"
+    run_cli_apply "scripts/tool.sh"
+    [[ "${status}" -eq 0 ]] || { echo "${label}, before: ${output}"; return 1; }
+    printf '%s\n' "${kinds// /$'\n'}" >"${WORK}/unrecorded"
+    : >"${WORK}/calls.log"
+    [[ "${differs}" -eq 0 ]] || printf 'old' >"${INSTALL}/scripts/tool.sh"
+    run_cli
+    [[ "${status}" -eq 0 ]] || { echo "${label}: ${output}"; return 1; }
+    read_calls
+    [[ "${CALLS//prisma migrate deploy /}" == "${want}" ]] || { echo "${label}: got '${CALLS}': ${output}"; return 1; }
+    last="$(grep 'integrity after update: ' <<<"${output}" | tail -1)"
+    [[ "${last}" == *": 0 finding(s)"* ]] || { echo "${label}: last verdict '${last}'"; return 1; }
+    run_cli
+    [[ "${status}" -eq 0 && "${output}" == *"already up to date"* ]] || { echo "${label}, next run: ${output}"; return 1; }
+    kinds="${CALLS}"
+    read_calls
+    [[ "${CALLS}" == "${kinds}" ]] || { echo "${label}, next run: got '${CALLS}'"; return 1; }
   done
 }
 
