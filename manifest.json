@@ -2806,7 +2806,7 @@
     "scripts/test/agent-frontmatter-identity.bats": "4b0453299241ab2cc8bdb84d0e34a5a72e6787f1dc78a44dfa1b11b349fdca06",
     "scripts/test/agent-shell-template.bats": "abaa24c786d696d710b0f3a7c948ba6ecafa0bb3b191d152134a0ddf4973099d",
     "scripts/test/anti-slop-detector-lines.bats": "59b5502a8f8bbaf0083cebc6650c9ef70bee5b69d2ca896a2f31160189bf4a73",
-    "scripts/test/apply-lock.bats": "1b2ad2c6f62ee621c1cc90031d3e418f4fa41f45625a36ef74da3ec4474d49be",
+    "scripts/test/apply-lock.bats": "d9d5d4acb2091e8a66e29b0b76de770251035cda0bd12a4999b3f22d58eb98cc",
     "scripts/test/apply-spine.bats": "6087a903b4d7bfe82e716dd91a0faa8e32e32013b387ec58cc75a33ca15105b7",
     "scripts/test/atrium-config.bats": "63c76e620d442adf827e78291cdbf91264d7b6885ce23426efe848d319ebcaf8",
     "scripts/test/atrium-queue-mcp.bats": "083685bc03b510827590571f33d0ff3d6f29b2dd46127dbb1276693ea255b3df",
