@@ -4360,6 +4360,7 @@ run_migration_gate_apply() {
 }
 
 # One release differing from the install in a byte-swapped file and an agent body, the two merge surfaces.
+# $1 = installed version; empty → an install root without a manifest.
 seed_downgrade_pair() {
   seed_file "${INSTALL}" "scripts/tool.sh" "installed tool"
   seed_file "${NEWSRC}" "scripts/tool.sh" "released tool"
@@ -4367,7 +4368,7 @@ seed_downgrade_pair() {
   seed_file "${NEWSRC}" "agents/dev-a.md" "${GOAL_RELEASE}"
   seed_base_store "dev-a.md" "${GOAL_BASE}"
   seed_baseline "${STATE}/update-state" "agents/dev-a.md"
-  INSTALLED_VERSION="$1" seed_installed_manifest "scripts/tool.sh" "agents/dev-a.md"
+  [[ -z "$1" ]] || INSTALLED_VERSION="$1" seed_installed_manifest "scripts/tool.sh" "agents/dev-a.md"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "agents/dev-a.md"
 }
 
@@ -4417,6 +4418,7 @@ DOWNGRADE_REFUSAL="The release (1.0.0) is older than the installed version (2.0.
     "an equal release applies|1.0.0|||1|0|"
     "a newer release applies|0.9.0|||1|0|"
     "a version without an order applies with a note|nightly|||1|0|Cannot order versions 'nightly' and '1.0.0' — downgrade check skipped."
+    "an install without a manifest applies with a note||||1|0|Cannot order versions 'unknown' and '1.0.0' — downgrade check skipped."
   )
   local top="${WORK}" row name installed ALLOW flag differs want needle before i=0
   # Per-row sandbox in locals: teardown keeps the whole test's WORK.

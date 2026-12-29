@@ -1572,11 +1572,11 @@ update_fetch_release() {
 }
 
 # Refuse a release older than the install (exit 21) unless the run holds the downgrade opt-in. A version
-# without an order passes with a note, as in the installer. Both versions are quoted for the log: a suffix
-# the order ignores can hold any character. $1 = the release's version · $2 = install root.
+# without an order passes with a note, as in the installer; an install root without a manifest is one, never
+# a fresh install. Both versions are quoted for the log: a suffix the order ignores can hold any character.
+# $1 = the release's version · $2 = install root.
 update_refuse_downgrade() {
   local release="$1" root="$2" installed refusal rc=0
-  [[ -f "${root}/manifest.json" ]] || return 0
   installed="$(jq -r '.version // "unknown"' -- "${root}/manifest.json" 2>/dev/null || printf 'unknown')"
   spine_is_older_version "${release}" "${installed}" || rc=$?
   [[ "${rc}" -ne 1 ]] || return 0
