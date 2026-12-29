@@ -363,6 +363,17 @@ warning_steps() {
   }
 }
 
+@test "installer step: each mark of a warning is shown as one, and a routine skip is counted" {
+  every_mark() {
+    printf '%s\n' '  warn : baseline capture skipped' 'COLLISION: a file' '  a dangling link' '  skip (foreign link)' '  skip (already wired)' >&2
+  }
+  run_shown_step install every_mark
+  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq 4 && "${SCREEN}" == *". 1 items"* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
 @test "installer step: an indented error right below a warning is shown as an error, with what follows it" {
   warn_then_fail() { printf 'WARN: first\n  its detail\n  FATAL: second\n    after it\n' >&2; }
   run_shown_step '' warn_then_fail
@@ -374,7 +385,8 @@ warning_steps() {
 }
 
 @test "installer step: an unreachable backup folder resolver is shown as a warning" {
-  eval "$(sed -n '/^ga_resolve_backup_dir() {/,/^}/p' "${GA}/lib/ga-db.sh"; grep '^log() {' "${GA}/lib/ga-env.sh")"
+  extract_launcher_fn ga_resolve_backup_dir
+  log() { printf '%s\n' "$*" >&2; }
   export ATRIUM_CONFIG_LIB="${SANDBOX}/no-such-lib.sh"
   run_shown_step install ga_resolve_backup_dir
   [[ "${STEP_RC}" -eq 0 && "${SCREEN}" == *"! WARN: backup-dir resolver unavailable (${ATRIUM_CONFIG_LIB})"* ]] || {
@@ -385,15 +397,14 @@ warning_steps() {
 
 # run_panel_steps STEP… — each STEP as a menu install runs it, then two returns to the menu: the real panel step,
 # runner, classifier and cooked prompt; only the painters and the terminal modes are stubbed. SCREEN gets what is
-# written to the terminal, STEP_RC the last failing status; step logs go below LOGS, emptied first.
+# written to the terminal, STEP_RC the last failing status; LOGS is this call's own folder for the step logs.
 run_panel_steps() {
   LOGS="$(mktemp -d "${SANDBOX}/logs.XXXXXX")"
   STEP_RC=0
   printf 'k' >"${SANDBOX}/tty"
   (
     for fn in preflight_panel_step preflight_run_cmd run_step classify_step_log _is_warning_line _keep_warned_log \
-      enter_nav_state _show_warning_notes _run_cooked _tui_ask; do extract_launcher_fn "${fn}"; done
-    eval "$(sed -n '/^delete_temp_file() {/,/^}/p' "${GA}/lib/ga-env.sh")"
+      delete_temp_file enter_nav_state _run_cooked _tui_ask; do extract_launcher_fn "${fn}"; done
     for fn in draw_workbox build_run_bar build_counter_str build_install_progress_body paint_workbox_body_inner redraw_frame_inplace \
       paint_workbox_body_row2_inner start_step_spinner stop_step_spinner tp stty reset_plate_geometry \
       apply_plate_geometry; do eval "${fn}() { :; }"; done
@@ -445,7 +456,7 @@ run_panel_steps() {
 
 @test "installer panel: warnings whose log cannot be kept are still counted on the screen, and no part of the log stays" {
   extract_launcher_fn _keep_warned_log
-  eval "$(sed -n '/^delete_temp_file() {/,/^}/p' "${GA}/lib/ga-env.sh")"
+  extract_launcher_fn delete_temp_file
   local copies="${SANDBOX}/copies" row name folder log
   mkdir -p "${copies}"
   # name | folder of the copy | the step's log
@@ -972,10 +983,10 @@ PYTHON_PENDING_ROWS=(
 
 # === Up-front count pass: shared STEP_TOTAL + per-group runnable counts ===========
 
-# extract_launcher_fn — eval a single named launcher function into the test shell so it can be
+# extract_launcher_fn — eval a single named launcher or lib function into the test shell so it can be
 # DRIVEN dynamically (its detect/render deps are stubbed by each caller) without booting the TUI.
 extract_launcher_fn() {
-  eval "$(awk -v fn="$1" 'index($0, fn "() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh)"
+  eval "$(awk -v fn="$1" 'index($0, fn "() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${LAUNCHER}" "${GA}"/lib/ga-*.sh)"
 }
 
 @test "count(cold): cold Mac (postgresql@18 in brew missing-set) counts BOTH pg steps → 7 total" {

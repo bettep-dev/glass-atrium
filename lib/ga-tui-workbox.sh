@@ -154,7 +154,7 @@ _keep_warned_log() {
     delete_temp_file "${kept}"
     said="${said} Their log could not be kept."
   fi
-  STEP_WARNING_NOTES="${STEP_WARNING_NOTES:-}${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${said}"$'\n'
+  STEP_WARNING_NOTES+="${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${said}"$'\n'
 }
 
 classify_step_log() {
@@ -182,30 +182,31 @@ classify_step_log() {
       STEP_SUPPRESSED_COUNT=$((STEP_SUPPRESSED_COUNT + 1))
       continue
     fi
-    # WARN: opens a warning; the indented lines right below it belong to it, up to an error
+    # WARN: opens a warning; the indented lines right below it belong to it, up to an error. Every
+    # line of a warning, and one with another warning mark, takes the WARN: mark for the case below.
     if [[ "${trimmed}" == WARN:* ]]; then
       is_in_warning=true
-    elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" && "${trimmed}" != FATAL:* ]]; then
+    elif [[ "${trimmed}" == FATAL:* ]]; then
+      is_in_warning=false
+    elif [[ "${is_in_warning}" == "true" && "${trimmed}" != "${line}" ]]; then
       trimmed="WARN: ${trimmed}"
     else
       is_in_warning=false
+      if _is_warning_line "${trimmed}"; then
+        trimmed="WARN: ${trimmed}"
+      fi
     fi
     case "${trimmed}" in
       # 1 LIVE-LOUD — errors (red glyph carrier, not color-alone).
       FATAL:* | *[Ee]rror* | *[Ff]ailed*)
         printf '\r\033[2K      %s %s\n' "$(c "${C_ALERT}" "${G_FAIL}")" "$(c "${C_ALERT}" "${line}")" >"${TTY}"
         _classify_reprint_live
-        continue
         ;;
-      *) : ;;
-    esac
-    # 1 LIVE-LOUD — warnings (literal `!` carrier).
-    if _is_warning_line "${trimmed}"; then
-      printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
-      _classify_reprint_live
-      continue
-    fi
-    case "${trimmed}" in
+      # 1 LIVE-LOUD — warnings (literal `!` carrier).
+      WARN:*)
+        printf '\r\033[2K      %s %s\n' "$(c "${C_INFO}" "!")" "$(c "${C_INFO}" "${line}")" >"${TTY}"
+        _classify_reprint_live
+        ;;
       # 2 LIVE-DIM — section banners + embedded aggregate summaries.
       ==\ *==* | wire_hooks:*)
         printf '\r\033[2K      %s\n' "$(c "${C_DIM}" "${line}")" >"${TTY}"
@@ -616,20 +617,15 @@ enter_run_state() {
   redraw_frame_inplace
 }
 
-# _show_warning_notes — the warnings of the panel run that just ended, one sentence per step, shown once. On the
-# normal screen, with a key to go on: the path is wider than the work box, and the text stays in the scrollback.
-_show_warning_notes() {
-  local notes="${STEP_WARNING_NOTES:-}"
-  [[ -n "${notes}" ]] || return 0
-  STEP_WARNING_NOTES=""
-  _run_cooked _tui_ask printf '%s\n' "${notes}"
-}
-
-# enter_nav_state — the un-dim / return-to-nav transition (REDRAW_MODEL): show what the run warned of,
-# clear WORK_STATE to nav + MENU_DIMMED=false, then full-frame redraw. The box reverts to the selected item's description + the
+# enter_nav_state — the un-dim / return-to-nav transition (REDRAW_MODEL): clear WORK_STATE to nav +
+# MENU_DIMMED=false, then full-frame redraw. The box reverts to the selected item's description + the
 # bottom row to the move/select/quit legend; the full clear leaves no doubled keyhint / leftover status / orphan rail.
+# The warnings of the run that just ended come first, once, on the normal screen: a log's path is wider than the box.
 enter_nav_state() {
-  _show_warning_notes
+  if [[ -n "${STEP_WARNING_NOTES:-}" ]]; then
+    _run_cooked _tui_ask printf '%s\n' "${STEP_WARNING_NOTES}"
+    STEP_WARNING_NOTES=""
+  fi
   WORK_STATE=nav
   MENU_DIMMED=false
   redraw_frame_inplace
