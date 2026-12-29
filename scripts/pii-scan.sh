@@ -34,7 +34,8 @@
 # Exit (bitwise-OR composition — separates the two checks in tracked mode):
 #   0 = all clean
 #   1 = worktree hit (worktree PII or a credential shape — gate FAIL, fix immediately)
-#   2 = precondition unmet (no git / not a git repo / bad arguments)
+#   2 = the scan did not finish: a precondition is unmet (no git / not a git repo / bad arguments / a name
+#       that is not ASCII and a missing or failing python3), or a file, a folder or the history could not be read
 #   4 = history hit (history PII — a non-approved identifier persists in commit history, reported separately)
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
 set -Eeuo pipefail
@@ -43,17 +44,40 @@ IFS=$'\n\t'
 #   letter, and read joins two entries when the first ends in an invalid byte.
 export LC_ALL=C
 
-GA_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# CDPATH emptied: a relative start would let the caller's list decide which folder cd enters
+GA_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly GA_ROOT
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${GA_ROOT}/scripts/lib/path-guard.sh"
-
-trap 'echo "[pii-scan] ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 log() { printf '[pii-scan] %s\n' "$*"; }
 fail() {
   printf '[pii-scan] ERROR: %s\n' "$*" >&2
   exit 2
+}
+
+# The one end of every failure no condition judged: what was not read never counts as clean.
+# $1 = line · $2 = command. A subshell only passes the failure on, so the message comes once.
+# shellcheck disable=SC2329  # invoked through the ERR trap below
+stop_scan() {
+  ((BASH_SUBSHELL == 0)) || exit 2
+  fail "the scan stopped before its end, so nothing counts as clean — line $1: $2"
+}
+trap 'stop_scan "${LINENO}" "${BASH_COMMAND}"' ERR
+
+# Only this repository and the scan's own arguments decide what grep and git read, not the caller's grep options
+#   and git variables. git names the variables that tie it to a repository; the two that carry settings for one
+#   run stay, because a runner can name a safe directory in them.
+clear_caller_environment() {
+  local names name
+  unset GREP_OPTIONS GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS
+  names="$(git rev-parse --local-env-vars)"
+  while IFS= read -r name; do
+    case "${name}" in
+      GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;;
+      *) unset "${name}" ;;
+    esac
+  done <<<"${names}"
 }
 
 # Approved-disclosure identifier allowlist — maintainer disclosure decision
@@ -119,6 +143,20 @@ collect_patterns() {
     local_host="$(scutil --get LocalHostName 2>/dev/null || true)"
     [[ "${local_host}" == "${host}" ]] || add_host_pattern "${local_host}"
   fi
+  add_unicode_forms
+}
+
+# An accented letter is one character or a letter and its accent, and the searches compare bytes → a pattern that is
+#   not ASCII is searched in both forms, beside the form it came in.
+# python3 -I: no module path of the caller decides what the forms are.
+add_unicode_forms() {
+  local i form forms
+  for i in ${PATTERNS[@]+"${!PATTERNS[@]}"}; do
+    [[ "${PATTERNS[${i}]}" == *[![:ascii:]]* ]] || continue
+    forms="$(python3 -I -S -X utf8 -c 'import sys, unicodedata
+for form in ("NFC", "NFD"): print(unicodedata.normalize(form, sys.argv[1]))' "${PATTERNS[${i}]}")"
+    while IFS= read -r form; do add_pattern "${form}" "${WORD_FLAGS[${i}]}"; done <<<"${forms}"
+  done
 }
 
 # A short host name ("mac", "build") is an ordinary word too → a pattern only from this length on.
@@ -145,12 +183,13 @@ add_host_pattern() {
 #   it here would itself become tracked PII).
 filter_public_org() {
   # $1 = pattern · stdin = hit lines → pass through only lines that still match after the allowed token is stripped
-  local pat="$1" line stripped
+  local pat="$1" line stripped match_status
   while IFS= read -r line; do
     stripped="${line//"${pat}-dev"/}"
-    if printf '%s\n' "${stripped}" | grep -q -w -F -e "${pat}"; then
-      printf '%s\n' "${line}"
-    fi
+    match_status=0
+    printf '%s\n' "${stripped}" | grep -q -w -F -e "${pat}" || match_status=$?
+    [[ "${match_status}" -le 1 ]] || return "${match_status}"
+    if [[ "${match_status}" -eq 0 ]]; then printf '%s\n' "${line}"; fi
   done
 }
 
@@ -182,11 +221,16 @@ readonly CRED_ALLOW_MARKER="pii-scan: allow"
 # A candidate is dropped as binary only when it holds a NUL byte. grep -I is used
 #   first, purely to narrow which files get that byte check: every file it does
 #   not report as text (its binary guess, or an empty file) is re-checked here, so
-#   a text file grep mis-guesses is still scanned. A tracked symlink stays a
-#   candidate: git grep reads its link text, as before.
+#   a text file grep mis-guesses is still scanned.
+# A tracked link, submodule folder or deleted file stays in the list: git grep raises no error for any of them,
+#   while it reports a file it may not reach.
 WORK_DIR=""
 TEXT_LIST=""
 BINARY_SKIPPED=0
+# Runs one search under xargs, which folds every failing status into one: a match (0) and no match (1) pass,
+#   any other status fails.
+# shellcheck disable=SC2016  # expanded by the sh that xargs starts
+readonly SEARCH_CHECK='command "$@" || [ "$?" -eq 1 ]'
 
 # shellcheck disable=SC2329  # invoked through the EXIT trap set in main
 cleanup_work_dir() {
@@ -206,29 +250,20 @@ list_candidates() {
   fi
 }
 
-# True when file $1 holds at least one NUL byte (tr keeps only NULs; any output byte is one).
-has_nul_byte() {
-  local nul_count
-  nul_count="$(LC_ALL=C tr -dc '\000' <"$1" | wc -c)"
-  [[ "${nul_count// /}" -gt 0 ]]
-}
-
 build_text_list() {
-  local mode="$1" path abs binaries=$'\n'
+  local mode="$1" path nul_count binaries=$'\n'
   shift
   WORK_DIR="$(mktemp -d -t pii-scan.XXXXXX)"
-  local all="${WORK_DIR}/candidates" guess="${WORK_DIR}/text-guess" suspects="${WORK_DIR}/suspects"
+  local all="${WORK_DIR}/candidates" regular="${WORK_DIR}/regular" guess="${WORK_DIR}/text-guess" suspects="${WORK_DIR}/suspects"
   TEXT_LIST="${WORK_DIR}/text"
   list_candidates "${mode}" "$@" >"${all}"
+  # Plain grep fails on a dangling link, a folder or a deleted file → it gets regular files only
+  while IFS= read -r -d '' path; do
+    if [[ -f "${path}" && ! -L "${path}" ]]; then printf '%s\0' "${path}"; fi
+  done <"${all}" >"${regular}"
   : >"${guess}"
-  if [[ -s "${all}" ]]; then
-    if [[ "${mode}" == "tracked" ]]; then
-      # GA-ABSORB[benign]: grep exits 1 when it guesses no file is text; every miss is byte-checked below
-      (cd -- "${GA_ROOT}" && xargs -0 grep -I -l -e '' -- <"${all}") >"${guess}" 2>/dev/null || true
-    else
-      # GA-ABSORB[benign]: grep exits 1 when it guesses no file is text; every miss is byte-checked below
-      xargs -0 grep -I -l -e '' -- <"${all}" >"${guess}" 2>/dev/null || true
-    fi
+  if [[ -s "${regular}" ]]; then
+    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -I -l -e '' -- <"${regular}" >"${guess}"
   fi
   # Suspects = candidates grep did not report as text. Newline-separated: a path
   #   holding a newline splits into fragments that name no file, so it is never
@@ -237,17 +272,14 @@ build_text_list() {
   LC_ALL=C sort -u "${guess}" >"${WORK_DIR}/guess-sorted"
   LC_ALL=C comm -23 "${WORK_DIR}/all-sorted" "${WORK_DIR}/guess-sorted" >"${suspects}"
   while IFS= read -r path; do
-    if [[ "${mode}" == "tracked" ]]; then abs="${GA_ROOT}/${path}"; else abs="${path}"; fi
-    [[ -L "${abs}" || ! -f "${abs}" ]] && continue
-    # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
-    if has_nul_byte "${abs}"; then
+    [[ -L "${path}" || ! -f "${path}" ]] && continue
+    nul_count="$(LC_ALL=C tr -dc '\000' <"${path}" | wc -c)" # tr keeps only the NUL bytes
+    if [[ "${nul_count// /}" -gt 0 ]]; then
       binaries+="${path}"$'\n'
       BINARY_SKIPPED=$((BINARY_SKIPPED + 1))
     fi
   done <"${suspects}"
   while IFS= read -r -d '' path; do
-    if [[ "${mode}" == "tracked" ]]; then abs="${GA_ROOT}/${path}"; else abs="${path}"; fi
-    [[ -e "${abs}" || -L "${abs}" ]] || continue # tracked but deleted in the worktree: nothing to read
     [[ "${binaries}" == *$'\n'"${path}"$'\n'* ]] && continue
     printf '%s\0' "${path}"
   done <"${all}" >"${TEXT_LIST}"
@@ -256,27 +288,40 @@ build_text_list() {
 # Scans (per mode)
 # Output = hit lines for print_hit_locations: path TAB number, then ":" from grep or
 #   TAB from git grep, then the matched text → the caller gates on hit presence.
-# grep exit 1 (no match) is normal → || true. Machine patterns are -F fixed-string,
-#   credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
+# No match is a result, any other failure ends the scan (SEARCH_CHECK). Machine patterns are -F
+#   fixed-string, credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
 # $1 = mode · remaining args = grep matching options (e.g. -w -F -e <pat>).
 scan_text_list() {
   local mode="$1"
   shift
   [[ -s "${TEXT_LIST}" ]] || return 0 # GA-ABSORB[benign]: no text file to read is zero hits, not a failure
-  # Colour is off in both calls: the callers parse the output, and color.ui or GREP_OPTIONS can force codes into it
   if [[ "${mode}" == "tracked" ]]; then
-    # --literal-pathspecs: a path holding glob characters names exactly that file
-    # GA-ABSORB[benign]: git grep exits 1 on no-match (xargs then 123) - zero hits is data
-    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep --no-color -a -n --null "$@" -- <"${TEXT_LIST}" || true
+    scan_tracked_files "$@"
   else
-    # GA-ABSORB[benign]: grep exit 1 = no match (xargs then 123) - zero hits is data
-    LC_ALL=C xargs -0 grep --color=never -a -H -n --null "$@" -- <"${TEXT_LIST}" || true
+    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -a -H -n --null "$@" -- <"${TEXT_LIST}"
   fi | LC_ALL=C tr '\000' '\t'
+}
+
+# git grep over TEXT_LIST, $@ = its matching options. It names a file it could not read on stderr and exits 0 or
+#   1 all the same, so its status alone is no proof: an "error:" line fails the search too.
+scan_tracked_files() {
+  local errors="${WORK_DIR}/git-grep-errors" messages search_status=0
+  # --literal-pathspecs: a path holding glob characters names exactly that file
+  # core.precomposeUnicode=false: git takes each path and pattern byte for byte, as the files hold them
+  # --no-recurse-submodules: a submodule is another repository, so submodule.recurse adds none of its files
+  # --no-color: the callers parse the output, and color.ui can force codes into it
+  xargs -0 sh -c "${SEARCH_CHECK}" sh \
+    git -C "${GA_ROOT}" -c core.precomposeUnicode=false --literal-pathspecs \
+    grep --no-recurse-submodules --no-color -a -n --null "$@" -- \
+    <"${TEXT_LIST}" 2>"${errors}" || search_status=$?
+  messages="$(<"${errors}")"
+  if [[ -n "${messages}" ]]; then printf '%s\n' "${messages}" >&2; fi
+  [[ "${search_status}" -eq 0 && $'\n'"${messages}" != *$'\n'"error: "* ]]
 }
 
 # stdin hit lines minus those carrying CRED_ALLOW_MARKER.
 drop_allowed_lines() {
-  grep -a -v -F -e "${CRED_ALLOW_MARKER}" || true # GA-ABSORB[benign]: grep -v exits 1 when every hit carries the marker
+  grep -a -v -F -e "${CRED_ALLOW_MARKER}" || [[ $? -eq 1 ]] # grep -v exits 1 when every hit carries the marker
 }
 
 # stdin hit lines → path:line each, never the matched text (it may hold a live secret).
@@ -293,10 +338,15 @@ print_hit_locations() {
 # Uses -S (substring): the word-boundary flag only suppresses worktree false
 #   positives; in history even a partial match is a real leak, so substring is
 #   the correct signal. --all omitted — scoped to the same HEAD history range
-#   as the git grep worktree mode. Output = the matching commits, oneline.
+#   as the git grep worktree mode. Output = the short hash of each matching commit
+#   and nothing else: a subject or a signature can hold the pattern too.
+# Set here, so a caller's git config cannot narrow the search: log.showRoot keeps the first commit in,
+#   core.precomposeUnicode=false takes the pattern byte for byte, --no-textconv compares the stored bytes and not
+#   what a diff driver makes of them.
 scan_history() {
   local pat="$1"
-  git -C "${GA_ROOT}" log -S "${pat}" --oneline -- ':!node_modules' || true # GA-ABSORB[benign]: no-match exits 1
+  git -C "${GA_ROOT}" -c log.showRoot=true -c core.precomposeUnicode=false \
+    log -S "${pat}" --no-textconv --format=%h --no-show-signature -- ':!node_modules'
 }
 
 # Check functions return the hit-pattern count via the global CHECK_HITS — the
@@ -357,6 +407,7 @@ scan_history_check() {
 
 main() {
   command -v git >/dev/null 2>&1 || fail "git not found"
+  clear_caller_environment
 
   local worktree_only="" machine_ids="1"
   while [[ $# -gt 0 ]]; do
@@ -375,6 +426,7 @@ main() {
     mode="tracked"
     git -C "${GA_ROOT}" rev-parse --git-dir >/dev/null 2>&1 \
       || fail "not a git repo: ${GA_ROOT} (tracked-set mode needs the GA repo)"
+    cd -- "${GA_ROOT}" # git lists the tracked paths relative to it
   else
     mode="dir"
     [[ -z "${worktree_only}" ]] || fail "--worktree-only is tracked-mode only (no dir args allowed)"
