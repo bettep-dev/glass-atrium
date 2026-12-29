@@ -363,13 +363,36 @@ warning_steps() {
   }
 }
 
-@test "installer step: each mark of a warning is shown as one, and a routine skip is counted" {
-  every_mark() {
-    printf '%s\n' '  warn : baseline capture skipped' 'COLLISION: a file' '  a dangling link' '  skip (foreign link)' '  skip (already wired)' >&2
+@test "installer step: every line a step prints as a warning is shown and counted as one, and a healthy machine's line is not" {
+  # the lines as their scripts word them
+  local line warnings=(
+    '  warn : dangling GA symlink: /opt/target/agents/gone.md'
+    'COLLISION: a different user file already exists at /opt/target/agents/mine.md (not our symlink)'
+    'skip (foreign symlink): /opt/target/agents/theirs.md -> /opt/theirs.md'
+    'WARNING: retired launchd residue left in place — doctor and the next autoagent-cycle retry the retirement'
+    'uninstall: warn: could not fully remove /opt/ga/monitor/node_modules (continuing)'
+    '[oss-db-setup] WARN: backup-dir resolver unavailable (/opt/ga/lib.sh) — using the default location'
+    'atrium-config: WARNING: explicit [meta].timezone=Asia/Seoul differs from detected host tz UTC — schedules/timestamps follow the explicit value'
+  ) healthy=(
+    '  ok   : no dangling GA symlinks'
+    '  skip (already wired): Stop -> track-outcome.sh'
+    "WARNING: The script normalizer is installed in '/opt/python/bin' which is not on PATH."
+  )
+  every_line() { printf '%s\n' "${healthy[@]}" "${warnings[@]}" >&2; }
+  run_shown_step install every_line
+  for line in "${warnings[@]}"; do
+    [[ "${SCREEN}" == *"      ! ${line}"* ]] || {
+      printf 'not shown as a warning: %s\n%s\n' "${line}" "${SCREEN}" >&2
+      return 1
+    }
+  done
+  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq "${#warnings[@]}" && "${SCREEN}" == *". ${#healthy[@]} items"* ]] || {
+    printf 'a healthy line shown as a warning: %s\n' "${SCREEN}" >&2
+    return 1
   }
-  run_shown_step install every_mark
-  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq 4 && "${SCREEN}" == *". 1 items"* ]] || {
-    printf '%s\n' "${SCREEN}" >&2
+  run_panel_steps every_line
+  [[ "${SCREEN}" == *"  ${#warnings[@]} warning(s) in this step."* ]] || {
+    printf 'panel: %s\n' "${SCREEN}" >&2
     return 1
   }
 }
@@ -421,16 +444,16 @@ run_panel_steps() {
 
 @test "installer panel: a refused download and a refused right leave their count and the log to read, mode 0600, whatever the step's status" {
   warning_steps
-  local row name step said kept
+  local row name step text copy
   for row in "${WARNING_ROWS[@]}"; do
-    IFS='|' read -r name step said <<<"${row}"
+    IFS='|' read -r name step text <<<"${row}"
     for STUB_NPM_RC in 0 1; do
       run_panel_steps "${step}"
-      kept="$(sed -n 's/^  1 warning(s) in this step\. Read them in \(.*\)\.$/\1/p' <<<"${SCREEN}")"
-      [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"step ${step}"* && "${SCREEN}" != *"${said}"* ]] \
-        && [[ -f "${kept}" && "$(find "${LOGS}" -type f -perm 600)" == "${kept}" && "$(find "${LOGS}" -type f)" == "${kept}" ]] \
-        && grep -qF "WARN: ${said}" "${kept}" || {
-        printf '%s, status %s of %s, kept "%s": %s\n' "${name}" "${STEP_RC}" "${STUB_NPM_RC}" "${kept}" "${SCREEN}" >&2
+      copy="$(sed -n 's/^  1 warning(s) in this step\. Read them in \(.*\)\.$/\1/p' <<<"${SCREEN}")"
+      [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"step ${step}"* && "${SCREEN}" != *"${text}"* ]] \
+        && [[ -f "${copy}" && "$(find "${LOGS}" -type f -perm 600)" == "${copy}" && "$(find "${LOGS}" -type f)" == "${copy}" ]] \
+        && grep -qF "WARN: ${text}" "${copy}" || {
+        printf '%s, status %s of %s, copy "%s": %s\n' "${name}" "${STEP_RC}" "${STUB_NPM_RC}" "${copy}" "${SCREEN}" >&2
         return 1
       }
     done
@@ -438,18 +461,23 @@ run_panel_steps() {
 }
 
 @test "installer panel: each step that warns gets its own count, a step that does not leaves neither a sentence nor a log" {
-  quiet_step() { printf 'changed 3 packages\nnpm error noise\n' >&2; }
-  twice() { printf '  warn : dropdb failed\nWARN: first\n  its detail\n' >&2; }
-  once() { printf 'COLLISION: a file\n' >&2; }
+  quiet_step() { printf '  ok   : no dangling GA symlinks\nchanged 3 packages\nnpm error noise\n' >&2; }
+  twice() { printf "  warn: dropdb 'glass_atrium' failed (server unreachable?) — skipped (advisory)\nWARN: first\n  its detail\n" >&2; }
+  # the uninstall's own step, with a folder where the token file belongs: the delete fails, the step's status is 0
+  extract_launcher_fn remove_headless_token
+  log() { printf '%s\n' "$*" >&2; }
+  claude_auth_secrets_file() { printf '%s\n' "${SANDBOX}/claude-auth.env"; }
+  local DRY_RUN=false
+  mkdir -p "${SANDBOX}/claude-auth.env"
   run_panel_steps quiet_step
   [[ "${SCREEN}" == k && -z "$(find "${LOGS}" -type f)" ]] || {
     printf 'without a warning: %s\n' "${SCREEN}" >&2
     return 1
   }
-  run_panel_steps twice quiet_step once
-  [[ "$(grep -c 'warning(s)' <<<"${SCREEN}")" -eq 2 && "$(find "${LOGS}" -type f | wc -l)" -eq 2 \
-    && "${SCREEN}" == *"step twice"$'\n'"  2 warning(s) in this step. Read them in "*"step once"$'\n'"  1 warning(s) in this step. Read them in "* ]] || {
-    printf '%s\n' "${SCREEN}" >&2
+  run_panel_steps twice quiet_step remove_headless_token
+  [[ "${STEP_RC}" -eq 0 && "$(grep -c 'warning(s)' <<<"${SCREEN}")" -eq 2 && "$(find "${LOGS}" -type f | wc -l)" -eq 2 \
+    && "${SCREEN}" == *"step twice"$'\n'"  2 warning(s) in this step. Read them in "*"step remove_headless_token"$'\n'"  1 warning(s) in this step. Read them in "* ]] || {
+    printf 'status %s: %s\n' "${STEP_RC}" "${SCREEN}" >&2
     return 1
   }
 }

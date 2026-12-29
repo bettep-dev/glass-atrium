@@ -136,9 +136,13 @@ _classify_reprint_live() {
 }
 
 # _is_warning_line — the one list of lines a step prints as a warning; $1 = the line without its indent.
+# Whole marks only, never a word of the text: a healthy line may quote it. A bare WARNING: is also how pip opens
+# its routine advice, so of those only the launchd retirement's own lines count.
 _is_warning_line() {
   case "$1" in
-    WARN:* | warn\ * | COLLISION:* | *dangling* | skip\ \(foreign*) return 0 ;;
+    WARN:* | warn:* | warn\ * | COLLISION:* | skip\ \(foreign* | WARNING:\ retire*) return 0 ;;
+    # the mark behind its script's name, as in `uninstall: warn:` or `[oss-db-setup] WARN:`
+    *[]:]\ WARN:* | *[]:]\ WARNING:* | *[]:]\ warn:*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -147,14 +151,14 @@ _is_warning_line() {
 # return to the menu. The note holds the step's label, the count and the copy's path, never a line of the log.
 # $1 = the step's log · $2 = its warning count.
 _keep_warned_log() {
-  local kept said="$2 warning(s) in this step."
-  if { kept="$(mktemp "${TMPDIR:-/tmp}/ga-warn.XXXXXX")" && cat -- "$1" >"${kept}"; } 2>/dev/null; then
-    said="${said} Read them in ${kept}."
+  local copy sentence="$2 warning(s) in this step."
+  if { copy="$(mktemp "${TMPDIR:-/tmp}/ga-warn.XXXXXX")" && cat -- "$1" >"${copy}"; } 2>/dev/null; then
+    sentence="${sentence} Read them in ${copy}."
   else
-    delete_temp_file "${kept}"
-    said="${said} Their log could not be kept."
+    delete_temp_file "${copy}"
+    sentence="${sentence} Their log could not be kept."
   fi
-  STEP_WARNING_NOTES+="${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${said}"$'\n'
+  STEP_WARNING_NOTES+="${STEP_LABEL_ACTIVE_CUR}"$'\n'"  ${sentence}"$'\n'
 }
 
 classify_step_log() {
