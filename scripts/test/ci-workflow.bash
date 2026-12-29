@@ -40,6 +40,18 @@ get_step_run_body() {
   ' "$1"
 }
 
+# Emits the `name:` of job <job> in <workflow>: the name its check run carries.
+# Returns: 1 with a stderr line when the workflow has no such job or the job no name.
+get_job_name() {
+  awk -v file="$1" -v job="$2" '
+    /^  [a-z][a-z0-9-]*:$/ { in_job = ($1 == job ":") }
+    in_job && sub(/^    name: /, "") { print; found = 1; exit }
+    END {
+      if (!found) { print "no name for the job " job " in " file > "/dev/stderr"; exit 1 }
+    }
+  ' "$1"
+}
+
 # Writes each `steps:` run body of <file> to <out_dir>/<line>.<shell>: <line> = the `run:` key's
 # line in <file> (body line N = file line <line>+N), <shell> = the step's `shell:` value.
 # Returns: 1 with a stderr line per run step that has no block body or no plain shell name.

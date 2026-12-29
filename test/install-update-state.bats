@@ -5,7 +5,8 @@
 #        manifest alone cannot supply it). Asserts the store is seeded basename-keyed
 #        under <state-dir>/base-agents/ (the editable_merge.base_store_dir layout that
 #        load_base_text CONSUMES), and that re-capturing after a body change re-seeds
-#        it (hash changes — never a stale base anchor).
+#        it (hash changes — never a stale base anchor). The roster files get their
+#        entries under <state-dir>/base-roster/, keyed by manifest path.
 #   - teardown_update_state — the baseline (recovery state) is KEPT unless
 #        --purge-config, and no other file under the state dir is touched.
 #   - doctor section-9 — the update-system advisory carries no daemon-pause line;
@@ -187,6 +188,137 @@ file_hash() {
   [[ "${output}" == *"source(s) missing"* ]]
   [[ -f "${STATE}/base-agents/present.md" ]]
   [[ ! -e "${STATE}/base-agents/ghost.md" ]] # the absent source is degraded, never faked
+}
+
+# === capture_install_baseline roster base entries =====================
+
+# lay the shipped roster files into the sandbox install, under a manifest carrying their real hashes
+install_shipped_roster() {
+  local rel
+  ROSTER=()
+  while IFS= read -r rel; do
+    ROSTER+=("${rel}")
+    mkdir -p "${GA_SANDBOX}/$(dirname -- "${rel}")"
+    cp -p "${REAL_GA_DIR}/${rel}" "${GA_SANDBOX}/${rel}"
+  done <<<"$(bash -c 'source "$1"; spine_get_roster_paths' _ "${GA_LIB_DIR}/apply-spine.sh")"
+  write_manifest "${ROSTER[@]}"
+  for rel in "${ROSTER[@]}"; do set_shipped_hash "${rel}"; done
+}
+
+# record the installed file's present bytes as the release's: $1 = manifest path
+set_shipped_hash() {
+  jq --arg p "$1" --arg h "$(file_hash "${GA_SANDBOX}/$1")" '.hashes[$p] = $h' "${MANIFEST}" >"${MANIFEST}.next"
+  mv -f "${MANIFEST}.next" "${MANIFEST}"
+}
+
+# run the install's capture, showing its output when it fails
+capture_baseline() {
+  run_engine capture_install_baseline
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+}
+
+# merge one release over the edited install, through the store the install seeded: $1 = manifest path
+# user edit: a name of their own in every slot + a changed value on the second member
+# release: the first member removed + a changed value on the last one
+merge_first_update() {
+  python3 - "${REAL_GA_DIR}/autoagent/lib" "${GA_SANDBOX}" "${STATE}" "$1" <<'PY'
+import sys
+from pathlib import Path
+
+lib, root, state, rel = sys.argv[1:]
+sys.path.insert(0, lib)
+sys.dont_write_bytecode = True
+import roster_merge as rm
+
+shape = rm.get_shape(rel)
+shipped = (Path(root) / rel).read_text(encoding="utf-8")
+
+
+def with_scope(value, scope):
+    return {**value, "scope": scope} if isinstance(value, dict) else value
+
+
+live, release, expected, names = {}, {}, {}, {"user-x"}
+for slot, members in rm.get_slot_members(shipped, shape).items():
+    removed, edited, *_, changed = members
+    names |= set(members)
+    row = with_scope(members[edited], "USER")
+    # a name-only slot carries the name as its payload
+    own = {edited: row, "user-x": row if isinstance(row, dict) else "user-x"}
+    live[slot] = {**members, **own}
+    release[slot] = {**members, changed: with_scope(members[changed], "NEW")}
+    del release[slot][removed]
+    expected[slot] = {**release[slot], **own}
+
+candidate = rm.build_roster_candidate(
+    rel,
+    rm.set_slot_members(shipped, live, shape),
+    rm.set_slot_members(shipped, release, shape),
+    names,
+    state_dir=state,
+)
+assert not candidate.bootstrapped, "merged without a base entry"
+merged = rm.get_slot_members(candidate.text, shape)
+assert merged == expected, f"merged {merged}\nexpected {expected}"
+PY
+}
+
+@test "the first update of a fresh install merges every roster file from the body the install laid down" {
+  local rel
+  install_shipped_roster
+  capture_baseline
+  for rel in "${ROSTER[@]}"; do
+    run merge_first_update "${rel}"
+    [[ "${status}" -eq 0 ]] || {
+      echo "${rel}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "an install never takes a roster file that is not the release's as its base" {
+  local rel row condition
+  install_shipped_roster
+  printf '# a line of the user\n' >>"${GA_SANDBOX}/scoped/scope-dev.md"
+  mv "${GA_SANDBOX}/hooks/inject-scope-rules.sh" "${SANDBOX}/gone"
+  jq 'del(.hashes["hooks/lib/styleref-roster.sh"])' "${MANIFEST}" >"${MANIFEST}.next"
+  mv -f "${MANIFEST}.next" "${MANIFEST}"
+
+  capture_baseline
+  cmp "${REAL_GA_DIR}/agent-registry.json" "${STATE}/base-roster/agent-registry.json" || return 1
+  for row in 'edited|scoped/scope-dev.md' 'absent|hooks/inject-scope-rules.sh' \
+    'no recorded hash|hooks/lib/styleref-roster.sh'; do
+    condition="${row%%|*}" rel="${row#*|}"
+    [[ ! -e "${STATE}/base-roster/${rel}" ]] || {
+      echo "${condition}: ${rel} got an entry"
+      return 1
+    }
+    [[ "${output}" == *"not the release's"*"${rel}"* ]] || {
+      echo "${condition}: ${rel} not named: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a repeated install moves a roster base entry only to a release body" {
+  local rel="agent-registry.json"
+  install_shipped_roster
+  capture_baseline
+
+  jq '.agents["user-x"] = {scope: "DEV"}' "${REAL_GA_DIR}/${rel}" >"${GA_SANDBOX}/${rel}"
+  capture_baseline
+  cmp "${REAL_GA_DIR}/${rel}" "${STATE}/base-roster/${rel}" || {
+    echo "the edited file became the base"
+    return 1
+  }
+
+  jq '.version = "next release"' "${REAL_GA_DIR}/${rel}" >"${GA_SANDBOX}/${rel}"
+  set_shipped_hash "${rel}"
+  capture_baseline
+  cmp "${GA_SANDBOX}/${rel}" "${STATE}/base-roster/${rel}"
 }
 
 # === teardown_update_state (uninstall non-symlink state) ==============

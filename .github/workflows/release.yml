@@ -81,9 +81,10 @@ jobs:
       # keep the `on: push: tags` trigger and instead PROVE that CI already
       # concluded success for this exact commit (github.sha) — the tagged commit
       # is expected to be one already merged to main, which ci.yml gates. We poll
-      # the newest `ci-pass (required)` check-run of github.sha and refuse to
-      # publish unless it concluded success. gh's built-in --jq needs no jq
-      # install (this step runs before the jq install below).
+      # the newest `ci-pass (required)` check-run of github.sha that GitHub Actions
+      # sent — any app may send a check of that name — and refuse to publish unless
+      # it concluded success. gh's built-in --jq needs no jq install (this step runs
+      # before the jq install below).
       # STEP-SCOPED GH_TOKEN (audited-safe): the token is exposed only to this
       # step's env, not the workflow/job env — the manifest-verify / tag-assert /
       # build steps below run without it. `github.token` is the keyless ambient
@@ -97,8 +98,10 @@ jobs:
           required_check="ci-pass (required)"
           # Retry: the tag push may arrive before the main-branch CI run for the
           # same SHA has finished; poll a bounded number of times.
-          attempts=20
-          sleep_seconds=30
+          # an hour: ci.yml's job limits on the longest path to ci-pass, and room for runner queues
+          # one poll a minute: a poll is one request per page, and the job token has 1,000 an hour
+          attempts=60
+          sleep_seconds=60
           for ((i = 1; i <= attempts; i++)); do
             # gh applies --jq to one page at a time → list the runs here, judge them together below
             # no pipe on this call: this shell sets no pipefail → a failed page read would go unseen
@@ -106,10 +109,13 @@ jobs:
               gh api \
                 "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
                 --paginate \
-                --jq ".check_runs[] | select(.name == \"${required_check}\")
-                      | [.started_at, .id, .conclusion] | @tsv"
+                --jq ".check_runs[]
+                      | select(.name == \"${required_check}\" and .app.slug == \"github-actions\")
+                      | [(.started_at // if .conclusion == \"success\" then \"\" else \"not started\" end), .id, .conclusion]
+                      | @tsv"
             )"
-            # newest run of all pages; a run still in progress has an empty conclusion
+            # newest run of all pages: "not started" sorts after every time; no conclusion → unfinished
+            # a run that failed without a start time is newest too, so no older green one decides for it
             newest="$(LC_ALL=C sort -t $'\t' -k 1,1 -k 2,2n <<<"${runs}" | tail -n 1)"
             conclusion="${newest##*$'\t'}"
             case "${conclusion}" in
@@ -141,42 +147,52 @@ jobs:
           command: sudo apt-get update && sudo apt-get install -y jq
           attempt-timeout: "150"
 
-      # The map consumers last received is the manifest.json ASSET of the nearest
-      # earlier v* tag's Release — not the copy committed at that tag, which may
-      # differ from it. A first release has none. A tag whose Release is absent
-      # (404) or carries no manifest.json asset falls back to the copy committed
-      # at that tag, with a warning; any other API failure stops the release
-      # rather than carry forward an unknown map.
+      # The map consumers last received is the manifest.json ASSET of the last
+      # earlier v* tag, by version, whose Release carries one — not the copy
+      # committed at that tag, which may differ from it. A first release has none. A
+      # tag whose Release is absent (404) or carries no manifest.json asset is passed
+      # over with a warning; when every earlier tag is, the copy committed at the last
+      # of them is carried forward. Any other API failure stops the release rather
+      # than carry forward an unknown map.
       # STEP-SCOPED GH_TOKEN, read-only use (release metadata + asset download).
       - name: Fetch the last release's manifest
         id: last-release-manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tags="$(git tag --list 'v*' --merged "${GITHUB_SHA}^" --sort=-v:refname)"
-          previous="${tags%%$'\n'*}"
-          if [[ -z "${previous}" ]]; then
+          # versionsort.suffix: a pre-release is older than the release it leads to
+          tags="$(git -c versionsort.suffix=- tag --list 'v*' --merged "${GITHUB_SHA}^" --sort=-v:refname)"
+          if [[ -z "${tags}" ]]; then
             echo "no earlier v* tag: first release, no map to carry forward"
             exit 0
           fi
           reference="${RUNNER_TEMP}/last-release-manifest.json"
-          if count="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${previous}" \
-            --jq '[.assets[] | select(.name == "manifest.json")] | length' 2>&1)"; then
-            :
-          elif [[ "${count}" == *"HTTP 404"* ]]; then
-            count=0
-          else
-            printf '%s\n' "${count}" >&2
-            echo "FATAL: could not read the ${previous} release — refusing to guess the map consumers received" >&2
-            exit 1
-          fi
-          if [[ "${count}" == "1" ]]; then
+          previous=""
+          for tag in ${tags}; do
+            if count="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" \
+              --jq '[.assets[] | select(.name == "manifest.json")] | length' 2>&1)"; then
+              :
+            elif [[ "${count}" == *"HTTP 404"* ]]; then
+              count=0
+            else
+              printf '%s\n' "${count}" >&2
+              echo "FATAL: could not read the ${tag} release — refusing to guess the map consumers received" >&2
+              exit 1
+            fi
+            if [[ "${count}" == "1" ]]; then
+              previous="${tag}"
+              break
+            fi
+            echo "::warning title=no release manifest asset::${tag} has no manifest.json release asset; passing over it"
+          done
+          if [[ -n "${previous}" ]]; then
             gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" \
               --pattern manifest.json --output "${reference}"
             echo "ok: carrying forward the ${previous} release asset"
           else
+            previous="${tags%%$'\n'*}"
             git show "${previous}:manifest.json" >"${reference}"
-            echo "::warning title=no release manifest asset::${previous} has no manifest.json release asset; carrying forward the copy committed at that tag"
+            echo "no earlier tag has a manifest.json release asset: carrying forward the copy committed at ${previous}"
           fi
           echo "LAST_RELEASE_MANIFEST=${reference}" >>"${GITHUB_ENV}"
 
@@ -211,13 +227,19 @@ jobs:
           fi
 
       # The pushed tag MUST equal v<manifest.version> so the release version of
-      # record cannot drift from the asset it ships.
+      # record cannot drift from the asset it ships. It MUST be a release, vN.N.N, or a
+      # pre-release, vN.N.N-<suffix>: the hyphen is what ranks a pre-release below its
+      # release, in the tag sort above and in the monitor's update check.
       - name: Assert tag matches manifest version
         run: |
           manifest_version="$(jq -r '.version' manifest.json)"
           expected="v${manifest_version}"
           if [[ "${GITHUB_REF_NAME}" != "${expected}" ]]; then
             echo "tag ${GITHUB_REF_NAME} != manifest version tag ${expected}" >&2
+            exit 1
+          fi
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "FATAL: tag ${GITHUB_REF_NAME} is neither a release (vN.N.N) nor a pre-release (vN.N.N-<suffix>) — refusing to publish" >&2
             exit 1
           fi
           echo "ok: ${GITHUB_REF_NAME} == ${expected}"
@@ -258,20 +280,30 @@ jobs:
 
       # Consumers see no draft: releases/latest keeps serving the previous release until
       # the publish job runs. An existing release for the tag stops the job, because gh
-      # finds a release by its tag and would accept a second draft of the same one.
+      # finds a release by its tag and would accept a second draft of the same one; so
+      # does a look-up that fails, because only "release not found" says there is none.
+      # Every tag but a plain vN.N.N is marked as a pre-release, which releases/latest —
+      # what the one-line install and the update check read — passes over.
       - name: Draft the GitHub Release with assets
         id: draft-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if found="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" 2>&1)"; then
             echo "FATAL: a release for ${GITHUB_REF_NAME} already exists — re-run only the failed jobs, or delete that release (a failed run leaves a draft) and re-run all" >&2
             exit 1
+          elif [[ "${found}" != "release not found" ]]; then
+            printf '%s\n' "${found}" >&2
+            echo "FATAL: could not tell whether a release for ${GITHUB_REF_NAME} exists — refusing to draft one" >&2
+            exit 1
           fi
+          is_prerelease=true
+          if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then is_prerelease=false; fi
           manifest_version="$(jq -r '.version' manifest.json)"
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --draft \
+            --prerelease="${is_prerelease}" \
             --title "Glass Atrium ${manifest_version}" \
             --notes "Glass Atrium release ${manifest_version} (manifest + hashed bundle + install.sh)." \
             --generate-notes \
@@ -314,8 +346,10 @@ jobs:
       contents: write
     steps:
       # The draft sat outside the runner while it was attested, so its assets are read
-      # back and compared before it goes public. gh resolves owner/repo from the github
-      # context — no URL hardcoded.
+      # back and compared before it goes public. The tag is looked up last, because it
+      # can be moved while the assets are built and attested, and --verify-tag asks only
+      # whether it exists. gh resolves owner/repo from the github context — no URL
+      # hardcoded.
       - name: Publish the draft once its assets match the attested checksums
         id: publish-release
         env:
@@ -328,6 +362,12 @@ jobs:
           drafted="$(cd -- "${RUNNER_TEMP}/draft" && sha256sum -- *)"
           if [[ "${drafted}" != "${CHECKSUMS}" ]]; then
             echo "FATAL: the draft's assets are not the attested ones — refusing to publish ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          # this path resolves an annotated tag to its commit
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/tags/${GITHUB_REF_NAME}" --jq .sha)"
+          if [[ "${tagged}" != "${GITHUB_SHA}" ]]; then
+            echo "FATAL: ${GITHUB_REF_NAME} now points at ${tagged}, not at ${GITHUB_SHA}, the commit these assets were built from — refusing to publish" >&2
             exit 1
           fi
           gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
