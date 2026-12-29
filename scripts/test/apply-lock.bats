@@ -224,8 +224,8 @@ backdate_secs() {
 }
 
 # Echo the lock-lib fingerprint of pid $1 (the bats shell passes its own $$) via a
-# disposable child that sources the lib — the tests below forge holder records
-# with the EXACT helper the lib compares against (byte-identical trim included).
+# disposable child that sources the lib — the late-reclaimer test forges its holder
+# record with the EXACT helper the lib compares against (byte-identical trim included).
 fingerprint_of() {
   bash -c 'source "'"${LIB}"'"; _apply_lock_pid_fingerprint "$1"' _ "$1"
 }
@@ -286,8 +286,8 @@ fingerprint_of() {
 
 @test "a RECYCLED pid (live pid, mismatching fingerprint) past the TTL is reclaimed" {
   mkdir -p "${LOCK}"
-  printf '%s\n' "$$" >"${LOCK}/pid"                         # genuinely LIVE pid (bats shell)...
-  printf '%s\n' "RECYCLED-PID-BOGUS" >"${LOCK}/fingerprint" # ...but NOT the recorded holder
+  printf '%s\n' "$$" >"${LOCK}/pid"                             # genuinely LIVE pid (bats shell)...
+  printf '%s\n' "RECYCLED-PID-BOGUS" >"${LOCK}/fingerprint_utc" # ...but NOT the recorded holder
   backdate_secs "${LOCK}" 3600
   run env ATRIUM_APPLY_LOCK_TTL_SECS=1 bash -c '
     set -Eeuo pipefail
@@ -305,7 +305,7 @@ fingerprint_of() {
 @test "a RECYCLED pid on a FRESH lock is still held (TTL age gate precedes reclaim)" {
   mkdir -p "${LOCK}"
   printf '%s\n' "$$" >"${LOCK}/pid"
-  printf '%s\n' "RECYCLED-PID-BOGUS" >"${LOCK}/fingerprint"
+  printf '%s\n' "RECYCLED-PID-BOGUS" >"${LOCK}/fingerprint_utc"
   # no backdate: age ~0 under a generous TTL -> a mid-acquire racer must survive
   run env ATRIUM_APPLY_LOCK_TTL_SECS=1800 bash -c '
     set -Eeuo pipefail
@@ -320,37 +320,49 @@ fingerprint_of() {
 
 # 14. matching fingerprint -> live holder blocks past the TTL
 
-@test "a live holder with a MATCHING fingerprint blocks even past the TTL" {
-  mkdir -p "${LOCK}"
-  printf '%s\n' "$$" >"${LOCK}/pid"
-  fingerprint_of "$$" >"${LOCK}/fingerprint" # correct identity for the live pid
-  backdate_secs "${LOCK}" 3600               # age alone must NOT reclaim a verified holder
-  run env ATRIUM_APPLY_LOCK_TTL_SECS=1 bash -c '
-    set -Eeuo pipefail
-    source "'"${LIB}"'"
-    apply_lock_acquire "'"${LOCK}"'"
-    printf "acquired=%s\n" "${apply_lock_acquired}"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"acquired=false"* ]]
-  [[ "$(cat "${LOCK}/pid")" == "$$" ]] # untouched
+@test "a live holder blocks past the TTL whatever zone and locale the holder and the caller run in" {
+  local row name holder_tz holder_locale caller_tz caller_locale
+  # POSIX zone strings: they need no zone files
+  local rows=("two zones|JST-9|C|EST5|C" "two locales|UTC0|de_DE.UTF-8|UTC0|C")
+  # shellcheck disable=SC2016  # the child shell expands it
+  local caller='set -Eeuo pipefail; source "$1"; apply_lock_acquire "$2"; printf "caller=%s\n" "${apply_lock_acquired}"'
+  export -f backdate_secs
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name holder_tz holder_locale caller_tz caller_locale <<<"${row}"
+    # the holder waits for the caller it starts, so it is alive while it is judged
+    run env ATRIUM_APPLY_LOCK_TTL_SECS=1 TZ="${holder_tz}" LC_ALL="${holder_locale}" bash -c '
+      set -Eeuo pipefail
+      source "$1"
+      apply_lock_acquire "$2"
+      printf "holder=%s\n" "${apply_lock_acquired}"
+      backdate_secs "$2" 3600
+      TZ="$3" LC_ALL="$4" bash -c "$5" _ "$1" "$2"
+      apply_lock_release "$2"
+    ' _ "${LIB}" "${LOCK}" "${caller_tz}" "${caller_locale}" "${caller}"
+    # the release removes only its own record, so a lock that is gone was still the holder's
+    [[ "${status}" -eq 0 && "${output}" == *"holder=true"*"caller=false"* && ! -e "${LOCK}" ]] \
+      || { echo "${name}: ${output}"; return 1; }
+  done
 }
 
-# 15. legacy fingerprint-less LIVE holder -> old semantics preserved
+# 15. no start time in UTC -> the number alone decides
 
-@test "a legacy fingerprint-less LIVE holder blocks even past the TTL (bare kill -0 fallback)" {
+@test "a LIVE holder whose lock carries no UTC start time blocks even past the TTL (bare kill -0 fallback)" {
+  local name
   mkdir -p "${LOCK}"
-  printf '%s\n' "$$" >"${LOCK}/pid" # live pid, NO fingerprint file (old-format lock)
-  backdate_secs "${LOCK}" 3600
-  run env ATRIUM_APPLY_LOCK_TTL_SECS=1 bash -c '
-    set -Eeuo pipefail
-    source "'"${LIB}"'"
-    apply_lock_acquire "'"${LOCK}"'"
-    printf "acquired=%s\n" "${apply_lock_acquired}"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"acquired=false"* ]] # fingerprint-absent = legacy live semantics
-  [[ "$(cat "${LOCK}/pid")" == "$$" ]]
+  printf '%s\n' "$$" >"${LOCK}/pid"
+  for name in "pid file alone" "an older version's record in another zone"; do
+    [[ "${name}" == "pid file alone" ]] || TZ=EST5 ps -p "$$" -o lstart= >"${LOCK}/fingerprint"
+    backdate_secs "${LOCK}" 3600
+    run env ATRIUM_APPLY_LOCK_TTL_SECS=1 TZ=JST-9 bash -c '
+      set -Eeuo pipefail
+      source "'"${LIB}"'"
+      apply_lock_acquire "'"${LOCK}"'"
+      printf "acquired=%s\n" "${apply_lock_acquired}"
+    '
+    [[ "${status}" -eq 0 && "${output}" == *"acquired=false"* && "$(cat "${LOCK}/pid")" == "$$" ]] \
+      || { echo "${name}: ${output}"; return 1; }
+  done
 }
 
 # 16. fingerprint recorded on acquire
@@ -367,9 +379,9 @@ fingerprint_of() {
   [[ "$output" == *"acquired=true"* ]]
   local expected
   expected="${output#*expected=}"
-  [[ -n "${expected}" ]]                                # ps lstart capturable on this host
-  [[ -f "${LOCK}/fingerprint" ]]                        # fingerprint lives INSIDE the dir
-  [[ "$(cat "${LOCK}/fingerprint")" == "${expected}" ]] # byte-identical to the probe helper
+  [[ -n "${expected}" ]]                                    # ps lstart capturable on this host
+  [[ -f "${LOCK}/fingerprint_utc" ]]                        # fingerprint lives INSIDE the dir
+  [[ "$(cat "${LOCK}/fingerprint_utc")" == "${expected}" ]] # byte-identical to the probe helper
   # the temp file used for the atomic rename left no residue
   run bash -c 'ls "'"${LOCK}"'"/.fp.tmp.* 2>/dev/null'
   [ "$status" -ne 0 ]
@@ -383,7 +395,7 @@ fingerprint_of() {
   # executes its takeover step — the sequenced deterministic form of the TOCTOU race.
   mkdir -p "${LOCK}"
   printf '%s\n' "$$" >"${LOCK}/pid"
-  fingerprint_of "$$" >"${LOCK}/fingerprint"
+  fingerprint_of "$$" >"${LOCK}/fingerprint_utc"
   run bash -c '
     set -Eeuo pipefail
     source "'"${LIB}"'"
@@ -392,7 +404,7 @@ fingerprint_of() {
   [ "$status" -eq 1 ]                  # takeover refused (rc 1 -> caller holds)
   [[ -d "${LOCK}" ]]                   # winner's lock survived (atomic restore)
   [[ "$(cat "${LOCK}/pid")" == "$$" ]] # record intact
-  [[ "$(cat "${LOCK}/fingerprint")" == "$(fingerprint_of "$$")" ]]
+  [[ "$(cat "${LOCK}/fingerprint_utc")" == "$(fingerprint_of "$$")" ]]
   run bash -c 'ls "'"${REPORTS}"'"/.apply-lock.reclaimed.* 2>/dev/null'
   [ "$status" -ne 0 ] # restored, no tomb leaked
 }
@@ -441,7 +453,7 @@ fingerprint_of() {
   cat >"${WORK}/bin/mv" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"${WORK}/mv-calls.log"
-case "\${*: -1}" in */fingerprint) exit 1 ;; *) ;; esac
+case "\${*: -1}" in */fingerprint_utc) exit 1 ;; *) ;; esac
 exec /bin/mv "\$@"
 STUB
   chmod +x "${WORK}/bin/mv"
@@ -453,7 +465,7 @@ STUB
     printf "acquired=%s\n" "${apply_lock_acquired}"
   '
   [ "$status" -eq 0 ]
-  grep -q '/fingerprint$' "${WORK}/mv-calls.log" # the pid landed and the fingerprint rename was attempted
+  grep -q '/fingerprint_utc$' "${WORK}/mv-calls.log" # the pid landed and the fingerprint rename was attempted
   [[ "$output" == *"acquired=false"* ]] || return 1
   [[ "$output" == *"[apply-lock] ERROR: fingerprint-write failed"* ]] || return 1
   [[ ! -e "${LOCK}" ]] || return 1 # pid + fingerprint temp deleted, so the rmdir released the dir

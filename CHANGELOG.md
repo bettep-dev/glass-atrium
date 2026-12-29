@@ -459,6 +459,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A diagram stays drawn in the monitor's document viewer when an edit of the open
+  document leaves it alone.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
@@ -501,6 +503,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   synthesized record of its own tool calls and files, or none when it called no
   tool; an earlier turn's block is recorded once, for that turn. The
   `budget-truncation` label counts the tool calls of that turn only.
+- The outcome recorder marks an agent's own write to a `manifest.json` or to a
+  file under the install root as scope excess when the delegation did not list
+  it, counts two stops of one agent type that end together as two, and finds an
+  agent's transcript in whichever profile folder its session ran in. The scope
+  check at an edit finds it there too.
 - A queue session receives an owner's text whole whatever its length, on Linux
   too. A text its machine cannot prepare is not acknowledged and is listed to
   claim again. An attachment also uploads with a curl older than 7.87.
@@ -1191,6 +1198,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   every Glass Atrium launchd job before it moves anything.
   `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
   first commit.
+- The wiki lock and the apply lock are taken over only from a holder that is
+  really gone. Each records its holder's start time and reads it alike in every
+  time zone and locale; a new process with the old holder's number is no holder.
 - A finished task's outcome file completes only the progress files whose slug it
   names as a whole word. A slug inside a longer word or in the `agent:` line
   completes nothing, so another task's open file stays listed for the next
@@ -1221,6 +1231,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   The viewer also ends a value where the browser ends it (comments, decimal
   points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
   a value and comes out as a rule for the whole page.
+- A stored document's utility classes style the document alone in the monitor's
+  viewer: every rule written for them is tied to the document's body, the
+  keyframes of an animation class give way to the page's own of that name, and a
+  bracket variant counts when it is a condition or when it starts or ends at its
+  own element (`[&_p]:`, `[.open_&]:`, `min-[900px]:`).
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.

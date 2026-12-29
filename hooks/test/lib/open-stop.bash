@@ -20,6 +20,7 @@ open_stop_sandbox() {
   OS_PROJECT="${OS_HOME}/.claude/projects/proj"
   OS_MARKS="${OS_DATA}/data/open-stops"
   OS_LIVE="${OS_DATA}/data/live-children"
+  OS_CONFIG_DIR=""
   mkdir -p "${OS_PROJECT}/S1/subagents" "${OS_PROJECT}/S2/subagents" "${SANDBOX}/counters"
 }
 
@@ -95,18 +96,20 @@ write_agent_notice() {
     prompt: "<task-notification>\n<task-id>\($i)</task-id>\n<tool-use-id>toolu_\($i)</tool-use-id>\n\($s)\n<summary>done</summary>\n</task-notification>"}}'
 }
 
-# <agent id> <name> <session> [last_assistant_message] [stop_hook_active] → the envelope of the agent's
-# SubagentStop: the teammate's name as its type and the PARENT transcript, as the host's does
+# <agent id> <name> <session> [last_assistant_message] [stop_hook_active] [inline messages JSON] → the envelope of
+# the agent's SubagentStop: the teammate's name as its type and the PARENT transcript, as the host's does
 get_stop_envelope() {
-  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" --argjson c "${5:-false}" \
+  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" --argjson c "${5:-false}" --argjson i "${6:-null}" \
     '{hook_event_name: "SubagentStop", agent_id: $a, agent_type: $n, session_id: $s, transcript_path: $t, stop_hook_active: $c}
-     + (if $m == "" then {} else {last_assistant_message: $m} end)'
+     + (if $m == "" then {} else {last_assistant_message: $m} end)
+     + (if $i == null then {} else {messages: $i} end)'
 }
 
-# the arguments of get_stop_envelope → that stop through the recorder; its stdout is kept for get_send_back
+# the arguments of get_stop_envelope → that stop through the recorder, in the profile OS_CONFIG_DIR names (empty
+# = the home's own); its stdout is kept for get_send_back
 stop_agent() {
   get_stop_envelope "$@" \
-    | env HOME="${OS_HOME}" GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" \
+    | env HOME="${OS_HOME}" CLAUDE_CONFIG_DIR="${OS_CONFIG_DIR}" GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" \
       CLAUDE_GATE_INFLIGHT="" T9_CORRECTION_DETECTION="false" CLAUDE_AGENT_REGISTRY_FILE="${SANDBOX}/no-registry.json" \
       SUBAGENT_TOOL_BUDGET_DIR="${SANDBOX}/counters" OUTCOME_SPOOL_DIR="${SANDBOX}/spool" \
       bash "${OPEN_STOP_HOOKS}/track-outcome.sh" >"${SANDBOX}/stop.out" 2>/dev/null
