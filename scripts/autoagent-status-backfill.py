@@ -5,7 +5,7 @@
 # Purpose:
 #   daemon-apply.sh historically wrote file commit + JSONL but never updated DB.
 #   This script closes that gap by reading accumulated JSONL files and reflecting
-#   each `applied` entry into the PG row (matched by composite key).
+#   each `applied` entry into the PG row that entry names.
 #
 # Inputs (read-only):
 #   * ~/.glass-atrium/data/daemon-reports/autoagent-applied-YYYY-MM-DD.jsonl  (N files)
@@ -13,7 +13,8 @@
 #
 # Writes (single transaction, idempotent):
 #   * core.autoagent_proposals.status: 'pending' -> 'applied'
-#     WHERE matched by (cycle_date, pattern_label, target_file)
+#     WHERE matched by the line's own (proposal_id, cycle_date, pattern_label, target_file)
+#     -- no id on the line: the other three; no cycle_date either: the file's day as the date
 #   * core.autoagent_proposals.reviewed_by: this path's own actor token
 #
 # CLI:
@@ -93,36 +94,44 @@ except ImportError as exc:
 
 REPORTS_DIR = str(ga_paths.get_data_root() / "daemon-reports")
 INPUT_GLOB = os.path.join(REPORTS_DIR, "autoagent-applied-*.jsonl")
-# Filename pattern — captures cycle_date; excludes *.dryrun.jsonl by anchored regex.
+# Filename pattern — captures the day the apply ran; excludes *.dryrun.jsonl by anchored regex.
 _FNAME_RE = re.compile(r"^autoagent-applied-(\d{4}-\d{2}-\d{2})\.jsonl$")
 
 # Actor token from the closed set declared at monitor/prisma/schema.prisma →
 # AutoagentProposal.reviewedBy. This path moves the status, so it names itself.
 _BACKFILL_ACTOR = "status-backfill"
 
-# Parameterized SQL — Korean pattern_label binds safely via psycopg parameters.
-# WHERE status='pending' makes the operation idempotent (re-runs are no-ops).
-# reviewed_at is NOT assigned: the JSONL records an apply, not a review verdict,
-# and a wall-clock stamp here would date the backfill run rather than the event.
-_UPDATE_SQL = """
-UPDATE core.autoagent_proposals
-SET status = 'applied'::core."ProposalStatus",
-    reviewed_by = %(reviewed_by)s
+
+class _SQL:
+    """Parameterized statements — Korean pattern_label binds safely via psycopg parameters."""
+
+    # Row lookup shared by the update and its dry-run preview: an id finds its row only while that
+    # row still carries the line's cycle date, label and target.
+    # id::text → an unreadable id finds no row; a cast of the id would fail the whole transaction.
+    ROW_MATCH = """
 WHERE cycle_date = %(cycle_date)s
   AND pattern_label = %(pattern_label)s
   AND target_file = %(target_file)s
+  AND (%(proposal_id)s::text = '' OR id::text = %(proposal_id)s::text)
+"""
+
+    # WHERE status='pending' makes the operation idempotent (re-runs are no-ops).
+    # reviewed_at is NOT assigned: the JSONL records an apply, not a review verdict,
+    # and a wall-clock stamp here would date the backfill run rather than the event.
+    UPDATE = """
+UPDATE core.autoagent_proposals
+SET status = 'applied'::core."ProposalStatus",
+    reviewed_by = %(reviewed_by)s
+""" + ROW_MATCH + """
   AND status = 'pending'
 RETURNING id, target_agent
 """
 
-# Dry-run preview query — same WHERE clause, no write.
-_PREVIEW_SQL = """
+    # Any status, so a named row that is not pending can be reported.
+    PREVIEW = """
 SELECT id, target_agent, status
 FROM core.autoagent_proposals
-WHERE cycle_date = %(cycle_date)s
-  AND pattern_label = %(pattern_label)s
-  AND target_file = %(target_file)s
-"""
+""" + ROW_MATCH
 
 
 def _parse_args() -> argparse.Namespace:
@@ -146,8 +155,21 @@ def _parse_from_date(s: str | None) -> _dt.date | None:
         sys.exit(EXIT_USAGE)
 
 
+def _parse_proposal_key(row: dict, file_day: _dt.date) -> tuple[str, _dt.date]:
+    """Proposal id ('' = the line has none) and cycle date of one applied line.
+
+    The file's day is the day the apply ran → it stands in only for a line carrying neither.
+    Raises ValueError on a cycle date that is unreadable, or missing beside an id.
+    """
+    proposal_id = str(row.get("proposal_id") or "")
+    cycle_date = str(row.get("cycle_date") or "")
+    if not proposal_id and not cycle_date:
+        return "", file_day
+    return proposal_id, _dt.date.fromisoformat(cycle_date)
+
+
 def _collect_applied_tuples(from_date: _dt.date | None) -> tuple[list[dict], int, int]:
-    """Scan JSONL files → list of (cycle_date, pattern_label, target_file) dicts.
+    """Scan JSONL files → list of (proposal_id, cycle_date, pattern_label, target_file) dicts.
 
     Returns: (tuples, files_scanned, lines_skipped)
     De-duped within source. Filenames matching `*.dryrun.jsonl` excluded by regex.
@@ -163,13 +185,12 @@ def _collect_applied_tuples(from_date: _dt.date | None) -> tuple[list[dict], int
         if not m:
             # *.dryrun.jsonl or unexpected name -> skip silently (regex enforces glob refinement).
             continue
-        cycle_str = m.group(1)
         try:
-            cycle_date = _dt.date.fromisoformat(cycle_str)
+            file_day = _dt.date.fromisoformat(m.group(1))
         except ValueError:
             sys.stderr.write("[backfill-status] skip bad cycle in filename: %s\n" % fname)
             continue
-        if from_date and cycle_date < from_date:
+        if from_date and file_day < from_date:
             continue
         files_scanned += 1
 
@@ -202,9 +223,19 @@ def _collect_applied_tuples(from_date: _dt.date | None) -> tuple[list[dict], int
                         )
                         lines_skipped += 1
                         continue
-                    key = (cycle_date, pattern_label, target_file)
+                    try:
+                        proposal_id, cycle_date = _parse_proposal_key(obj, file_day)
+                    except ValueError as exc:
+                        sys.stderr.write(
+                            "[backfill-status] %s:%d applied entry without a readable cycle_date: %s\n"
+                            % (fname, lineno, exc)
+                        )
+                        lines_skipped += 1
+                        continue
+                    key = (proposal_id, cycle_date, pattern_label, target_file)
                     if key not in tuples:
                         tuples[key] = {
+                            "proposal_id": proposal_id,
                             "cycle_date": cycle_date,
                             "pattern_label": pattern_label,
                             "target_file": target_file,
@@ -237,6 +268,7 @@ def _apply_updates(conn, tuples: list[dict], dry_run: bool, verbose: bool) -> di
         for t in tuples:
             stats["tuples_processed"] += 1
             params = {
+                "proposal_id": t["proposal_id"],
                 "cycle_date": t["cycle_date"],
                 "pattern_label": t["pattern_label"],
                 "target_file": t["target_file"],
@@ -244,7 +276,7 @@ def _apply_updates(conn, tuples: list[dict], dry_run: bool, verbose: bool) -> di
             }
             try:
                 if dry_run:
-                    cur.execute(_PREVIEW_SQL, params)
+                    cur.execute(_SQL.PREVIEW, params)
                     rows = cur.fetchall()
                     if not rows:
                         stats["no_match"] += 1
@@ -281,7 +313,7 @@ def _apply_updates(conn, tuples: list[dict], dry_run: bool, verbose: bool) -> di
                                 % (r[0], r[1], t["cycle_date"], t["pattern_label"])
                             )
                 else:
-                    cur.execute(_UPDATE_SQL, params)
+                    cur.execute(_SQL.UPDATE, params)
                     rows = cur.fetchall()
                     if not rows:
                         stats["no_match"] += 1

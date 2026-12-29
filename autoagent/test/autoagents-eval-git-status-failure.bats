@@ -8,7 +8,7 @@
 # was indistinguishable from a git 128 — that indistinguishability is the defect.
 # Row 1 pins that loud-fail; rows 2-4 guard the legitimate no-match path, the
 # changed-file data path, and the mode-2 (--unstaged) runner contract; row 5 pins
-# the startup precondition — a missing shared path guard exits 6 before any scan.
+# the startup precondition — a missing shared library exits 6 before any scan.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` is exempt under macOS bash 3.2.57 and DOES gate from bash
@@ -38,7 +38,7 @@ make_sandbox() {
   FAKE_HOME="${BATS_TEST_TMPDIR}/home-${kind}"
   AGENTS="${FAKE_HOME}/.claude/agents"
   mkdir -p "${AGENTS}" "${FAKE_HOME}/.glass-atrium/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${GA}/scripts/lib/atrium-config.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/"
   cat >"${FAKE_HOME}/.glass-atrium/scripts/llm-preflight.sh" <<'STUB'
 llm_preflight() {
   echo "stubbed preflight refusal"
@@ -105,15 +105,25 @@ setup() {
   [[ "${stderr}" != *"git status failed"* ]] || return 1
 }
 
-@test "a missing shared path guard stops the run with exit 6 before any scan" {
+@test "a missing shared library stops the run with exit 6 before any scan" {
+  local row lib want_text lib_dir
   make_sandbox repo
-  mv -- "${FAKE_HOME}/.glass-atrium/scripts/lib/path-guard.sh" "${BATS_TEST_TMPDIR}/path-guard.sh.moved"
+  lib_dir="${FAKE_HOME}/.glass-atrium/scripts/lib"
   printf 'x\n' >"${AGENTS}/t2-probe.md"
-  run --separate-stderr -6 env \
-    HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
-    GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}" \
-    AUTOAGENTS_EVAL_CLAUDE_BIN="${CLAUDE_STUB}" \
-    bash "${REAL_SCRIPT}"
-  [[ "${stderr}" == *"cannot source the shared path guard"* ]] || return 1
-  [[ "${output}" != *"RESULT:"* ]] || return 1
+  for row in \
+    "path-guard.sh|cannot source the shared path guard" \
+    "atrium-config.sh|cannot source the config accessors"; do
+    IFS='|' read -r lib want_text <<<"${row}"
+    mv -- "${lib_dir}/${lib}" "${BATS_TEST_TMPDIR}/${lib}.moved"
+    run --separate-stderr env \
+      HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+      GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}" \
+      AUTOAGENTS_EVAL_CLAUDE_BIN="${CLAUDE_STUB}" \
+      bash "${REAL_SCRIPT}"
+    mv -- "${BATS_TEST_TMPDIR}/${lib}.moved" "${lib_dir}/${lib}"
+    [[ "${status}" -eq 6 && "${stderr}" == *"${want_text}"* && "${output}" != *"RESULT:"* ]] || {
+      echo "${lib}: status ${status}; stdout ${output:0:200}; stderr ${stderr:0:300}"
+      return 1
+    }
+  done
 }

@@ -22,6 +22,7 @@
 //   - mixed HTML + non-HTML (a planned .md row) → both present, non-HTML shell-wrapped.
 //   - ZERO includable ids → JSON export_failed envelope, never a doc-less 200 zip
 //     (silent-failure guard): all-not_found → 404 · read/render failure → 503.
+//   - GET /:id/html-export whose row cannot be read → 503.
 //
 // Test infrastructure (mirrors clauded-docs.html-export.test.ts EXACTLY):
 //   - DB: real Postgres via DATABASE_URL from .env.
@@ -43,6 +44,7 @@ import "dotenv/config";
 
 import * as archiverNs from "archiver";
 import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
@@ -431,4 +433,13 @@ test("POST /html-export: all reads fail → 503 export_failed (the same zero-inc
     typeof body.manifest[0]?.reason === "string" && body.manifest[0].reason.startsWith("read:"),
     `must be a read-stage reason: ${String(body.manifest[0]?.reason)}`,
   );
+});
+
+// an export left without an answer never settles → the limit is what fails the test
+test("GET /:id/html-export: the document's row cannot be read → 503 database_unavailable", { timeout: 10_000 }, async (t) => {
+  t.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("Connection terminated unexpectedly")));
+
+  const res = await app.inject({ method: "GET", url: "/api/clauded-docs/1/html-export" });
+
+  assert.deepStrictEqual([res.statusCode, res.json()], [503, { error: "database_unavailable" }]);
 });

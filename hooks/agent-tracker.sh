@@ -124,8 +124,8 @@ delete_live_child_marker() {
 
 readonly ORPHAN_LIST_MAX=10
 
-# ORPHAN-ADV-001 — listing only: nothing is signalled or removed, the stop being the orchestrator's
-# close-out act (scripts/prune-worktrees.sh). The stopped agent's worktrees are the writer locks it held;
+# ORPHAN-ADV-001 — listing only: nothing is signalled or removed, and the close-out it points to stops no
+# process either (scripts/prune-worktrees.sh). The stopped agent's worktrees are the writer locks it held;
 # an agent that held none (Bash-only writes, read-only work, a lock past its TTL) gets no listing rather
 # than a machine-wide scan.
 # Args: $1=agent id, then the worktree roots its locks named · stderr only, exit status ignored by the caller.
@@ -140,8 +140,8 @@ list_orphan_processes() {
   ((orphan_total > 0)) || return 0
   script="$(cd -P -- "${BASH_SOURCE%/*}/.." && pwd -P)/scripts/prune-worktrees.sh"
   (printf '%s\n' \
-    "[agent-tracker] ORPHAN-ADV-001 ADVISORY ONLY — ${orphan_total} process(es) still run inside the worktree of stopped agent ${agent_id}; nothing was stopped; a listed process may belong to a live agent that holds no lock, and the close-out script decides:${orphan_lines}" \
-    "  close-out (dry run; --apply stops them): ${script} ${orphan_roots[*]}") >&2 || true
+    "[agent-tracker] ORPHAN-ADV-001 ADVISORY ONLY — ${orphan_total} process(es) still run inside the worktree of stopped agent ${agent_id}; nothing was stopped; a listed process may belong to a live agent that holds no lock, and the close-out script stops none:${orphan_lines}" \
+    "  close-out (dry run; --apply keeps the worktree while a process is inside): ${script} ${orphan_roots[*]}") >&2 || true
 }
 
 # Sets orphan_roots: the canonical spelling (the one lsof reports) of each LINKED worktree among $@ —

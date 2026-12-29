@@ -96,7 +96,8 @@ _WRITERS = [
             "-c",
             (
                 "import sys; sys.path.insert(0, sys.argv[1]); import _pg_learning_dualwrite as w; "
-                "w.update_aggregator_state('learning-aggregator', None)"
+                "from datetime import datetime, timezone; "
+                "w.update_aggregator_state('learning-aggregator', datetime.now(timezone.utc))"
             ),
             str(_HOOKS_DIR),
         ],

@@ -107,10 +107,11 @@ function getPath(url: URL): string {
 }
 
 function getRead(url: URL): unknown {
-  const { items, sessions, orders, resumes } = page.fixture;
+  const { items, sessions, orders, resumes, relays } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
+  if (path === "/orders" && kind === "relay") return { ...relays, nextCursor: null };
   if (path === "/orders") {
     const ids = url.searchParams.get("sessionIds")?.split(",");
     return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
@@ -359,6 +360,125 @@ describe("Show more on a slow link, with the page's own check answered first", (
     await land();
 
     assert.equal(getRefused().length, 2);
+  });
+});
+
+describe("a relay to three sessions, received by some of them", () => {
+  const RELAY = /Relay from harbor/;
+  const firstId = RELAY_ROW_IDS.several;
+  const ALL_THREE = (["meadow", "atrium", "quartz"] as const).map((name, index) => `${FIXTURE_SESSION_IDS[name].slice(0, 8)} #${firstId + index}`);
+  // each To line of the open sheet: the session's id and its copy's number
+  const getRecipients = () => document.body.textContent!.match(/[0-9a-f]{8} #\d+/g);
+
+  test("its row counts every session it went to and how many received it, and its sheet has a To line for each, one received, one lapsed and one still on its way", async () => {
+    page.fixture = getRelayRowFixture(["received", "lapsed"]);
+    await openPage();
+    const row = getName(getControl(RELAY));
+
+    await press(RELAY);
+
+    assert.match(row, /to 3 sessions: .*, 1 of 3, /);
+    assert.deepEqual(getRecipients(), ALL_THREE);
+  });
+
+  type Ends = Parameters<typeof getRelayRowFixture>[0];
+  const isListRead = (url: URL) => getPath(url) === "/items";
+  const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
+  const checks: Array<{ name: string; from: Ends; to: Ends; isLate: (url: URL) => boolean }> = [
+    { name: "its first session has received it, the list read landing first", from: [], to: ["received"], isLate: isRelayRead },
+    { name: "its first session has received it, the relay read landing first", from: [], to: ["received"], isLate: isListRead },
+    { name: "its last two sessions have received it, the relay read landing first", from: ["received"], to: ["received", "received", "received"], isLate: isListRead },
+  ];
+  for (const check of checks) {
+    test(`its open sheet stays and names all three throughout a check that finds ${check.name}`, async () => {
+      page.fixture = getRelayRowFixture(check.from);
+      await openPage(`#queue?item=${firstId}`);
+      const getDrawn = watchText();
+      page.fixture = getRelayRowFixture(check.to);
+      const land = holdReads(check.isLate);
+      await checkPage();
+      const whileLate = getRecipients();
+
+      await land();
+
+      assert.deepEqual({ whileLate, landed: getRecipients() }, { whileLate: ALL_THREE, landed: ALL_THREE });
+      assert.doesNotMatch(getDrawn(), /This relay left the list|to 2 sessions/);
+    });
+  }
+
+  // the first page of a relay history whose newer sends push this one behind it → the open list's copies are all the page holds
+  const getReadShort: Read = (url) => {
+    const { items, refusals } = page.fixture.relays;
+    const newer = items.filter((copy) => copy.id < firstId);
+    return isRelayRead(url) ? { items: newer, refusals, nextCursor: `${Date.parse(newer[0]!.askedAt) * 1000}:${newer[0]!.id}` } : getRead(url);
+  };
+  // each opens the sheet and hands back what then changes the copies the page holds, and with them the first one it knows
+  const moves = [
+    {
+      name: "a tick reads a relay page that does not reach it", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage();
+        await press(RELAY);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that does not reach it, the sheet opened by the address of its first copy", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage(`#queue?item=${firstId}`);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that reaches it, the page it was opened under having missed it", shown: ALL_THREE,
+      open: async () => {
+        page.read = getReadShort;
+        await openPage();
+        await press(RELAY);
+        page.read = getRead;
+        return () => press("Select harbor");
+      },
+    },
+  ];
+  for (const move of moves) {
+    test(`its open sheet stays, with its focus and as the list's current row, when ${move.name}`, async () => {
+      page.fixture = getRelayRowFixture();
+      const change = await move.open();
+      const focused = document.activeElement;
+      const getDrawn = watchText();
+
+      await change();
+
+      assert.deepEqual(getRecipients(), move.shown);
+      assert.doesNotMatch(getDrawn(), /This relay left the list/);
+      assert.equal(document.activeElement, focused);
+      assert.equal(getControl(RELAY).getAttribute("aria-selected"), "true");
+    });
+  }
+
+  test("a reload opens its sheet again when the relay page read then does not reach it", async () => {
+    page.fixture = getRelayRowFixture();
+    await openPage();
+    await press(RELAY);
+    const { hash } = window.location;
+    await React.act(async () => page.root?.unmount());
+    page.read = getReadShort;
+
+    await openPage(hash);
+
+    assert.deepEqual(getRecipients(), ALL_THREE.slice(1));
+  });
+
+  test("the number of its last copy in the address opens its sheet", async () => {
+    page.fixture = getRelayRowFixture();
+    const land = holdReads(isListRead);
+    await openPage(`#queue?item=${firstId + 2}`);
+
+    await land();
+
+    assert.deepEqual(getRecipients(), ALL_THREE);
   });
 });
 
@@ -785,6 +905,27 @@ describe("an act on one item beside an act on another", () => {
     await press(/^(Send answer|Sending…)$/);
 
     assert.deepEqual(page.posts.map(({ path }) => path), [`/items/${decision.id}/answer`, `/items/${report.id}/seen`]);
+  });
+});
+
+describe("an item's confirm while its act is on its way", () => {
+  test("its close button is marked unavailable, and live again once a refusal is told", async () => {
+    const getClose = () => document.querySelector('[role="dialog"] [aria-label="Close details"]');
+    const { held, land } = hold<Response>();
+    page.fixture.items = page.fixture.items.map((item) => (item.id === decision.id ? { ...item, canRemove: true } : item));
+    page.reply = () => held;
+    await openPage();
+    await press(decision.title);
+    await press(/^Remove$/);
+    const asked = getClose()?.getAttribute("aria-disabled");
+
+    const commit = getControls(/^Remove$/).find((one) => one.closest('[role="dialog"]'));
+    await React.act(async () => commit?.click());
+    await settle();
+    const sending = getClose()?.getAttribute("aria-disabled");
+    await land(answer({ error: "refused", reason: "it was answered" }, 422));
+
+    assert.deepEqual([asked, sending, getClose()?.getAttribute("aria-disabled")], [null, "true", null]);
   });
 });
 

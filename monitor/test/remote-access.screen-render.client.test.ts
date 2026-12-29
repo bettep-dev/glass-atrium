@@ -1404,6 +1404,19 @@ test("each device row shows its label as text and a remove button named for it",
   assert.equal(findNodes(tree, (node) => node.type === "b").length, 0, "label never parsed as markup");
 });
 
+test("a device's remove button wears the red outline, at rest and while it removes", async () => {
+  const { mod } = await loadScreen();
+
+  const tree = render(mod as Mod, "DeviceTableRA", { devices: DEVICES.slice(0, 2), onRemove: () => undefined, pendingId: DEVICES[0].id });
+
+  const edges = findNodes(tree, (node) => node.type === "button").map((node) => [
+    collectText(node).trim(),
+    // props are untyped → a button's style is a React style object or absent
+    (node.props.style as { borderColor?: string } | undefined)?.borderColor,
+  ]);
+  assert.deepEqual(edges, [["Removing…", "rgb(var(--crit))"], ["Remove", "rgb(var(--crit))"]]);
+});
+
 describe("the nav offers remote access only on the Mac's loopback page", () => {
   const rows = [
     { name: "the loopback page lists it", protocol: "http:", isListed: true },
