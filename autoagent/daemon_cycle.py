@@ -2130,12 +2130,12 @@ def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
 
     Line-oriented rather than JSON because the apply script consumes it directly:
     a removal line can never contain a newline, so the framing is unambiguous and
-    the shell needs no parser. A read failure is reported as the UNREADABLE
-    verdict rather than raised — the caller fails closed on it either way.
+    the shell needs no parser. A read failure, a non-UTF-8 body included, is reported
+    as the UNREADABLE verdict rather than raised — the caller fails closed on it either way.
     """
     try:
         target_text = target_file.read_bytes().decode("utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         evidence = RemovalEvidence(
             False, REMOVAL_VERDICT_UNREADABLE, (), f"{type(exc).__name__}"
         )
