@@ -1859,6 +1859,49 @@ MOCK
   grep -q "fr=aborted (exit=" "${WORK}/psql.log" # failure_reason carries the exit code
 }
 
+@test "headless: a stop ahead of the release download leaves one job row, closed failed" {
+  # The release seam names an absent manifest, so a run that walks past its stop ends there
+  # and reaches no network.
+  local row label path_dirs lib_dir lock tool
+  local -a rows=(
+    "a required tool is missing|${WORK}/bin|${REAL_LIB_ROOT}/scripts/lib|"
+    "the libraries do not load|${PATH}|${WORK}/no-libs|"
+    "another writer holds the apply lock|${PATH}|${REAL_LIB_ROOT}/scripts/lib|held"
+  )
+  write_mock_psql "${WORK}/psql"
+  mkdir -p "${WORK}/bin"
+  for tool in bash cat awk dirname; do
+    ln -s "$(command -v "${tool}")" "${WORK}/bin/${tool}"
+  done
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label path_dirs lib_dir lock <<<"${row}"
+    : >"${WORK}/psql.log"
+    [[ -z "${lock}" ]] || mkdir -p "${STATE}/daemon-reports/.apply-lock"
+    run env \
+      PATH="${path_dirs}" \
+      GA_ROOT="${INSTALL}" \
+      AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+      ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+      ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+      ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/absent-manifest.json" \
+      ATRIUM_UPDATE_LIB_DIR="${lib_dir}" \
+      ATRIUM_UPDATE_PSQL="${WORK}/psql" \
+      PSQL_LOG="${WORK}/psql.log" \
+      bash "${SKILL}" --headless
+    [[ "${status}" -eq 1 && "${output}" != *"test seam"* ]] || {
+      echo "${label}: status ${status}: ${output}"
+      return 1
+    }
+    [[ "$(grep -c "INSERT INTO core.update_job" "${WORK}/psql.log")" -eq 1 ]] \
+      && [[ "$(grep -c "SET status = 'failed'" "${WORK}/psql.log")" -eq 1 ]] \
+      && grep -qF -- "-v id=42 -v fr=aborted (exit=1)" "${WORK}/psql.log" || {
+      echo "${label}: no single failed row: ${output}"
+      cat "${WORK}/psql.log"
+      return 1
+    }
+  done
+}
+
 @test "P3 headless: terminal writes are WHERE-guarded (a stale-swept row is never resurrected)" {
   # complete + fail both carry `WHERE ... status = 'in-progress'`, so a P3-T3 stale
   # sweep that already flipped the row to 'failed' can never be clobbered back by a
@@ -2335,6 +2378,7 @@ seed_monitor_heal_state() {
     IFS='|' read -r label rc_env rel substep <<<"${row}"
     : >"${WORK}/calls.log"
     mkdir -p "${INSTALL}/monitor/prisma/migrations/20260101000000_probe"
+    STATE="$(mktemp -d "${WORK}/state.XXXXXX")" # a failed row leaves an unfinished update behind
     export "${rc_env}=3"
     run_cli_apply "${rel}"
     unset "${rc_env}"
@@ -2424,6 +2468,7 @@ seed_monitor_heal_state() {
   for row in "${rows[@]}"; do
     IFS='|' read -r label rel want <<<"${row}"
     mkdir -p "${INSTALL}/monitor/prisma/migrations/20260101000000_probe"
+    STATE="$(mktemp -d "${WORK}/state.XXXXXX")" # a failed row leaves an unfinished update behind
     PRISMA_RC_migrate=4 run_cli_apply "${rel}"
     [[ "${status}" -eq 15 ]] || { echo "${label}: ${output}"; return 1; }
     if [[ "${want}" == yes ]]; then
