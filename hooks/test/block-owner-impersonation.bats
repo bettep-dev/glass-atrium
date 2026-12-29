@@ -522,6 +522,41 @@ passed() {
   done
 }
 
+# A digest record vouches for the state an install is in, so only the step that makes that state may write it.
+@test "a command that records a digest or the verdict itself is refused, and the steps that make a state pass" {
+  local command kind
+  local records=(
+    'cd ~/.glass-atrium/monitor && npm run record:digest @'
+    'npm --prefix ~/.glass-atrium/monitor run "record:digest" @'
+    "npm run record':'digest @"
+    "bash -c '. ~/.glass-atrium/lib/ga-core.sh && ga_init_env ~/.glass-atrium && set_digest_record @'"
+    '. ~/.glass-atrium/scripts/update.sh; update_set_digest_record ~/.glass-atrium @'
+    '. ~/.glass-atrium/lib/ga-core.sh; _put_integrity_file "${dir}/@.sha256" "${digest}"'
+  )
+  local steps=(
+    '. ~/.glass-atrium/lib/ga-core.sh; ga_init_env ~/.glass-atrium; capture_install_baseline'
+    '. ~/.glass-atrium/scripts/update.sh; (update_persist_root_manifest /tmp/m.json ~/.glass-atrium)'
+    '. ~/.glass-atrium/lib/ga-core.sh; ga_init_env ~/.glass-atrium; set_integrity_verdict 0'
+  )
+  local passing=(
+    'cd ~/.glass-atrium/monitor && npm run build'
+    'cd ~/.glass-atrium/monitor && npm ci && npm run build'
+    '~/.glass-atrium/glass-atrium update'
+    '~/.glass-atrium/glass-atrium db-setup'
+    'bash ~/.glass-atrium/monitor/scripts/oss-db-setup.sh'
+    'grep -n "record:digest" monitor/package.json'
+    'grep -rn "set_digest_record " lib scripts'
+    "sed -n '/^set_digest_record() {/,/^}/p' lib/ga-doctor.sh"
+  )
+  for command in "${records[@]}"; do
+    for kind in release-files monitor-build monitor-packages; do
+      blocked "${command//@/${kind}}" owner-trust || return 1
+    done
+  done
+  for command in "${steps[@]}"; do blocked "${command}" owner-trust || return 1; done
+  for command in "${passing[@]}"; do passed "${command}" || return 1; done
+}
+
 # A read cannot change a trust file, so naming one in a command that only reads is left open. What
 # the hook cannot see to be such a command is refused.
 @test "a command that only reads a trust file passes, and one that could write it is refused" {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
-# Digest records of the installed release and monitor (lib/ga-doctor.sh → set_digest_record, get_digest_drift): who writes
-# one, what reads as a difference, and that no agent can write one.
+# Digest records of the installed release and monitor (hooks/lib/install-digests.sh, and lib/ga-doctor.sh →
+# set_digest_record, get_digest_drift): who writes
+# one, what reads as a difference, and that no file tool and no plain shell write of an agent reaches one. The commands
+# that record one: hooks/test/block-owner-impersonation.bats.
 #
 # Hermetic: the account's home folder is a scratch one. _get_account_home is replaced after the library is loaded; no
 # environment variable can do the same, and one test asks the real function.
@@ -69,7 +71,7 @@ run_lib() {
   run --separate-stderr env GA_LIB_DIR="${GA}/scripts/lib" HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" \
     ATRIUM_UPDATE_STATE_DIR="${SANDBOX}/state" GA_TARGET_HOME="${SANDBOX}/home/.claude" ACCOUNT="${ACCOUNT}" \
     bash -c 'set -Eeuo pipefail; trap '\''echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2'\'' ERR
-      source "$1/lib/ga-core.sh"; ga_init_env "$2"
+      source "$1/lib/ga-core.sh"; ga_init_env "$2"; source "$1/hooks/lib/install-digests.sh"
       _get_account_home() { [[ -z "${ACCOUNT}" ]] || printf "%s\n" "${ACCOUNT}"; }
       shift 2; "$@"' _ "${GA}" "${ROOT}" "$@"
   [[ "${stderr}" != *"ERROR: line"* ]] || { echo "$*: ${stderr}"; return 1; }
@@ -158,10 +160,19 @@ KINDS=(release-files monitor-build monitor-packages)
   [[ "${before}" == "${after}" ]]
 }
 
+@test "an install without the comparison's library counts one difference and records nothing" {
+  put_stubbed_lib
+  mv "${ROOT}/hooks/lib/install-digests.sh" "${SANDBOX}/library"
+  run --separate-stderr env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" GA_TARGET_HOME="${SANDBOX}/home/.claude" \
+    bash -c 'set -Eeuo pipefail; source "$1/lib/ga-core.sh"; ga_init_env "$1"; set_digest_record release-files; get_digest_drift' _ "${ROOT}"
+  [[ "${status}" -eq 0 && "${output}" == 1 && "${stderr}" == *"not recorded"*"install-digests.sh is missing"* && ! -e "${RECORDS}" ]] \
+    || { echo "status ${status}, count '${output}': ${stderr}"; return 1; }
+}
+
 @test "the home folder comes from the account database, whatever HOME and the data root name" {
   local wanted answer
   wanted="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
-  answer="$(HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" bash -c 'source "$1/lib/ga-doctor.sh"; _get_account_home' _ "${GA}")"
+  answer="$(HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data" bash -c 'source "$1/hooks/lib/install-digests.sh"; _get_account_home' _ "${GA}")"
   [[ "${wanted}" == /?* && "${answer}" == "${wanted}" ]] || { echo "'${answer}', expected '${wanted}'"; return 1; }
   # a matching record below HOME or the data root answers for nothing, and none is written there
   record_all || return 1
@@ -214,7 +225,7 @@ put_stubbed_lib() {
   cp -R "${GA}/lib" "${ROOT}/lib"
   cp -R "${GA}/scripts/lib" "${ROOT}/scripts/lib"
   cp -R "${GA}/hooks/lib" "${ROOT}/hooks/lib"
-  printf '%s\n' '_get_account_home() { printf "%s\n" "${ACCOUNT}"; }' >>"${ROOT}/lib/ga-doctor.sh"
+  printf '%s\n' '_get_account_home() { printf "%s\n" "${ACCOUNT}"; }' >>"${ROOT}/hooks/lib/install-digests.sh"
 }
 
 @test "a state that cannot be read counts as a difference and is not recorded" {
@@ -251,7 +262,8 @@ put_npm() {
     cat <<'SH'
 case "$1 ${2:-}" in
   ci*) [[ "${NPM_CI_RC:-0}" -eq 0 ]] || exit "${NPM_CI_RC}"; put_packages . ;;
-  "run record:digest") exec sh -c "$(jq -r '.scripts["record:digest"]' "${PACKAGE_JSON}") $3" ;;
+  "run db:generate:offline") mkdir -p src/generated/prisma; printf 'generated();\n' >src/generated/prisma/client.ts ;;
+  "run record:digest") exec sh -c "$(jq -r '.scripts["record:digest"]' "${PACKAGE_JSON}") ${3:-}" ;;
   *) ;;
 esac
 SH
@@ -300,6 +312,37 @@ run_last_build_step() {
     else
       [[ ! -e "${record}" && "${output}" == *"not known to be the release's"* ]] || { echo "${name}: a record was written: ${output}"; return 1; }
     fi
+  done
+}
+
+@test "a build compiles the client its schema gives, not the one that lies there" {
+  put_stubbed_lib
+  record_all || return 1
+  mkdir -p "${ROOT}/monitor/src/generated/prisma" "${ROOT}/monitor/scripts" "${SANDBOX}/bin"
+  printf 'planted();\n' >"${ROOT}/monitor/src/generated/prisma/client.ts"
+  printf '%s\n' '#!/bin/sh' 'cp src/generated/prisma/client.ts dist/server/client.js' >"${SANDBOX}/bin/tsc"
+  printf '%s\n' '#!/bin/sh' >"${ROOT}/monitor/scripts/prune-dist.sh"
+  chmod 755 "${SANDBOX}/bin/tsc" "${ROOT}/monitor/scripts/prune-dist.sh"
+  run_in_monitor "$(jq -r '.scripts.build' "${GA}/monitor/package.json")" || return 1
+  [[ "$(<"${ROOT}/monitor/dist/server/client.js")" == "generated();" ]] || { cat "${ROOT}/monitor/dist/server/client.js"; return 1; }
+  assert_drift "the build" 0
+}
+
+@test "the monitor's recording script takes the two kinds that a step of the monitor makes, and no other" {
+  local kind
+  put_stubbed_lib
+  record_all || return 1
+  mv "${RECORDS}" "${SANDBOX}/earlier"
+  mkdir "${RECORDS}"
+  cp "${SANDBOX}/earlier/release-files.sha256" "${RECORDS}/"
+  for kind in monitor-build monitor-packages; do
+    run_in_monitor "npm run record:digest ${kind}" || return 1
+    cmp "${RECORDS}/${kind}.sha256" "${SANDBOX}/earlier/${kind}.sha256" || return 1
+  done
+  mv "${RECORDS}/release-files.sha256" "${SANDBOX}/list"
+  for kind in release-files other ""; do
+    run_in_monitor "npm run record:digest ${kind} || echo refused" || return 1
+    [[ "${output}" == *refused* && ! -e "${RECORDS}/release-files.sha256" ]] || { echo "'${kind}': ${output}"; return 1; }
   done
 }
 

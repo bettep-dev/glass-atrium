@@ -91,6 +91,15 @@ run_command() {
   done
 }
 
+@test "the comparison of the digest records rests on shell files that a hook may load, and on nothing of the monitor" {
+  put_install
+  run python3 -I "${FOLLOW}" "${TREE}" runs hooks/lib/install-digests.sh
+  [[ "${status}" -eq 0 && "${output}" == hooks/lib/install-digests.sh$'\n'* ]] || {
+    echo "${output}"
+    return 1
+  }
+}
+
 @test "the files that a real run of the hook, of the command and of the guards loads are all among the followed ones" {
   local bindings="${BATS_TEST_TMPDIR}/bindings" call file last loads="${BATS_TEST_TMPDIR}/loads" missed
   put_install

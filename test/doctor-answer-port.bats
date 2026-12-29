@@ -50,6 +50,7 @@ run_engine() {
       source "$1/lib/ga-core.sh"
       source "$1/test/lib/remote-run-stub.bash"
       ga_init_env "$2"
+      source "$1/hooks/lib/install-digests.sh"
       _get_account_home() { [[ -z "${ACCOUNT}" ]] || printf "%s\n" "${ACCOUNT}"; }
       eval "$3"
       shift 3

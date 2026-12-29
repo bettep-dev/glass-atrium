@@ -27,7 +27,9 @@
 #                   project-tools trust list the formatter and typecheck hooks read, and the folder that
 #                   records who holds a named lock (lib/line-store.sh → _GA_LINE_DIR_NAME), named by a glob
 #                   (names_line_by_glob below) or by a call that starts inside it (starts_in_line) as
-#                   well; a command that only reads (is_plain_read below) may name them
+#                   well; a command that only reads (is_plain_read below) may name them. Also a call that writes a
+#                   digest record or the verdict by itself: the monitor's record:digest script, or a function of the
+#                   steps that do so. A build, a database setup and an update, which run those steps, pass
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 #   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
@@ -161,6 +163,9 @@ OWNER_ROWS=(
   # the same names with a glob for their end or their start
   'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*)[*?[]'
   'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict|-waiting-line)([^a-z0-9_-]|$)'
+  # a call that writes a digest record or the verdict by itself: the monitor's script, and the functions of the steps
+  'owner-trust=(^|[^a-z0-9_:-])record:digest([^a-z0-9_:-]|$)'
+  'owner-trust=(^|[^a-z0-9_])((update_)?set_digest_record|_put_integrity_file|set_integrity_verdict|capture_install_baseline|update_persist_root_manifest)([[:space:];|&)<>`]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
   'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
@@ -183,6 +188,7 @@ LIVE_FILES=(
   hooks/block-owner-impersonation.sh hooks/dispatch-pretooluse.sh hooks/enforce-delegation.sh hooks/hook-utils.sh
   hooks/queue-permission-prompt.sh
   hooks/lib/bounded-wait.sh hooks/lib/claude-config-dirs.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh
+  hooks/lib/install-digests.sh
   hooks/lib/monitor-port-pin.sh hooks/lib/permission-answer.sh hooks/lib/pipe-drain.sh hooks/lib/project-env-drop.sh
   hooks/lib/project-settings-guard.sh hooks/lib/session-entrypoint.sh hooks/lib/session-kind.sh
   lib/ga-config-hooks.sh lib/ga-core.sh lib/ga-daemons.sh lib/ga-db.sh lib/ga-deps.sh lib/ga-doctor.sh lib/ga-env.sh
