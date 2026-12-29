@@ -1579,13 +1579,14 @@ update_refuse_downgrade() {
   [[ -f "${root}/manifest.json" ]] || return 0
   installed="$(jq -r '.version // "unknown"' -- "${root}/manifest.json" 2>/dev/null || printf 'unknown')"
   spine_is_older_version "${release}" "${installed}" || rc=$?
+  [[ "${rc}" -ne 1 ]] || return 0
   printf -v release '%q' "${release}"
   printf -v installed '%q' "${installed}"
-  if ((rc > 1)); then
+  if [[ "${rc}" -ne 0 ]]; then
     update_log "Cannot order versions '${installed}' and '${release}' — downgrade check skipped."
-  elif [[ "${rc}" -eq 0 && "${_update_allow_downgrade}" -eq 1 ]]; then
+  elif [[ "${_update_allow_downgrade}" -eq 1 ]]; then
     update_log "Downgrading ${root}: ${installed} -> ${release} (--allow-downgrade)."
-  elif [[ "${rc}" -eq 0 ]]; then
+  else
     refusal="The release (${release}) is older than the installed version (${installed}). Nothing was changed. To install it anyway, run the update with --allow-downgrade."
     update_job_fail "${refusal}"
     update_die_code 21 "${refusal}"
@@ -5223,9 +5224,8 @@ update_check_reset_argv() {
   return 0
 }
 
-# Settle the run's downgrade opt-in. The web Update button's run is headless and never holds it: the flag is
-# refused there and GA_ALLOW_DOWNGRADE is not read. rc 1 after naming a misplaced flag; the caller prints
-# usage and exits 2. $1 = mode · $2 = flag given (0|1).
+# Settle the run's downgrade opt-in; the web Update button's run is headless and never holds it. rc 1 after
+# naming a misplaced flag; the caller prints usage and exits 2. $1 = mode · $2 = flag given (0|1).
 update_set_downgrade_opt_in() {
   local mode="$1" flag="$2"
   if [[ "${flag}" -eq 1 && "${mode}" != 'run' ]]; then
