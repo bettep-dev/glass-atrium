@@ -80,13 +80,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 }
 
 @test "violating: credential content raises the alert under every spelling of the written file's path" {
-  local row name file command proj="${SANDBOX}/proj" other="${SANDBOX}/other"
+  local row name file command operator gap proj="${SANDBOX}/proj" other="${SANDBOX}/other"
   # name # written file, below the sandbox # command that writes it
   local rows=(
     "redirect glued to the path#proj/leak.env#echo x >${proj}/leak.env"
     "append glued to the word before it#proj/leak.env#echo x>>${proj}/leak.env"
     "error-stream redirect#proj/leak.env#make 2>${proj}/leak.env"
     "clobbering redirect#proj/leak.env#echo x >|${proj}/leak.env"
+    "clobbering redirect of zsh#proj/leak.env#echo x >! leak.env"
+    "clobbering redirect of a here-document#proj/leak.env#cat <<EOF >| leak.env"$'\n'"x"$'\n'"EOF"
     "quoted path#proj/leak.env#echo x > \"${proj}/leak.env\""
     "quoted path glued to its redirect#proj/leak.env#echo x >'${proj}/leak.env'"
     "first of two writes with no space between them#proj/leak.env#:>${proj}/leak.env;:>${proj}/none.env"
@@ -125,6 +127,11 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
     "copy destination at the end of a nested shell#proj/app/leak.env#bash -c \"cd app && cp x leak.env\""
   )
+  for operator in '>|' '1>|' '>&' '1>&' '&>>'; do
+    for gap in '' ' ' $'\t ' $' \\\n  '; do
+      rows+=("${operator}${gap}, then the path#proj/leak.env#echo x ${operator}${gap}leak.env")
+    done
+  done
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true
     printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${file}"
@@ -198,13 +205,13 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 }
 
 @test "benign content: a folder the command enters only after its write is not searched for the written name" {
-  local gap
+  local step
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
-  for gap in ' ' " \\"$'\n'"  "; do
-    run_hook_in_proj "echo x > leak.env &&${gap}cd ${SANDBOX}/other"
+  for step in " cd ${SANDBOX}/other" " \\"$'\n'"  cd ${SANDBOX}/other"; do
+    run_hook_in_proj "echo x > leak.env &&${step}"
     [[ "${status}" -eq 0 && -z "${output}" ]] || {
-      echo "gap '${gap}': status ${status}, output: ${output}"
+      echo "step '${step}': status ${status}, output: ${output}"
       return 1
     }
   done
@@ -233,6 +240,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
       return 1
     }
   done
+}
+
+@test "scope gate: streams sent into each other beside a read of a credential-bearing .env → silent, exit 0" {
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/leak.env"
+  run_hook_in_proj "make >&2; cat leak.env 2>&1 | wc -l; ls leak.env 2>&-"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
 }
 
 @test "trigger gate: non-Bash tool envelope → silent, exit 0" {
