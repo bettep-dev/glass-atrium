@@ -15,7 +15,7 @@
 # subagent transcript basename; every other start reaches the real interpreter untouched. The hook
 # starts Python isolated and without site (-I -S), so PYTHONPATH and sitecustomize — the seam this
 # suite once instrumented through — no longer reach it, by design. Production code stays untouched.
-# The parent-transcript T9 synthesis read (/nonexistent/parent.jsonl) and the PG helper never open
+# The correction scan of the parent transcript (/nonexistent/parent.jsonl) and the PG helper never open
 # this basename, so the count isolates the subagent-transcript opens in the main parser block.
 # DB-free: PG is fail-opened (PGHOST → nonexistent socket); the assertion reads the open counter +
 # the stderr parse_tier diagnostic, no live DB required.

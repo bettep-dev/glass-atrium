@@ -2137,7 +2137,7 @@
     "hooks/test/track-outcome-style-ref-empty-history.bats": "36034390ceab3425aa308ce3e82a616227fb5212c39e54300a01ccfc7f1d1a22",
     "hooks/test/track-outcome-synthesized-review-flag.bats": "24ba39f042b846ef63bb077f3b807c59e8797cfc16a81ce69117c7fc16cb7f57",
     "hooks/test/track-outcome-tool-use-actual.bats": "95dfa09de903488ddc5da5f5af1b09d7fdb42b5fc7cea163656a2d991303ff2f",
-    "hooks/test/track-outcome-transcript-parse-once.bats": "99ac22939dd6e8be69140d489f24bebad1603f721d5f73016704e4347737d31a",
+    "hooks/test/track-outcome-transcript-parse-once.bats": "fdd655d49c23816a0dd4b727ea09a574e66a2bc5a1f69d93480999ef28a25e08",
     "hooks/test/track-outcome-transcript-source.bats": "bc290ab225b8d955596e9db8600043ecbc12527da85184e29326f9264dfc3024",
     "hooks/test/track-outcome-workflow-root-synthesis.bats": "0a3bdd09827d4a2130fc52d6986a019a2448b58a8646eb66bdd5bd7c58488524",
     "hooks/test/validate-compliance-matrix.bats": "e4d7515f048e5b72df2b87b76598bf440c089eff82cc36092d57942e80c2c616",
