@@ -181,9 +181,9 @@
 #          install carries no executable tests); (b) a suite prerequisite
 #          (bats / GNU parallel) is absent; (c) the suite ran and exited
 #          non-zero (a RED suite, distinct from absence); (d) the runner
-#          refused to start on an unusable toolchain (it exited the
-#          reserved BATS_RUNNER_TOOLCHAIN_RC, so the suite never ran at all;
-#          distinct from the RED suite of (c)). Bypassed by
+#          gave no verdict (it exited the reserved BATS_RUNNER_TOOLCHAIN_RC:
+#          an unusable toolchain, no heavy slot in time, or a run whose own
+#          status was lost; distinct from the RED suite of (c)). Bypassed by
 #          AUTOAGENT_ALLOW_UNVERIFIED=1 (operator override, logged), exempted
 #          under --dry-run, and skipped when AUTOAGENT_PREFLIGHT_ACTIVE=1 (the
 #          re-entry sentinel the green-suite run exports so nested daemon-apply
@@ -887,9 +887,10 @@ GA_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 # The bats parallel runner (env-overridable so a test can point it at a stub and
 # never shell the real suite recursively).
 BATS_RUNNER="${AUTOAGENT_BATS_RUNNER:-${GA_ROOT}/scripts/run-bats-parallel.sh}"
-# The rc scripts/run-bats-parallel.sh RESERVES for a toolchain precondition failure —
-# a tool present but unusable (an unaccepted Xcode licence leaving every `git init`
-# broken), which reds the whole suite while nothing is wrong with the harness itself.
+# The rc scripts/run-bats-parallel.sh RESERVES for a run that gives no verdict — a tool
+# present but unusable (an unaccepted Xcode licence leaving every `git init` broken), no
+# heavy slot in time, or a run whose own status was lost — which says nothing about the
+# harness itself.
 # MIRRORED rather than read from the runner, which is env-overridable to a stub;
 # autoagent/test/daemon-apply-preflight.bats pins the two copies equal.
 readonly BATS_RUNNER_TOOLCHAIN_RC=17
