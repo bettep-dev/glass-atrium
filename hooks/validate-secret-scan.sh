@@ -35,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT MARKED input blob marked cmd joined bodies
+export -n INPUT CMD CONTENT MARKED input blob marked cmd bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -526,19 +526,18 @@ SECRET_TARGET='('"${REDIRECT}${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[^ ]*
 CRED_VALUE='(AKIA[0-9A-Z]{16}|gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|xox[bpoa]-[0-9a-zA-Z-]+|(password|passwd|api[_-]?key|secret|token|access[_-]?key|aws_secret_access_key)["'"'"' ]*[:=][ ]*["'"'"']?[^[:space:]"'"'"']{8,})'
 
 # Inspect a Bash command for a high-signal secret write; exit 2 on match.
-# Read as typed and with its continued lines joined: a comment's last backslash joins nothing. A failed join leaves
-# the typed text alone.
+# Read as typed and, below that, with its continued lines joined; a failed join leaves the typed text alone.
 # Args: $1=command string
 scan_bash_command() {
-  local cmd="${1}" joined=""
+  local cmd="${1}"
   [[ -z "${cmd}" ]] && return 0
   if [[ "${cmd}" == *\\$'\n'* ]]; then
     # shellcheck disable=SC2310  # the join's status is the verdict
-    joined="$(hook_join_continued_lines "${cmd}")" || joined=""
+    cmd+=$'\n'"$(hook_join_continued_lines "${cmd}")" || cmd="${1}"
   fi
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-  if printf '%s\n' "${cmd}" "${joined}" | drain_after grep -qiE -- "${SECRET_TARGET}" \
-    && printf '%s\n' "${cmd}" "${joined}" | drain_after grep -qiE -- "${CRED_VALUE}"; then
+  if printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${SECRET_TARGET}" \
+    && printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${CRED_VALUE}"; then
     emit_error "SEC-016" "block" \
       "Secret written to a dotenv/secrets file via Bash" \
       "Do not write credentials into .env/secrets files (redirect/heredoc/tee/dd/open/cp/mv/sed-i/install/ed); use env vars or a secret manager" \
