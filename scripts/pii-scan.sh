@@ -44,7 +44,8 @@ IFS=$'\n\t'
 #   letter, and read joins two entries when the first ends in an invalid byte.
 export LC_ALL=C
 
-GA_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# CDPATH emptied: a relative start would let the caller's list decide which folder cd enters
+GA_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly GA_ROOT
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${GA_ROOT}/scripts/lib/path-guard.sh"
@@ -142,6 +143,20 @@ collect_patterns() {
     local_host="$(scutil --get LocalHostName 2>/dev/null || true)"
     [[ "${local_host}" == "${host}" ]] || add_host_pattern "${local_host}"
   fi
+  add_unicode_forms
+}
+
+# An accented letter is one character or a letter and its accent, and the searches compare bytes → a pattern that is
+#   not ASCII is searched in both forms, beside the form it came in.
+# python3 -I: no module path of the caller decides what the forms are.
+add_unicode_forms() {
+  local i form forms
+  for i in ${PATTERNS[@]+"${!PATTERNS[@]}"}; do
+    [[ "${PATTERNS[${i}]}" == *[![:ascii:]]* ]] || continue
+    forms="$(python3 -I -S -X utf8 -c 'import sys, unicodedata
+for form in ("NFC", "NFD"): print(unicodedata.normalize(form, sys.argv[1]))' "${PATTERNS[${i}]}")"
+    while IFS= read -r form; do add_pattern "${form}" "${WORD_FLAGS[${i}]}"; done <<<"${forms}"
+  done
 }
 
 # A short host name ("mac", "build") is an ordinary word too → a pattern only from this length on.

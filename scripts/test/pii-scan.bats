@@ -78,12 +78,12 @@ create_repo() {
   install_scanner_copy "$1"
 }
 
-# Puts a stand-in for tool $1 (real path $2) first on PATH: a call holding the word $3 prints an error line and
+# Puts a stand-in for tool $1 (real path $2) first on PATH: a call holding the word $3 prints the message $5 and
 #   exits $4, every other call reaches the real tool.
 set_failing_tool() {
   cat >"${BATS_TEST_TMPDIR}/bin/$1" <<EOF
 #!/bin/sh
-case " \$* " in *" $3 "*) echo "error: made-up read failure" >&2; exit $4 ;; esac
+case " \$* " in *" $3 "*) echo "$5" >&2; exit $4 ;; esac
 exec "$2" "\$@"
 EOF
   chmod 755 "${BATS_TEST_TMPDIR}/bin/$1"
@@ -304,21 +304,27 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
 
 @test "unread input: a tool that fails at any step of the scan ends it with exit 2 and no result" {
   command -v git >/dev/null 2>&1 || skip "git not found"
-  local repo="${WORK}/failing-repo" row step tool word code target real
+  local repo="${WORK}/failing-repo" row step tool word code level target real
+  # The forms of a name are read only for one that is not ASCII
+  HOME="/Users/ga-fixture-$(printf 'cafe\314\201')"
+  export HOME
   create_repo "${repo}"
   mkdir -p "${repo}/src"
   printf 'owner: %s\n' "${USER}" >"${repo}/src/owner.md"
   : >"${repo}/src/empty.txt"
   git -C "${repo}" add src
   git -C "${repo}" commit -qm "add owner"
-  # row = step | tool | word of the failing call | its exit status | scan argument, none = the full tracked scan
-  for row in "caller's variables|git|--local-env-vars|128|" "file list|git|ls-files|128|" "text guess|grep|-I|2|" "NUL byte count|tr|-dc|1|" \
-    "tracked search, failing status|git|grep|128|" "tracked search, error line with the no-match status|git|grep|1|" \
-    "directory search|grep|-n|2|${repo}/src" "public name filter|grep|-q|2|" "allow marker filter|grep|-v|2|" \
-    "history search|git|log|128|"; do
-    IFS='|' read -r step tool word code target <<<"${row}"
+  # row = step | tool | word of the failing call | its exit status | first word of its message | scan argument, none =
+  #   the full tracked scan
+  for row in "caller's variables|git|--local-env-vars|128|fatal|" "forms of a name|python3|-I|1|fatal|" \
+    "file list|git|ls-files|128|fatal|" "text guess|grep|-I|2|fatal|" "NUL byte count|tr|-dc|1|fatal|" \
+    "tracked search, failing status|git|grep|128|fatal|" \
+    "tracked search, error line with the no-match status|git|grep|1|error|" \
+    "directory search|grep|-n|2|fatal|${repo}/src" "public name filter|grep|-q|2|fatal|" \
+    "allow marker filter|grep|-v|2|fatal|" "history search|git|log|128|fatal|"; do
+    IFS='|' read -r step tool word code level target <<<"${row}"
     real="$(command -v "${tool}")"
-    set_failing_tool "${tool}" "${real}" "${word}" "${code}"
+    set_failing_tool "${tool}" "${real}" "${word}" "${code}" "${level}: made-up read failure"
     run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
     rm -- "${BATS_TEST_TMPDIR}/bin/${tool}"
     [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"GATE RESULT"* \
@@ -371,20 +377,25 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   git -C "${repo}" commit -qm "name the owner"
   git -C "${repo}" config --unset core.precomposeUnicode
   git -C "${repo}" rev-parse HEAD >"${cut}"
+  mkdir "${WORK}/python"
+  printf 'def normalize(form, text):\n    return ""\n' >"${WORK}/python/unicodedata.py"
+  # Started by a relative path, the one start that reads CDPATH
+  cd -- "${repo}"
   # row = scan argument, none = the full tracked scan | setting (the Mac's grep reads GREP_OPTIONS, GNU grep from 3.6 on
   #   does not; core.precomposeUnicode acts on a Mac only)
   for row in "${repo}/docs|GREP_OPTIONS=--exclude=*.md" "|GIT_DIR=${other}/.git" "|GIT_COMMON_DIR=${other}/.git" \
     "|GIT_WORK_TREE=${other}" "|GIT_INDEX_FILE=${WORK}/no-index" "|GIT_GRAFT_FILE=${cut}" "|GIT_SHALLOW_FILE=${cut}" \
     "|GIT_OBJECT_DIRECTORY=${other}/.git/objects" "|GIT_CONFIG=${WORK}/no-config" \
     "|GIT_LITERAL_PATHSPECS=1" "|GIT_GLOB_PATHSPECS=1" "|GIT_ICASE_PATHSPECS=1" \
-    "|GIT_CONFIG_GLOBAL=${WORK}/recurse.config" "|GIT_CONFIG_GLOBAL=${WORK}/precompose.config"; do
+    "|GIT_CONFIG_GLOBAL=${WORK}/recurse.config" "|GIT_CONFIG_GLOBAL=${WORK}/precompose.config" \
+    "|CDPATH=${repo}" "|PYTHONPATH=${WORK}/python"; do
     IFS='|' read -r target setting <<<"${row}"
     want=5
     [[ -z "${target}" ]] || want=1
-    run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    run bash scripts/pii-scan.sh ${target:+"${target}"}
     [[ "${status}" -eq "${want}" ]] || { echo "without ${setting}: status ${status}"; echo "${output}"; return 1; }
     plain="${output}"
-    run env "${setting}" bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    run env "${setting}" bash scripts/pii-scan.sh ${target:+"${target}"}
     [[ "${status}" -eq "${want}" && "${output}" == "${plain}" ]] \
       || { echo "with ${setting}: status ${status}"; echo "${output}"; return 1; }
   done
@@ -457,6 +468,35 @@ require_ga_repo() {
   for file in a-key.conf b-key.conf c-owner.md d-owner.md; do
     [[ "${status}" -eq 1 && $'\n'"${output}"$'\n' == *$'\n'"${file}:1"$'\n'* ]] \
       || { echo "${file} not reported: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "accented name: written as one letter or as letter and accent, it is found in both forms in files and history" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/accent-repo" composed decomposed first second row form target want commits found
+  composed="$(printf 'caf\303\251')"
+  decomposed="$(printf 'cafe\314\201')"
+  create_repo "${repo}"
+  mkdir "${repo}/docs"
+  # line 1 = home path, line 2 = user name, line 3 = the user name inside a longer word, which is no hit
+  printf 'root = "/srv/%s/logs"\nowner: ga-%s\ntoken: xga-%sx\n' "${composed}" "${composed}" "${composed}" >"${repo}/docs/composed.txt"
+  git -C "${repo}" add docs
+  git -C "${repo}" commit -qm "add the first file"
+  first="$(git -C "${repo}" rev-parse --short HEAD)"
+  printf 'root = "/srv/%s/logs"\nowner: ga-%s\ntoken: xga-%sx\n' "${decomposed}" "${decomposed}" "${decomposed}" >"${repo}/docs/decomposed.txt"
+  git -C "${repo}" add docs
+  git -C "${repo}" commit -qm "add the second file"
+  second="$(git -C "${repo}" rev-parse --short HEAD)"
+  # row = form of the names | scan argument, none = the full tracked scan | exit status | commit lines: two names in
+  #   each of the two commits
+  for row in "${composed}||5|4" "${decomposed}||5|4" "${composed}|${repo}/docs|1|0" "${decomposed}|${repo}/docs|1|0"; do
+    IFS='|' read -r form target want commits <<<"${row}"
+    HOME="/srv/${form}" USER="ga-${form}" run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    found="$(grep -o -E '(de)?composed\.txt:[0-9]+$' <<<"${output}" | sort)"
+    [[ "${status}" -eq "${want}" \
+      && "${found}" == $'composed.txt:1\ncomposed.txt:2\ndecomposed.txt:1\ndecomposed.txt:2' \
+      && "$(grep -c -x -e "${first}" -e "${second}" <<<"${output}")" -eq "${commits}" ]] \
+      || { echo "${row}: status ${status}"; echo "${output}"; return 1; }
   done
 }
 
