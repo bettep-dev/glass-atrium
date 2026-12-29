@@ -392,8 +392,8 @@ load 'lib/stat-mode'
 
 @test "the creation mask is RESTORED before rotation" {
   local trash_file mode kept
-  # Nothing downstream of the 077 scope creates a file on its own — rotation only MOVES,
-  # and a real `mv` PRESERVES the source mode, so the mask in effect there is invisible
+  # Nothing downstream of the 077 scope creates a file on its own — rotation only moves
+  # or deletes, and a real `mv` PRESERVES the source mode, so the mask in effect there is invisible
   # and deleting the restore line keeps every suite green. A stub that RE-CREATES the
   # destination by redirection is what makes it observable, and observable is the whole
   # point: the mask is process-global, so a leaked 077 governs every later step this

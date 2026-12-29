@@ -180,7 +180,7 @@ line3"
   for step in cp gzip; do
     home="${MR_TMP}/${step}" log="${MR_TMP}/${step}/.claude/logs/monitor.out.log"
     mkdir -p "${home}/.claude/logs" "${home}/bin"
-    { head -c $((51 * 1024 * 1024)) /dev/zero; printf '\nlast line before\n'; } >"${log}"
+    write_oversized "${log}"
     { cat "${log}"; printf 'line during %s\n' "${step}"; } >"${home}/written"
     # The writer: one line added the moment the step's own work is done.
     real="$(command -v "${step}")"

@@ -63,12 +63,6 @@ run_eval() {
     bash "${REAL_SCRIPT}" "$@"
 }
 
-# find_shared_logs MARK — evaluator logs that hold MARK in the temp folder all accounts share; a file
-# another account keeps to itself cannot be this run's.
-find_shared_logs() {
-  find /tmp/ -maxdepth 1 -type f -name 'autoagents-eval*' -exec grep -lF -- "${1}" {} + 2>/dev/null || true
-}
-
 # assert_eval_rows — loops ROWS ("mode|status|stdout glob"), one run_eval per row; prints the row
 # name with a bounded head of the captured output on failure.
 assert_eval_rows() {
@@ -183,7 +177,8 @@ assert_eval_rows() {
       return 1
     }
   done
-  shared="$(find_shared_logs "${mark}")"
+  # A file this account cannot read is another account's, never this run's.
+  shared="$(find /tmp/ -maxdepth 1 -type f -name 'autoagents-eval*' -exec grep -lF -- "${mark}" {} + 2>/dev/null || true)"
   [[ -z "${shared}" ]] || {
     echo "this run logged to the shared temp folder: ${shared}"
     return 1
