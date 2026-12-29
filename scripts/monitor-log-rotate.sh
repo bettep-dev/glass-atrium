@@ -172,6 +172,7 @@ retire_legacy_tmp_log() {
   create_private_file "${dest}" || return 1
   gzip -c -- "${legacy}" >"${dest}" || return 1
   if ga_guard_path "${legacy}"; then rm -f -- "${legacy:?}"; fi
+  [[ ! -e "${legacy}" ]] || return 1
   echo "retired legacy /tmp log: ${legacy} -> ${dest}"
 }
 

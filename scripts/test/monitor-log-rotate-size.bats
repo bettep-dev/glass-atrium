@@ -231,18 +231,21 @@ line3"
   done
 }
 
-@test "a pre-move /tmp copy that cannot be archived is kept, and the next one is still archived" {
-  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs"
-  mkdir -p "${MR_TMP}/bin"
-  printf '#!/usr/bin/env bash\n[[ "$*" == *wiki-daemon-loop.log* ]] && exit 1\nexec %q "$@"\n' "$(command -v gzip)" >"${MR_TMP}/bin/gzip"
-  chmod +x "${MR_TMP}/bin/gzip"
-  printf 'old wiki loop line\n' >"${sink}/wiki-daemon-loop.log"
-  printf 'old backfill line\n' >"${sink}/autoagent-status-backfill.log"
-  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" PATH="${MR_TMP}/bin:${PATH}" bash "${ROTATE_SH}"
-  [ "${status}" -eq 1 ] || { echo "exit ${status}: ${output}"; return 1; }
-  [ "$(cat "${sink}/wiki-daemon-loop.log")" = "old wiki loop line" ] || { echo "the copy is gone: ${output}"; return 1; }
-  [ "$(gzip -dc "${data}"/autoagent-status-backfill.log.legacy-tmp.*.gz)" = "old backfill line" ] \
-    || { echo "the next copy was not archived: ${output}"; return 1; }
+@test "a pre-move /tmp copy that cannot be archived or removed fails the run, and the next one is still archived" {
+  local tool home sink data
+  for tool in gzip rm; do
+    home="${MR_TMP}/${tool}" sink="${MR_TMP}/${tool}/sink" data="${MR_TMP}/${tool}/.glass-atrium/logs"
+    mkdir -p "${home}/bin" "${sink}"
+    printf '#!/usr/bin/env bash\n[[ "$*" == *wiki-daemon-loop.log* ]] && exit 1\nexec %q "$@"\n' "$(command -v "${tool}")" >"${home}/bin/${tool}"
+    chmod +x "${home}/bin/${tool}"
+    printf 'old wiki loop line\n' >"${sink}/wiki-daemon-loop.log"
+    printf 'old backfill line\n' >"${sink}/autoagent-status-backfill.log"
+    run env HOME="${home}" GA_TMP_LOG_ROOT="${sink}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${home}/bin:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 1 ] || { echo "${tool}: exit ${status}: ${output}"; return 1; }
+    [ "$(cat "${sink}/wiki-daemon-loop.log")" = "old wiki loop line" ] || { echo "${tool}: the copy is gone: ${output}"; return 1; }
+    [ "$(gzip -dc "${data}"/autoagent-status-backfill.log.legacy-tmp.*.gz)" = "old backfill line" ] \
+      || { echo "${tool}: the next copy was not archived: ${output}"; return 1; }
+  done
 }
 
 @test "the prune removes old archives of this script and keeps every other .gz" {
