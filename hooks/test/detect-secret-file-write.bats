@@ -197,13 +197,16 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 }
 
 @test "benign content: a folder the command enters only after its write is not searched for the written name" {
+  local gap
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
   printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
-  run_hook_in_proj "echo x > leak.env && cd ${SANDBOX}/other"
-  [[ "${status}" -eq 0 && -z "${output}" ]] || {
-    echo "status ${status}, output: ${output}"
-    return 1
-  }
+  for gap in ' ' " \\"$'\n'"  "; do
+    run_hook_in_proj "echo x > leak.env &&${gap}cd ${SANDBOX}/other"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "gap '${gap}': status ${status}, output: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "violating: a file the command names in two spellings raises one alert" {

@@ -204,7 +204,7 @@ get_target_paths() (
 )
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD SPELLINGS JOINED input
+export -n INPUT CMD JOINED input
 INPUT="$(hook_read_input)"
 TOOL_NAME="$(hook_get_field "${INPUT}" "tool_name")"
 
@@ -221,16 +221,16 @@ CMD="$(hook_get_tool_input "${INPUT}" "command")"
 if [[ -z "${CMD}" ]]; then
   exit 0
 fi
-# The command as typed, and with its continued lines joined: a comment's last backslash joins nothing.
-SPELLINGS="${CMD}"
-# shellcheck disable=SC2310  # the join's status is the verdict; a failed one leaves the typed command alone
-if [[ "${CMD}" == *\\$'\n'* ]] && JOINED="$(hook_join_continued_lines "${CMD}")"; then
-  SPELLINGS+=$'\n'"${JOINED}"
+# Continued lines joined; read beside the command as typed, as a comment's last backslash joins nothing.
+JOINED=""
+if [[ "${CMD}" == *\\$'\n'* ]]; then
+  # shellcheck disable=SC2310  # the join's status is the verdict
+  JOINED="$(hook_join_continued_lines "${CMD}")" || JOINED=""
 fi
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
 if ! {
-  printf '%s\n' "${SPELLINGS}"
-  get_command_words "${SPELLINGS}"
+  printf '%s\n' "${CMD}" "${JOINED}"
+  get_command_words "${CMD}"$'\n'"${JOINED}"
 } | drain_after grep -qiE -- "${WRITE_TARGET}"; then
   exit 0
 fi
@@ -261,8 +261,10 @@ while IFS= read -r token; do
   scan_file_content "${token}"
 done < <(
   printf '%s\n' "${CMD}" | grep -oiE -- "${SECRETS_FILE}" 2>/dev/null || true
-  # shellcheck disable=SC2312  # last in the list: a failure here has nothing left to stop
-  get_target_paths "${SPELLINGS}" "${CALL_DIR}"
+  for spelled in "${CMD}" "${JOINED}"; do
+    # shellcheck disable=SC2312  # a failure ends the lookup alone: each path printed before it is scanned
+    get_target_paths "${spelled}" "${CALL_DIR}"
+  done
 )
 
 # Stage 3 alerts (if any) already emitted to stderr inside scan_file_content.
