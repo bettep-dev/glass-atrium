@@ -75,7 +75,8 @@ LOG_DIR="$(atrium_daemon_log_dir)"
 LOG_FILE="${LOG_DIR}/autoagents-eval.log"
 # absolute only: every append after the cd below would resolve a relative path against the agents dir
 if [[ "${LOG_DIR}" != /* || -L "${LOG_FILE}" ]] \
-  || ! (umask 077 && mkdir -p -- "${LOG_DIR}" && chmod -- 700 "${LOG_DIR}" && : >>"${LOG_FILE}"); then
+  || ! (umask 077 && mkdir -p -- "${LOG_DIR}" && chmod -- 700 "${LOG_DIR}" \
+    && : >>"${LOG_FILE}" && chmod -- 600 "${LOG_FILE}"); then
   printf '%s\n' "[autoagents-eval] WARN cannot use the log ${LOG_FILE} (relative path, symlink or not writable) — writing to stderr instead" >&2
   LOG_FILE=""
 fi
