@@ -30,6 +30,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   projects by words in their folders' paths. `heavy_slots` there sets how many
   heavy commands run at once, and `ga-wait.sh list` shows every holder and every
   waiting call in the order they will be served.
+- `extra_heavy_slots` in the `[load_limit]` table lets heavy commands of
+  `scripts/ga-wait.sh` start beyond the fixed number while the machine has clear
+  room, one at a time: a whole number, or `room` for as many as it has room for.
+  Without the setting there are none.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
   fits; `join` merges that set in a new worktree on a new branch. A project
