@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # enforce-heavy-command.sh — PreToolUse(Bash) gate: a heavy command started outside a heavy slot of scripts/ga-wait.sh
-# is refused on a full machine and pointed to that helper on any other. Full is what enforce-machine-load.sh calls
-# full: strained or over-limit, from readings taken for this call. A session, its agents and those of a workflow are
-# judged alike.
+# is refused on a full machine and pointed to that helper on any other. Which machine is full: lib/machine-state.sh →
+# machine_get_full_reason. A session, its agents and those of a workflow are judged alike.
 #
 # Which commands are heavy: heavy_commands of [load_limit] in config.toml, without it the list of config.toml.example.
 # How the command is read, and what that reading does not see: lib/heavy_command.py.
@@ -54,13 +53,8 @@ run_with_deadline "${JUDGE_SECS}" python3 -I -S "${BASH_SOURCE%/*}/lib/heavy_com
   <<<"${command}" 2>/dev/null || exit 0
 
 printf -v wait_call '%q run heavy -- <command>' "${root}/scripts/ga-wait.sh"
-# `trap - ERR` inside the $( ): a reading that fails is an answer there, not a fault to report. The processor share
-# stands as absent: not asked for, so not failed.
-IFS=' ' read -r state reason <<<"$(
-  trap - ERR
-  machine_get_state "$(machine_get_settings)" <<<"cpu=absent $(machine_get_signs)"
-)"
-if [[ "${state}" == strained || "${state}" == over-limit ]]; then
+reason="$(machine_get_full_reason)"
+if [[ -n "${reason}" ]]; then
   # The subshell owns no child, so no SIGCHLD cuts its write short (bash 3.2), and the exit status never rests on it.
   (printf 'This machine is full: %s. The command was not started. Use %s; it starts when there is room.\n' \
     "${reason}" "${wait_call}") >&2 || true
