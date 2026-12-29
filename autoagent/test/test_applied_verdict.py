@@ -1,5 +1,6 @@
-# What the two regenerate writers answer for a pending row whose text is already in its target:
-# "already applied" only of a finished apply, and never a second addition of the same lines.
+# What the two regenerate writers answer for a pending row whose text is already in its target, or
+# whose target an unfinished apply holds: "already applied" only of a finished apply, and never a
+# second addition of the same lines.
 #
 # The row store is the stdlib stand-in; the staleness check, the re-derivation and the diff gate
 # are the real ones, run on files of the test's own. That the journal read here is the one
@@ -94,16 +95,17 @@ class _AgentTreeFixture(unittest.TestCase):
         target.write_bytes(body if isinstance(body, bytes) else body.encode("utf-8"))
         return target
 
-    def _put_journal(self, subdir: str, *lines: str) -> None:
+    def _put_journal(self, subdir: str, *lines: str) -> Path:
         journal = self.backup_root / subdir / "apply.journal"
         journal.parent.mkdir(parents=True)
         journal.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        return journal
 
-    def _put_unfinished_apply(self, target: Path) -> None:
+    def _put_unfinished_apply(self, target: Path) -> Path:
         """The journal of an apply cut off before the write was known to be complete."""
         subdir = f"2026-10-10_{target.stem}"
         image = self.backup_root / subdir / f"{target.name}.bak"
-        self._put_journal(subdir, "1", str(target), str(image), "0" * 64, "", "")
+        return self._put_journal(subdir, "1", str(target), str(image), "0" * 64, "", "")
 
 
 class SingleRegenAnswerTest(_AgentTreeFixture):
@@ -128,6 +130,11 @@ class SingleRegenAnswerTest(_AgentTreeFixture):
             ("a journal of this target", lambda target, _other: self._put_unfinished_apply(target), "unfinished"),
             ("a journal of another target", lambda _target, other: self._put_unfinished_apply(other), "already_applied"),
             ("a journal that names no target", lambda _target, _other: self._put_journal("torn", "1"), "unfinished"),
+            (
+                "a journal that cannot be read",
+                lambda target, _other: self._put_unfinished_apply(target).chmod(0),
+                "unfinished",
+            ),
         )
         target = self._put_target("probe.md", _APPLIED)
         other = self._put_target("other.md", _APPLIED)
@@ -207,6 +214,15 @@ class StaleSweepAnswerTest(_AgentTreeFixture):
                 self.assertEqual((status, stored), ("pending", _get_diff(target)))
                 self.assertFalse(dc._diff_applies_to_file(stored, target))
                 self.assertEqual(target.read_text(encoding="utf-8").count(_RULE), 1)
+
+    def test_a_drifted_row_keeps_its_diff_while_an_unfinished_apply_holds_its_target(self) -> None:
+        held = self._put_target("held.md", _DRIFTED)
+        free = self._put_target("free.md", _DRIFTED)
+        self._put_row(1, held)
+        self._put_row(2, free)
+        self._put_unfinished_apply(held)
+        self.assertEqual(self._sweep(), {1: "skipped-unfinished", 2: "regenerated"})
+        self.assertEqual(self._get_row(1), ("pending", _get_diff(held)))
 
     def test_a_target_that_is_not_utf8_costs_its_own_row_only(self) -> None:
         broken = self._put_target("broken.md", _DRIFTED.encode("utf-8") + b"\xff\n")
