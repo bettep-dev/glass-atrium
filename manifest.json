@@ -2182,7 +2182,7 @@
     "hooks/validate-pre-write-raw.sh": "1fae31976bf3acf015ab6c7d3b84cf66fcc5eed0665af2a3ef93de56f0ccf4e5",
     "hooks/validate-prompt.sh": "297fefea9ed6d7d963ee5fc4db9d85ba5614f19570c9d542ba588f646d2a0b1a",
     "hooks/validate-scope-drift.sh": "f693740b95c8414471a5d64ce3b6bc65d42e470e374e7fef6608de4dbeae17bb",
-    "hooks/validate-secret-scan.sh": "84da225b6ff9f95e3bcb9aac9e7ad8e5ac449ad1a154e030986978f3603d9d5a",
+    "hooks/validate-secret-scan.sh": "82d516da3d3e105bc7ed3fb023e72b2164069b7381c227099f7e5657d57b1abd",
     "hooks/validate-tool-response.sh": "fb072afc5fdfe449df987f8ccd26bbd042baf6aad562e7bd626914a42812b97f",
     "lib/ga-config-hooks.sh": "0f8211edddc7ec56c6693fc4e2fe81d0a252bec76154b93dc32f467435632fa8",
     "lib/ga-core.sh": "0bf933e49f4a8a307bc03aa349f355df02c25ba1f94940959f7fd8ab28030a90",
