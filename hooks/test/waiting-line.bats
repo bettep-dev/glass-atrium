@@ -169,6 +169,8 @@ until_true() {
   return 1
 }
 has_entries() { [ "$(find "${LINE}/entries" -name '[0-9]*' 2>/dev/null | wc -l)" -eq "$1" ]; }
+# A call's entry shows before the call lets go of the short lock: stopped or killed in between, it keeps all others out.
+is_unlocked() { [ ! -e "${LINE}/.apply-lock" ]; }
 is_free() { "${CMD}" ask "$1" >/dev/null 2>&1; }
 is_gone() { ! kill -0 "$1" 2>/dev/null; }
 
@@ -671,7 +673,7 @@ copy_command() {
   local holder="${STARTED_PID}" first entry
   start "${CMD}" run build -- touch "${BASE}/first"
   first="${STARTED_PID}"
-  until_true has_entries 1 || return 1
+  until_true has_entries 1 && until_true is_unlocked || return 1
   kill -STOP "${first}"
   entry="$(find "${LINE}/entries" -name '[0-9]*')"
   sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
@@ -702,7 +704,7 @@ join_from() {
   local count
   count="$(find "${LINE}/entries" -name '[0-9]*' | wc -l)"
   start bash -c 'cd -- "$1" && exec "$2" run --session hidden-session "$3" -- bash -c '\''echo "$1" >>"$2"'\'' _ "$4" "$5"' _ "$1" "$2" "$3" "$4" "${BASE}/log"
-  until_true has_entries "$((count + 1))" || { cat "${BASE}/started.out"; return 1; }
+  until_true has_entries "$((count + 1))" && until_true is_unlocked || { cat "${BASE}/started.out"; return 1; }
 }
 
 print_entry() { find "${LINE}/entries" -name "[0-9]*-$1"; }
