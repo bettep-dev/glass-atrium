@@ -133,7 +133,8 @@ start_watcher() {
 }
 
 # The terminal tool turns a closed input into an end-of-file key. Its input is a pipe whose other end it holds itself,
-# so that end stays open and silent for as long as the tool lives, whatever happens to the starter.
+# so that end stays open and silent for as long as the tool lives, whatever happens to the starter. A caller can have
+# blocked the alarm, which ends the waits of the session's hook.
 open_session() {
   local program=(/bin/bash -p "${CHECK_CODE}/host-check-session.sh") tool line
   if [[ "${ANSWER_SETTINGS_SYSTEM}" == Darwin ]]; then
@@ -145,6 +146,7 @@ open_session() {
   fi
   # shellcheck disable=SC2016  # perl's own variables
   /usr/bin/env -i SHELL=/bin/bash /usr/bin/perl -MPOSIX=dup2 -e '
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM()));
     my ($in, $hold) = POSIX::pipe();
     defined $hold && dup2($in, 0) && dup2($hold, 9) or exit 1;
     $_ > 2 && $_ != 9 && POSIX::close($_) for $in, $hold;

@@ -123,10 +123,15 @@ assert_refused() {
 }
 
 # run_deaf <command>... → the command in the place of this program, under a caller that ignores the alarm, as GNU parallel
-# does; every program started from there inherits that
+# does, and blocks it too; every program started from there inherits both
 run_deaf() {
-  trap '' ALRM
-  exec "$@"
+  exec python3 -I -S -c '
+import os, signal, sys
+# python ignores this one by itself
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGALRM, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+os.execv(sys.argv[1], sys.argv[1:])' "$@"
 }
 
 # start_check <mode of the stand-in> → the check, switched on, in the background, its number in `starter`
