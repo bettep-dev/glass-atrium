@@ -201,8 +201,9 @@ get_subagent_transcript() {
   done
 }
 
-# Plan-reference shape — mirrors enforce-verification-gate.sh → references_plan; keep the two in sync.
-readonly PLAN_REF_ERE='clauded-docs/[0-9]+|[A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html|documents/[A-Za-z0-9_./-]+\.html|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)|(^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)'
+# Plan-reference shapes, as enforce-verification-gate.sh → references_plan states them (one table:
+# hooks/test/plan-reference-parity.bats).
+readonly PLAN_REF_ERE='clauded-docs/[0-9]+|(^|[^A-Za-z0-9_])plan[A-Za-z0-9_-]*\.html|documents/[A-Za-z0-9_./-]+\.html|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)|(^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)'
 
 # Simple-task delegation — record 0 of the subagent transcript carries `[ENTRY-CLASS] simple-task`
 # and no plan-reference. Such work owes no [SCOPE] declaration and binds to no plan. rc 1 otherwise,

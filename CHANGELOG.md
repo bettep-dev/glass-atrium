@@ -20,6 +20,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-wait.sh run heavy -- <command>` starts a heavy command once the
+  machine has room and one of its heavy slots is free: one slot for every five
+  processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
+  jobs it may run side by side. A wait of nine minutes, the default for every
+  form, ends with status 75 and nothing started.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -27,7 +35,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`; nothing is held or refused.
+  `config.toml`; the script itself holds nothing back, but a heavy command of
+  `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -338,6 +353,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
   with the command that stops the server.
+- The Korean README names the Queue page's `Remove` and `Send to another
+  session` buttons and the agents' effort setting on the Models page.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
@@ -420,6 +437,34 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
+- The two checks before a builder starts, and the one that compares an edit with the
+  plan's file list, agree on what names a plan: `plan` has to begin a word of the
+  page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
+  agent or autoagent folder, or a `settings*.json` file, asks for a deep review
+  wherever the folder or file stands in its path. The note on a judging agent's
+  `model` option reads the call's own options where they are written directly in the
+  call, not a field of a schema or of other data written in them.
+- Every turn that starts within the part of the transcript the stop hook reads
+  reaches the cost table, also when two ended before one stop. Such a turn is
+  dated and priced at the day it ended. An earlier turn whose time stamp is
+  older than the session's transcript file is taken for a forked session's copy
+  of its parent's turn and is not counted again. Where the file system reports
+  no creation time, such a copy is counted twice.
+- When an update and your own edit each add a paragraph at the same place in an
+  agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
+  and code fences are judged by the place they hold, not as text added twice; a
+  sentence both sides added is still kept once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
@@ -435,6 +480,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/prune-worktrees.sh --apply` ends no program. A worktree that could be
   removed but has a process running inside is kept, and its line names the
   process.
+- The shell agent's script template ends with status 130 on an interrupt and 143
+  on a termination signal, and stops when its own folder cannot be entered. The
+  planner, the wiki curator and the spring reference say what the document
+  validator, the wiki sync and the spring formula do.
 - An answer lost on its way to a queue session is offered to that session again
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
@@ -495,6 +544,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay you redacted no longer offers `Redact text` when you
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
+- On the Queue page, a relay to several sessions names every recipient and counts
+  how many received it while a copy is still on its way. Its open sheet stays
+  open when one of them receives it, and a reload of the page opens it again.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
@@ -602,6 +654,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
   the JSON line of a failed database write escapes it.
+- The nightly aggregator counts each outcome and each budget overage in one run
+  only, in any time zone: a row that arrives while it runs, or an outcome from
+  the minute before, waits for the next run. When it cannot read the stored
+  patterns it writes no count, keeps its place and ends with exit code 3
+  (`history-unreadable` in the nightly log), which marks the cycle as degraded.
+  Excluded outcomes the database did not store are sent again.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
@@ -1006,6 +1064,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- The nightly self-improvement cycle keeps a rotated spawn log until the record
+  of its close is stored and closes it on the next run otherwise, puts its
+  signing key in place only when the whole key is written, and counts the weeks
+  of the `done_with_concerns` watch in UTC, whatever zone the database uses.
 - The self-improvement apply lands a proposal when the agents folder, or a folder
   above it, is a symbolic link. A target whose real path is outside the agents
   folder is refused, whatever link leads to it.
@@ -1013,6 +1075,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
@@ -1083,11 +1148,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
   beside a save leaves no body file behind.
 - A document save whose row cannot be read, or whose new body file cannot be
   written, answers 503 at once, and the next save of that document goes through.
+- A document save that does not change the status leaves the stored one alone, so
+  a document replaced by a new one during the save stays done. A new document
+  whose predecessor cannot be read, and the HTML export of a document that
+  cannot be read, answer 503 at once.
 - `scripts/migrate-claude-to-ga-data.sh` keeps both files when a source and its
   target differ, names each pair and ends with exit status 3. On macOS it stops
   every Glass Atrium launchd job before it moves anything.
   `scripts/init-test-repos.sh` finishes a test-corpus repository that has no
   first commit.
+- A finished task's outcome file completes only the progress files whose slug it
+  names as a whole word. A slug inside a longer word or in the `agent:` line
+  completes nothing, so another task's open file stays listed for the next
+  session.
 
 ### Security
 
@@ -1121,6 +1194,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   only when the file has the recorded sha256. Another script under that
   address, a failed download, and a machine with no `shasum` or `sha256sum`
   install the version-pinned npm package instead, and the step says why.
+- `glass-atrium bootstrap` shows a line marked `WARN:` as a warning whatever
+  the status of its step: that the claude CLI's install script was not run,
+  that a PostgreSQL role still may not create databases, and that other local
+  users can log in to PostgreSQL without a password. SECURITY.md names the kept
+  `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
+  says that its support has ended.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
@@ -1265,6 +1344,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   stop the plain call. They are not a boundary against a process that runs as
   the owner and hides what it is: the key is a 0600 file the owner's own
   processes can read.
+- `autoagent/autoagents-eval.sh` passes only an answer whose first line states
+  `RESULT: PASS`; any other first line, or an empty answer, is a FAIL. Its log is
+  `logs/autoagents-eval.log` in the data folder, readable by the owner only.
+  Without `scripts/lib/atrium-config.sh` it exits 6 and scans nothing.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
