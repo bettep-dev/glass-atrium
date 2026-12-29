@@ -53,6 +53,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   try again; an agent that only reads still starts, and a missing reading refuses
   nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
   turns this off.
+- An agent that starts a test suite or a build directly is told the
+  `scripts/ga-wait.sh run heavy` call to use, and refused on a machine that
+  refuses a new agent that builds; a command that runs through that call always
+  passes, and a missing reading refuses nothing. `heavy_commands` of
+  `[load_limit]` lists the commands that count, and `GA_MACHINE_GATE_OFF=1` turns
+  this off too.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but

@@ -28,18 +28,6 @@ setup() {
   GATE="${STAND_IN_TREE}/hooks/enforce-machine-load.sh"
 }
 
-# <state> — the readings of a machine in that state
-set_machine() {
-  stand_in_macos
-  case "$1" in
-    free) ;;
-    cpu-full) stand_in_iostat 1 99 && stand_in_iostat 9 99 99 99 99 99 99 99 99 99 ;;
-    strained) printf 'com.apple.system.thermalpressurelevel 1\n' >"${STAND_IN}/heat" ;;
-    over-limit) printf 'com.apple.system.thermalpressurelevel 2\n' >"${STAND_IN}/heat" ;;
-    *) return 1 ;;
-  esac
-}
-
 # <agent type, empty for none> → the call that starts one
 agent_call() {
   jq -nc --arg type "$1" '{hook_event_name: "PreToolUse", tool_name: "Agent", session_id: "S1",

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # enforce-machine-load.sh — PreToolUse(Agent|Workflow) gate: a full machine takes no new builder and no workflow
-# submission. Full is the state strained or over-limit (hooks/lib/machine-state.sh → machine_get_state), from
-# readings taken for this call; every other state passes without a word.
+# submission. Which machine is full: hooks/lib/machine-state.sh → machine_get_full_reason. Any other passes without
+# a word.
 #
 # Never refused: an agent that only reads, and a call this hook could not judge — no reading, a failed one, an
 # unreadable agent registry, a fault of its own. An agent start inside a running workflow never reaches this
 # hook: that call has no PreToolUse event.
-# Not judged here: the processor share, which never makes a machine full, and the growth of swap, which needs an
-# earlier count.
 #
 # Off switch: GA_MACHINE_GATE_OFF, set to anything in the environment Claude Code is started with. A project's
 # settings env cannot set it: hook-utils.sh drops every name such a file sets.
@@ -40,13 +38,8 @@ input="$(hook_read_input)"
 tool="$(hook_get_field "${input}" tool_name)"
 [[ "${tool}" == Agent || "${tool}" == Workflow ]] || exit 0
 
-# `trap - ERR` inside the $( ): a reading that fails is an answer there, not a fault to report. The processor share
-# stands as absent: not asked for, so not failed.
-IFS=' ' read -r state reason <<<"$(
-  trap - ERR
-  machine_get_state "$(machine_get_settings)" <<<"cpu=absent $(machine_get_signs)"
-)"
-[[ "${state}" == strained || "${state}" == over-limit ]] || exit 0
+reason="$(machine_get_full_reason)"
+[[ -n "${reason}" ]] || exit 0
 
 if [[ "${tool}" == Workflow ]]; then
   refuse_call "${reason}" "The workflow was not submitted. Make the same call again in two minutes."

@@ -63,6 +63,21 @@ stand_in_iostat() {
   } >"${STAND_IN}/iostat.${seconds}"
 }
 
+# <state> — the readings of a Mac in that state (machine_get_state)
+set_machine() {
+  local source
+  stand_in_macos
+  case "$1" in
+    free) ;;
+    busy) stand_in_iostat 1 70 && stand_in_iostat 9 70 70 70 70 70 70 70 70 70 ;;
+    cpu-full) stand_in_iostat 1 99 && stand_in_iostat 9 99 99 99 99 99 99 99 99 99 ;;
+    strained) printf 'com.apple.system.thermalpressurelevel 1\n' >"${STAND_IN}/heat" ;;
+    over-limit) printf 'com.apple.system.thermalpressurelevel 2\n' >"${STAND_IN}/heat" ;;
+    unknown) for source in sysctl vm_stat heat disk iostat.1; do : >"${STAND_IN}/${source}"; done ;;
+    *) return 1 ;;
+  esac
+}
+
 # A calm Linux machine, as its kernel files read
 stand_in_linux() {
   mkdir -p "${STAND_IN}"
