@@ -375,7 +375,7 @@ warning_steps() {
     'atrium-config: WARNING: explicit [meta].timezone=Asia/Seoul differs from detected host tz UTC — schedules/timestamps follow the explicit value'
   ) healthy=(
     '  ok   : no dangling GA symlinks'
-    '  skip (already wired): Stop -> track-outcome.sh'
+    '  skip (already wired): PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit)'
     "WARNING: The script normalizer is installed in '/opt/python/bin' which is not on PATH."
   )
   every_line() { printf '%s\n' "${healthy[@]}" "${warnings[@]}" >&2; }
