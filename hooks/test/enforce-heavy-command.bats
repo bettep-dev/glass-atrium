@@ -209,6 +209,34 @@ assert_judged() {
   done
 }
 
+@test "a heavy command is refused however its words are written, though the first look sees only the text" {
+  local row
+  set_machine strained
+  # no row holds the whole name of its program
+  # shellcheck disable=SC1003  # a backslash at the end of a row's part, no quote that is meant to be escaped
+  for row in 'in quotes@@b"a"t'"'s'"' x' 'behind a backslash@@b\ats x' 'behind a $ and a quote@@b$"at"$'"'s'"' x' \
+    'over two lines@@ba\'$'\n''ts x' 'in the text of a text@@bash -c "eval \"b\\\"\\\"ats x\""' \
+    'over two lines, behind a tab that the shell drops@@bash <<-EOF'$'\n''ba\'$'\n\t''ts x'$'\n''EOF' \
+    'over two lines, the end of the first one an escape@@eval $'"'ba\\\\\\nts x'"; do
+    answers "${row%%@@*}" "$(bash_call "${row#*@@}")" "moderate heat" || return 1
+  done
+  for row in 'an entry with a character of its own@@$RUNNER@@$RUNNER x' 'an entry with a path@@scripts/slow.sh@@../slow.sh x'; do
+    printf '[load_limit]\nheavy_commands = "%s"\n' "$(cut -d@ -f3 <<<"${row}")" >"${ATRIUM_CONFIG_TOML}"
+    answers "${row%%@@*}" "$(bash_call "${row##*@@}")" "moderate heat" || return 1
+  done
+}
+
+@test "the judge is started only for a command that holds every word of an entry" {
+  local judge="${STAND_IN_TREE}/hooks/lib/heavy_command.py"
+  # a judge that finds every command heavy: a call without a refusal never reached it
+  mv -- "${judge}" "${BATS_TEST_TMPDIR}/aside"
+  printf 'raise SystemExit(0)\n' >"${judge}"
+  set_machine strained
+  answers "no word of an entry" "$(bash_call "ls -la")" silent || return 1
+  answers "one word of two" "$(bash_call "npm install")" silent || return 1
+  answers "every word of an entry" "$(bash_call "npm install test")" "moderate heat"
+}
+
 @test "a fault of the hook lets the call through" {
   local row name file text call library="${STAND_IN_TREE}/hooks/lib"
   call="$(bash_call "npm test")"

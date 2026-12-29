@@ -5,6 +5,8 @@ Reads the command on stdin; its one argument is the list of heavy commands, sepa
 words it is called with. Exit 0 → it starts one. Exit 1 → it does not, or there is no verdict.
 A heuristic over the text alone, read with process_listing.py: a program from a variable, an alias, inside a script or a
 container, or behind a starter that get_child does not know passes here too.
+The hook asks only about a text that holds every word of an entry (enforce-heavy-command.sh → FIRST_LOOK_AWK): a word that
+this reading takes from anywhere but the text itself has to be let through there as well.
 """
 
 import os
