@@ -4359,8 +4359,6 @@ run_migration_gate_apply() {
   done
 }
 
-# Downgrade guard: the release write_manifest makes is 1.0.0, and INSTALLED_VERSION sets the install apart from it.
-
 # One release differing from the install in a byte-swapped file and an agent body, the two merge surfaces.
 seed_downgrade_pair() {
   seed_file "${INSTALL}" "scripts/tool.sh" "installed tool"

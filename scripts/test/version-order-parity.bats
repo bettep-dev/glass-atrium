@@ -21,22 +21,17 @@ setup() {
   [[ -f "${GA}/install.sh" ]] || skip "install.sh absent (consumer install — repo-only bootstrap)"
 }
 
-# rc 0 → older · rc 1 → not older · rc 2 → no order · anything else (127 on a missing definition) → error
-verdict_of_rc() {
-  case "$1" in
-    0) printf 'older' ;;
-    1) printf 'not-older' ;;
-    2) printf 'unordered' ;;
-    *) printf 'error(rc=%s)' "$1" ;;
-  esac
-}
-
-# Verdict of function $2 from file $1 on versions $3 and $4. A clean env proves the extracted copy needs no
-# other install.sh function or global.
+# Verdict of function $2 from file $1 on versions $3 and $4; any other rc (127 on a missing definition) is an
+# error. A clean env proves the extracted copy needs no other install.sh function or global.
 get_verdict() {
   local rc=0
   env -i PATH="${PATH}" bash -c 'set -Eeuo pipefail; source "$1"; "$2" "$3" "$4"' _ "$@" || rc=$?
-  verdict_of_rc "${rc}"
+  case "${rc}" in
+    0) printf 'older' ;;
+    1) printf 'not-older' ;;
+    2) printf 'unordered' ;;
+    *) printf 'error(rc=%s)' "${rc}" ;;
+  esac
 }
 
 @test "parity: spine helper and install.sh inline copy agree with the version order" {
