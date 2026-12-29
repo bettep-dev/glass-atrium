@@ -536,6 +536,30 @@ label.ctl-checkbox-hit {
 	height: calc(100dvh - 2 * var(--gap-page));
 	min-height: 608px;
 }
+/* the machine's waiting line (screens/queue-line.jsx) — one folded card line between the header and the desk; opened, its list scrolls inside six rows → the desk keeps its room */
+.queue-line {
+	flex: none;
+	margin-block-end: var(--gap-section);
+}
+.queue-line-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap-list);
+	max-height: calc(6 * (var(--lh-row) + var(--gap-list)));
+	overflow-y: auto;
+}
+.queue-line-row {
+	font-size: var(--fs-meta);
+	line-height: var(--lh-row);
+	color: rgb(var(--dim));
+	overflow-wrap: anywhere;
+}
+/* the desk gives the line its room: a lower floor → an opened list still scrolls no page in a 759-high window */
+@media (min-width: 641px) {
+	.queue-line + .queue-desk {
+		min-height: 400px;
+	}
+}
 /* three fixed-role columns above the phone's 640 (spec §3.2): the rail steps with the viewport; the middle pane is the 66ch page and its two
    32 gutters, yielding only where Orders would drop under its minimum; Orders takes the rest. The ch resolves on the desk's 15px text.
    Under 1440 Orders yields 48 → the rail keeps "All sessions" whole and a list title holds about 12 Hangul */
@@ -626,6 +650,17 @@ button.remote-banner-device {
 		min-height: 0;
 		margin-inline: calc(-1 * var(--gap-page));
 		margin-block-end: calc(-1 * var(--gap-page));
+	}
+	/* the line bleeds as the panes do and stands on the view below it: one 44 line, the pane's own edge the hairline between them */
+	.queue-line {
+		margin-inline: calc(-1 * var(--gap-page));
+		margin-block-end: 0;
+		border-radius: 0;
+		border-inline-width: 0;
+		border-block-end-width: 0;
+	}
+	.queue-line > h2 {
+		padding-block: 0;
 	}
 	.queue-desk[data-view="list"] > :is(.queue-sessions, .queue-orders),
 	.queue-desk[data-view="sessions"] > :is(.queue-list-slot, .queue-sheet, .queue-orders),

@@ -13,14 +13,14 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 
 import {
-  DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
+  BUSY_LINE, DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
   FIXTURE_NOW, FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
   getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey, getSessionImagesFixture, MISSING_SESSION_IMAGE, SESSION_IMAGE_IDS, SESSION_IMAGES,
 } from "./lib/queue-render-fixtures.js";
 import {
-  addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages, waitForRedactionDone,
+  addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getLineFacts, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, LINE_FOLD, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages, waitForRedactionDone,
 } from "./lib/queue-render-harness.js";
 
 describe("queue page on the mockup fixtures", () => {
@@ -370,6 +370,38 @@ describe("queue page on the mockup fixtures", () => {
       assert.ok(orders >= (row.viewport.width < 1440 ? ORDERS.MIN.BELOW_1440 : ORDERS.MIN.FROM_1440), `${size}: Orders ${orders} keeps its minimum`);
       assert.deepEqual([rest.isScrolled, rest.rail?.[1], rest.list?.[1], rest.sheet, rest.orders?.[1]], [false, row.rail, middle, null, orders], `${size} at rest`);
       assert.deepEqual(opened, { ...rest, list: null, sheet: rest.list }, `${size} with a row opened`);
+    }
+  });
+
+  test("the waiting line is one line between the header and the desk, whose columns stand as without it; opened, neither its few rows nor a long list scrolls the page", async () => {
+    const rest = getRestFixture();
+    const long = { ...BUSY_LINE, waiting: Array.from({ length: 12 }, (_, index) => ({ ...BUSY_LINE.waiting[0]!, place: index + 1 })) };
+    for (const viewport of [MIN_WINDOW, VIEWPORTS[0], OWNER_WINDOW]) {
+      const size = `${viewport.width}x${viewport.height}`;
+      const read = async (line: typeof BUSY_LINE) => {
+        harness.fixture = { ...rest, line };
+        const page = await openQueuePage(harness, viewport, getRestReadyText());
+        const fold = page.getByRole("button", LINE_FOLD);
+        await fold.waitFor();
+        const folded = { line: await getLineFacts(page), desk: await getDeskFacts(page) };
+        await fold.click();
+        const opened = { line: await getLineFacts(page), desk: await getDeskFacts(page) };
+        await page.close();
+        return { folded, opened };
+      };
+      harness.fixture = rest;
+      const bare = await openQueuePage(harness, viewport, getRestReadyText());
+      const desk = await getDeskFacts(bare);
+      const lineCount = await bare.locator(".queue-line").count();
+      await bare.close();
+      const busy = await read(BUSY_LINE);
+      const crowded = await read(long);
+
+      assert.equal(lineCount, 0, `${size}: nobody there draws nothing`);
+      assert.deepEqual([busy.folded.desk, busy.opened.desk, crowded.opened.desk], [desk, desk, desk], `${size}: the desk`);
+      assert.deepEqual(busy.folded.line, { height: 42, above: 16, below: 16, isDeskWide: true, rows: [], listHeight: 0, isListWhole: true }, `${size}: folded`);
+      assert.deepEqual([busy.opened.line.rows.length, busy.opened.line.isListWhole], [4, true], `${size}: opened, its few rows show whole`);
+      assert.deepEqual([crowded.opened.line.rows.length, crowded.opened.line.listHeight, crowded.opened.line.isListWhole], [13, 168, false], `${size}: a long list scrolls inside its own six rows`);
     }
   });
 

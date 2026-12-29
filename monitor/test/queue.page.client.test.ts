@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
 import {
-  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
+  buildSentCopies, BUSY_LINE, EMPTY_LINE, FIXTURE_NOW, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
   getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
@@ -45,9 +45,11 @@ Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
 const CHECK_MS = 15_000;
+// the page's step once several of its checks in a row have failed
+const SLOW_CHECK_MS = 60_000;
 const DEFAULT_ZONE = "UTC";
-const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
-const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
+const getRestPage = () => ({ check: async () => undefined, cadence: null, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
+const page: { check: () => Promise<void>; cadence: number | null; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
 
 // the screen's clock: the time a test set (page.now), else the machine's
 class PageDate extends Date {
@@ -66,20 +68,23 @@ const env = {
   URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
   // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
   setTimeout: (run: () => Promise<void>, delay: number) => {
-    if (delay === CHECK_MS) page.check = run;
+    if (delay === CHECK_MS || delay === SLOW_CHECK_MS) Object.assign(page, { check: run, cadence: delay });
     return 0;
   },
   clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
   fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
     const target = new URL(url, ORIGIN);
-    if (init?.method !== "POST") return answer(await page.read(target));
+    if (init?.method !== "POST") {
+      const read = await page.read(target);
+      return read instanceof Response ? read : answer(read);
+    }
     const post = { path: getPath(target), body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
     page.posts.push(post);
     return page.reply(post);
   },
 };
 const { setDisplayTimezone } = (await loadScreenModule(resolve(SRC, "ui.jsx"), env)) as { setDisplayTimezone: (zone: string) => void };
-const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
+const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env, [resolve(SRC, "screens/queue-line.jsx")])).ScreenQueue as React.FunctionComponent;
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());
@@ -107,7 +112,7 @@ function getPath(url: URL): string {
 }
 
 function getRead(url: URL): unknown {
-  const { items, sessions, orders, resumes, relays } = page.fixture;
+  const { items, sessions, orders, resumes, relays, line = EMPTY_LINE } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
@@ -116,6 +121,7 @@ function getRead(url: URL): unknown {
     const ids = url.searchParams.get("sessionIds")?.split(",");
     return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
   }
+  if (path === "/line") return line;
   return path === "/resumes" ? { resumes } : {};
 }
 
@@ -1115,5 +1121,117 @@ describe("an act the server took, pressed again before the page has read the ite
     await markRead(pastCap.title);
 
     assert.deepEqual(page.posts.map((post) => post.path), [`${pastCap.path}/later`, `${pastCap.path}/seen`]);
+  });
+});
+
+describe("the machine's waiting line above the desk", () => {
+  const SINCE = "2026-11-13T05:02:11Z";
+  const LINE_WORDS = /this machine|the waiting line/;
+  const BUSY_WORDS = "1 running · 3 waiting for this machine";
+  const [running] = BUSY_LINE.holders;
+  const getFold = () => getControls(/ this machine$/)[0];
+  const getRows = () => Array.from(document.querySelectorAll('ol[aria-label^="Running"] > li')).map((row) => row.textContent);
+  const isShown = (text: string) => document.body.textContent?.includes(text) === true;
+
+  async function openLine(line: QueueFixture["line"]): Promise<void> {
+    page.now = new Date(FIXTURE_NOW).toISOString();
+    page.fixture.line = line;
+    await openPage();
+  }
+
+  test("draws nothing while nobody runs and nobody waits", async () => {
+    await openLine(EMPTY_LINE);
+
+    assert.doesNotMatch(document.body.textContent ?? "", LINE_WORDS);
+  });
+
+  const lines = [
+    {
+      name: "one running", line: { holders: [running!], waiting: [] }, fold: "1 running on this machine",
+      rows: ["atrium · heavy command · running since 05:02"],
+    },
+    {
+      name: "one running and three waiting", line: BUSY_LINE, fold: BUSY_WORDS,
+      rows: [
+        "atrium · heavy command · running since 05:02",
+        "harbor · heavy command · waiting 4 min · place 1",
+        "atrium · heavy command · waiting 1 h 15 min · place 2",
+        "meadow · heavy command · waiting under 1 min · place 3",
+      ],
+    },
+    {
+      name: "calls that wait for two locks while nothing runs", fold: "2 waiting for this machine",
+      line: { holders: [], waiting: [{ lock: "release-notes", place: 1, project: null, since: SINCE }, { lock: "heavy", place: 1, project: "quartz", since: SINCE }] },
+      rows: ["Unknown project · lock release-notes · waiting 57 min · place 1", "quartz · heavy command · waiting 57 min · place 1"],
+    },
+    {
+      name: "a holder of another day and one whose process cannot be told", fold: "2 running on this machine",
+      line: { holders: [{ ...running!, since: "2026-11-12T23:10:00Z" }, { ...running!, state: "uncertain" as const, since: SINCE }], waiting: [] },
+      rows: ["atrium · heavy command · running since 11-12 23:10", "atrium · heavy command · since 05:02 ⚠ May have ended"],
+    },
+  ];
+  for (const row of lines) {
+    test(`folded it counts them, opened it lists them in the server's order: ${row.name}`, async () => {
+      await openLine(row.line);
+      const folded = { words: getFold()?.textContent, isOpen: getFold()?.getAttribute("aria-expanded"), rows: getRows() };
+
+      await press(row.fold);
+
+      assert.deepEqual(folded, { words: row.fold, isOpen: "false", rows: [] });
+      assert.deepEqual(getRows(), row.rows);
+    });
+  }
+
+  test("opens by itself on a record that cannot be read", async () => {
+    await openLine({ holders: [{ state: "damaged", lock: "release-notes", project: null, since: null }], waiting: [] });
+
+    assert.deepEqual(getRows(), ["Unknown project · lock release-notes ⚠ Record unreadable"]);
+  });
+
+  const failures = [
+    { name: "the server's error", read: () => answer({ error: "queue_environment_failure" }, 500) },
+    { name: "an answer of another shape", read: () => ({}) },
+    { name: "no answer at all", read: () => { throw new TypeError("Failed to fetch"); } },
+  ];
+  for (const failure of failures) {
+    test(`a failed read says so in place of the counts, slows no check down, and Retry brings the line back: ${failure.name}`, async () => {
+      await openLine(BUSY_LINE);
+      page.read = (url) => (getPath(url) === "/line" ? failure.read() : getRead(url));
+
+      for (let checks = 0; checks < 4; checks += 1) await checkPage();
+      const failed = { isSaid: isShown("Couldn't load the waiting line."), isFoldShown: getFold() !== undefined, cadence: page.cadence };
+      page.read = getRead;
+      await press("Retry");
+
+      assert.deepEqual(failed, { isSaid: true, isFoldShown: false, cadence: CHECK_MS });
+      assert.equal(getFold()?.textContent, BUSY_WORDS);
+    });
+  }
+
+  test("each check brings the line as it stands then", async () => {
+    await openLine(BUSY_LINE);
+    page.fixture.line = { holders: BUSY_LINE.holders, waiting: BUSY_LINE.waiting.slice(1) };
+
+    await checkPage();
+
+    assert.equal(getFold()?.textContent, "1 running · 2 waiting for this machine");
+  });
+
+  test("a line slow to answer holds up neither a check's other news nor the next check, and is asked for once", async () => {
+    await openLine(EMPTY_LINE);
+    const land = holdReads((url) => getPath(url) === "/line");
+    const held = page.read;
+    const asked: string[] = [];
+    page.read = (url) => { asked.push(getPath(url)); return held(url); };
+    const getAsked = (path: string) => asked.filter((one) => one === path).length;
+
+    page.fixture.items = [...restItems, { ...report, id: 1001, queuePosition: 900, title: "Report 1." }];
+    await checkPage();
+    const isNewsSaid = isShown("Report 1.");
+    await checkPage();
+    const reads = { items: getAsked("/items"), line: getAsked("/line") };
+    await land();
+
+    assert.deepEqual({ isNewsSaid, ...reads }, { isNewsSaid: true, items: 2, line: 1 });
   });
 });

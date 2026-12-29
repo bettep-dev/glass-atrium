@@ -13,10 +13,10 @@ import { type Browser, type Locator, type Page } from "playwright";
 
 import { createBrowser } from "./lib/house-face.js";
 import {
-  closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
+  closeHarness, getImageFile, getLineFacts, getRestReadyText, getSelfNamedFixture, type Harness, LINE_FOLD, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getPermissionPromptFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, PROMPT_ID, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  BUSY_LINE, EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getPermissionPromptFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, PROMPT_ID, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -1953,6 +1953,39 @@ describe("the Queue page on a phone", () => {
 
       assert.deepEqual({ layout, isTall: (box?.height ?? 0) >= 44, isWide: (box?.width ?? 0) >= 44 }, { layout: PHONE.width, isTall: true, isWide: true }, JSON.stringify(box));
     });
+
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} the waiting line is one 44 line on the view below it; opened, a 64-character name wraps inside it and every control stays 44`, async () => {
+        const name = "n".repeat(64);
+        harness.fixture = { ...getRestFixture(), line: { ...BUSY_LINE, waiting: [{ ...BUSY_LINE.waiting[0]!, project: name }, ...BUSY_LINE.waiting.slice(1)] } };
+        const page = await openQueuePage(harness, viewport, getRestReadyText());
+        const fold = page.getByRole("button", LINE_FOLD);
+        await fold.waitFor();
+        const folded = await getLineFacts(page);
+        await fold.tap();
+        const opened = await getLineFacts(page);
+        const small = await getSmallTargets(page, ".queue-screen");
+        const { layout, scrollX } = await getWidths(page);
+        await page.close();
+
+        // 44 + the card's top edge
+        assert.deepEqual(folded, { height: 45, above: 0, below: 0, isDeskWide: true, rows: [], listHeight: 0, isListWhole: true });
+        assert.deepEqual({ row: opened.rows[1], isListWhole: opened.isListWhole, small, layout, scrollX }, { row: `${name} · heavy command · waiting 4 min · place 1`, isListWhole: true, small: [], layout: viewport.width, scrollX: 0 });
+      });
+
+      test(`at ${viewport.width} a waiting line that cannot be read says so inside the screen, its Retry 44 tall, and the list below stands`, async () => {
+        harness.fixture = { ...getRestFixture(), line: null };
+        const page = await openQueuePage(harness, viewport, getRestReadyText());
+        const failure = page.locator(".queue-line", { hasText: "Couldn't load the waiting line." });
+        await failure.getByRole("button", { name: "Retry" }).waitFor();
+        const small = await getSmallTargets(page, ".queue-screen");
+        const { layout, scrollX } = await getWidths(page);
+        const { isDeskWide, below } = await getLineFacts(page);
+        await page.close();
+
+        assert.deepEqual({ small, layout, scrollX, isDeskWide, below }, { small: [], layout: viewport.width, scrollX: 0, isDeskWide: true, below: 0 });
+      });
+    }
 
     test("in the menu every drawn control is at least 44 tall, an icon button 44 wide too", async () => {
       const page = await openPhoneQueue(harness);

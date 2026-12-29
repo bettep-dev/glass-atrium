@@ -10,6 +10,7 @@ import {
   getProseBlocks, getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
+import { WaitingLine, useWaitingLine } from "./queue-line.js";
 
 const {
 	useState: useStateQ,
@@ -668,6 +669,7 @@ function ScreenQueue({ onRetryHarness, onReadQueueCount, onOpenMenu }) {
 		<div className="queue-screen">
 			<TypeScaleStyle />
 			<QueueHeaderQ queue={queue} onOpenMenu={onOpenMenu} />
+			<WaitingLine line={queue.line} />
 			<QueueDeskQ queue={queue} />
 		</div>
 	);
@@ -834,7 +836,8 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
-	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount });
+	const line = useWaitingLine();
+	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount });
 	const setDraft = useCallbackQ((id, patch) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } })), []);
 	const setImages = useCallbackQ((id, update) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], images: update(prev[id]?.images ?? []) } })), []);
 	// opening a row, focusing it or its row showing in the list is the owner seeing it → the arrival ends (spec §4.4)
@@ -843,7 +846,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [view, setView] = useDeskViewQ();
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
-		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
+		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
@@ -933,11 +936,11 @@ function useListReadQ(list, setList) {
 }
 
 /** The page's own tick (getPageReadQ) on its cadence, and the checks failed in a row the header line words its interval from. */
-function usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		() => getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }),
-		[readList, sessions, orders, done, relays, setStatus, onReadQueueCount],
+		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
+		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
 	useAutoReadQ(tick, setFailedChecks);
 	return { failedChecks };
@@ -946,9 +949,11 @@ function usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onR
 /**
  * One tick (spec §4.4): the items, the sessions, the nav count, the thread (always on screen), both Done reads' loaded pages and the resume
  * record, whose foot button has no other read to keep it current. An arrival is said on the open list's status line.
+ * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
+	line.read();
 	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
