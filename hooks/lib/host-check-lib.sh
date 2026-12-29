@@ -489,7 +489,8 @@ get_session_version() {
 
 is_watched() {
   local watcher
-  watcher="$(<"${CHECK_RUN}/watcher")" && [[ -n "${watcher}" ]] && kill -0 "${watcher}"
+  # read, as a newer bash ends the program at $(<file) when there is no such file, in a condition too
+  IFS= read -r watcher <"${CHECK_RUN}/watcher" && [[ -n "${watcher}" ]] && kill -0 "${watcher}"
 } 2>/dev/null
 
 # get_table — every process as one "<number> <parent> <group> <state> <start>" line. The start tells a process from a
@@ -566,7 +567,8 @@ end_run() {
     if set_living "$@"; then
       if [[ -z "${CHECK_LIVING}" ]]; then
         if ga_guard_path "${CHECK_RUN}"; then rm -rf -- "${CHECK_RUN:?}"; fi
-        return
+        # named, as in the starter's EXIT trap a newer bash gives a bare return the status from before the trap
+        return "$?"
       fi
       send_signal "${signal}" "$@"
     fi
