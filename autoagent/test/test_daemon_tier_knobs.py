@@ -436,6 +436,9 @@ class _RegenStoreFixture(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "proposals.sqlite"
         self.target = Path(tmp.name) / "glass-atrium-dev-python.md"
+        env = mock.patch.dict(os.environ, {"AUTOAGENT_BACKUP_DIR": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
         stub.create_proposals_table(self.db)
         create_trial_ledger_table(self.db)
         self.ids: dict[str, int] = {}
