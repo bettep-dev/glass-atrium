@@ -22,6 +22,7 @@
   var CLASS_NAMES_KEY = "/template.html";
 
   var CLOSERS = { "(": ")", "[": "]" };
+  var QUOTED = /"[^"]*"|'[^']*'/g;
 
   // shared by the documents opened while the scripts are on their way and by every one after both ran
   var pending = null;
@@ -55,13 +56,14 @@
   /**
    * The theme as the runtime takes it up: every rule it writes for a class is tied to the box, so it reaches what
    * the box holds and nothing else. :where() adds no weight → a utility keeps its rank against every other rule.
-   * The runtime ties utilities only → its reset is the page's own choice, and the container component comes from addContainer.
+   * The runtime ties utilities only → its reset is the page's own choice, the container component comes from
+   * addContainer, and the animation utility, with keyframes no selector can tie, from addAnimation.
    */
   function getDocConfig(theme, page) {
     return Object.assign({}, theme, {
       important: ":where(" + page.box + ")",
-      corePlugins: { preflight: page.preflight, container: false },
-      plugins: [addContainer],
+      corePlugins: { preflight: page.preflight, container: false, animation: false },
+      plugins: [addContainer, addAnimation],
     });
   }
 
@@ -73,6 +75,26 @@
       return rule;
     });
     api.addComponents([{ ".container": { width: "100%" } }].concat(widths), { respectImportant: true });
+  }
+
+  /**
+   * Tailwind's own animation utility, with its keyframes in a layer. A keyframes name holds for the whole page, and one
+   * outside a layer wins → the page keeps its own, and so does the document's style block.
+   */
+  function addAnimation(api) {
+    var keyframes = api.theme("keyframes");
+    function getRules(value) {
+      var names = value.split(/[\s,]+/).filter(function (word) {
+        return Object.hasOwn(keyframes, word);
+      });
+      return names.map(getLayer).concat({ animation: value });
+    }
+    function getLayer(name) {
+      var rule = {};
+      rule["@keyframes " + name] = keyframes[name];
+      return { "@layer doc-keyframes": rule };
+    }
+    api.matchUtilities({ animate: getRules }, { values: api.theme("animation") });
   }
 
   // Every class name on the page passes here on its way into the runtime, a diagram's labels while it is drawn included.
@@ -114,16 +136,32 @@
 
   /**
    * A variant written in brackets is a selector or a condition of the document's own. It passes when it stays on the
-   * element and what that holds: "&" at its start and nowhere else ([&_p], group-[.open], has-[img]), or a condition
-   * ([@media_print], min-[900px]).
+   * element and what that holds: "&" at its start and nowhere else ([&_p], group-[.open], has-[img]), "&" behind a
+   * combinator at its end and nowhere else ([.open_&], group-[.open_&]), or a condition ([@media_print], min-[900px]).
    */
   function isDocVariant(variant) {
     if (variant.indexOf("[") < 0) return true;
     var parts = /^([a-z-]+-)?\[(.+)\](\/[\w-]+)?$/.exec(variant);
-    if (!parts || !isClosedText(parts[2])) return false;
+    if (!parts || isMarkReached(variant) || !isClosedText(parts[2])) return false;
     if (/^\[?@?supports/.test(variant) && !isNamedCondition(parts[2])) return false;
-    var isNamed = parts[1] !== undefined;
-    return parts[2].lastIndexOf("&") <= 0 && (isNamed || /^(&|@(media|supports|container)(?![a-z-]))/.test(parts[2]));
+    var isGroup = /^(group|peer)-$/.test(parts[1]);
+    if (isGroup || parts[1] === undefined) return isDocSelector(parts[2], isGroup);
+    return parts[2].lastIndexOf("&") <= 0;
+  }
+
+  // One selector: of a list, the runtime keeps the first alone, and less than that under a second variant of the group.
+  function isDocSelector(text, isGroup) {
+    if (getOuterText(text).indexOf(",") >= 0) return false;
+    if (/^[^&@]+[_>+~]&$/.test(text)) return true;
+    return text.lastIndexOf("&") <= 0 && (isGroup || /^(&|@(media|supports|container)(?![a-z-]))/.test(text));
+  }
+
+  /**
+   * The runtime writes a group as :merge(.group) and takes that mark off again → a list in it becomes the rule's own,
+   * an empty entry of the list the box itself. True when the variant names the mark or opens a bracket right behind it.
+   */
+  function isMarkReached(variant) {
+    return /:merge|^((group|peer)-[a-z-]*)?\[&?[\s_]*\(/i.test(variant);
   }
 
   // "(:x)" and "( )" name no property → such a support condition ends the runtime's whole build, too
@@ -134,13 +172,18 @@
   // True when every quote and bracket in the text closes, in order, and nothing in it hides where a selector ends.
   function isClosedText(text) {
     if (/[;\\]|\/\*/.test(text)) return false;
-    var rest = text.replace(/"[^"]*"|'[^']*'/g, "");
-    if (/["']|\[[^\]]*,/.test(rest)) return false;
+    var rest = text.replace(QUOTED, "");
+    return !/["']|\[[^\]]*,/.test(rest) && !/[()[\]]/.test(getOuterText(rest));
+  }
+
+  // the text without its quotes and its closed brackets
+  function getOuterText(text) {
+    var rest = text.replace(QUOTED, "");
     for (var before = ""; before !== rest; ) {
       before = rest;
       rest = rest.replace(/\([^()[\]]*\)|\[[^()[\]]*\]/g, "");
     }
-    return !/[()[\]]/.test(rest);
+    return rest;
   }
 
   setClassNameGate();

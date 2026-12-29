@@ -288,6 +288,7 @@ test("a document with ordinary classes keeps its own styles, and its own rules k
     `<body class="pl-8 pt-[5px] text-accent"><style>body { padding-top: 11px } .card { padding-top: 3px }</style>${MARK}` +
       '<h2 id="heading">Findings</h2><div id="grid" class="grid grid-cols-3">Cells</div><div id="column" class="md:container">Text</div>' +
       '<ul class="[&>li]:pl-[7px] space-y-4"><li>First</li><li id="item">Second</li></ul>' +
+      '<div class="is-open"><p id="inner" class="[.is-open_&]:pt-[8px]">Text</p></div>' +
       '<p id="wide" class="min-[900px]:pt-[9px] max-[900px]:hidden md:pb-[4px]">Text</p><p id="card" class="card pt-[5px]">Text</p></body>',
     SCOPE,
   );
@@ -303,6 +304,7 @@ test("a document with ordinary classes keeps its own styles, and its own rules k
         gridColumns: of("#grid").gridTemplateColumns.split(" ").length,
         columnWidth: of("#column").maxWidth,
         item: [item.paddingLeft, item.marginTop],
+        innerTop: of("#inner").paddingTop,
         wide: [wide.paddingTop, wide.paddingBottom, wide.display],
         cardTop: of("#card").paddingTop,
       };
@@ -313,9 +315,25 @@ test("a document with ordinary classes keeps its own styles, and its own rules k
       gridColumns: 3,
       columnWidth: "1024px",
       item: ["7px", "16px"],
+      innerTop: "8px",
       wide: ["9px", "4px", "block"],
       cardTop: "3px",
     });
+  } finally {
+    await page.close();
+  }
+});
+
+test("an animation class plays in the document, and an animation of the page's own under such a name keeps its keyframes", async () => {
+  const page = await openShippedPage(`<div class="${SCOPE}">${MARK}<p id="ping" class="animate-ping">Text</p><p class="animate-pulse">Text</p></div>`);
+  try {
+    await page.addStyleTag({ content: "@keyframes pulse { 50% { opacity: 0.9 } } #rail { animation: pulse 2s infinite }" });
+    await startStyleRuntime(page);
+    const frames = (await page.evaluate(`Object.fromEntries(["rail", "ping"].map((id) =>
+      [id, document.getElementById(id).getAnimations().flatMap((animation) => animation.effect.getKeyframes().map(({ offset, opacity }) => [offset, opacity]))]))`)) as Record<string, [number, string][]>;
+
+    assert.deepEqual(frames.rail?.filter(([offset]) => offset === 0.5), [[0.5, "0.9"]], "the page's own");
+    assert.deepEqual(frames.ping?.filter(([offset]) => offset === 0.75), [[0.75, "0"]], "the document's class");
   } finally {
     await page.close();
   }
@@ -418,20 +436,31 @@ describe("a document's diagrams, drawn while the style runtime runs", () => {
   });
 });
 
-// pieces of class names whose joins decide what a rule selects and where it ends
-const CLASS_PIECES = {
-  variant: ["", "", "md:", "hover:", "*:", "group-hover:", "has-[", "group-[", "peer-[", "data-[", "supports-[", "min-[", "[&", "[", "[@media", "[@keyframes_spin]:", "[@supports", "[:not(&)]:", "data-[x],*[y]:"],
-  inner: ["", "&", "_&", ":not(&)", ":hover", "_p", ",", ",*", "*", ">*", "(", ")", "[", "]", "'", '"', "/*", "*/", "\\", "}", "{", "x", "=a", "\u00a0"],
-  close: ["]:", "]:", "]/side:", ")]:", "']:", ":", "/**/]:"],
-  base: ["hidden", "container", "p-2", "!flex", "sr-only", "space-y-2", "w-[", "[--x:", "[color:", "bg-[url(", "content-["],
-  value: ["1px", "red", "/*'*/", '/*"*/', "}", "{", ";", "*", "*{color:red", "'", '"', "(", ")", ":not(&)", "\\", "url(", "\u00a0", ","],
-  end: ["]", "]", ")]", "']", '"]', "", "/*'*/]"],
-  // a whole name inside a value, quoted or bare
-  wrap: ["…", "…", "…", '["…"]', "['…']", "[`…`]", "[…]", 'w-["…"]', "content-['…']", "[--x:`…`]", "x=…"],
+const PIECES = {
+  // pieces of class names whose joins decide what a rule selects and where it ends
+  CLASS: {
+    variant: ["", "", "md:", "hover:", "before:", "*:", "group-hover:", "has-[", "group-[", "peer-[", "data-[", "supports-[", "min-[", "[&", "[", "[@media", "[@keyframes_spin]:", "[@supports", "[:not(&)]:", "data-[x],*[y]:"],
+    inner: ["", "&", "_&", ":not(&)", ":merge(", "(,", ":hover", "_p", ",", ",*", "*", ">*", "(", ")", "[", "]", "'", '"', "/*", "*/", "\\", "}", "{", "x", "=a", "\u00a0"],
+    close: ["]:", "]:", "_&]:", ",.x_&]:", "]/side:", ")]:", "']:", ":", "/**/]:"],
+    base: ["hidden", "container", "animate-spin", "animate-pulse", "animate-ping", "animate-bounce", "p-2", "!flex", "group-hover:flex", "sr-only", "space-y-2", "w-[", "[--x:", "[color:", "bg-[url(", "content-["],
+    value: ["1px", "red", "/*'*/", '/*"*/', "}", "{", ";", "*", "*{color:red", "'", '"', "(", ")", ":not(&)", "\\", "url(", "\u00a0", ","],
+    end: ["]", "]", ")]", "']", '"]', "", "/*'*/]"],
+    // a whole name inside a value, quoted or bare
+    wrap: ["…", "…", "…", '["…"]', "['…']", "[`…`]", "[…]", 'w-["…"]', "content-['…']", "[--x:`…`]", "x=…"],
+  },
+  // pieces of CSS whose joins decide where a string, a url(), a name or a block ends
+  CSS: {
+    lead: ["", " ", "a: ", "--x: ", "--x.a", "--x", "--", "a", ":not(&), a", "@media all ", "@layer a;"],
+    joint: ["", "1", "1.", ".5", "1e+", "-", "<!--", "-->", "#", "@", "/", "\\", "\\ ", "/* c */", "\u00a0"],
+    name: ["", "url(", "URL(", "ur/* c */l(", "u\\72l(", "\\75 r\\6c (", "\\75 r\\6c\u00a0(", "x(", ":hover, "],
+    gap: ["", " ", "\n", "\t", "\u00a0", "\u2003", " ".repeat(300), "/* c */", "x"],
+    tail: ['"', "'", "(", ")", "{", "}", ";", ",", "\n", '"\\41\n', " ", "a: ", " ) ", '" ', "* { color: red }", "} * { color: red }", ":not(&) { color: red }"],
+    end: [" }", ") }", '" }', '") }', '" ) }', "' }", "} }"],
+  },
 };
 
 test("whatever class names the page holds, the style runtime writes rules for the document alone", async () => {
-  const { variant, inner, close, base, value, end, wrap } = CLASS_PIECES;
+  const { variant, inner, close, base, value, end, wrap } = PIECES.CLASS;
   const names = getSources(4000, (pick, next) => {
     const many = (pieces: string[], most: number): string => Array.from({ length: next(most) }, () => pick(pieces)).join("");
     const lead = pick(variant);
@@ -464,6 +493,8 @@ test("whatever class names the page holds, the style runtime writes rules for th
       };
       const isTied = (rule) => {
         if (rule instanceof CSSStyleRule) return rule.cssRules.length === 0 && getSelectors(rule.selectorText).every((selector) => selector.startsWith(":where(.doc-fs-body-inner) "));
+        // a keyframes name holds for the whole page: in a layer, it gives way to every one outside a layer
+        if (rule instanceof CSSLayerBlockRule) return [...rule.cssRules].every((inner) => inner instanceof CSSKeyframesRule);
         return rule instanceof CSSConditionRule && [...rule.cssRules].every(isTied);
       };
       const rules = [...[...document.head.querySelectorAll("style")].at(-1).sheet.cssRules];
@@ -477,16 +508,6 @@ test("whatever class names the page holds, the style runtime writes rules for th
     await page.close();
   }
 });
-
-// pieces of CSS whose joins decide where a string, a url(), a name or a block ends
-const CSS_PIECES = {
-  lead: ["", " ", "a: ", "--x: ", "--x.a", "--x", "--", "a", ":not(&), a", "@media all ", "@layer a;"],
-  joint: ["", "1", "1.", ".5", "1e+", "-", "<!--", "-->", "#", "@", "/", "\\", "\\ ", "/* c */", "\u00a0"],
-  name: ["", "url(", "URL(", "ur/* c */l(", "u\\72l(", "\\75 r\\6c (", "\\75 r\\6c\u00a0(", "x(", ":hover, "],
-  gap: ["", " ", "\n", "\t", "\u00a0", "\u2003", " ".repeat(300), "/* c */", "x"],
-  tail: ['"', "'", "(", ")", "{", "}", ";", ",", "\n", '"\\41\n', " ", "a: ", " ) ", '" ', "* { color: red }", "} * { color: red }", ":not(&) { color: red }"],
-  end: [" }", ") }", '" }', '") }', '" ) }', "' }", "} }"],
-};
 
 type PickPiece = (pieces: string[]) => string;
 
@@ -502,7 +523,7 @@ function getSources(count: number, build: (pick: PickPiece, next: (below: number
 }
 
 function getCssSources(count: number): string[] {
-  const { lead, joint, name, gap, tail, end } = CSS_PIECES;
+  const { lead, joint, name, gap, tail, end } = PIECES.CSS;
   return getSources(count, (pick, next) => {
     const tails = Array.from({ length: next(8) + 1 }, () => pick(tail)).join("");
     return `p { ${pick(lead)}${pick(joint)}${pick(name)}${pick(gap)}${tails}${pick(end)}`;
