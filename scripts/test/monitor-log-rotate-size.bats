@@ -12,6 +12,7 @@
 ROTATE_SH="${BATS_TEST_DIRNAME}/../monitor-log-rotate.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../lib/path-guard.sh"
+load '../../test/lib/stat-mode'
 
 setup() {
   [[ -f "${ROTATE_SH}" ]] || skip "monitor-log-rotate.sh not found"
@@ -24,6 +25,19 @@ setup() {
 
 teardown() {
   if ga_guard_path "${MR_TMP:-}"; then rm -rf -- "${MR_TMP:?}"; fi
+}
+
+# stub_clock <bin dir> — a date that always prints STAMP, so a test can take an archive's name beforehand.
+STAMP="2026-01-31_023000"
+stub_clock() {
+  mkdir -p "$1"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "${STAMP}" >"$1/date"
+  chmod +x "$1/date"
+}
+
+# write_oversized <file> — a log past the fixed 50 MiB threshold that ends in a line of its own.
+write_oversized() {
+  { head -c $((51 * 1024 * 1024)) /dev/zero; printf '\nlast line before\n'; } >"$1"
 }
 
 @test "below-threshold log: size read succeeds, no rotation, log untouched (portable wc -c)" {
@@ -55,7 +69,7 @@ line3"
 }
 
 @test "oversized /tmp sink: active job logs rotate in place, retired job logs and non-members stay untouched" {
-  local sink="${MR_TMP}/tmpsink" oversize=$((51 * 1024 * 1024))
+  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs" oversize=$((51 * 1024 * 1024))
   # name|expected — the sink members are named, not globbed, so only active jobs' logs rotate.
   local -a rows=(
     "autoagent-daemon-loop.log|rotated"
@@ -79,12 +93,12 @@ line3"
   for row in "${rows[@]}"; do
     name="${row%%|*}"
     if [[ "${row##*|}" == "rotated" ]]; then
-      [[ ! -s "${sink}/${name}" ]] && ls "${sink}/${name}".*.gz >/dev/null 2>&1 \
+      [[ ! -s "${sink}/${name}" ]] && ls "${data}/${name}".*.gz >/dev/null 2>&1 \
         || { echo "${name}: not rotated and truncated in place: ${output}"; return 1; }
     else
       size="$(wc -c <"${sink}/${name}")"
       [[ "${size}" -eq "${oversize}" ]] \
-        && ! ls "${sink}/${name}".*.gz >/dev/null 2>&1 \
+        && ! ls "${data}/${name}".*.gz >/dev/null 2>&1 \
         || { echo "${name}: touched by the rotator: ${output}"; return 1; }
     fi
   done
@@ -117,14 +131,37 @@ line3"
   ! ls "${MR_TMP}/.glass-atrium/logs"/wiki-daemon-loop.log.legacy-tmp.*.gz >/dev/null 2>&1 || return 1
 }
 
-@test "an oversized launchd sink log in the data-root dir rotates in place" {
-  local data="${MR_TMP}/.glass-atrium/logs"
+@test "an oversized log in the data-root dir rotates in place into an owner-only archive" {
+  local data="${MR_TMP}/.glass-atrium/logs" name
+  local -a names=(pg-backup.log autoagents-eval.log)
   mkdir -p "${data}"
-  head -c $((51 * 1024 * 1024)) /dev/zero >"${data}/pg-backup.log"
+  for name in "${names[@]}"; do
+    write_oversized "${data}/${name}"
+    chmod 644 "${data}/${name}"
+  done
   run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
-  [ -f "${data}/pg-backup.log" ] && [ ! -s "${data}/pg-backup.log" ] || { echo "not truncated in place"; return 1; }
-  ls "${data}"/pg-backup.log.*.gz >/dev/null 2>&1 || { echo "no archive"; return 1; }
+  for name in "${names[@]}"; do
+    [ -f "${data}/${name}" ] && [ ! -s "${data}/${name}" ] || { echo "${name}: not truncated in place"; return 1; }
+    ls "${data}/${name}".*.gz >/dev/null 2>&1 || { echo "${name}: no archive"; return 1; }
+    [ "$(mode_of "${data}/${name}".*.gz)" = "600" ] || { echo "${name}: $(ls -l "${data}")"; return 1; }
+  done
+}
+
+@test "a link planted in the shared folder under an archive's name is never written through" {
+  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs" bin="${MR_TMP}/bin"
+  stub_clock "${bin}"
+  write_oversized "${sink}/pg-backup.log"
+  cp "${sink}/pg-backup.log" "${MR_TMP}/written"
+  printf 'victim\n' >"${MR_TMP}/victim.txt"
+  ln -s "${MR_TMP}/victim.txt" "${sink}/pg-backup.log.${STAMP}"
+  ln -s "${MR_TMP}/victim.txt" "${sink}/pg-backup.log.legacy-tmp.${STAMP}"
+
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" PATH="${bin}:${PATH}" bash "${ROTATE_SH}"
+  [ "$(cat "${MR_TMP}/victim.txt")" = "victim" ] || { echo "the link's target was overwritten: ${output}"; return 1; }
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ ! -s "${sink}/pg-backup.log" ] || { echo "not truncated in place"; return 1; }
+  gzip -dc "${data}"/pg-backup.log.*.gz | cmp - "${MR_TMP}/written" || { echo "the archive is not the log"; return 1; }
 }
 
 @test "a symlinked /tmp launchd sink member is never truncated through" {
@@ -138,7 +175,7 @@ line3"
 
 # --- nothing the writer or another tool put there is lost --------------------
 
-@test "an archive followed by the live log is the log as written, whichever step a line lands in" {
+@test "an archive followed by the live log is the log as written when a line lands right after the copy or the compression" {
   local step home log real
   for step in cp gzip; do
     home="${MR_TMP}/${step}" log="${MR_TMP}/${step}/.claude/logs/monitor.out.log"
@@ -155,6 +192,57 @@ line3"
     { gzip -dc "${log}".*.gz; cat "${log}"; } | cmp - "${home}/written" \
       || { echo "${step}: a line is lost, doubled or out of order; live log: $(cat "${log}")"; return 1; }
   done
+}
+
+@test "a log that cannot be rotated keeps its lines and fails the run, and the logs after it still rotate" {
+  local row name step log home
+  # name|step that fails for monitor.out.log, the first log of a run
+  local -a rows=(
+    "a link holds the snapshot's name|link"
+    "the copy stops half way|cp"
+    "the compression fails|gzip"
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" step="${row##*|}" home="${MR_TMP}/${row##*|}"
+    log="${home}/.claude/logs/monitor.out.log"
+    mkdir -p "${home}/.claude/logs" "${home}/.glass-atrium/logs"
+    stub_clock "${home}/bin"
+    write_oversized "${log}"
+    cp "${log}" "${home}/written"
+    write_oversized "${home}/.glass-atrium/logs/autoagents-eval.log"
+    printf 'victim\n' >"${home}/victim.txt"
+    if [[ "${step}" == "link" ]]; then
+      ln -s "${home}/victim.txt" "${log}.${STAMP}"
+    else
+      # The last argument is the file the step writes (cp) or replaces (gzip).
+      printf '#!/usr/bin/env bash\n[[ "$*" == *monitor.out.log* ]] || exec %q "$@"\n[[ %q == gzip ]] || printf half >"${!#}"\nexit 1\n' \
+        "$(command -v "${step}")" "${step}" >"${home}/bin/${step}"
+      chmod +x "${home}/bin/${step}"
+    fi
+
+    run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${home}/bin:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 1 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [ "$(cat "${home}/victim.txt")" = "victim" ] || { echo "${name}: written through the link"; return 1; }
+    # snapshot first, live log last; the planted link is no regular file
+    find "${home}/.claude/logs" -type f -name 'monitor.out.log*' | sort -r | tr '\n' '\0' | xargs -0 cat \
+      | cmp - "${home}/written" || { echo "${name}: a line is lost or doubled: $(ls -l "${home}/.claude/logs")"; return 1; }
+    ls "${home}/.glass-atrium/logs"/autoagents-eval.log.*.gz >/dev/null 2>&1 \
+      || { echo "${name}: the last log was not rotated: ${output}"; return 1; }
+  done
+}
+
+@test "a pre-move /tmp copy that cannot be archived is kept, and the next one is still archived" {
+  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs"
+  mkdir -p "${MR_TMP}/bin"
+  printf '#!/usr/bin/env bash\n[[ "$*" == *wiki-daemon-loop.log* ]] && exit 1\nexec %q "$@"\n' "$(command -v gzip)" >"${MR_TMP}/bin/gzip"
+  chmod +x "${MR_TMP}/bin/gzip"
+  printf 'old wiki loop line\n' >"${sink}/wiki-daemon-loop.log"
+  printf 'old backfill line\n' >"${sink}/autoagent-status-backfill.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" PATH="${MR_TMP}/bin:${PATH}" bash "${ROTATE_SH}"
+  [ "${status}" -eq 1 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ "$(cat "${sink}/wiki-daemon-loop.log")" = "old wiki loop line" ] || { echo "the copy is gone: ${output}"; return 1; }
+  [ "$(gzip -dc "${data}"/autoagent-status-backfill.log.legacy-tmp.*.gz)" = "old backfill line" ] \
+    || { echo "the next copy was not archived: ${output}"; return 1; }
 }
 
 @test "the prune removes old archives of this script and keeps every other .gz" {
