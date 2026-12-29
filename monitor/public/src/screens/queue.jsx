@@ -489,11 +489,17 @@ function getListGroupsQ(items, reads, filter, ids) {
 	return [...getGroupsQ(visible), ...getDoneGroupsQ(getDoneRowsQ(reads, visible, { filter, ids }))];
 }
 
-// the open list leaves a redacted copy out → a send on its way holding one takes its missing copies from the relay read (layout §1)
+// ponytail: a send older than the loaded relay pages shows the list's copies alone until Show more reads it; upgrade = the list read answers each send whole
+/**
+ * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
+ * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
+ */
 function getOpenItemsQ(items, relays) {
 	const ids = new Set(items.map((item) => item.id));
+	const listedSends = new Set(items.map(getFoldKeyQ));
+	const isRedactedOnWay = (copies) => copies.some((copy) => copy.relay.redaction !== null) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
 	const added = getFoldedRowsQ(relays)
-		.filter((row) => row.copies.some((copy) => copy.relay.redaction !== null) && row.copies.some((copy) => getRelayOutcomeQ(copy) === null))
+		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
 		.flatMap((row) => row.copies)
 		.filter((copy) => !ids.has(copy.id));
 	return [...items, ...added];
@@ -568,7 +574,12 @@ function getDoneGroupsQ(rows, now = new Date()) {
 
 /** The row the hash's item opens on the sheet: a loaded row of the list as it stands that has a sheet; none, or an order's row → null. */
 function getSelectedIdQ(groups, hashItemId) {
-	return getSheetRowsQ(groups).find((row) => String(row.id) === hashItemId)?.id ?? null;
+	return getSheetRowsQ(groups).find((row) => isAddressedQ(row, hashItemId))?.id ?? null;
+}
+
+// a send's row id is its lowest loaded copy, so it moves with what the reads hold → any of its copies names the row, and its send id always does
+function isAddressedQ({ id, copies }, address) {
+	return String(id) === address || copies.some((copy) => String(copy.id) === address || copy.sendId === address);
 }
 
 // every row but an order's opens on a sheet (spec §4.2), a refusal's included → the rows stepping and the position count
@@ -594,12 +605,13 @@ function getRowQ(groups, id) {
  */
 function getSheetStateQ(groups, hashItemId, held, ids = []) {
 	if (!hashItemId) return { kind: "none", id: null };
-	if (held !== null && hashItemId === String(held.item.id) && isHeldGoneQ(held.item, getRowQ(groups, held.item.id))) {
+	const id = getSelectedIdQ(groups, hashItemId);
+	const row = id === null ? undefined : getRowQ(groups, id);
+	if (held !== null && isAddressedQ(held, hashItemId) && isHeldGoneQ(held.item, row)) {
 		const isInScope = ids.length === 0 || held.copies.some((copy) => isTickedQ(copy, ids));
 		return isInScope ? { kind: "left", id: held.item.id, item: held.item, copies: held.copies } : { kind: "none", id: null };
 	}
-	const id = getSelectedIdQ(groups, hashItemId);
-	return id === null ? { kind: "none", id: null } : { kind: "item", id, item: getRowQ(groups, id).item };
+	return row === undefined ? { kind: "none", id: null } : { kind: "item", id, item: row.item };
 }
 
 // a relay is never open → gone once its row is; any other held item once it is no longer open
@@ -1085,6 +1097,7 @@ function getShowTicksQ(ids, items, copyId) {
 /**
  * The middle pane's state: the opened item (`item=` in the hash), the current row (the one last opened), the open item held while it is on the sheet.
  * openItem(id) → its sheet in the list's place · closeSheet() → the list again (spec §4.3) · a tick change that leaves the item out → the list, the focus kept on the box.
+ * A relay's sheet goes by its send id once shown (isAddressedQ), in the hash too, so a reload finds it by whichever copies are loaded then.
  */
 function useSheetQ(groups, ids) {
 	const [openId, setOpenId] = useStateQ(() => getHashStateQ().item);
@@ -1101,6 +1114,14 @@ function useSheetQ(groups, ids) {
 	const shownCopyIds = shown?.copies.map((copy) => copy.id).join(",");
 	useEffectQ(() => { if (shown !== null) setHeld(shown); }, [shown?.item, shownCopyIds]);
 	const setMove = useSheetMovesQ(currentId, groups.find((group) => group.rows.some((row) => row.id === currentId))?.key);
+	const sendId = sheet.kind === "item" ? sheet.item?.sendId : null;
+	// before paint → no press falls between the sheet drawn and its address set
+	useLayoutEffectQ(() => {
+		if (!sendId) return;
+		setCurrentId(sheet.id);
+		setOpenId(sendId);
+		setHashStateQ({ item: sendId });
+	}, [openId, sendId, sheet.id]);
 	const putOpenId = useCallbackQ((value) => { setOpenId(value); setHashStateQ({ item: value }); setHeld(null); }, []);
 	const openItem = useCallbackQ((id) => { setMove("sheet"); putOpenId(String(id)); setCurrentId(id); }, [setMove, putOpenId]);
 	const closeSheet = useCallbackQ(() => { setMove("list"); putOpenId(""); }, [setMove, putOpenId]);
@@ -2424,7 +2445,7 @@ function QueueSheetQ({ queue }) {
 	if (sheet.kind !== "item" && sheet.kind !== "left") return null;
 	const row = getRowQ(queue.groups, sheet.id);
 	if (row?.refusal) return <RefusedSheetQ key={sheet.id} refusal={row.refusal} queue={queue} />;
-	return <ItemSheetQ key={sheet.id} item={sheet.item} copies={row?.copies ?? sheet.copies} queue={queue} cliPath={queue.list.data?.cliPath} hasLeft={sheet.kind === "left"} isDone={sheet.kind === "item" && row?.isDone === true} />;
+	return <ItemSheetQ key={getFoldKeyQ(sheet.item)} item={sheet.item} copies={row?.copies ?? sheet.copies} queue={queue} cliPath={queue.list.data?.cliPath} hasLeft={sheet.kind === "left"} isDone={sheet.kind === "item" && row?.isDone === true} />;
 }
 
 /**

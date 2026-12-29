@@ -38,6 +38,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   at a main-session commit. The limits are the new `[load_limit]` table of
   `config.toml`; the script itself holds nothing back, but a heavy command of
   `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -432,6 +438,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
 - The two checks before a builder starts, and the one that compares an edit with the
   plan's file list, agree on what names a plan: `plan` has to begin a word of the
   page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
@@ -528,6 +545,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay you redacted no longer offers `Redact text` when you
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
+- On the Queue page, a relay to several sessions names every recipient and counts
+  how many received it while a copy is still on its way. Its open sheet stays
+  open when one of them receives it, and a reload of the page opens it again.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
