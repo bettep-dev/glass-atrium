@@ -105,6 +105,28 @@ seed_dead_holder_lock() {
   [ "$(cat "${LOCK_DIR}/pid")" = "${DEAD_PID}" ]
 }
 
+@test "a lock that passes to a running holder while the one before it is judged is not reaped" {
+  local taken="${BATS_TEST_TMPDIR}/taken" stub_dir="${BATS_TEST_TMPDIR}/bin"
+  seed_dead_holder_lock
+  # The first read of the pid still answers with the dead holder; the running one stands there right after it.
+  mkdir -- "${stub_dir}"
+  cat >"${stub_dir}/cat" <<STUB
+#!/bin/bash
+/bin/cat "\$@"
+if [[ "\$*" == "${LOCK_DIR}/pid" ]] && mkdir -- "${taken}" 2>/dev/null; then
+  printf '%s\n' "$$" >"${LOCK_DIR}/pid"
+fi
+STUB
+  chmod +x "${stub_dir}/cat"
+  run env PATH="${stub_dir}:${PATH}" bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+  [ "${status}" -eq 2 ] || {
+    echo "${output}"
+    return 1
+  }
+  [ -d "${taken}" ]
+  [ "$(cat "${LOCK_DIR}/pid")" = "$$" ]
+}
+
 @test "a reap already in progress by another waiter is not repeated: the lock stays and the acquire times out" {
   seed_dead_holder_lock
   mkdir -- "${LOCK_DIR}.reap"

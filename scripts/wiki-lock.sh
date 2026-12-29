@@ -187,6 +187,8 @@ reap_if_stale() {
     fi
     if [[ -n "${owner_pid}" ]]; then
       reason="$(get_gone_reason "${lock_dir}" "${owner_pid}")"
+      # Read again: a holder can release and end while it is judged, and the lock is then the next one's.
+      [[ "$(cat "${pid_file}" 2>/dev/null || true)" == "${owner_pid}" ]] || reason=""
     elif is_older_than_min "${lock_dir}" "${PIDLESS_STALE_MIN}"; then
       reason="no pid file for over ${PIDLESS_STALE_MIN} min"
     fi
