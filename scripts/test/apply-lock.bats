@@ -224,8 +224,8 @@ backdate_secs() {
 }
 
 # Echo the lock-lib fingerprint of pid $1 (the bats shell passes its own $$) via a
-# disposable child that sources the lib — the tests below forge holder records
-# with the EXACT helper the lib compares against (byte-identical trim included).
+# disposable child that sources the lib — the late-reclaimer test forges its holder
+# record with the EXACT helper the lib compares against (byte-identical trim included).
 fingerprint_of() {
   bash -c 'source "'"${LIB}"'"; _apply_lock_pid_fingerprint "$1"' _ "$1"
 }
@@ -320,22 +320,6 @@ fingerprint_of() {
 
 # 14. matching fingerprint -> live holder blocks past the TTL
 
-@test "a live holder with a MATCHING fingerprint blocks even past the TTL" {
-  mkdir -p "${LOCK}"
-  printf '%s\n' "$$" >"${LOCK}/pid"
-  fingerprint_of "$$" >"${LOCK}/fingerprint_utc" # correct identity for the live pid
-  backdate_secs "${LOCK}" 3600                   # age alone must NOT reclaim a verified holder
-  run env ATRIUM_APPLY_LOCK_TTL_SECS=1 bash -c '
-    set -Eeuo pipefail
-    source "'"${LIB}"'"
-    apply_lock_acquire "'"${LOCK}"'"
-    printf "acquired=%s\n" "${apply_lock_acquired}"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"acquired=false"* ]]
-  [[ "$(cat "${LOCK}/pid")" == "$$" ]] # untouched
-}
-
 @test "a live holder blocks past the TTL whatever zone and locale the holder and the caller run in" {
   local row name holder_tz holder_locale caller_tz caller_locale
   # POSIX zone strings: they need no zone files
@@ -355,7 +339,9 @@ fingerprint_of() {
       TZ="$3" LC_ALL="$4" bash -c "$5" _ "$1" "$2"
       apply_lock_release "$2"
     ' _ "${LIB}" "${LOCK}" "${caller_tz}" "${caller_locale}" "${caller}"
-    [[ "${status}" -eq 0 && "${output}" == *"holder=true"*"caller=false"* ]] || { echo "${name}: ${output}"; return 1; }
+    # the release removes only its own record, so a lock that is gone was still the holder's
+    [[ "${status}" -eq 0 && "${output}" == *"holder=true"*"caller=false"* && ! -e "${LOCK}" ]] \
+      || { echo "${name}: ${output}"; return 1; }
   done
 }
 
