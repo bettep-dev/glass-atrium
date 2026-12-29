@@ -41,7 +41,8 @@ setup() {
   #   missing under this HOME is harmless — every isolated-repo test commits
   #   with a repo-local user.email.
   local h_tail="home"
-  export HOME="/Users/ga-fixture-${h_tail}" GA_DATA_ROOT="/Users/ga-fixture-${h_tail}/.glass-atrium"
+  export HOME="/Users/ga-fixture-${h_tail}"
+  export GA_DATA_ROOT="${HOME}/.glass-atrium"
   local host_tail="host"
   set_host_names "ga-fixture-${host_tail}" "ga-fixture-${host_tail}"
   WORK="$(mktemp -d -t pii-scan-bats.XXXXXX)"
@@ -88,6 +89,13 @@ exec "$2" "\$@"
 EOF
   chmod 755 "${BATS_TEST_TMPDIR}/bin/$1"
 }
+
+# Runs the command after $1 from folder $1; the test's own process stays where it is, outside the folder teardown deletes.
+run_from() (
+  cd -- "$1" || return 1
+  shift
+  "$@"
+)
 
 # Credential-shaped fixtures are assembled at runtime from split fragments, so no
 #   contiguous token shape sits in this tracked file (the tracked-mode tests scan it).
@@ -379,8 +387,7 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   git -C "${repo}" rev-parse HEAD >"${cut}"
   mkdir "${WORK}/python"
   printf 'def normalize(form, text):\n    return ""\n' >"${WORK}/python/unicodedata.py"
-  # Started by a relative path, the one start that reads CDPATH
-  cd -- "${repo}"
+  # Every scan starts by a relative path, the one start that reads CDPATH
   # row = scan argument, none = the full tracked scan | setting (the Mac's grep reads GREP_OPTIONS, GNU grep from 3.6 on
   #   does not; core.precomposeUnicode acts on a Mac only)
   for row in "${repo}/docs|GREP_OPTIONS=--exclude=*.md" "|GIT_DIR=${other}/.git" "|GIT_COMMON_DIR=${other}/.git" \
@@ -392,10 +399,10 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
     IFS='|' read -r target setting <<<"${row}"
     want=5
     [[ -z "${target}" ]] || want=1
-    run bash scripts/pii-scan.sh ${target:+"${target}"}
+    run run_from "${repo}" bash scripts/pii-scan.sh ${target:+"${target}"}
     [[ "${status}" -eq "${want}" ]] || { echo "without ${setting}: status ${status}"; echo "${output}"; return 1; }
     plain="${output}"
-    run env "${setting}" bash scripts/pii-scan.sh ${target:+"${target}"}
+    run run_from "${repo}" env "${setting}" bash scripts/pii-scan.sh ${target:+"${target}"}
     [[ "${status}" -eq "${want}" && "${output}" == "${plain}" ]] \
       || { echo "with ${setting}: status ${status}"; echo "${output}"; return 1; }
   done
