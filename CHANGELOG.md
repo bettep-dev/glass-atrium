@@ -1169,9 +1169,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
   a value and comes out as a rule for the whole page.
 - A stored document's utility classes style the document alone in the monitor's
-  viewer: every rule written for them is tied to the document's body, and a
-  bracket variant counts when it is a condition or starts at its own element
-  (`[&_p]:`, `min-[900px]:`).
+  viewer: every rule written for them is tied to the document's body, the
+  keyframes of an animation class give way to the page's own of that name, and a
+  bracket variant counts when it is a condition or when it starts or ends at its
+  own element (`[&_p]:`, `[.open_&]:`, `min-[900px]:`).
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
