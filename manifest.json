@@ -1855,7 +1855,7 @@
     "hooks/cost-summary.py": "c4ec12f1758702348a560601feddb1d814b9ad64c97d731c580666041299cfc3",
     "hooks/cost-tracker.sh": "936988154a85e7e16e68e9563471b9e6653a836469b6fac1b3ca20e6d89899b4",
     "hooks/daemon_config.py": "a7e25f12a0ad1e2c0829dfa9f124af8fbefb626c6b2c5b9cb278f5ecc7d6c010",
-    "hooks/detect-secret-file-write.sh": "f29e80ca23c53e13f8f11eca10a2cf438a090153685d58cae94ffd661c1dbc50",
+    "hooks/detect-secret-file-write.sh": "cf4ba42d6dcea20fcf64f86e0e2f82b9ac2cccecddc6a14e1fe56cae1faced10",
     "hooks/dispatch-posttooluse.sh": "54b1759792269b3ef124a57d5b3c7787b156d41d9ebbdcd6f3b442a27b9c9f16",
     "hooks/dispatch-pretooluse.sh": "4a5579010e5b53b594a2e2e7bc75d5b4afcb9c715162f4bba106756a97a5855e",
     "hooks/enforce-commit-guard.sh": "bcbbcbf09116ba0f85d9fb3297e872b5fb0c1ee07481ffdb094b39bfe55ab830",
