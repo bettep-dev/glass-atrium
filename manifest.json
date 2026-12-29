@@ -2865,7 +2865,7 @@
     "scripts/test/progress-tracker.bats": "c23e5f4140d17c46a4e89a47795f48584c6872af70014fd20ba2cfb12e89fc6a",
     "scripts/test/proposal-status-label-fallback.bats": "241d412d0974db3423ffe9001bb7115579339e6a13a3dc4dbdf1418a534a1d57",
     "scripts/test/prune-job-scratch.bats": "cd9b78f17a704a065f3835c02cf18da21a4d86d47cc5338aebaaba8dc6119d63",
-    "scripts/test/prune-worktrees.bats": "d6c9d9068fdc1d2f7b2c902ec1d0b74d02a7e551693cc861f08a84d7d3f71182",
+    "scripts/test/prune-worktrees.bats": "87ad29d6e7bf0a5d05cb0466850440fc5f57371018f58f3510b92b7e15745a29",
     "scripts/test/publish-release.bats": "466ab492cc63678126f07c98fd79da1ad6cd5b3657ca5bb17bc509557cef7166",
     "scripts/test/python-resolver-required.bats": "b5ded6bfc4477d1229c96a56a03e3e89d9b15f1851386fdec6c9be550eb7b30e",
     "scripts/test/recovery-repos.bats": "8cb1651aa5a1cc687bd3248febd6f886060c9acc933c5d74fe49dc0643a58f92",
