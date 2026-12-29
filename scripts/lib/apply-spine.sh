@@ -557,6 +557,26 @@ spine_is_escaping_retired_key() {
   spine_is_escaping_key "$1"
 }
 
+# The version order of a release against an install: rc 0 when $1's dotted-numeric core is
+# lower than $2's, rc 1 when it is not, rc 2 when either is not dotted-numeric. A suffix after
+# `-` or `+` (1.0.0-test) is ignored, and a missing part counts as 0.
+spine_is_older_version() {
+  local a="${1%%[-+]*}" b="${2%%[-+]*}" i n x y
+  local -a pa pb
+  [[ "${a}" =~ ^[0-9]+(\.[0-9]+)*$ && "${b}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 2
+  IFS=. read -r -a pa <<<"${a}"
+  IFS=. read -r -a pb <<<"${b}"
+  n="${#pa[@]}"
+  ((${#pb[@]} > n)) && n="${#pb[@]}"
+  for ((i = 0; i < n; i++)); do
+    x=$((10#${pa[i]:-0}))
+    y=$((10#${pb[i]:-0}))
+    ((x < y)) && return 0
+    ((x > y)) && return 1
+  done
+  return 1
+}
+
 # True when sweep key $1 carries an empty or `.` segment — a second spelling of a path
 # the sweeps' exact-string kept and exclusion checks would not recognise.
 spine_is_noncanonical_key() {
