@@ -460,6 +460,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   applied; it is never counted as applied. When the file cannot be put back
   safely, or the log cannot take the record of an apply that did finish, the run
   stops with exit 31, changes nothing and names what to do.
+- An agent or roster file whose update fails part-way is put back to the text it
+  had before the update. When that fails too, the update output says so and points to the kept
+  copy.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
