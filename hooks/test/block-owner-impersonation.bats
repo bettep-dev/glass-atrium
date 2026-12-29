@@ -9,6 +9,8 @@
 HOOK_SH="${BATS_TEST_DIRNAME}/../block-owner-impersonation.sh"
 
 setup() {
+  load '../../test/lib/bats-db-seal'
+  ga_bats_db_seal
   [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v jq >/dev/null 2>&1 || skip "jq required"

@@ -134,7 +134,7 @@ _run_digest_reader() {
   local py_src
   # shellcheck disable=SC2311
   py_src="$(_get_digest_reader)"
-  python3 -I -c "${py_src}" "$@" 2>/dev/null || true
+  python3 -I -S -c "${py_src}" "$@" 2>/dev/null || true
 }
 
 # file <path>                         its sha256
