@@ -9,7 +9,8 @@
 #   only when size exceeds the threshold (default 50 MiB), else skip silently;
 #   (3) copy to a new timestamped file, add what the log gained meanwhile and truncate the
 #      original in place, then gzip the copy. The copy sits beside its log, a /tmp member's in the
-#      data-root log dir; a name that exists is refused. Truncation (NOT unlink + recreate) is mandatory: launchd
+#      data-root log dir; a name that exists is refused, and so is a folder of another account. A folder that
+#      group or others can write to is set to owner-only first. Truncation (NOT unlink + recreate) is mandatory: launchd
 #      opens the StandardOutPath/StandardErrorPath fds at launch and never reopens
 #      them — replacing the inode orphans the daemon's fd, silently swallowing log
 #      output until restart.
@@ -93,10 +94,23 @@ readonly STAMP_GLOB="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][
 
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
-# create_private_file <path> — an empty owner-only file, its folder made when missing. The call that
+# ensure_own_folder <folder> — made owner-only when missing. An existing one must be this user's, and one that
+# group or others can write to is set to owner-only → no other account can plant or swap a name in it.
+ensure_own_folder() {
+  local writable_by_others
+  (umask 077 && mkdir -p -- "$1") || return 1
+  if [[ ! -O "$1" ]]; then
+    printf 'monitor-log-rotate: %s belongs to another account, no log is copied there\n' "$1" >&2
+    return 1
+  fi
+  writable_by_others="$(find -H "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \))" || return 1
+  [[ -z "${writable_by_others}" ]] || chmod -- 700 "$1"
+}
+
+# create_private_file <path> — an empty owner-only file in a folder of this user's own. The call that
 # creates it refuses a name that exists, a link included → nothing is written through a planted name.
 create_private_file() {
-  (umask 077 && mkdir -p -- "${1%/*}") \
+  ensure_own_folder "${1%/*}" \
     && perl -MFcntl -e 'sysopen(my $file, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL, 0600) or die "create $ARGV[0]: $!\n"' -- "$1"
 }
 

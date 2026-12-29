@@ -148,6 +148,42 @@ line3"
   done
 }
 
+@test "a log folder that group or others can write to is owner-only once a log in it has rotated" {
+  local row mode want home folder
+  # mode before|mode after
+  local -a rows=("777|700" "775|700" "757|700" "755|755")
+  for row in "${rows[@]}"; do
+    mode="${row%%|*}" want="${row##*|}" home="${MR_TMP}/${row%%|*}"
+    mkdir -p "${home}/.claude/logs" "${home}/.glass-atrium/logs"
+    write_oversized "${home}/.claude/logs/monitor.out.log"
+    write_oversized "${home}/.glass-atrium/logs/pg-backup.log"
+    chmod "${mode}" "${home}/.claude/logs" "${home}/.glass-atrium/logs"
+    run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" bash "${ROTATE_SH}"
+    [ "${status}" -eq 0 ] || { echo "${mode}: exit ${status}: ${output}"; return 1; }
+    for folder in "${home}/.claude/logs" "${home}/.glass-atrium/logs"; do
+      [ "$(mode_of "${folder}")" = "${want}" ] || { echo "${mode}: ${folder} is $(mode_of "${folder}"), expected ${want}"; return 1; }
+      ls "${folder}"/*.gz >/dev/null 2>&1 || { echo "${mode}: ${folder} holds no archive: ${output}"; return 1; }
+    done
+  done
+}
+
+@test "a log folder of another account gets no copy, the log stays whole and the run fails after the other logs" {
+  local sink="${MR_TMP}/tmpsink" logdir="${MR_TMP}/.claude/logs"
+  [ "$(id -u)" -ne 0 ] || skip "root owns the folder that stands for another account's"
+  mkdir "${MR_TMP}/.glass-atrium"
+  ln -s /usr "${MR_TMP}/.glass-atrium/logs"
+  write_oversized "${sink}/pg-backup.log"
+  cp "${sink}/pg-backup.log" "${MR_TMP}/written"
+  write_oversized "${logdir}/monitor.out.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 1 ] || { echo "exit ${status}: ${output}"; return 1; }
+  cmp "${sink}/pg-backup.log" "${MR_TMP}/written" || { echo "the log lost lines: ${output}"; return 1; }
+  ls "${logdir}"/monitor.out.log.*.gz >/dev/null 2>&1 || { echo "the other log was not rotated: ${output}"; return 1; }
+  # A folder this user cannot write to fails either way → the line tells the refusal from a failed write.
+  grep -qxF "monitor-log-rotate: ${MR_TMP}/.glass-atrium/logs belongs to another account, no log is copied there" <<<"${output}" \
+    || { echo "not refused for its owner: ${output}"; return 1; }
+}
+
 @test "a link planted in the shared folder under an archive's name is never written through" {
   local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs" bin="${MR_TMP}/bin"
   stub_clock "${bin}"
