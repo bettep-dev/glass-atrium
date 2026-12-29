@@ -26,16 +26,13 @@ setup() {
   mkdir -p "${HOME}" "${TREE}/hooks/lib" "${TREE}/scripts/lib" "${TREE}/lib"
 }
 
-# Fills the tree. The permission hook in it is a stand-in: the hook as it is, and the load of the reader of the answer
-# settings, which a hook that hands on an answer needs.
+# Fills the tree with the install's shell files.
 put_install() {
   cp "${GA}/glass-atrium" "${TREE}/"
   cp "${GA}"/hooks/*.sh "${TREE}/hooks/"
   cp "${GA}"/hooks/lib/*.sh "${TREE}/hooks/lib/"
   cp "${GA}"/scripts/lib/*.sh "${TREE}/scripts/lib/"
   cp "${GA}"/lib/*.sh "${TREE}/lib/"
-  # shellcheck disable=SC2016  # expanded by the hook
-  printf '%s\n' 'source "${BASH_SOURCE[0]%/*}/lib/permission-answer.sh"' >>"${TREE}/${HOOK}"
 }
 
 # → LIVE holds every file the two guards have to hold, a path below the install's root on each line
@@ -125,8 +122,8 @@ run_command() {
       return 1
     }
   done
-  # the load each of them makes last
-  for last in hooks/lib/permission-answer.sh lib/ga-queue-answer.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh \
+  # the load each of them makes last; the hook's reader of the answer settings comes only with settings to read
+  for last in scripts/lib/queue-session.sh lib/ga-queue-answer.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh \
     hooks/lib/pipe-drain.sh; do
     grep -qx "${last}" "${loads}" || {
       echo "not loaded: ${last}"
