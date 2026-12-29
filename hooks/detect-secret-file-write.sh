@@ -221,7 +221,8 @@ BEGIN {
 { text = $0 }
 
 END {
-  if (NR > 1) exit 1
+  # ponytail: 20,000 bytes only, as each form taken copies the rest of the text; read by windows for a longer one.
+  if (NR > 1 || length(text) > 20000) exit 1
   while (1) {
     take("([ \n]|" join "|#[^\n]*)*")
     hold(taken)
