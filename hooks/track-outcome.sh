@@ -2779,8 +2779,8 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
-  # shellcheck disable=SC2310
-  #   Predicate calls in an if-condition — the exit status IS the answer.
+  # shellcheck disable=SC2310,SC2312
+  #   Predicate calls in an if-condition — the exit status IS the answer. tr over a held string cannot fail.
   if [[ -n "${SCOPE_ALLOWED}" ]] \
     && { scope_list_has_excess own "${SCOPE_WRITE_PATHS}" \
       || { scope_task_type_is_code "${TASK_TYPE}" \
@@ -3041,6 +3041,7 @@ while True:
 streak_increment() {
   local counter_file="${1}" count=0
   {
+    # shellcheck disable=SC2310  # streak_lock reports its own failure and always returns 0
     streak_lock
     if [[ -r "${counter_file}" ]]; then
       count="$(cat "${counter_file}" 2>/dev/null)"
@@ -3063,6 +3064,7 @@ streak_clear() {
   done
   ((has_state == 1)) || return 0
   {
+    # shellcheck disable=SC2310  # streak_lock reports its own failure and always returns 0
     streak_lock
     for f in "$@"; do
       # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch

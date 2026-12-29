@@ -186,6 +186,7 @@ get_subagent_transcript() {
   local -a sessions=()
   [[ "${PAYLOAD_TRANSCRIPT}" != /* ]] || sessions+=("${PAYLOAD_TRANSCRIPT%.jsonl}")
   for root in "${HOME}/.claude"*/; do
+    # shellcheck disable=SC2154  # declared in lib/claude-config-dirs.sh
     # RHS unquoted — a quoted regex would be matched literally.
     [[ "${root#"${HOME}/"}" =~ ^${CLAUDE_CONFIG_ROOT_RE}$ ]] || continue
     sessions+=("${root}projects/"*"/${2}")
