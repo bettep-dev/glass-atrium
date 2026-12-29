@@ -138,6 +138,9 @@ const HELD_CALL_LINES = [
   "GET /api/queue/owner/held-calls/:id agent",
   "POST /api/queue/owner/held-calls/:id/press page",
 ];
+// the waiting-line read's row appended after the held-call rows
+const WAITING_LINE_CID = "2026-12-29T2018_sec-l318-row_a678";
+const SIGNED_WAITING_LINE_LINE = "GET /api/queue/owner/line page";
 // eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
 const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
@@ -475,7 +478,7 @@ const REASONS_SHA256 = {
   // the rows the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE)
   scan: "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6",
   // every row of the live table → changes only with a sign-off that signs the changed reason
-  live: "bdd4da5dfdd1f57d614ab6d5153c68a3be491f80d0abaa7ad21003ee5892ed6d",
+  live: "4f02b56276951ee8da7237a3f4dbc16477a3e32e38d957ce40eb6500f7dc1b09",
 };
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
@@ -505,8 +508,10 @@ const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec87
 const OWNER_ACTS_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
 // the 125-row table the held-call rows extend → its digest still verifies over the live table's leading rows
 const PROMPT_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
+// the 130-row table the waiting-line row extends → its digest still verifies over the live table's leading rows
+const HELD_CALLS_TABLE = { rowCount: 130, sha256: "4a230afa29cf7e892f6480b980110c8bb99db6e6c2ce5b866d752cb3057a3e7b" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 130, sha256: "4a230afa29cf7e892f6480b980110c8bb99db6e6c2ce5b866d752cb3057a3e7b" };
+const SIGNED_TABLE = { rowCount: 131, sha256: "f8d81e2c0edfc616a4050876bdac2829834a567420074a7edfc5af3675ecdae8" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -582,9 +587,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the eight held-call reasons it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the waiting-line reason it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [HELD_CALLS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [WAITING_LINE_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -610,6 +615,7 @@ describe("reviewer sign-offs", () => {
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, OWNER_ACTS_TABLE.rowCount)), OWNER_ACTS_TABLE.sha256, "before the permission-prompt append, the two uncalled rows left out");
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, PROMPT_TABLE.rowCount)), PROMPT_TABLE.sha256, "before the held-call append, the two uncalled rows left out");
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, HELD_CALLS_TABLE.rowCount)), HELD_CALLS_TABLE.sha256, "before the waiting-line append, the two uncalled rows left out");
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -654,13 +660,14 @@ describe("reviewer sign-offs", () => {
         [[RELAY_LIMITS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, PROMPT_ROWS_CID],
         [[PROMPT_ROWS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, PROMPT_REASONS_CID],
         [[PROMPT_REASONS_CID], PROMPT_TABLE.rowCount, PROMPT_TABLE.sha256, HELD_CALLS_CID],
+        [[HELD_CALLS_CID], HELD_CALLS_TABLE.rowCount, HELD_CALLS_TABLE.sha256, WAITING_LINE_CID],
       ],
     );
   });
 
   test("every row past the first 94 of the table with the two uncalled rows put back is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES, ...HELD_CALL_LINES]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES, ...HELD_CALL_LINES, SIGNED_WAITING_LINE_LINE]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {
