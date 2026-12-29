@@ -138,11 +138,31 @@ plain_paths() {
   [[ "${output}" == *"${DEEP_PHRASE}"* ]] || { echo "no depth advisory -- ${output}" >&2; return 1; }
 }
 
-@test "a single sensitive-prefix path asks for a Deep review" {
-  run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"[SCOPE] files=hooks/x.sh · deliverable=bug-fix · out=none"
-  [[ "${status}" -eq 0 ]] || { echo "advisory must never block, status was ${status}" >&2; return 1; }
-  [[ "${output}" == *"${DEEP_PHRASE}"* ]] || { echo "no depth advisory -- ${output}" >&2; return 1; }
-  [[ "${output}" == *"hooks/"* ]] || { echo "matched prefix not named -- ${output}" >&2; return 1; }
+@test "a sensitive path asks for a Deep review however it is spelled, and one that only looks like it does not" {
+  local row path want got
+  # shellcheck disable=SC2088  # a declared path is prompt text, its ~ never expanded
+  for row in \
+    'hooks/x.sh|hooks/' \
+    './hooks/x.sh|hooks/' \
+    '/work/glass-atrium/hooks/x.sh|hooks/' \
+    '~/.glass-atrium/hooks/x.sh|hooks/' \
+    'install/hooks|hooks/' \
+    'settings.json|settings*.json' \
+    '.claude/settings.json|settings*.json' \
+    '~/.claude/settings.json|settings*.json' \
+    'settings/theme.json|none' \
+    './settings/theme.json|none' \
+    '/work/app/settings/theme.json|none' \
+    'src/webhooks/x.ts|none'; do
+    IFS='|' read -r path want <<<"${row}"
+    run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"[SCOPE] files=${path} · deliverable=bug-fix · out=none"
+    got='none'
+    [[ "${output}" != *"${DEEP_PHRASE}"* ]] || got="${output#*under the sensitive prefix }" got="${got%% *}"
+    [[ "${status}" -eq 0 && "${got}" == "${want}" ]] || {
+      echo "${path}: status ${status}, sensitive prefix ${got}, expected ${want} -- ${output}" >&2
+      return 1
+    }
+  done
 }
 
 @test "no [SCOPE] declaration leaves the depth advisory silent" {

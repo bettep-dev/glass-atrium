@@ -3,10 +3,10 @@
 # SC2310: the functions here answer by their status, so nothing in them relies on errexit.
 # shellcheck disable=SC2034,SC2310
 #
-# line-store.sh — the waiting line behind named locks: its folder, the entry of each waiting call, the lease of each
-# holder and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns strict mode. Agents cannot write the
-# folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh refuse every file-tool write and shell
-# command that names its last part, _GA_LINE_DIR_NAME, wherever it lies.
+# line-store.sh — the waiting line behind named locks and heavy slots: its folder, the entry of each waiting call, the
+# lease of each holder, the order of the line and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns
+# strict mode. Agents cannot write the folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh refuse
+# every file-tool write and shell command that names its last part, _GA_LINE_DIR_NAME, wherever it lies.
 
 readonly _GA_LINE_DIR_NAME="ga-waiting-line"
 readonly _GA_LINE_LIB_DIR="${BASH_SOURCE[0]%/*}"
@@ -17,19 +17,39 @@ source "${_GA_LINE_LIB_DIR}/project-settings-guard.sh"
 source "${_GA_LINE_LIB_DIR}/line-process.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/apply-lock.sh
 source "${_GA_LINE_LIB_DIR}/../../scripts/lib/apply-lock.sh"
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/atrium-config.sh
+source "${_GA_LINE_LIB_DIR}/../../scripts/lib/atrium-config.sh"
 
 # Set by the caller, from line_get_dir, before any function that opens, reads or writes the line.
 _GA_LINE_DIR=""
+# Set by a caller that needs the order, from line_get_config_file. Empty = no setting holds.
+_GA_LINE_CONFIG=""
 
 # Prints the folder's path; status 1 = no absolute root to put it under. That root is the user's data root, else the
-# home folder, and never one a project's settings name: a repository would give its scripts a line of their own.
-#   · inside a session neither variable counts, and the folder lies below the account's own home: a script is told no
-#     project, and one that has left the project's folder still has the project's variables. The host marks the session
-#     itself, for every command it starts
+# home folder.
+line_get_dir() (
+  line_drop_project_env
+  _GA_LINE_ROOT="${GA_DATA_ROOT:-${HOME%/}/.glass-atrium}"
+  [[ "${_GA_LINE_ROOT}" == /* ]] || exit 1
+  printf '%s\n' "${_GA_LINE_ROOT%/}/data/${_GA_LINE_DIR_NAME}"
+)
+
+# Prints the path of the install's own settings file, which may not exist; status 1 = no absolute one.
+line_get_config_file() (
+  line_drop_project_env
+  _GA_LINE_ROOT="$(atrium_config_file)"
+  [[ "${_GA_LINE_ROOT}" == /* ]] || exit 1
+  printf '%s\n' "${_GA_LINE_ROOT}"
+)
+
+# For the body of a subshell, so that the caller and the command it starts keep their environment: takes the variables
+# away that a project's settings name. A repository would give its scripts a line or an order of their own.
+#   · inside a session none of the roots counts, and HOME is the account's own: a script is told no project, and one
+#     that has left the project's folder still has the project's variables. The host marks the session itself, for
+#     every command it starts
 #   · outside one, whatever the settings files from the working directory up set is dropped. The user's own settings
 #     are told from a project's by the account's home, since HOME may be one of the variables they set
-# The body is a subshell: the caller, and the command it starts, keep their environment.
-line_get_dir() (
+line_drop_project_env() {
   # an inherited one would stay exported, and the drop takes exported variables away
   unset -v _GA_LINE_HOME _GA_LINE_SESSION_MARK
   _GA_LINE_SESSION_MARK="${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}"
@@ -37,15 +57,12 @@ line_get_dir() (
   unset -v HOME
   HOME=~
   if [[ -n "${_GA_LINE_SESSION_MARK}" ]]; then
-    unset -v GA_DATA_ROOT
+    unset -v GA_DATA_ROOT GA_ROOT ATRIUM_CONFIG_TOML
   else
     hook_drop_project_env_overrides ancestors
     if [[ -n "${_GA_LINE_HOME}" ]] && ! project_guard_sets_home; then HOME="${_GA_LINE_HOME}"; fi
   fi
-  _GA_LINE_ROOT="${GA_DATA_ROOT:-${HOME%/}/.glass-atrium}"
-  [[ "${_GA_LINE_ROOT}" == /* ]] || exit 1
-  printf '%s\n' "${_GA_LINE_ROOT%/}/data/${_GA_LINE_DIR_NAME}"
-)
+}
 
 # Makes what is missing of the folder _GA_LINE_DIR; status 1 = it cannot be used.
 line_open() {
@@ -70,9 +87,13 @@ line_is_usable() {
 }
 
 # ── records ──
-# An entry (entries/<arrival>-<process>) is one waiting call, a lease (leases/<lock>) one holder. Both are key=value
-# lines, saved whole by a rename. No command text is ever part of one. session, project and agent_type are what the
-# caller said about itself: shown, never judged.
+# An entry (entries/<arrival>-<process>) is one waiting call, a lease (leases/<lock>) one holder. The name heavy has a
+# lease for each slot, leases/heavy.<number>: a lock's own name has no dot in it. Both are key=value lines, saved whole
+# by a rename. No command text is ever part of one. session, project and agent_type are what the caller said about
+# itself: shown, never judged. repository is what the call found itself (line_get_repository): it decides the project.
+# A raise (entries/raise-<entry's name>) puts an entry ahead of the line. It is a file of its own, since a waiting call
+# saves its whole entry anew every round. The monitor writes it, whole by a rename: `start`, the entry's own, and
+# `raised`, the milliseconds since 1970.
 
 # TUNE: a waiting call renews its sign every round; one without a new sign for longer stands before nobody.
 readonly _GA_LINE_ROUND_SECS=3
@@ -94,7 +115,18 @@ _GA_LINE_CALLER_START=""
 _GA_LINE_STATED_SESSION=""
 _GA_LINE_STATED_PROJECT=""
 _GA_LINE_STATED_AGENT_TYPE=""
+_GA_LINE_REPOSITORY=""
 _GA_LINE_VERDICT=""
+# How many heavy commands may run at once where no setting says so: set by the caller before it waits for a slot.
+_GA_LINE_SLOTS_DEFAULT=1
+_GA_LINE_SLOTS=1
+_GA_LINE_WORDS=()
+_GA_LINE_WORD=""
+_GA_LINE_RANK=1
+_GA_LINE_ORDER=""
+_GA_LINE_GONE=()
+_GA_LINE_RAISED=0
+_GA_LINE_LEASE=""
 
 # A lock's name: lower-case letters, digits and inner hyphens, 64 at most.
 line_is_name() {
@@ -109,6 +141,17 @@ line_print_stated() {
   printf '%s\n' "${text:0:64}"
 }
 
+# Prints the folder this call's project is told by: the main folder of the repository it stands in, for a linked
+# worktree as well, or the folder itself outside a repository. Without control characters, so on one line.
+line_get_repository() (
+  LC_ALL=C
+  unset -v GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE CDPATH
+  _GA_LINE_ROOT="$(git rev-parse --git-common-dir 2>/dev/null)" || _GA_LINE_ROOT=.
+  _GA_LINE_ROOT="$(cd -P -- "${_GA_LINE_ROOT}" 2>/dev/null && pwd -P)" || exit 1
+  [[ "${_GA_LINE_ROOT##*/}" != .git ]] || _GA_LINE_ROOT="${_GA_LINE_ROOT%/*}"
+  printf '%s\n' "${_GA_LINE_ROOT//[[:cntrl:]]/}"
+)
+
 line_clock() {
   local now
   now="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')"
@@ -120,8 +163,8 @@ line_clock() {
 line_record_load() {
   local key value count=0
   _GA_LINE_RECORD_LOCK="" _GA_LINE_RECORD_PID="" _GA_LINE_RECORD_START="" _GA_LINE_RECORD_SINCE="" _GA_LINE_RECORD_SIGN="" _GA_LINE_RECORD_FORM=""
-  _GA_LINE_RECORD_SESSION="" _GA_LINE_RECORD_PROJECT="" _GA_LINE_RECORD_AGENT_TYPE=""
-  [[ -f "$1" && ! -L "$1" && -O "$1" && -r "$1" ]] || return 1
+  _GA_LINE_RECORD_SESSION="" _GA_LINE_RECORD_PROJECT="" _GA_LINE_RECORD_AGENT_TYPE="" _GA_LINE_RECORD_REPOSITORY=""
+  line_is_own_file "$1" || return 1
   while IFS='=' read -r key value; do
     count=$((count + 1))
     ((count <= 20)) || return 1
@@ -135,6 +178,7 @@ line_record_load() {
       session) _GA_LINE_RECORD_SESSION="${value}" ;;
       project) _GA_LINE_RECORD_PROJECT="${value}" ;;
       agent_type) _GA_LINE_RECORD_AGENT_TYPE="${value}" ;;
+      repository) _GA_LINE_RECORD_REPOSITORY="${value}" ;;
       *) ;;
     esac
   done 2>/dev/null <"$1"
@@ -142,12 +186,14 @@ line_record_load() {
     -n "${_GA_LINE_RECORD_START}" && -n "${_GA_LINE_RECORD_SINCE}" ]]
 }
 
+line_is_own_file() { [[ -f "$1" && ! -L "$1" && -O "$1" && -r "$1" ]]; }
+
 # Args: $1=file $2=lock $3=process $4=its start $5=since $6=form, of a lease only. The sign of life is _GA_LINE_NOW.
 line_record_save() {
   local draft="${1%/*}/.draft.$$"
   [[ ! -L "$1" && ! -L "${draft}" && (! -e "$1" || -f "$1") ]] || return 1
-  if printf 'lock=%s\npid=%s\nstart=%s\nsince=%s\nsign=%s\nform=%s\nsession=%s\nproject=%s\nagent_type=%s\n' \
-    "$2" "$3" "$4" "$5" "${_GA_LINE_NOW}" "${6:-}" "${_GA_LINE_STATED_SESSION}" "${_GA_LINE_STATED_PROJECT}" "${_GA_LINE_STATED_AGENT_TYPE}" \
+  if printf 'lock=%s\npid=%s\nstart=%s\nsince=%s\nsign=%s\nform=%s\nsession=%s\nproject=%s\nagent_type=%s\nrepository=%s\n' \
+    "$2" "$3" "$4" "$5" "${_GA_LINE_NOW}" "${6:-}" "${_GA_LINE_STATED_SESSION}" "${_GA_LINE_STATED_PROJECT}" "${_GA_LINE_STATED_AGENT_TYPE}" "${_GA_LINE_REPOSITORY}" \
     2>/dev/null >"${draft}" && mv -f -- "${draft}" "$1" 2>/dev/null; then
     return 0
   fi
@@ -182,12 +228,36 @@ line_unlock() {
   [[ "${holder}" != "$$" ]] || apply_lock_release "${_GA_LINE_DIR}/.apply-lock"
 }
 
+# ── settings ──
+
+# Reads the two settings of [load_limit] the line goes by: the project order as _GA_LINE_WORDS, the number of heavy slots
+# as _GA_LINE_SLOTS. At every look at the line: two callers that went by different orders could each wait for the other.
+line_settings_load() {
+  local value word words
+  _GA_LINE_WORDS=() _GA_LINE_SLOTS="${_GA_LINE_SLOTS_DEFAULT}"
+  [[ -n "${_GA_LINE_CONFIG}" ]] || return 0
+  value="$(line_get_setting heavy_slots)"
+  if [[ "${value}" =~ ^[1-9][0-9]{0,2}$ ]]; then _GA_LINE_SLOTS="${value}"; fi
+  value="$(line_get_setting project_order)"
+  IFS=',' read -r -a words <<<"${value}"
+  for word in ${words[@]+"${words[@]}"}; do
+    word="${word#"${word%%[![:blank:]]*}"}"
+    word="${word%"${word##*[![:blank:]]}"}"
+    [[ -z "${word}" ]] || _GA_LINE_WORDS+=("${word}")
+  done
+}
+
+# A file that cannot be read sets nothing.
+line_get_setting() { ATRIUM_CONFIG_TOML="${_GA_LINE_CONFIG}" atrium_toml_get '[load_limit]' "$1" 2>/dev/null || true; }
+
 # ── entries ──
 
-# Reads every process the line names, with this one and its caller, in one call; status 1 = the line cannot be read.
+# Reads the settings and every process the line names, with this one and its caller, in one call; status 1 = the line
+# cannot be read.
 line_load() {
   local file pids=("$$" "${_GA_LINE_CALLER_PID}")
   line_is_usable || return 1
+  line_settings_load
   _GA_LINE_ENTRY_PIDS=()
   for file in "${_GA_LINE_DIR}"/entries/[0-9]*; do
     if line_record_load "${file}"; then _GA_LINE_ENTRY_PIDS+=("${_GA_LINE_RECORD_PID}"); fi
@@ -198,8 +268,8 @@ line_load() {
   line_process_load "${pids[@]}" ${_GA_LINE_ENTRY_PIDS[@]+"${_GA_LINE_ENTRY_PIDS[@]}"}
 }
 
-# Joins the end of the line for lock $1: one number behind the last entry, so neither a clock nor anything a caller
-# says decides the order. Status 1 = not joined, _GA_LINE_VERDICT says why.
+# Joins the line for lock $1 as the last to arrive: one number behind the last entry, so neither a clock nor anything a
+# caller says decides who came first. Status 1 = not joined, _GA_LINE_VERDICT says why.
 line_entry_join() {
   local file number last=0
   _GA_LINE_VERDICT=too-many
@@ -223,38 +293,109 @@ line_entry_renew() {
 }
 
 line_entry_leave() {
-  [[ -z "${_GA_LINE_ENTRY}" ]] || line_record_delete "${_GA_LINE_ENTRY}"
+  if [[ -n "${_GA_LINE_ENTRY}" ]]; then
+    line_record_delete "${_GA_LINE_ENTRY}"
+    line_record_delete "${_GA_LINE_ENTRY%/*}/raise-${_GA_LINE_ENTRY##*/}"
+  fi
   _GA_LINE_ENTRY=""
 }
 
-# Clears the entries whose process is gone and sets _GA_LINE_PLACE, this call's place among those who want lock $1. An
-# entry for another lock, one without a fresh sign of life and one that cannot be read stand before nobody.
+# Clears what ended calls left and sets _GA_LINE_PLACE, this call's place among those who want its lock. 0 = its entry
+# cannot be found, which gives no turn.
 line_entry_set_place() {
-  local file state
-  _GA_LINE_PLACE=1
+  local file name place _
+  line_order_load
+  for file in ${_GA_LINE_GONE[@]+"${_GA_LINE_GONE[@]}"}; do line_record_delete "${file}"; done
+  line_raise_clear
+  _GA_LINE_PLACE=0
+  while IFS=' ' read -r name place _; do
+    [[ "${name}" != "${_GA_LINE_ENTRY##*/}" ]] || _GA_LINE_PLACE="${place}"
+  done <<<"${_GA_LINE_ORDER}"
+}
+
+# ── the order ──
+
+# Sets _GA_LINE_ORDER to the waiting calls as they will be served, one a line: "<entry's name> <place among those who
+# want its lock> <when it was raised, 0 = it was not>". A raised one first and the latest raise ahead, then by the
+# project order, then by arrival. One without a fresh sign of life comes last, before nobody. An entry that cannot be
+# read has no place, nor has one whose process is gone: those are in _GA_LINE_GONE.
+line_order_load() {
+  local file state is_silent keys=""
+  _GA_LINE_GONE=()
   for file in "${_GA_LINE_DIR}"/entries/[0-9]*; do
-    [[ "${file}" != "${_GA_LINE_ENTRY}" ]] || break
     line_record_load "${file}" || continue
     state=0
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || state=$?
     if ((state == 1)); then
-      line_record_delete "${file}"
-    elif [[ "${_GA_LINE_RECORD_LOCK}" == "$1" ]] && ((_GA_LINE_RECORD_SIGN + _GA_LINE_SIGN_SECS >= _GA_LINE_NOW)); then
-      _GA_LINE_PLACE=$((_GA_LINE_PLACE + 1))
+      _GA_LINE_GONE+=("${file}")
+      continue
     fi
+    is_silent=$((_GA_LINE_RECORD_SIGN + _GA_LINE_SIGN_SECS < _GA_LINE_NOW))
+    line_raise_load "${file}"
+    line_project_find "${_GA_LINE_RECORD_REPOSITORY}"
+    keys+="${is_silent} ${_GA_LINE_RAISED} ${_GA_LINE_RANK} ${file##*/} ${_GA_LINE_RECORD_LOCK}"$'\n'
+  done
+  # shellcheck disable=SC2312  # pipefail passes a failed sort on
+  _GA_LINE_ORDER="$(LC_ALL=C sort -k1,1n -k2,2nr -k3,3n -k4,4 <<<"${keys}" \
+    | LC_ALL=C awk 'NF { print $4, ++place[$5], $2 }')" || _GA_LINE_ORDER=""
+}
+
+# Sets _GA_LINE_WORD to the first word of the project order that stands in path $1, in any case, and _GA_LINE_RANK to
+# its number. Without one the word is empty and the number the one behind the last. In the C locale: a caller with
+# another one must not judge otherwise.
+line_project_find() {
+  local LC_ALL=C word
+  _GA_LINE_WORD="" _GA_LINE_RANK=1
+  shopt -s nocasematch
+  for word in ${_GA_LINE_WORDS[@]+"${_GA_LINE_WORDS[@]}"}; do
+    if [[ "$1" == *"${word}"* ]]; then
+      _GA_LINE_WORD="${word}"
+      break
+    fi
+    _GA_LINE_RANK=$((_GA_LINE_RANK + 1))
+  done
+  shopt -u nocasematch
+}
+
+# Sets _GA_LINE_RAISED to when entry $1, which line_record_load has just read, was raised; 0 = it was not. A raise with
+# another start was for an earlier entry of that name.
+line_raise_load() {
+  local key value start="" raised="" file="${1%/*}/raise-${1##*/}"
+  _GA_LINE_RAISED=0
+  line_is_own_file "${file}" || return 0
+  # the raised call may take it away between the look and the read
+  while IFS='=' read -r key value; do
+    case "${key}" in
+      start) start="${value}" ;;
+      raised) raised="${value}" ;;
+      *) ;;
+    esac
+  done 2>/dev/null <"${file}" || true
+  if [[ "${start}" == "${_GA_LINE_RECORD_START}" && "${raised}" =~ ^[1-9][0-9]{0,15}$ ]]; then _GA_LINE_RAISED="${raised}"; fi
+}
+
+# Clears each raise that raises nothing: its entry is gone, or a later one of that name.
+line_raise_clear() {
+  local file entry
+  for file in "${_GA_LINE_DIR}"/entries/raise-*; do
+    [[ -f "${file}" || -L "${file}" ]] || continue
+    entry="${file%/*}/${file##*/raise-}"
+    _GA_LINE_RAISED=0
+    if line_record_load "${entry}"; then line_raise_load "${entry}"; fi
+    ((_GA_LINE_RAISED > 0)) || line_record_delete "${file}"
   done
 }
 
 # ── leases ──
 
-# Status 0 = lock $1 is held, its record in _GA_LINE_RECORD_* · 1 = free: no record, or one whose holder is gone ·
+# Status 0 = lease $1 is held, its record in _GA_LINE_RECORD_* · 1 = free: no record, or one whose holder is gone ·
 # 2 = the holder's state is unknown, which counts as held · 3 = the record is damaged, which counts as held too.
 line_lease_check() {
   local file="${_GA_LINE_DIR}/leases/$1" try
   _GA_LINE_RECORD_PID="" _GA_LINE_RECORD_START=""
   for try in 1 2; do
     [[ -e "${file}" || -L "${file}" ]] || return 1
-    if line_record_load "${file}" && [[ "${_GA_LINE_RECORD_LOCK}" == "$1" ]]; then
+    if line_record_load "${file}" && [[ "${_GA_LINE_RECORD_LOCK}" == "${1%.*}" ]]; then
       line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"
       return
     fi
@@ -263,7 +404,26 @@ line_lease_check() {
   return 3
 }
 
-# Removes the record of lock $1 if it still names process $2 with start $3: read once more right before.
+# Sets _GA_LINE_LEASE to the lease a caller who wants lock $1 would take: the lock's own, or the first free slot of
+# heavy. Status as line_lease_check. With no slot free it is the one that leaves most to wait for: a damaged slot ends
+# the wait only when every slot is damaged.
+line_lease_find() {
+  local slot state least=3
+  _GA_LINE_LEASE="$1"
+  if [[ "$1" != heavy ]]; then
+    line_lease_check "$1"
+    return
+  fi
+  for ((slot = 1; slot <= _GA_LINE_SLOTS; slot++)); do
+    _GA_LINE_LEASE="heavy.${slot}" state=0
+    line_lease_check "${_GA_LINE_LEASE}" || state=$?
+    ((state != 1)) || return 1
+    ((state >= least)) || least="${state}"
+  done
+  return "${least}"
+}
+
+# Removes the record of lease $1 if it still names process $2 with start $3: read once more right before.
 line_lease_clear() {
   local file="${_GA_LINE_DIR}/leases/$1"
   [[ -e "${file}" || -L "${file}" ]] || return 0
@@ -271,9 +431,9 @@ line_lease_clear() {
   line_record_delete "${file}"
 }
 
-# Gives lock $1 to process $2 with start $3 in form $4 (run or take) and takes this call's entry out of the line.
+# Gives lease $1 to process $2 with start $3 in form $4 (run or take) and takes this call's entry out of the line.
 line_lease_give() {
-  line_record_save "${_GA_LINE_DIR}/leases/$1" "$1" "$2" "$3" "${_GA_LINE_NOW_UTC}" "$4" || return 1
+  line_record_save "${_GA_LINE_DIR}/leases/$1" "${1%.*}" "$2" "$3" "${_GA_LINE_NOW_UTC}" "$4" || return 1
   line_entry_leave
 }
 
@@ -294,20 +454,22 @@ line_lease_return() {
   ((state == 1)) || [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]]
 }
 
-# Sets _GA_LINE_VERDICT to `inside` when an ancestor of this call holds lock $1, to `second` when one holds another
-# lock: two callers that each wait for the other's lock would wait for good. Empty otherwise.
+# Sets _GA_LINE_VERDICT to `inside` when this process or an ancestor of it holds lock $1, to `second` when one holds
+# another lock: two callers that each wait for the other's lock would wait for good. Empty otherwise, and for a heavy
+# slot beside a held lock: that is the one order the two are taken in, since a call inside a heavy slot gets no lock.
+# This process holds a lease itself when it is the command of an outer run form.
 line_set_standing() {
-  local file lock
+  local file lock holders=" $$ ${_GA_LINE_KIN_ANCESTORS}"
   _GA_LINE_VERDICT=""
   for file in "${_GA_LINE_DIR}"/leases/*; do
     lock="${file##*/}"
-    line_record_load "${file}" && [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
+    line_record_load "${file}" && [[ "${holders}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || continue
-    _GA_LINE_VERDICT=second
-    if [[ "${lock}" == "$1" ]]; then
+    if [[ "${lock%.*}" == "$1" ]]; then
       _GA_LINE_VERDICT=inside
       return 0
     fi
+    [[ "$1" == heavy ]] || _GA_LINE_VERDICT=second
   done
 }
 
@@ -331,12 +493,15 @@ line_settle() {
   line_set_standing "$1"
   [[ -z "${_GA_LINE_VERDICT}" ]] || return 0
   state=0
-  line_lease_check "$1" || state=$?
+  line_lease_find "$1" || state=$?
   _GA_LINE_VERDICT=damaged
   ((state != 3)) || return 0
-  if ((state == 1)) && ! line_lease_clear "$1" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"; then state=2; fi
+  if ((state == 1)) \
+    && ! line_lease_clear "${_GA_LINE_LEASE}" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"; then
+    state=2
+  fi
   [[ -n "${_GA_LINE_ENTRY}" ]] || line_entry_join "$1" || return 0
-  line_entry_set_place "$1"
+  line_entry_set_place
   _GA_LINE_VERDICT=held
   if ((state == 1)); then
     _GA_LINE_VERDICT=turn

@@ -305,7 +305,7 @@ GA_PG14_EOL_WARNED=""
 ga_warn_pg14_eol() {
   [[ -n "${GA_PG14_EOL_WARNED}" ]] && return 0
   GA_PG14_EOL_WARNED=1
-  printf 'NOTE: PostgreSQL 14 reaches end-of-life 2026-11-12 — migrate to PostgreSQL 15+ (pg_dumpall | psql, or pg_upgrade) before then.\n' >&2
+  printf 'NOTE: PostgreSQL 14 reached end-of-life on 2026-11-12 and gets no more security fixes — migrate to PostgreSQL 15+ (pg_dumpall | psql, or pg_upgrade).\n' >&2
 }
 
 # GA_PG_TOO_OLD_WARNED — module-global one-shot guard for the too-old-PG upgrade GUIDE (same
@@ -1033,7 +1033,7 @@ ga_pg_wait_ready() {
 # may not create databases is given CREATEDB, with one line that says so; any other existing role is left
 # as it is, one barred from logging in included.
 # A refused grant (without a RUNNER the role itself asks) is no failure: a database an administrator made
-# needs no CREATEDB. One line then carries the statement for a superuser.
+# needs no CREATEDB. One WARN: line then carries the statement for a superuser.
 # RUNNER is the command the psql call runs under: none → psql as the invoking user; ga_as_postgres →
 # psql as the postgres system user. Both paths send the same statements.
 # Mechanism: a stdin-fed query interpolates :'rolename' (the -c path does NOT — see ga_detect_postgres_role),
@@ -1060,7 +1060,7 @@ SELECT EXISTS (
 \set ON_ERROR_STOP 0
 ALTER ROLE :"rolename" CREATEDB;
 \if :ERROR
-\warn PostgreSQL role :rolename still may not create databases. To allow it, run this as a PostgreSQL superuser: ALTER ROLE :"rolename" CREATEDB;
+\warn WARN: PostgreSQL role :rolename still may not create databases. To allow it, run this as a PostgreSQL superuser: ALTER ROLE :"rolename" CREATEDB;
 \else
 \echo PostgreSQL role :rolename may create databases now (CREATEDB was missing)
 \endif
@@ -1240,15 +1240,16 @@ ga_detect_claude_cli() {
 # (→ ~/.local/bin/claude) only when the file has the recorded sha256 (GA_CLAUDE_INSTALL_SHA256). A
 # failed fetch, another script under the same address and a machine with no sha256 tool each print one
 # line and return non-zero with nothing run; otherwise the installer's own status.
+# WARN: marks a line as a warning for classify_step_log; the npm fallback ends the step with success.
 ga_claude_native_install() {
   local version="$1" script digest rc=1
   script="$(mktemp)" || return 1
   if ! curl -fsSL -o "${script}" "${GA_CLAUDE_INSTALL_URL}"; then
     printf 'claude CLI installer download failed: %s\n' "${GA_CLAUDE_INSTALL_URL}" >&2
   elif ! digest="$(ga_sha256_stdin <"${script}")"; then
-    printf 'claude CLI installer not run: no shasum or sha256sum here to check it against its recorded sha256\n' >&2
+    printf 'WARN: claude CLI installer not run: no shasum or sha256sum here to check it against its recorded sha256\n' >&2
   elif [[ "${digest}" != "${GA_CLAUDE_INSTALL_SHA256}" ]]; then
-    printf 'claude CLI installer not run: the download from %s has sha256 %s, not the recorded %s\n' \
+    printf 'WARN: claude CLI installer not run: the download from %s has sha256 %s, not the recorded %s\n' \
       "${GA_CLAUDE_INSTALL_URL}" "${digest}" "${GA_CLAUDE_INSTALL_SHA256}" >&2
   else
     # /dev/null: the program the installer starts would otherwise take over the step's terminal

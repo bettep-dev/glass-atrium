@@ -61,14 +61,17 @@ appreciated).
   PostgreSQL is reached only over its Unix socket with peer auth: the
   installer and the updater set GA's own Homebrew cluster to TCP off
   (`listen_addresses = ''`), an owner-only socket (`0700`) and a `pg_hba.conf`
-  of `peer` for the socket and `scram-sha-256` for TCP, keeping the old file
-  as `pg_hba.conf.ga-backup-<epoch>`. A cluster that also holds other
+  of `peer` for the socket and `scram-sha-256` for TCP, keeping the old
+  `pg_hba.conf` and `postgresql.auto.conf` beside the new ones, each as
+  `<file>.ga-backup-<epoch>`. A cluster that also holds other
   programs' databases is left as it is with the manual steps printed;
   `glass-atrium doctor` warns while any local user can log in without a
   password, and `glass-atrium pg-harden` applies the change. A role GA
-  creates is `LOGIN CREATEDB`, not a superuser; on a Homebrew cluster the
-  OS user is still the bootstrap superuser initdb made. No password
-  material is in the repository.
+  creates is `LOGIN CREATEDB`, not a superuser. An existing role of the OS
+  user's name that may log in but not create databases is given `CREATEDB`
+  and no other right; any other existing role is left as it is. On a
+  Homebrew cluster the OS user is still the bootstrap superuser initdb
+  made. No password material is in the repository.
 - **Least-privilege agents** — each agent's tool allowlist is frozen at spawn
   time; high-impact actions require explicit user approval.
 - **Owner queue approvals** — an owner answer or owner message counts as

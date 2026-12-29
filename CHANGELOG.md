@@ -14,12 +14,26 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Added
 
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
-  order of arrival and ask who holds it; agents can read the folder that records
+  line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
   `--max-wait` counts from the end of the first try, however long that took.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.
+- `scripts/ga-wait.sh run heavy -- <command>` starts a heavy command once the
+  machine has room and one of its heavy slots is free: one slot for every five
+  processor cores, at least one. The command reads in `GA_HEAVY_JOBS` how many
+  jobs it may run side by side. A wait of nine minutes, the default for every
+  form, ends with status 75 and nothing started.
+- Calls that wait in `scripts/ga-wait.sh` go by your order of projects, then by
+  arrival: `project_order` in the `[load_limit]` table of `config.toml` names the
+  projects by words in their folders' paths. `heavy_slots` there sets how many
+  heavy commands run at once, and `ga-wait.sh list` shows every holder and every
+  waiting call in the order they will be served.
+- `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
+  join a target and each other without a conflict and proposes the set that
+  fits; `join` merges that set in a new worktree on a new branch. A project
+  names in `.ga-bundle` the files whose conflicts it may settle.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -27,7 +41,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and ends after a day.
   An agent that a restart cut off no longer counts as live, there or in the note
   at a main-session commit. The limits are the new `[load_limit]` table of
-  `config.toml`; nothing is held or refused.
+  `config.toml`; the script itself holds nothing back, but a heavy command of
+  `scripts/ga-wait.sh` waits while the machine is full or under strain by them.
+- A machine with memory in use at or over `memory_full_percent` of
+  `[load_limit]`, or with memory pressure or heat that its `signs` count, refuses
+  a new agent that builds and a workflow submission, with the reason and when to
+  try again; an agent that only reads still starts, and a missing reading refuses
+  nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
+  turns this off.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -150,6 +171,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The test runner `scripts/run-bats-parallel.sh` waits for a heavy slot of
+  `scripts/ga-wait.sh`, an hour at most, and runs as many jobs side by side as
+  `GA_HEAVY_JOBS` says, so the other cores stay free. When no slot comes free it
+  ends with status 17 and no test has run; it ends with 17 as well when the run
+  in the slot was cut short or its own status is not the one the helper passed
+  on. Without the helper it starts at once and says so; without that count it
+  uses every core.
+- The self-improvement apply step stops at once when the test suite gave no
+  verdict, and names an unusable tool, a missing heavy slot or a lost status as
+  the reason. Such a run counts neither as a failed suite nor as a passed one.
 - Relay limits are higher, the same for every session: 60 copies from one session, 20 to one peer and 120 on the whole Mac in a rolling hour, up from 10, 5 and 30. Relays that follow one another with no owner answer in between are refused after the 24th, up from the third.
 - The self-improvement daemon's log lines name the step they come from: a
   refused or repaired diff reads `DIFF GATE` (or `normalization`), the
@@ -427,6 +458,41 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A diagram stays drawn in the monitor's document viewer when an edit of the open
+  document leaves it alone.
+- An agent-file improvement whose apply is stopped in the middle is undone byte
+  for byte, by the stopped run itself or by the next one, before anything else is
+  applied; it is never counted as applied. When the file cannot be put back
+  safely, or the log cannot take the record of an apply that did finish, the run
+  stops with exit 31, changes nothing and names what to do.
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
+- An update that stopped after its first file swap is finished by the next
+  `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
+  and build steps run even when no file differs any more. A dashboard update that
+  stops before its download, on a missing tool or a held lock, shows as failed at
+  once.
+- The two checks before a builder starts, and the one that compares an edit with the
+  plan's file list, agree on what names a plan: `plan` has to begin a word of the
+  page's name, so `workplan.html` is no plan. A `[SCOPE]` that lists a hook, rule,
+  agent or autoagent folder, or a `settings*.json` file, asks for a deep review
+  wherever the folder or file stands in its path. The note on a judging agent's
+  `model` option reads the call's own options where they are written directly in the
+  call, not a field of a schema or of other data written in them.
+- Every turn that starts within the part of the transcript the stop hook reads
+  reaches the cost table, also when two ended before one stop. Such a turn is
+  dated and priced at the day it ended. An earlier turn whose time stamp is
+  older than the session's transcript file is taken for a forked session's copy
+  of its parent's turn and is not counted again. Where the file system reports
+  no creation time, such a copy is counted twice.
+- When an update and your own edit each add a paragraph at the same place in an
+  agent file, both can stay, each a paragraph of its own. Blank lines, rule lines
+  and code fences are judged by the place they hold, not as text added twice; a
+  sentence both sides added is still kept once.
 - Adding or deleting an agent works on an install that is not a git repository.
   The git stage and the manifest step are skipped there, and the command and its
   dry run each name both.
@@ -506,6 +572,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay you redacted no longer offers `Redact text` when you
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
+- On the Queue page, a relay to several sessions names every recipient and counts
+  how many received it while a copy is still on its way. Its open sheet stays
+  open when one of them receives it, and a reload of the page opens it again.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
@@ -1023,6 +1092,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow judges all pages of the tagged commit's CI results
   together: the newest run of the required check has to be green, and a page it
   cannot read stops the release.
+- A pre-release never becomes the latest release: the release workflow marks a
+  `vN.N.N-<suffix>` tag as a pre-release and stops at a tag that is neither that
+  nor a plain `vN.N.N`. It publishes only while the tag still names the commit it
+  built, and drafts only when GitHub says the tag has no release. It waits up to
+  an hour for the required check of the tagged commit, a run that has not started
+  yet included, and counts only the check GitHub Actions sent. The retired-file
+  map comes from the last earlier version whose release has a manifest.
 - The nightly self-improvement cycle keeps a rotated spawn log until the record
   of its close is stored and closes it on the next run otherwise, puts its
   signing key in place only when the whole key is written, and counts the weeks
@@ -1034,6 +1110,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   failed run takes no place among the 14 kept dumps. The nightly log rotation
   keeps the lines written while it copies and compresses a log, and deletes only
   its own old archives, never another `.gz` in the log folder.
+- `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
+  applied-log line carries, and only while that proposal is pending. The day in
+  the log file's name serves only lines without an id and a cycle date.
 
 ### Fixed
 
@@ -1131,6 +1210,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   reads file names and lines as bytes, whatever the locale. It uses this machine's
   host name as a pattern only from six characters on; a shorter one is skipped
   with a note.
+- `scripts/pii-scan.sh` ends with exit status 2 and no clean result when it could
+  not read a file, a folder or the history. A history hit prints the short hash
+  of the commit only. Grep options, `CDPATH` and git repository variables in the
+  caller's environment do not change the result. A name that is not ASCII is
+  searched in both Unicode forms, an accented letter as one character and as
+  letter and accent; for such a name the scan needs `python3`.
 - An agent's Bash command that can print an environment, or the arguments of
   processes not picked by number, is refused before it runs, and the refusal
   says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
@@ -1143,6 +1228,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   The viewer also ends a value where the browser ends it (comments, decimal
   points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
   a value and comes out as a rule for the whole page.
+- A stored document's utility classes style the document alone in the monitor's
+  viewer: every rule written for them is tied to the document's body, the
+  keyframes of an animation class give way to the page's own of that name, and a
+  bracket variant counts when it is a condition or when it starts or ends at its
+  own element (`[&_p]:`, `[.open_&]:`, `min-[900px]:`).
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
@@ -1156,6 +1246,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   only when the file has the recorded sha256. Another script under that
   address, a failed download, and a machine with no `shasum` or `sha256sum`
   install the version-pinned npm package instead, and the step says why.
+- `glass-atrium bootstrap` shows a line marked `WARN:` as a warning whatever
+  the status of its step: that the claude CLI's install script was not run,
+  that a PostgreSQL role still may not create databases, and that other local
+  users can log in to PostgreSQL without a password. SECURITY.md names the kept
+  `postgresql.auto.conf` and the `CREATEDB` grant, and the note on PostgreSQL 14
+  says that its support has ended.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
