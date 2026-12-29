@@ -173,7 +173,7 @@ is_reported() { [[ "$(<"${ACCOUNT_HOME}/out")" =~ ^"host check $1 on 2.1.355 (ru
 # is_kept <result> <reason> → the count holds run 1 and this end of it, the reason as its words, and nothing more
 is_kept() {
   local words='([a-z -]+)'
-  [[ "$(<"${DATA}/host-check-starts")" =~ ^"1 $(date +%F) 2.1.355"$'\n'"1 $1 "[0-9]+" "${words}$ ]] || return 1
+  [[ "$(cat "${DATA}/host-check-starts" 2>/dev/null)" =~ ^"1 $(date +%F) 2.1.355"$'\n'"1 $1 "[0-9]+" "${words}$ ]] || return 1
   [[ "$(ask_library 'get_reason $1' "${BASH_REMATCH[1]}")" =~ ^$2$ ]]
 }
 
