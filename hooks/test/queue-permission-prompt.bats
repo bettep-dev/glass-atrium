@@ -159,6 +159,11 @@ get_host_limit() {
   grep -F queue-permission-prompt.sh "${GA}/lib/ga-env.sh" | sed -n 's/.*timeout[^0-9]*\([0-9]*\)}.*/\1/p' | sort -n | head -n 1
 }
 
+# → the seconds without a sign of life after which the hook ends itself
+get_step_limit() {
+  sed -n 's/^ *my [$]limit = \([0-9]*\);$/\1/p' "${GA}/${HOOK}"
+}
+
 # <event> [environment entry…] → the hook as the host starts it: the bound command, an absolute path, through a shell
 run_hook() {
   run --separate-stderr env "${@:2}" /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'" <<<"$1"
@@ -1121,7 +1126,8 @@ put_clock() {
 # start_answering, with a hold of a minute at most → a hook that never lets go fails its row
 start_bounded() {
   start_answering
-  set_hook_text HOLD_MAX_S=42900 HOLD_MAX_S=60
+  # shellcheck disable=SC2016  # the text of the hook
+  set_hook_text 'HOLD_MAX_S=$((HOST_LIMIT_S - 300))' HOLD_MAX_S=60
 }
 
 # start_bounded, with short pauses, and the asks, the collect and the clock of the hold in the row's hands
@@ -1502,23 +1508,25 @@ ROWS
 }
 
 @test "with the pauses and the clock of the system, the asks keep their pace and the clock tells the time between them" {
-  local clock="${BATS_TEST_TMPDIR}/clock.log" pace first last
+  local clock="${BATS_TEST_TMPDIR}/clock.log" pace first last limit
+  limit="$(get_step_limit)"
   start_bounded || return 1
   put_clock real
   set_hook_text "${CLOCK_CALL}" "${BATS_TEST_TMPDIR}/clock" || return 1
   pace="$(sed -n 's/^readonly ASK_PACE_S=//p' "${ROOT}/${HOOK}")"
-  start_held_stub claim 'held;gone'
+  start_held_stub claim 'held;held;held;gone'
   run_hook "$(build_event Bash '{"command":"make"}')"
-  assert_silent "two asks" || return 1
-  assert_asked "two asks" 2 || return 1
-  [[ "$(grep -cE '^[1-9][0-9]* [0-9]+$' "${clock}")" -eq 3 && "$(wc -l <"${clock}")" -eq 3 ]] || {
+  assert_silent "four asks" || return 1
+  assert_asked "four asks" 4 || return 1
+  [[ "$(grep -cE '^[1-9][0-9]* [0-9]+$' "${clock}")" -eq 5 && "$(wc -l <"${clock}")" -eq 5 ]] || {
     cat "${clock}"
     return 1
   }
   IFS=' ' read -r first _ <"${clock}"
   IFS=' ' read -r last _ <<<"$(tail -n 1 "${clock}")"
-  ((pace > 0 && last - first >= 2 * pace)) || {
-    echo "a pace of ${pace} s, and the clock says"
+  # past the limit on one step → each step of a hold starts it anew
+  ((pace > 0 && last - first >= 4 * pace && last - first > limit)) || {
+    echo "a pace of ${pace} s, a step of at most ${limit} s, and the clock says"
     cat "${clock}"
     return 1
   }
@@ -1557,6 +1565,81 @@ queue_open_held_call|held|0
 ask_monitor|held|4
 collect_monitor|answered|1
 ROWS
+}
+
+# <n> → the copy of start_holding with that limit on a step in seconds, and HANG a program that never ends and notes its number
+start_hanging() {
+  HANG="${BATS_TEST_TMPDIR}/hang"
+  start_holding || return 1
+  printf '#!/bin/bash\necho "$$" >>%q\nexec /bin/sleep 60\n' "${HANG}.pids" >"${HANG}"
+  chmod +x "${HANG}"
+  # shellcheck disable=SC2016  # a variable of perl
+  set_hook_text 'my $limit = 10;' "my \$limit = $1;"
+}
+
+@test "a load that never ends, and any step without a deadline behind it, ends the hook at its own limit, and nothing it started runs on" {
+  local name file old new pid
+  start_hanging 3 || return 1
+  while IFS='|' read -r name file old new; do
+    cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
+    if [[ -n "${old}" ]]; then
+      set_copy_text "${file}" "${old/TMP/${BATS_TEST_TMPDIR}}" "${new/HANG/${HANG}}" || return 1
+    else
+      printf '%s\n' "${new/HANG/${HANG}}" >>"${ROOT}/${file}"
+    fi
+    : >"${HANG}.pids"
+    start_held_stub claim held
+    SECONDS=0
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
+    assert_silent "${name}" || return 1
+    assert_within "${name}" 20 || return 1
+    [[ -s "${HANG}.pids" ]] || {
+      echo "${name}: nothing hung"
+      return 1
+    }
+    while IFS= read -r pid; do
+      ! kill -0 "${pid}" 2>/dev/null || {
+        echo "${name}: ${pid} runs on"
+        return 1
+      }
+    done <"${HANG}.pids"
+  done <<'ROWS'
+a load|hooks/lib/session-kind.sh||HANG
+the last load|hooks/lib/permission-answer.sh||HANG
+a program inside a load|hooks/lib/permission-answer.sh|/usr/bin/uname -s|HANG
+the digest of the call|hooks/queue-permission-prompt.sh|get_answer_settings_digest|HANG
+the clock|hooks/queue-permission-prompt.sh|TMP/clock|HANG
+a pause|hooks/queue-permission-prompt.sh|TMP/pause|HANG
+the look at the session's process|hooks/queue-permission-prompt.sh|/bin/ps -o stat=|HANG
+ROWS
+}
+
+@test "a list of the processes that never comes keeps no prompt either: the hook is killed for it" {
+  local pid
+  start_hanging 3 || return 1
+  set_hook_text /bin/ps "${HANG}" || return 1
+  start_held_stub claim held
+  SECONDS=0
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  while IFS= read -r pid; do kill "${pid}" 2>/dev/null || true; done <"${HANG}.pids"
+  [[ "${status}" -eq 137 && -z "${output}" && -z "${stderr}" ]] || {
+    echo "exit ${status}, stdout '${output}', stderr '${stderr}'"
+    return 1
+  }
+  assert_within "no list" 20
+}
+
+@test "the hook's limit on a step outlasts its own deadlines, and is no longer than the host's on the events that hold nothing" {
+  local limit report ask
+  limit="$(get_step_limit)"
+  report="$(sed -n 's/^readonly REPORT_DEADLINE_S=//p' "${GA}/${HOOK}")"
+  ask="$(sed -n 's/^readonly ASK_PACE_S=//p' "${GA}/${HOOK}")"
+  # the longest way between two signs of life: behind an ask a pause may still run, and ahead of the opening stands the report
+  ((report > 0 && ask > 0 && limit > report + ask && limit <= $(get_host_limit))) || {
+    echo "limit ${limit}, report ${report}, ask ${ask}, host $(get_host_limit)"
+    return 1
+  }
 }
 
 # A child of its own notes what the program beside it is handed: of the environment names alone, never a value. The names a row
@@ -1608,13 +1691,14 @@ NOTER
 }
 
 @test "once the host ends the hook, nobody asks about the call any more" {
-  local out="${BATS_TEST_TMPDIR}/out" event="${BATS_TEST_TMPDIR}/event" hook count
+  local out="${BATS_TEST_TMPDIR}/out" event="${BATS_TEST_TMPDIR}/event" hook count children pid
   start_holding || return 1
   start_held_stub claim held
   build_event Bash '{"command":"make"}' >"${event}"
   "${ROOT}/${HOOK}" <"${event}" >"${out}" 2>&1 3>&- &
   hook=$!
   await_requests 4
+  children="$(pgrep -P "${hook}")"
   kill -TERM "${hook}"
   await_exit "${hook}"
   # the question under way when the hook ended
@@ -1625,6 +1709,14 @@ NOTER
     echo "status ${AWAITED_STATUS}, ${count} requests, then $(request_count); printed: $(cat "${out}")"
     return 1
   }
+  # its limiter among them
+  [[ -n "${children}" ]] || return 1
+  while IFS= read -r pid; do
+    ! kill -0 "${pid}" 2>/dev/null || {
+      echo "${pid}, a child of the hook, runs on"
+      return 1
+    }
+  done <<<"${children}"
 }
 
 # <file> <start-up file> <folder of planted programs> <home> → each planted thing in its place; the file names those that ran

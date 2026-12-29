@@ -35,15 +35,51 @@ put_install() {
   cp "${GA}"/lib/*.sh "${TREE}/lib/"
 }
 
+# → every file read out of the permission hook alone, a path below the install's root on each line
+get_hook_files() {
+  python3 -I "${FOLLOW}" "${TREE}" runs "${HOOK}" "${PRINTED[@]}"
+}
+
 # → LIVE holds every file the two guards have to hold, a path below the install's root on each line
 set_live() {
   local followed loader
-  LIVE="$(python3 -I "${FOLLOW}" "${TREE}" runs "${HOOK}" "${PRINTED[@]}")" || return 1
+  LIVE="$(get_hook_files)" || return 1
   for loader in "${LOADERS[@]}"; do
     followed="$(python3 -I "${FOLLOW}" "${TREE}" loads "${loader}")" || return 1
     LIVE+=$'\n'"${followed}"
   done
   LIVE="$(LC_ALL=C sort -u <<<"${LIVE}")"
+}
+
+# Each shell file of the tree notes its own load in LOADS, on its second line.
+put_notes() {
+  local file
+  LOADS="${BATS_TEST_TMPDIR}/loads"
+  for file in "${TREE}"/glass-atrium "${TREE}"/{hooks,hooks/lib,lib,scripts/lib}/*.sh; do
+    {
+      head -n 1 "${file}"
+      printf "printf '%%s\\\\n' '%s' >>'%s'\n" "${file#"${TREE}/"}" "${LOADS}"
+      tail -n +2 "${file}"
+    } >"${BATS_TEST_TMPDIR}/noting"
+    cp "${BATS_TEST_TMPDIR}/noting" "${file}"
+  done
+}
+
+# <followed files> <file>… → fails unless each of those files was loaded, and nothing that was not followed
+assert_loads_followed() {
+  local followed="$1" file missed
+  shift
+  for file in "$@"; do
+    grep -qx "${file}" "${LOADS}" || {
+      echo "not loaded: ${file}"
+      return 1
+    }
+  done
+  missed="$(LC_ALL=C sort -u "${LOADS}" | LC_ALL=C comm -23 - <(printf '%s\n' "${followed}"))"
+  [[ -z "${missed}" ]] || {
+    echo "loaded, and not followed: ${missed}"
+    return 1
+  }
 }
 
 # <file> → 0 when the file tools of an agent are refused on it
@@ -100,20 +136,24 @@ run_command() {
   }
 }
 
-@test "the files that a real run of the hook, of the command and of the guards loads are all among the followed ones" {
-  local bindings="${BATS_TEST_TMPDIR}/bindings" call file last loads="${BATS_TEST_TMPDIR}/loads" missed
+# The command loads some of the same files: only the hook's own followed set tells whether one of its loads was missed.
+@test "with answer settings to read, a real run of the permission hook loads nothing that was not read out of the hook alone" {
+  local followed settings="${BATS_TEST_TMPDIR}/settings"
+  put_install
+  followed="$(get_hook_files)"
+  put_notes
+  # not the switched-off form → the hook loads the settings' reader
+  : >"${settings}"
+  SETTINGS="${settings}" perl -pi -e 's{^(readonly ANSWER_FILE=).*}{$1$ENV{SETTINGS}}' "${TREE}/${HOOK}"
+  /bin/bash -p "${TREE}/${HOOK}" </dev/null
+  assert_loads_followed "${followed}" hooks/lib/permission-answer.sh scripts/lib/{atrium-config,path-guard,queue-session}.sh
+}
+
+@test "the files that a real run of the command and of the guards loads are all among the followed ones" {
+  local bindings="${BATS_TEST_TMPDIR}/bindings" call
   put_install
   set_live
-  # each file of the tree notes its own load on its second line
-  for file in "${TREE}"/glass-atrium "${TREE}"/{hooks,hooks/lib,lib,scripts/lib}/*.sh; do
-    {
-      head -n 1 "${file}"
-      printf "printf '%%s\\\\n' '%s' >>'%s'\n" "${file#"${TREE}/"}" "${loads}"
-      tail -n +2 "${file}"
-    } >"${BATS_TEST_TMPDIR}/noting"
-    cp "${BATS_TEST_TMPDIR}/noting" "${file}"
-  done
-  /bin/bash -p "${TREE}/${HOOK}" </dev/null
+  put_notes
   # an unknown act ends the command at its usage, with everything loaded
   GA_ROOT="${TREE}" run bash "${TREE}/glass-atrium" queue-answer "no act"
   [[ "${status}" -eq 2 ]] || {
@@ -131,19 +171,8 @@ run_command() {
       return 1
     }
   done
-  # the load each of them makes last; the hook's reader of the answer settings comes only with settings to read
-  for last in scripts/lib/queue-session.sh lib/ga-queue-answer.sh hooks/lib/hook-dispatch.sh hooks/lib/hook-utils.sh \
-    hooks/lib/pipe-drain.sh; do
-    grep -qx "${last}" "${loads}" || {
-      echo "not loaded: ${last}"
-      return 1
-    }
-  done
-  missed="$(LC_ALL=C sort -u "${loads}" | LC_ALL=C comm -23 - <(printf '%s\n' "${LIVE}"))"
-  [[ -z "${missed}" ]] || {
-    echo "loaded, and not followed: ${missed}"
-    return 1
-  }
+  # the load each of them makes last
+  assert_loads_followed "${LIVE}" lib/ga-queue-answer.sh hooks/lib/{hook-dispatch,hook-utils,pipe-drain}.sh
 }
 
 @test "a load is followed in each spelling of its file's name, and through other files" {

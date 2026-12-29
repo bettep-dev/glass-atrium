@@ -24,6 +24,31 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
   # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
   [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
+  # The limit on each step of this hook, as the host's own is longer than the longest hold: without a sign of life (run_step)
+  # for so many seconds everything the hook started is killed, the hook ends with 0, and the question opens at the terminal.
+  # A hook that does not end even then is killed itself. The load above is not under this limit: nothing may stand ahead of
+  # that line (hooks/test/hook-entry-env-drop.bats).
+  # shellcheck disable=SC2016  # variables of perl
+  /usr/bin/env -i /usr/bin/perl -e '
+    my $limit = 10;
+    my ($hook, $is_alive) = (shift, 1);
+    $SIG{URG} = sub { $is_alive = 1 };
+    while ($is_alive) { $is_alive = 0; sleep $limit }
+    $SIG{ALRM} = sub { die };
+    for my $signal ("ALRM", "KILL") {
+      my %parent;
+      # the program that hangs may be ps → without its list the hook alone
+      eval { alarm 2; %parent = map { split } qx(/bin/ps -axo pid=,ppid=); alarm 0 };
+      my @tree = ($hook);
+      for (my $at = 0; $at < @tree; $at++) { push @tree, grep { $_ != $$ && $parent{$_} == $tree[$at] } keys %parent }
+      # the number of a hook that is gone may be the number of another program
+      getppid == $hook or exit;
+      kill $signal => shift @tree;
+      kill KILL => @tree;
+      sleep 1 }' "$$" &
+  readonly LIMITER=$!
+  trap 'kill "${LIMITER}" || true; exit 0' EXIT ALRM
+
   # a local takes the export mark of an inherited name → the call and its report would stand in every child's environment
   unset -v message event report held_call claim
 
@@ -58,9 +83,11 @@ readonly CALL_MAX_BYTES=1048576
 readonly ANSWER_FILE=/private/etc/glass-atrium/answer-settings
 # where the host reads an administrator's settings on macOS and on Linux
 readonly MANAGED_FOLDERS=('/Library/Application Support/ClaudeCode' /etc/claude-code)
-# The longest hold a host was seen to wait out is twelve hours; the five minutes less are for this hook's steps ahead of the
-# hold and for its last questions.
-readonly HOLD_MAX_S=42900
+# where the host ends this hook on a prompt: lib/ga-env.sh → EXPECTED_HOOK_BINDING_OPTIONS; test/hook-bindings-complete.bats
+# compares the two. No host was seen to wait out a hold longer than these twelve hours.
+readonly HOST_LIMIT_S=43200
+# the longest hold; the five minutes less are for this hook's steps ahead of it and for its last questions
+readonly HOLD_MAX_S=$((HOST_LIMIT_S - 300))
 # From one ask to the next, however long each takes, and the most any question may take. No shorter than the monitor's
 # CONFIRM_MS (HELD_CALL_LIMIT) → the first ask already hears that an agent in the background was let go, whose prompt opens
 # only after this hook.
@@ -398,6 +425,13 @@ hold_call() {
   [[ "${is_denied}" == yes ]]
 }
 
+# <seconds> <command…> → run_with_deadline, behind a sign of life: a hold may last for hours, none of its steps longer than
+# LIMITER allows
+run_step() {
+  kill -URG "${LIMITER}" || true
+  run_with_deadline "$@"
+}
+
 # [reason] → the report in hold_call's `report` goes out, and is owed no more. Its mark is gone → the end was told, and a
 # report behind it would raise a prompt that is over. In a shell of its own → the pause under way stays the last job of the
 # hook's, the one its wait names.
@@ -405,7 +439,7 @@ send_owed() {
   [[ -n "${report}" ]] || return 0
   if [[ -z "${mark}" || -f "${mark}" ]]; then
     # shellcheck disable=SC2310  # a report cut off or refused decides nothing
-    (run_with_deadline "${REPORT_DEADLINE_S}" send_opened "${report}" "${mark}" "${1:-}") || true
+    (run_step "${REPORT_DEADLINE_S}" send_opened "${report}" "${mark}" "${1:-}") || true
   fi
   report=""
 }
@@ -429,7 +463,7 @@ await_deny() {
   # shellcheck disable=SC2310  # without a digest nothing is held
   digest="$(printf '%s' "${message}" | get_answer_settings_digest)" || return 1
   # shellcheck disable=SC2310  # the status is judged below
-  claim="$(printf '%s' "${message}" | run_with_deadline "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || status=$?
+  claim="$(printf '%s' "${message}" | run_step "${ASK_PACE_S}" queue_open_held_call "$1" "${digest}")" || status=$?
   case "${status} ${claim}" in
     '2 full') send_owed held_calls_full ;;
     '2 off') send_owed answering_off ;;
@@ -439,7 +473,7 @@ await_deny() {
   # shellcheck disable=SC2310  # the status is the verdict
   await_answer "$1" "${claim}" "${clock}" || return 1
   # asked once, as the monitor hands a deny out once → after a lost or unclear reply the question stays at the terminal
-  run_with_deadline "${ASK_PACE_S}" queue_collect_held_call "$1" "${claim}" "${digest}"
+  run_step "${ASK_PACE_S}" queue_collect_held_call "$1" "${claim}" "${digest}"
 }
 
 # <port> <claim> <the clock at the start> → 0 once an answer waits at the monitor; 1 when the hold ended without one: let go,
@@ -454,7 +488,7 @@ await_answer() {
     /bin/sleep "${ASK_PACE_S}" &
     status=0
     # shellcheck disable=SC2310  # the status is judged below
-    state="$(run_with_deadline "${ASK_PACE_S}" queue_ask_held_call "$1" "$2")" || status=$?
+    state="$(run_step "${ASK_PACE_S}" queue_ask_held_call "$1" "$2")" || status=$?
     report_agent "${state}" "${asks}"
     clock="$(get_clock)"
     # shellcheck disable=SC2310  # the status is the verdict; both stand between an answer and its use
@@ -472,7 +506,8 @@ await_answer() {
 }
 
 # → 0 while the session's process runs: past its end nobody takes a deny, and the hook would hold a place at the monitor for
-# hours. One that ended stays listed until its parent has seen it. Asked every round → no other process gets the number unseen.
+# hours. One that ended stays listed until its parent has seen it. Asked every round: a number the system gives out anew within
+# one round goes unnoticed, and the hold then ends at its other limits.
 is_host_running() {
   local state
   state="$(/bin/ps -o stat= -p "${CLAUDE_PID:-}")" || return 1
