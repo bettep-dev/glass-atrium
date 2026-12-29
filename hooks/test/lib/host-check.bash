@@ -122,11 +122,12 @@ assert_refused() {
   [ ! -e "${RUN}" ] && [ "$(cat "${DATA}/host-check-starts" 2>/dev/null)" = "${noted:+setup $(date +%F) ${noted}}" ] || { echo "${row}: something was left"; return 1; }
 }
 
-# start_check <mode of the stand-in> → the check, switched on, in the background, its number in `starter`
+# start_check <mode of the stand-in> → the check, switched on, in the background, its number in `starter`. Its caller
+# ignores the alarm, as GNU parallel does, and every program started from there inherits that.
 start_check() {
   set_switch
   printf '%s\n' "$1" >"${ACCOUNT_HOME}/mode"
-  /bin/bash -p "${CODE}/host-check.sh" >"${ACCOUNT_HOME}/out" 2>&1 3>&- &
+  (trap '' ALRM && exec /bin/bash -p "${CODE}/host-check.sh") >"${ACCOUNT_HOME}/out" 2>&1 3>&- &
   starter=$!
 }
 

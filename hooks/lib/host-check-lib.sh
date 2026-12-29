@@ -257,11 +257,13 @@ set_host() {
 }
 
 # run_bounded <program> [<argument>]... — with an end after CHECK_ANSWER_S that no program can put off, for all it started
-# too. Its exit status; 124 when the time was over, 125 when it could not run or a signal ended it.
+# too, also under a caller that ignores the alarm. Its exit status; 124 when the time was over, 125 when it could not run
+# or a signal ended it.
 run_bounded() {
   # shellcheck disable=SC2016  # perl's own variables
   /usr/bin/perl -MPOSIX=_exit -e '
     my $limit = shift;
+    $SIG{ALRM} = "DEFAULT";
     defined(my $program = fork) or exit 125;
     if (!$program) { setpgrp(0, 0); alarm $limit + 5; { no warnings; exec { $ARGV[0] } @ARGV } _exit(125) }
     setpgrp($program, $program);
