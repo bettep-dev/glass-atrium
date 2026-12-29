@@ -188,6 +188,14 @@ assert_requests() {
   }
 }
 
+# <row name> <seconds> → fails unless less than that went by since the row set SECONDS to 0
+assert_within() {
+  ((SECONDS < $2)) || {
+    echo "$1: ${SECONDS} s of $2"
+    return 1
+  }
+}
+
 # → the last report's body
 get_report() {
   jq -rs 'map(select(.path | startswith("/api/queue/permission-prompts"))) | last.body // empty' "${BATS_TEST_TMPDIR}/requests.log"
@@ -625,10 +633,7 @@ ROWS
       SECONDS=0
       run_hook "$(build_bound "${event}")"
       assert_silent "${name}, ${event}" || return 1
-      ((SECONDS < limit)) || {
-        echo "${name}, ${event}: ${SECONDS} s of ${limit}"
-        return 1
-      }
+      assert_within "${name}, ${event}" "${limit}" || return 1
       assert_requests "${name}, ${event}" "${count}" || return 1
     done
   done <<'ROWS'
@@ -651,10 +656,7 @@ ROWS
   SECONDS=0
   run_hook "$(build_event Bash '{"command":"make"}')"
   assert_silent "a step without an end" || return 1
-  ((SECONDS < $(get_host_limit))) || {
-    echo "${SECONDS} s"
-    return 1
-  }
+  assert_within "a step without an end" "$(get_host_limit)" || return 1
   assert_requests "a step without an end" 0
 }
 
@@ -793,15 +795,6 @@ ROWS
   assert_checked "the mode that asks" hold "${event}"
 }
 
-@test "a level that also names an allow comes to the same as the deny alone" {
-  start_answering
-  put_answer_settings deny-and-allow "${STUB_PORT}"
-  run_hook "$(build_event Bash '{"command":"make"}')"
-  assert_silent "deny and allow" || return 1
-  assert_verdict "deny and allow" hold || return 1
-  assert_requests "deny and allow" 2
-}
-
 @test "the hook looks for the settings where their reader does, and holds a call under every shared example that is on" {
   local settings half level _ rows=0
   [[ "$(sed -n 's/^readonly ANSWER_FILE=//p' "${GA}/${HOOK}")" == "$(sed -n 's/^readonly ANSWER_SETTINGS_FILE=//p' \
@@ -817,6 +810,7 @@ ROWS
     assert_silent "${settings}" || return 1
     assert_verdict "${settings}" hold || return 1
     rows=$((rows + 1))
+    assert_requests "${settings}" "$((rows * 2))" || return 1
   done <"${ANSWER_EXAMPLES}/examples.tsv"
   [[ "${rows}" -gt 1 ]] || {
     echo "no examples"
@@ -876,10 +870,7 @@ SWAP
     echo "the pipe was never put in place"
     return 1
   }
-  ((SECONDS < $(get_host_limit))) || {
-    echo "${SECONDS} s"
-    return 1
-  }
+  assert_within "a pipe for a half" "$(get_host_limit)" || return 1
   assert_verdict "a pipe for a half" none || return 1
   assert_requests "a pipe for a half" 1
 }
@@ -1279,10 +1270,7 @@ ROWS
     put_asks "${at}" "kill ${STUB_PID}"
     SECONDS=0
     run_hook "$(build_event Bash '{"command":"make"}')"
-    ((SECONDS < 30)) || {
-      echo "${name}: ${SECONDS} s"
-      return 1
-    }
+    assert_within "${name}" 30 || return 1
     assert_silent "${name}" || return 1
     assert_asked "${name}" "${heard}" || return 1
     assert_ask_count "${name}" "${asks}" || return 1
@@ -1473,10 +1461,7 @@ ROWS
     cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/scripts/lib/queue-session.sh"
     assert_silent "${name}" || return 1
     assert_ask_count "${name}" "${asks}" || return 1
-    ((SECONDS < 30)) || {
-      echo "${name}: ${SECONDS} s"
-      return 1
-    }
+    assert_within "${name}" 30 || return 1
   done <<'ROWS'
 queue_open_held_call|held|0
 ask_monitor|held|4
