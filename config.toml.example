@@ -159,7 +159,8 @@ scope_rules = "reference"
 
 [load_limit]
 # When this machine counts as free, busy, full or under strain. `machine-state.sh` in scripts/ shows the state,
-# its reason and the readings; nothing is held or refused by it. Read at every call: a change acts at once.
+# its reason and the readings. On a full machine, or one under strain, hooks/enforce-machine-load.sh refuses a new
+# agent that builds and a workflow submission. Read at every call: a change acts at once.
 # A value that is missing or out of range is the default shown here (hooks/lib/machine-state.sh →
 # machine_get_settings). Percents are whole numbers up to 100.
 #

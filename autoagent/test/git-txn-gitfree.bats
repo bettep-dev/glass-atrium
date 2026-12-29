@@ -116,6 +116,14 @@ _inode_of() {
   printf '%s\n' "${ino}"
 }
 
+# apply_to_body BODY — a target holding BODY, then one landed transaction into the shared backup dir.
+apply_to_body() {
+  printf '%s\n' "$1" >"${TARGET}"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]]
+}
+
 # ---------------------------------------------------------------------------
 # (1) success leaves the applied content, before-image captured
 # ---------------------------------------------------------------------------
@@ -483,6 +491,37 @@ SHIM
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]
   [ -f "${BACKUP_DIR}/probe.md.bak" ]
   cmp -s "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
+}
+
+# ---------------------------------------------------------------------------
+# (9a) a before-image an earlier transaction left there is never copied over
+# ---------------------------------------------------------------------------
+@test "a second transaction into the same backup dir uses an equal before-image again and never copies over another one" {
+  # equal bytes: the one image stands for both
+  apply_to_body '# First body'
+  apply_to_body '# First body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# First body' ]
+  [ ! -e "${BACKUP_DIR}/probe.md.bak.1" ]
+
+  # other bytes: each image keeps its own, the current one under the name every reader uses
+  apply_to_body '# Second body'
+  apply_to_body '# Third body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.1")" = '# First body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.2")" = '# Second body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Third body' ]
+  [ "${GIT_TXN_BEFORE_IMAGE}" = "${BACKUP_DIR}/probe.md.bak" ]
+}
+
+@test "BACKUP_CAPTURE_FAIL: an earlier before-image that cannot be set aside aborts before apply" {
+  mkdir -p -- "${BACKUP_DIR}"
+  printf '%s\n' '# Earlier body' >"${BACKUP_DIR}/probe.md.bak"
+  printf '%s\n' '#!/bin/sh' 'exit 1' >"${WORK}/bin/mv"
+  chmod +x "${WORK}/bin/mv"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_BACKUP_CAPTURE_FAIL}" ]
+  cmp -- "${PRISTINE}" "${TARGET}"
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Earlier body' ]
 }
 
 # ---------------------------------------------------------------------------
