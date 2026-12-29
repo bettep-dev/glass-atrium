@@ -437,6 +437,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An install records the agent registry and the three rosters it lays down as the
+  base of its first update, so that update keeps the names and values you changed,
+  takes the release's changes and drops what the release removed. An update of an
+  install that recorded no such base takes the release's values, keeps every name
+  only that install holds and says so, even where it declines the file; the update
+  after it is a full three-way merge.
 - An update that stopped after its first file swap is finished by the next
   `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
   and build steps run even when no file differs any more. A dashboard update that
