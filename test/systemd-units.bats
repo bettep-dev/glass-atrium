@@ -103,7 +103,9 @@ get_unit_environment() {
     NODE_TLS_REJECT_UNAUTHORIZED NODE_V8_COVERAGE
     OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
   )
-  for name in "${taken[@]}" DYLD_INSERT_LIBRARIES; do outside+=("${name}=/srv/outside"); done
+  for name in "${taken[@]}"; do outside+=("${name}=/srv/outside"); done
+  # The system's loader ends a process whose inserted library is not there, so this one is given a library that is.
+  outside+=(DYLD_INSERT_LIBRARIES=/usr/lib/libSystem.B.dylib)
   run env "${outside[@]}" bash "${RENDERER}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   expected="$({ printf '%s=given\n' "${given[@]}"; echo NODE_OPTIONS=; printf '%s taken away\n' "${taken[@]}"; } | sort)"

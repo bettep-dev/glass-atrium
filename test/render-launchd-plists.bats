@@ -122,6 +122,8 @@ get_plist_environment() {
     OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES SSLKEYLOGFILE
   )
   for name in "${empty[@]}" LD_PRELOAD; do outside+=("${name}=/srv/outside"); done
+  # The system's loader ends a process whose inserted library is not there, so this one is given a library that is.
+  outside+=(DYLD_INSERT_LIBRARIES=/usr/lib/libSystem.B.dylib)
   run env "${outside[@]}" GA_CONFIG_TOML="${FAKE_CONFIG}" GA_PLIST_OUT="${OUT}" "${REAL_RENDERER}"
   [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
   expected="$({ printf '%s=given\n' "${given[@]}"; printf '%s=\n' "${empty[@]}"; } | sort)"
