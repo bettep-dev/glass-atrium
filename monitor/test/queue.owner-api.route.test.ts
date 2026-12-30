@@ -1500,20 +1500,24 @@ describe("raise of a waiting call", () => {
 
   test("leaves one audit row with its lock, its entry and the page signal; a refused one leaves a row with the signal alone", async () => {
     const url = "/api/queue/owner/line/raise";
-    const statuses: number[] = [];
-    for (const since of [SINCE, "2026-12-29T05:11:00Z"]) {
-      const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN }, payload: { lock: "heavy", project: "harbor", since } });
-      statuses.push(response.statusCode);
-    }
-    assert.deepEqual(statuses, [200, 409]);
+    // a refused raise's row names no item, session or call, and neighbour suites press this route too → no neighbour runs meanwhile, and only later rows are read
+    await withQueueRowsExclusive(async () => {
+      const newest = await getPrisma().auditLog.aggregate({ _max: { id: true } });
+      const statuses: number[] = [];
+      for (const since of [SINCE, "2026-12-29T05:11:00Z"]) {
+        const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN }, payload: { lock: "heavy", project: "harbor", since } });
+        statuses.push(response.statusCode);
+      }
+      assert.deepEqual(statuses, [200, 409]);
 
-    const where = { actionKind: "queue-line.raise", eventTs: { gte: suiteStart } };
-    await getLandedAuditRows({ ...where, resultCode: { in: ["success", "blocked"] } }, 2);
-    const rows = await getPrisma().auditLog.findMany({ where, orderBy: { id: "asc" } });
-    assert.deepEqual(rows.map(({ actor, targetTable, resultCode, payload }) => [actor, targetTable, resultCode, payload]), [
-      ["monitor-web", "queue-line", "success", { method: "POST", route: url, status_code: 200, change: { lock: "heavy", entry: "0000000007-811", signal: "fetch_metadata" } }],
-      ["monitor-web", "queue-line", "blocked", { method: "POST", route: url, status_code: 409, change: { signal: "fetch_metadata" } }],
-    ]);
+      const where = { actionKind: "queue-line.raise", id: { gt: newest._max.id ?? 0n } };
+      await getLandedAuditRows({ ...where, resultCode: { in: ["success", "blocked"] } }, 2);
+      const rows = await getPrisma().auditLog.findMany({ where, orderBy: { id: "asc" } });
+      assert.deepEqual(rows.map(({ actor, targetTable, resultCode, payload }) => [actor, targetTable, resultCode, payload]), [
+        ["monitor-web", "queue-line", "success", { method: "POST", route: url, status_code: 200, change: { lock: "heavy", entry: "0000000007-811", signal: "fetch_metadata" } }],
+        ["monitor-web", "queue-line", "blocked", { method: "POST", route: url, status_code: 409, change: { signal: "fetch_metadata" } }],
+      ]);
+    });
   });
 });
 

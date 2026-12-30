@@ -33,7 +33,7 @@ export interface OwnerSessionRow extends SessionName {
   /** As shown to the owner (registry.ts → getShownState); the list order and the peers read take the stored one. */
   state: string;
   exitReason: string | null;
-  /** A wait poll arrived within the freshness window (delivery.ts → WAIT_FRESH_MS). */
+  /** Its ask is held, or a wait poll arrived within the freshness window (delivery.ts → isSessionWaiting). */
   isWaiting: boolean;
   /** Newest of the last register / probe and the last item asked. */
   lastActivityAt: string;

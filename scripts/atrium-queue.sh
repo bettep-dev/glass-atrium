@@ -24,6 +24,9 @@ source "${SCRIPT_DIR}/lib/queue-ops.sh"
 
 # the monitor's waiting-fact freshness window is two of these
 readonly WAIT_POLL_S=5
+# the longest an ask wishes to be held open; the monitor cuts a longer wish (pending-hold.ts → PENDING_HOLD.MAX_MS,
+# test-bound), and a hold cut short would be followed by a poll's pause
+readonly WAIT_HOLD_S=25
 readonly WAIT_BACKOFF_MAX_S=60
 readonly WAIT_MINUTES_DEFAULT=60
 # a background command was observed surviving 73 minutes; survival past that is unverified
@@ -52,12 +55,16 @@ readonly LISTEN_WAKE_LEAD='[ATRIUM-QUEUE] harness: this is the owner-queue wake,
 readonly LISTEN_REARM_LINE='the listener re-arms and nothing arrived for this session: end the turn with no other action'
 # set by listen_for_answers: every end but the wake exits 0
 is_listening=false
-listen_child=""
+# the child run_child waits for and the file its stdout goes to; the watcher of watch_owner
+child_pid=""
+CHILD_OUT=""
+watcher_pid=""
+# set by ask_monitor: 1 once an answer took the whole hold it wished for
+is_hold_whole=0
 listen_count=0
 # listen_count split "<owner> <relay> <notice>", read with it → the wake names each apart (queue_get_count_line)
 listen_counts="0 0 0"
 listen_set=""
-LISTEN_OUT=""
 main() {
   local cmd="${1:-}"
   (($# == 0)) || shift
@@ -142,8 +149,9 @@ fail_usage() {
   exit 64
 }
 
+# <exit code> <message> → the message on stderr, then the exit; subshell write → as in print_wake
 fail() {
-  printf 'atrium-queue: %s\n' "$2" >&2
+  (printf 'atrium-queue: %s\n' "$2") >&2 || true
   end_run "$1"
 }
 
@@ -337,10 +345,12 @@ wait_for_claims() {
   session_id="$(get_result queue_require_session_id)"
   set_wait_holder "${session_id}" ""
   take_wait_lock
-  trap drop_wait_lock EXIT
+  trap 'stop_child; drop_wait_lock' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  CHILD_OUT="$(mktemp)" || fail 1 "no scratch file for this wait's asks"
+  watch_owner
   body="$(jq -nc --arg sessionId "${session_id}" --argjson pid "${WAIT_OWNER%%|*}" '{$sessionId, $pid, wait: true}')"
   run_wait_loop "${body}" "${bound_s}" "${WAIT_OWNER%%|*}" "${WAIT_OWNER#*|}"
 }
@@ -431,8 +441,9 @@ drop_waits_mutex() {
   exec 9>&-
 }
 
-# <body> <bound s> <owner pid> <owner start> → never returns; failures back off up to WAIT_BACKOFF_MAX_S;
-# ATRIUM_QUEUE_WAIT_POLL_S, a test seam, overrides the poll
+# <body> <bound s> <owner pid> <owner start> → never returns; a whole empty hold is followed by the next ask at once, an
+# answer that came sooner by a poll's pause; failures back off up to WAIT_BACKOFF_MAX_S; ATRIUM_QUEUE_WAIT_POLL_S, a test
+# seam, overrides the poll
 run_wait_loop() {
   local body="$1" deadline=$((SECONDS + $2)) poll_s delay outcome
   poll_s="$(get_seam_s "${ATRIUM_QUEUE_WAIT_POLL_S:-}" "${WAIT_POLL_S}" "${SEAM_POSITIVE_SHAPE}")"
@@ -441,11 +452,12 @@ run_wait_loop() {
     check_wait_owner "$3" "$4"
     outcome=0
     # shellcheck disable=SC2310  # each outcome is branched on below
-    poll_wait "${body}" || outcome=$?
+    poll_wait "${body}" "$((deadline - SECONDS))" || outcome=$?
     ((outcome != 0)) || exit 0
     if ((outcome == 1)); then delay="$(get_backoff_s "${delay}")"; else delay="${poll_s}"; fi
     if ((SECONDS >= deadline)); then end_wait_at_bound "${outcome}"; fi
-    sleep "$((delay < deadline - SECONDS ? delay : deadline - SECONDS))"
+    ((outcome == 1 || is_hold_whole == 0)) || continue
+    run_child sleep "$((delay < deadline - SECONDS ? delay : deadline - SECONDS))"
   done
 }
 
@@ -465,27 +477,44 @@ check_wait_owner() {
   fail 5 "another wait took over this session — this one ends"
 }
 
-# <body> → 0 claimed and printed · 1 no reply or a 5xx · 3 nothing claimed; a refusal exits 2
+# <body> <seconds left of the wait> → 0 claimed and printed · 1 no reply or a 5xx · 3 nothing claimed; a refusal exits 2
 poll_wait() {
-  local body status=0 claims session_id
+  local route=/api/queue/pending body status=0 claims session_id
+  # shellcheck disable=SC2310  # no reply → the backoff outcome
+  ask_monitor "${route}" "$1" "$2" || return 1
   # shellcheck disable=SC2310  # each outcome is branched on below
-  body="$(queue_call_monitor POST /api/queue/pending "$1")" || status=$?
+  body="$(queue_get_reply_result "${route}" "$(<"${CHILD_OUT}")")" || status=$?
   if ((status == 2)); then fail_with 2 "${body}"; fi
   ((status == 0)) || return 1
   # shellcheck disable=SC2310  # a malformed reply → the named exit
   claims="$(queue_get_claims "${body}")" || fail 1 "the monitor's pending reply is malformed"
   [[ "${claims}" != '[]' ]] || return 3
-  print_claims "${claims}"
+  # shellcheck disable=SC2310  # subshell write → as in print_wake, and a failed one changes no exit
+  (print_claims "${claims}") || true
   session_id="$(queue_get_session_id)"
   queue_delete_announce_record "${session_id}"
   # shellcheck disable=SC2310  # a stamp left behind delays one ask; its status must not read as no reply
   queue_delete_nudge_stamp "${session_id}" || true
 }
 
+# <route> <body> <seconds left of the caller's time> → the reply in CHILD_OUT, is_hold_whole; non-zero with no reply. The
+# monitor may hold the ask while there is nothing to answer, no longer than the caller has left; the wish stands in the
+# query, which a monitor that does not hold never reads. The looks before and after a hold get the time of an ask
+# without one. ATRIUM_QUEUE_WAIT_HOLD_S, a test seam, overrides the hold
+ask_monitor() {
+  local asked="${SECONDS}" hold_s status=0
+  hold_s="$(get_seam_s "${ATRIUM_QUEUE_WAIT_HOLD_S:-}" "${WAIT_HOLD_S}" "${SEAM_POSITIVE_SHAPE}")"
+  if (($3 < hold_s)); then hold_s="$(($3 > 0 ? $3 : 0))"; fi
+  # shellcheck disable=SC2310  # the status is returned
+  run_child queue_send POST "$1" "$2" "$((hold_s + QUEUE_OPS_MAX_TIME_S))" application/json "holdS=${hold_s}" || status=$?
+  is_hold_whole="$((SECONDS - asked >= hold_s))"
+  return "${status}"
+}
+
 # <last poll outcome> → exits 1 on no reply, else 4 with the step by what polls once this wait ends (queue_get_poller):
 # its own lock goes first, since the reader counts this wait's record as a running wait
 end_wait_at_bound() {
-  local session_id poller
+  local session_id poller step='start the wait again'
   drop_wait_lock
   session_id="$(queue_get_session_id)"
   poller="$(queue_get_poller "${session_id}")"
@@ -493,12 +522,9 @@ end_wait_at_bound() {
     fail 1 "no reply from the monitor by the wait's bound — start no wait: this session's listener takes over at the turn's end"
   fi
   if (($1 == 1)); then fail 1 "no reply from the monitor by the wait's bound — start the wait again once"; fi
-  if [[ "${poller}" == listener ]]; then
-    printf "nothing arrived for this session within the bound — start no wait: this session's listener takes over at"
-    printf " the turn's end\n"
-  else
-    printf 'nothing arrived for this session within the bound — start the wait again\n'
-  fi
+  if [[ "${poller}" == listener ]]; then step="start no wait: this session's listener takes over at the turn's end"; fi
+  # subshell write → as in print_wake
+  (printf 'nothing arrived for this session within the bound — %s\n' "${step}") || true
   exit 4
 }
 
@@ -519,12 +545,13 @@ listen_for_answers() {
   queue_put_listening_mark "${session_id}" "${WAIT_OWNER}" 2>/dev/null || queue_warn "no listening mark could be written"
   trap stop_listening EXIT
   trap 'exit 0' HUP INT TERM
-  LISTEN_OUT="$(mktemp)" || fail 1 "no scratch file for the listener's polls"
+  CHILD_OUT="$(mktemp)" || fail 1 "no scratch file for the listener's polls"
+  watch_owner
   body="$(jq -nc --arg sessionId "${session_id}" --argjson pid "${WAIT_OWNER%%|*}" '{$sessionId, $pid}')"
   run_listen_loop "${session_id}" "${body}"
 }
 
-# <session id> <count body> → polls at the wait's interval until LISTEN_LIFETIME_S; ATRIUM_QUEUE_WAIT_POLL_S,
+# <session id> <count body> → polls with the wait's holds and pauses until LISTEN_LIFETIME_S; ATRIUM_QUEUE_WAIT_POLL_S,
 # ATRIUM_QUEUE_LISTEN_LIFETIME_S and ATRIUM_QUEUE_LISTEN_GRACE_S, test seams, override the three
 run_listen_loop() {
   local started="${SECONDS}" poll_s lifetime_s grace_s delay
@@ -535,9 +562,10 @@ run_listen_loop() {
   while ((SECONDS - started < lifetime_s)); do
     check_wait_owner "${WAIT_OWNER%%|*}" "${WAIT_OWNER#*|}"
     # shellcheck disable=SC2310  # no reply or a 5xx → the backoff, the announce state left as it was
-    if set_listen_count "$2" "$((SECONDS - started < grace_s))"; then
+    if set_listen_count "$2" "$((SECONDS - started < grace_s))" "$((started + lifetime_s - SECONDS))"; then
       delay="${poll_s}"
       if ((listen_count > 0)); then announce_if_due "$1" "${listen_count}" "${listen_set}"; else queue_delete_announce_record "$1"; fi
+      ((is_hold_whole == 0)) || continue
     else
       delay="$(get_backoff_s "${delay}")"
     fi
@@ -557,24 +585,52 @@ get_seam_s() {
   if [[ "$1" =~ $3 ]]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
 }
 
-# <command…> → runs it as this shell's waited child, its stdout into LISTEN_OUT → a signal ends it with the listener
+# <command…> → runs it as this shell's waited child, its stdout into CHILD_OUT → a trapped signal ends the wait for it at
+# once, and stop_child the child
 run_child() {
   local status=0
-  "$@" >"${LISTEN_OUT}" &
-  listen_child=$!
-  wait "${listen_child}" || status=$?
-  listen_child=""
+  "$@" >"${CHILD_OUT}" &
+  child_pid=$!
+  wait "${child_pid}" || status=$?
+  child_pid=""
   return "${status}"
 }
 
-# <count body> <1 while a refusal may be the register not yet landed> → listen_count and listen_set (0 for such a
-# refusal); 1 on no reply or a 5xx, both left as the last count read → the lifetime end's re-arm still names it; any
-# other refusal or an unreadable reply ends the listener with one stderr line
+# Ends this shell, by SIGUSR1, within a second of its owning Claude process → its held ask is cut off with it, and the
+# monitor claims nothing for a wait nobody reads. One process for as long as this shell lives, never past it; an owner it
+# may not signal (EPERM) counts as running
+watch_owner() {
+  trap 'end_run 4' USR1
+  # shellcheck disable=SC2016  # a perl program, not a shell expansion
+  perl -e 'my ($owner, $shell) = @ARGV; sleep 1 while getppid() == $shell && (kill(0, $owner) || $! == 1);
+    kill "USR1", $shell if getppid() == $shell' "${WAIT_OWNER%%|*}" "$$" </dev/null >/dev/null 2>&1 &
+  watcher_pid=$!
+}
+
+# ends the watcher, and the child with its own children, and removes the child's file
+stop_child() {
+  local helpers=""
+  if [[ -n "${child_pid}" ]]; then
+    # stopped ahead of the listing → it starts no curl the listing misses, which would hold its ask with no wait to read it
+    kill -STOP "${child_pid}" 2>/dev/null || true
+    helpers="$(pgrep -P "${child_pid}")" || helpers=""
+  fi
+  # shellcheck disable=SC2086  # an unset pid is no argument, and the last holds one pid per line
+  kill ${watcher_pid} ${child_pid} ${helpers} 2>/dev/null || true
+  # its own end is the first thing it meets → it never reports its children's on stderr
+  if [[ -n "${child_pid}" ]]; then kill -CONT "${child_pid}" 2>/dev/null || true; fi
+  # shellcheck disable=SC2310  # a refused path skips the delete
+  if ga_guard_path "${CHILD_OUT}"; then rm -f -- "${CHILD_OUT:?}"; fi
+}
+
+# <count body> <1 while a refusal may be the register not yet landed> <seconds left of the lifetime> → listen_count and
+# listen_set (0 for such a refusal); 1 on no reply or a 5xx, both left as the last count read → the lifetime end's re-arm
+# still names it; any other refusal or an unreadable reply ends the listener with one stderr line
 set_listen_count() {
   local route=/api/queue/pending/count reply code body status
   # shellcheck disable=SC2310  # no reply → the backoff outcome
-  run_child queue_send POST "${route}" "$1" "${QUEUE_OPS_MAX_TIME_S}" || return 1
-  reply="$(<"${LISTEN_OUT}")"
+  ask_monitor "${route}" "$1" "$3" || return 1
+  reply="$(<"${CHILD_OUT}")"
   code="$(queue_get_reply_code "${reply}")"
   if [[ "${code}" == 404 || "${code}" == 409 ]] && (($2 == 1)); then
     listen_count=0
@@ -668,15 +724,10 @@ print_wake() {
   (printf '%s\n' "${line}") >&2 || true
 }
 
-# EXIT trap of the listener: its poll child, its lock record and its scratch file go
+# EXIT trap of the listener: its child with its files and its lock record go
 stop_listening() {
-  if [[ -n "${listen_child}" ]]; then
-    pkill -P "${listen_child}" 2>/dev/null || true
-    kill "${listen_child}" 2>/dev/null || true
-  fi
+  stop_child
   drop_wait_lock
-  # shellcheck disable=SC2310  # a refused path skips the delete
-  if ga_guard_path "${LISTEN_OUT}"; then rm -f -- "${LISTEN_OUT:?}"; fi
 }
 
 register_session() {

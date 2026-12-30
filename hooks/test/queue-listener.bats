@@ -24,7 +24,7 @@ source "${BATS_TEST_DIRNAME}/lib/queue-monitor-stub.bash"
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the hook under test
   unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_JOB_DIR ATRIUM_MONITOR_PORT ATRIUM_QUEUE_WAIT_POLL_S \
-    ATRIUM_QUEUE_WAIT_BOUND_S ATRIUM_QUEUE_LISTEN_LIFETIME_S ATRIUM_QUEUE_LISTEN_GRACE_S
+    ATRIUM_QUEUE_WAIT_BOUND_S ATRIUM_QUEUE_WAIT_HOLD_S ATRIUM_QUEUE_LISTEN_LIFETIME_S ATRIUM_QUEUE_LISTEN_GRACE_S
   export GA_ROOT="${BATS_TEST_TMPDIR}/ga-root"
   export CLAUDE_CODE_ENTRYPOINT=cli
   export ATRIUM_QUEUE_WAIT_POLL_S=1 ATRIUM_QUEUE_LISTEN_LIFETIME_S=20
@@ -60,6 +60,11 @@ start_hook() {
   "${HOOK}" <"${BATS_TEST_TMPDIR}/payload" >"${BATS_TEST_TMPDIR}/$1.out" 2>"${BATS_TEST_TMPDIR}/$1.err" 3>&- &
   BG_PID=$!
   BG_PIDS="${BG_PIDS:-} ${BG_PID}"
+}
+
+# the count route's requests, whatever their query
+count_asks() {
+  jq -r '.path | split("?")[0] | select(. == "/api/queue/pending/count")' "${BATS_TEST_TMPDIR}/requests.log" | wc -l
 }
 
 lock_record() {
@@ -124,7 +129,7 @@ expected_rearm() {
     return 1
   }
   local paths bodies
-  paths="$(jq -r '.path' "${BATS_TEST_TMPDIR}/requests.log" | sort -u)"
+  paths="$(jq -r '.path | split("?")[0]' "${BATS_TEST_TMPDIR}/requests.log" | sort -u)"
   bodies="$(jq -r '.body' "${BATS_TEST_TMPDIR}/requests.log" | jq -Sc . | sort -u)"
   [[ "${paths}" == /api/queue/pending/count &&
     "${bodies}" == "$(jq -nSc --arg s "${SESSION_ID}" --argjson p "${CLAUDE_PID}" '{sessionId: $s, pid: $p}')" &&
@@ -144,6 +149,78 @@ expected_rearm() {
     echo "status=${status} out=${output} err=${stderr} requests=$(request_count) lock=$(lock_record)"
     return 1
   }
+}
+
+@test "an answer that arrives while the monitor holds the listener's ask wakes the session in that same ask" {
+  start_stub
+  # a poll, a hold and a lifetime past the ten seconds the test waits → none of their ends can bring the wake
+  export ATRIUM_QUEUE_WAIT_POLL_S=60 ATRIUM_QUEUE_WAIT_HOLD_S=60 ATRIUM_QUEUE_LISTEN_LIFETIME_S=60
+  set_reply '200 hold' '{"answeredWaiting":0,"items":[]}'
+  start_hook listener
+  await_requests 1
+  set_reply 200 '{"answeredWaiting":1}'
+  await_exit "${BG_PID}"
+  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_wake 1)" && "$(request_count)" == 1 ]] || {
+    echo "status=${AWAITED_STATUS} requests=$(request_count) $(cat "${BATS_TEST_TMPDIR}/listener.err")"
+    return 1
+  }
+}
+
+@test "the listener asks again with no pause after each whole empty hold, and no hold is longer than its lifetime leaves" {
+  start_stub
+  # a pause of one poll would leave room for one ask; the lifetime is no whole number of holds
+  export ATRIUM_QUEUE_WAIT_POLL_S=60 ATRIUM_QUEUE_WAIT_HOLD_S=2 ATRIUM_QUEUE_LISTEN_LIFETIME_S=7
+  set_reply '200 hold' '{"answeredWaiting":0,"items":[]}'
+  start_hook listener
+  await_exit "${BG_PID}"
+  local is_kept
+  # whole seconds on the listener's side → a second of play
+  is_kept="$(jq -s '.[0].at as $start | length >= 3
+    and all(.[]; (.path | capture("holdS=(?<s>[0-9]+)$").s | tonumber) as $hold | $hold <= 2 and .at - $start + $hold <= 8)' \
+    "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_rearm)" && "${is_kept}" == true ]] || {
+    echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/listener.err")"
+    jq -c '[.at, .path]' "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+}
+
+@test "a monitor that answers the listener's wish for a hold at once with nothing is asked once per poll" {
+  start_stub
+  export ATRIUM_QUEUE_LISTEN_LIFETIME_S=5
+  run_hook
+  # one ask at the start and one per passed poll
+  [[ "${status}" -eq 2 && "${stderr}" == "$(expected_rearm)" ]] && (($(request_count) >= 2 && $(request_count) <= 5)) || {
+    echo "status=${status} requests=$(request_count) err=${stderr}"
+    return 1
+  }
+}
+
+@test "a signal and the end of the owning Claude process each end the listener during a hold, silently and with its ask cut off" {
+  start_stub
+  export ATRIUM_QUEUE_WAIT_HOLD_S=60 ATRIUM_QUEUE_LISTEN_LIFETIME_S=60
+  set_reply '200 hold' '{"answeredWaiting":0,"items":[]}'
+  local row asked=0
+  for row in signal owner-gone; do
+    start_owner
+    start_hook "${row}"
+    asked=$((asked + 1))
+    await_requests "${asked}"
+    if [[ "${row}" == signal ]]; then kill -TERM "${BG_PID}"; else kill "${OWNER_PID}"; fi
+    await_exit "${BG_PID}"
+    poll_until 100 has_cut_asks "${asked}"
+    [[ "${AWAITED_STATUS}" == 0 && ! -s "${BATS_TEST_TMPDIR}/${row}.err" && -z "$(lock_record)" ]] && has_cut_asks "${asked}" || {
+      echo "row ${row}: status=${AWAITED_STATUS} lock=$(lock_record) $(cat "${BATS_TEST_TMPDIR}/${row}.err" "${BATS_TEST_TMPDIR}/requests.log.held")"
+      return 1
+    }
+  done
+}
+
+# <n> → 0 once n held asks ended because their caller left
+has_cut_asks() {
+  local count
+  count="$(jq -s 'map(select(.by == "caller")) | length' "${BATS_TEST_TMPDIR}/requests.log.held" 2>/dev/null)" || return 1
+  ((count >= $1))
 }
 
 @test "a zero poll seam falls back to the default poll interval, as the wait's does, instead of polling back to back" {
@@ -234,13 +311,13 @@ expected_rearm() {
     return 1
   }
   local before
-  before="$(jq -r 'select(.path == "/api/queue/pending/count") | .path' "${BATS_TEST_TMPDIR}/requests.log" | wc -l)"
+  before="$(count_asks)"
   run_hook
   [[ "${status}" -eq 0 && -z "${output}" && "$(lock_record)" == "${waiter}|"* ]] || {
     echo "second listener: status=${status} err=${stderr} lock=$(lock_record)"
     return 1
   }
-  [[ "$(jq -r 'select(.path == "/api/queue/pending/count") | .path' "${BATS_TEST_TMPDIR}/requests.log" | wc -l)" == "${before}" ]]
+  [[ "$(count_asks)" == "${before}" ]] && ((before > 0))
 }
 
 @test "the same answered set is announced twice per Claude process, twice more after each of three nudge-interval passes, then only by the lifetime-end re-arm until it changes or a claim starts it over" {
