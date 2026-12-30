@@ -1,6 +1,6 @@
 """The files the compliance verifier judges a patch against: the agent → scope file map, the
-scope-*.md a target agent resolves to (axis C3) and the target agent file itself (axis C4). Both
-resolve through the `ga_paths` base root, and a miss of either is one named WARN line.
+scope-*.md a target agent resolves to (axis C3) and the target agent file itself (axis C4). All
+three resolve through the `ga_paths` base root, and a miss of either file is one named WARN line.
 
 The pre-verify prompt builder calls the two resolvers. daemon_cycle.py's guardrail count reads
 the map; the other names it only re-exports, for tests. `ga_paths` comes from hooks/, which
@@ -11,17 +11,17 @@ the hooks directory there. Nothing here reads a daemon_cycle global: a test's pa
 
 from __future__ import annotations
 
+import json
+import re
 import sys
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import ga_paths
 
-# Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
-# - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
-# - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
-# - an agent the map does not name: C3 unresolved (loud), k 4 — verified_fail stays on
 _DEV_SCOPE_FILE = "scope-dev.md"
-_AGENT_SCOPE_MAP: dict[str, str] = {
+# Agent → scope file of the shipped agents: the fallback for one the registry does not answer for.
+_SHIPPED_SCOPE_FILES: dict[str, str] = {
     # DEV scope
     "glass-atrium-dev-front": "scope-dev.md",
     "glass-atrium-dev-react": "scope-dev.md",
@@ -53,6 +53,57 @@ _AGENT_SCOPE_MAP: dict[str, str] = {
     "glass-atrium-sec-guard": "scope-security.md",
     "glass-atrium-wiki-curator": "scope-wiki.md",
 }
+
+# Closed set: no registry value but a scoped/scope-*.md path reaches axis C3.
+_REGISTRY_SCOPE = re.compile(r"scoped/(scope-[a-z-]+\.md)")
+
+
+class _AgentScopeMap(Mapping[str, str]):
+    """Agent → scope file: the registry's `rules.scope` over the shipped list. Two readers:
+
+    - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
+    - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
+
+    An agent neither source names: C3 unresolved (loud), k 4 — verified_fail stays on.
+    The registry is read at each use, as `ga_paths` resolves: importing this part reads no install.
+    """
+
+    def __getitem__(self, agent: str) -> str:
+        return self._read_scope_files()[agent]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._read_scope_files())
+
+    def __len__(self) -> int:
+        return len(self._read_scope_files())
+
+    def _read_scope_files(self) -> dict[str, str]:
+        return {**_SHIPPED_SCOPE_FILES, **_read_registry_scope_files()}
+
+
+def _read_registry_scope_files() -> dict[str, str]:
+    """Agent → scope file of every registry row that names one; {} and a WARN when unreadable."""
+    registry = ga_paths.get_base_root() / "agent-registry.json"
+    try:
+        rows = json.loads(registry.read_text(encoding="utf-8"))["agents"].items()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: agent registry {registry} not readable "
+            f"({type(exc).__name__}); scope files come from the shipped list alone\n"
+        )
+        return {}
+    named = {agent: _find_row_scope_file(row) for agent, row in rows}
+    return {agent: scope_file for agent, scope_file in named.items() if scope_file}
+
+
+def _find_row_scope_file(row: object) -> str | None:
+    rules = row.get("rules") if isinstance(row, dict) else None
+    scope = rules.get("scope") if isinstance(rules, dict) else None
+    match = _REGISTRY_SCOPE.fullmatch(scope) if isinstance(scope, str) else None
+    return match[1] if match else None
+
+
+_AGENT_SCOPE_MAP: Mapping[str, str] = _AgentScopeMap()
 
 
 # Named signal for an unresolvable C3 scope file, carried on BOTH the stderr
