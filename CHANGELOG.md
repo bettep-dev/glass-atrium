@@ -809,6 +809,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
+- On a signal, `wiki-daemon-cycle.sh` ends with 130 (INT) or 143 (TERM) once the
+  running stage has returned, starts no later stage and frees the lock. A wiki
+  compile whose index sync could not mirror to the database reads `partial`, and
+  a release pass reports how its sync ended. The compile log names raw sources
+  that share one address once; `index/collisions-told.tsv` lists the told ones.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with
