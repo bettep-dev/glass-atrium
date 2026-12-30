@@ -64,7 +64,7 @@ export class ChangeStreamService {
     const heldCount = [...this.#open.values()].filter((open) => open.deviceId === deviceId).length;
     const heldMax = deviceId === null ? CHANGE_STREAM.OPEN_MAX.page : CHANGE_STREAM.OPEN_MAX.device;
     if (heldCount >= heldMax || this.#open.size >= CHANGE_STREAM.OPEN_MAX.listener) {
-      throw new QueueRequestError(429, "too_many_streams", "as many change streams are open as this listener keeps");
+      throw new QueueRequestError(429, "too_many_streams", "as many change streams are open as are allowed at once");
     }
   }
 
