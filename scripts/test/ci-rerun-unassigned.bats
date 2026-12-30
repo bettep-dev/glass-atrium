@@ -80,7 +80,7 @@ _write_state() {
         run_attempt: 1, status: \"completed\", conclusion: \"failure\",
         head_branch: \"fix/one\", head_repository: {id: 5}},
      jobs: {total_count: 0, jobs: []}, notes: {}}
-    | .runs = {workflow_runs: [.run]} | .macos_runs = {workflow_runs: []}
+    | .runs = {workflow_runs: [.run]}
     | add_job(job(1; \"gate: lint\"; \"success\"; 1000025890; 9))
     | add_job(job(2; \"test: skipped by filter\"; \"skipped\"; 0; 0))
     | add_unassigned(11; note(\$lost))
@@ -205,9 +205,9 @@ _get_workflow_surface() {
 
 @test "re-run: the workflow starts only when ci or macos-suites completes, may only write actions, and runs nothing of the run" {
   local names want actual
-  names="$(sed -n 's/^name: //p' "${CI_YML}"), $(sed -n 's/^name: //p' "${MACOS_YML}")"
+  names="$(sed -n 's/^name: //p' "${CI_YML}" "${MACOS_YML}")"
   # no action at all → no checkout and no artifact download
-  want="trigger|workflow_run:,workflows: [${names}],types: [completed]
+  want="trigger|workflow_run:,workflows: [${names//$'\n'/, }],types: [completed]
 workflow token|permissions: {}
 job grants|actions: write
 actions|
