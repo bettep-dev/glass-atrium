@@ -1,0 +1,206 @@
+#!/usr/bin/env bats
+# ga-tests.bats — which tests ga-tests.sh names for a change, and what it says where it has no test to name. Scratch
+# repositories only; every runner on the path is a stand-in that leaves a mark when it is called.
+# shellcheck disable=SC2016,SC2154,SC2312  # fixture lines are literal; bats sets output, stderr and status; the compared text shows a failed command
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  REPO="${BATS_TEST_TMPDIR}/repo" CALLED="${BATS_TEST_TMPDIR}/called" BIN="${BATS_TEST_TMPDIR}/bin"
+  local runner
+  mkdir -p "${BIN}"
+  for runner in bats python3 pytest npx; do
+    printf '#!/bin/sh\n: >"%s"\n' "${CALLED}" >"${BIN}/${runner}"
+    chmod +x "${BIN}/${runner}"
+  done
+  git init -q -b main "${REPO}"
+  git -C "${REPO}" config user.name t
+  git -C "${REPO}" config user.email t@example.invalid
+  put README.md 'notes'
+  save
+}
+
+# put FILE TEXT — writes one file of the repository.
+put() {
+  mkdir -p "$(dirname -- "${REPO}/$1")"
+  printf '%b\n' "$2" >"${REPO}/$1"
+}
+
+save() { git -C "${REPO}" add -A && git -C "${REPO}" commit -q -m change; }
+
+get_state() { git --no-optional-locks -C "${REPO}" status --porcelain && cksum <"${REPO}/.git/index"; }
+
+# run_tests STATUS ARGUMENT... — asks for the tests; fails on another status, a changed repository or a called runner.
+run_tests() {
+  local before after
+  before="$(get_state)"
+  run --separate-stderr env "PATH=${BIN}:${PATH}" bash -c 'cd -- "$1" && bash "${@:2}"' _ "${FROM:-${REPO}}" \
+    "${BATS_TEST_DIRNAME}/../ga-tests.sh" "${@:2}"
+  after="$(get_state)"
+  [[ "${status}" -eq "$1" && "${after}" == "${before}" && ! -e "${CALLED}" ]] || {
+    printf '%s\n' "status ${status}, wanted $1" "${output}" "${stderr}"
+    return 1
+  }
+}
+
+# run_refused TEXT ARGUMENT... — asks for the tests; fails unless the only answer is an error that holds the text.
+run_refused() {
+  run_tests 69 "${@:2}" || return 1
+  [[ -z "${output}" && "${stderr}" == *"$1"* ]] || {
+    printf 'wanted "%s":\n%s\n%s\n' "$1" "${output}" "${stderr}"
+    return 1
+  }
+}
+
+# has_lines TITLE [LINE]... — the indented lines below the title are exactly these; none: the title is absent.
+has_lines() {
+  local found
+  found="$(awk -v title="$1" 'on && !/^ / { exit } on { print substr($0, 3) } index($0, title) == 1 { on = 1 }' \
+    <<<"${output}")"
+  [[ "${found}" == "$(printf '%s\n' "${@:2}")" ]] || {
+    printf 'below "%s":\n%s\n' "$1" "${found}"
+    return 1
+  }
+}
+
+@test "a changed file brings the tests that belong to it, whichever way they reach it" {
+  put lib/paths.sh 'x=1'
+  put other/paths.sh 'x=2'
+  put bin/deploy '#!/bin/sh\n. lib/paths.sh'
+  put tool.sh 'echo'
+  put steps/one.sh 'echo'
+  put steps/two.sh 'bash steps/one.sh'
+  put steps/three.sh 'bash steps/two.sh'
+  put pkg/__init__.py ''
+  put pkg/core.py 'x = 1'
+  put pkg/mid.py 'from .core import (\n    x,\n)'
+  put lib/inline_mod.py 'x = 1'
+  put test/tool.bats '@test "a" { true; }'
+  put test/names.bats 'run bash "${ROOT}/tool.sh"'
+  put test/deploy-run.bats 'run "${ROOT}/bin/deploy"'
+  put test/chain.bats 'run bash steps/three.sh'
+  put test/inline.bats "python3 -c 'import sys;import inline_mod'"
+  put test/helper.bash 'y=1'
+  put test/loads.bats 'load helper'
+  put test/comment.bats '# tool.sh, bin/deploy and helper.bash are only spoken of'
+  put test/test_near.py 'import pkg.core'
+  put test/test_far.py 'from pkg import (\n    mid,\n)'
+  put place/setup_suite.bash 'z=1'
+  put place/conftest.py 'z = 1'
+  put place/a.bats 'true'
+  put place/deep/test_b.py 'z = 1'
+  save
+  local row name file wanted
+  local -a rows=(
+    'same name, then named|tool.sh|test/tool.bats test/names.bats'
+    'through the script that loads it|lib/paths.sh|test/deploy-run.bats'
+    'a namesake that nothing loads|other/paths.sh|'
+    'two scripts in between|steps/one.sh|'
+    'a script without an ending|bin/deploy|test/deploy-run.bats'
+    'imported directly, then through a module|pkg/core.py|test/test_near.py test/test_far.py'
+    'imported behind -c|lib/inline_mod.py|test/inline.bats'
+    'a changed test|test/names.bats|test/names.bats'
+    'a changed helper|test/helper.bash|test/loads.bats'
+    'the setup of a folder|place/setup_suite.bash|place/a.bats'
+    'the setup of the folders below|place/conftest.py|place/deep/test_b.py'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name file wanted <<<"${row}"
+    printf '# more\n' >>"${REPO}/${file}"
+    # shellcheck disable=SC2086  # one word per path
+    run_tests 0 && has_lines 'Run th' ${wanted} || {
+      echo "${name}"
+      return 1
+    }
+    git -C "${REPO}" checkout -q -- "${file}"
+  done
+}
+
+@test "a deleted and a renamed file bring the tests of the old name" {
+  put gone.sh 'echo'
+  put old.sh 'echo'
+  put bin/old '#!/bin/sh'
+  put test/gone.bats 'true'
+  put test/plain.bats 'run "${ROOT}/bin/old"'
+  put test/user.bats 'run bash old.sh'
+  save
+  git -C "${REPO}" rm -q gone.sh bin/old
+  git -C "${REPO}" mv old.sh new.sh
+  run_tests 0
+  has_lines 'Run these 3 test files:' test/gone.bats test/plain.bats test/user.bats
+  has_lines 'Changed, and no test covers it:' new.sh
+}
+
+@test "over the limit the tests of the same name stay and the farthest are left out by name" {
+  local n
+  put lib.sh 'echo'
+  put test/z/lib.bats 'true'
+  for n in {10..32}; do put "test/t${n}.bats" 'run bash lib.sh'; done
+  save
+  put lib.sh 'echo changed'
+  run_tests 0
+  has_lines 'Run these 20 test files:' test/z/lib.bats test/t{10..28}.bats
+  has_lines 'Left out, over the limit of 20 files:' test/t{29..32}.bats
+  for n in {10..32}; do put "test/t${n}.bats" 'run bash lib.sh changed'; done
+  run_tests 0
+  has_lines 'Run these 24 test files:' test/t{10..32}.bats test/z/lib.bats
+  has_lines 'Left out'
+}
+
+@test "a change without a test ends as an answer, and a kind of file that is not read is never called uncovered" {
+  local none='No test belongs to this change. Run none, and name the changed files in your result.'
+  put lonely.sh 'echo'
+  run_tests 0
+  grep -qxF -- "${none}" <<<"${output}"
+  has_lines 'Changed, and no test covers it:' lonely.sh
+  put app.ts 'x'
+  run_tests 0
+  ! grep -qxF -- "${none}" <<<"${output}" || return 1
+  has_lines 'Changed, and no test covers it:' lonely.sh
+  has_lines 'Changed, and not judged' app.ts
+}
+
+@test "with a base the branch is read to its uncommitted end, with a head only its commits" {
+  git -C "${REPO}" switch -q -c work
+  put a.sh 'echo'
+  put test/a.bats 'true'
+  save
+  git -C "${REPO}" switch -q main
+  put later.bats 'true'
+  save
+  git -C "${REPO}" switch -q work
+  put b.bats 'true'
+  FROM="${REPO}/test" run_tests 0 main
+  has_lines 'Run these 2 test files:' b.bats test/a.bats
+  has_lines 'Changed'
+  has_lines 'The call, from the top of the repository:' 'bats b.bats test/a.bats'
+  run_tests 0 main work
+  has_lines 'Run this test file:' test/a.bats
+}
+
+@test "a change that cannot be read ends with an error that says so" {
+  # a new time stamp alone is no change
+  touch -t 202001010000 "${REPO}/README.md"
+  run_refused 'there is no change to read'
+  run_refused "cannot read the commit 'nowhere'" nowhere
+  run_refused "cannot read the commit ''" ''
+  mkdir -p "${BATS_TEST_TMPDIR}/bare"
+  FROM="${BATS_TEST_TMPDIR}/bare" run_refused 'no repository here'
+  # git names a file it cannot open and goes on with the others
+  put lonely.sh 'echo'
+  printf '#!/bin/sh\ncase " $* " in *" grep "*) echo "error: x.sh: Permission denied" >&2 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"${BIN}/git"
+  chmod +x "${BIN}/git"
+  run_refused 'x.sh: Permission denied'
+}
+
+@test "the printed call holds each path as one word of the shell" {
+  local name
+  local -a names=('-dash.bats' "it's \$(here).bats" $'line\nbreak.bats' $'it\'s\ttabbed.bats')
+  for name in "${names[@]}"; do put "${name}" 'true'; done
+  run_tests 0
+  # the stand-in's place: a function that prints the words the shell hands to it
+  bats() { printf '<%s>\n' "$@"; }
+  run eval "$(awk '/^  bats / { print; exit }' <<<"${output}")"
+  [[ "$(sort <<<"${output}")" == "$(printf '<%s>\n' "./${names[0]}" "${names[@]:1}" | sort)" ]]
+}
