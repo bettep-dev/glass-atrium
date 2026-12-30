@@ -405,9 +405,9 @@ class TestGeneratorInputVersionStamp(unittest.TestCase):
         self.assertEqual(self._reach, [])
 
 
-    def test_the_stamp_names_the_input_set_with_the_ledgers_prior_attempts(self) -> None:
-        # the input set that carries the prior-attempts block; the ledger copy tells sets apart
-        self.assertEqual(dc.GENERATOR_INPUT_VERSION, "gen-inputs-2")
+    def test_the_stamp_names_the_input_set_that_asks_for_context_from_inside_a_region(self) -> None:
+        # the ledger copy tells sets apart; the apply admits a region's edge on this set and later ones
+        self.assertEqual(dc.GENERATOR_INPUT_VERSION, "gen-inputs-3")
 
 
 _NOW = datetime(

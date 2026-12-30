@@ -12,11 +12,13 @@
 //         closed_count +1 and writer_open_count -1 for the closed row's result, and
 //         by_agent_top_10 writer_open_count -1 for its agent. Every count, every
 //         reconstructed_count and every other aggregate stay closure-blind.
+//   order: by_agent_result comes back by agent, then result, whichever plan groups the rows —
+//         the aggregates check above compares two reads of it row by row.
 //
 // DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
 // The 1000+ live done_with_concerns rows are never touched (only seed rows are closed/deleted).
 
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,11 +27,17 @@ import { randomUUID } from "node:crypto";
 
 import "dotenv/config";
 
+import { PrismaPg } from "@prisma/adapter-pg";
 import Fastify, { type FastifyInstance } from "fastify";
 
+import { PrismaClient } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
-import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
+import { loadCanonicalAgentKeys, resetAgentRegistryCache } from "../src/server/agents/registry.js";
+import { buildCrossAnalysisScope, loadCrossAnalysis } from "../src/server/outcomes/cross-analysis.js";
+import type { ParsedFilters } from "../src/server/outcomes/filters.js";
+import { ALLOWED_RESULTS } from "../src/server/outcomes/literals.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
+import { assertTestDatabaseSelected } from "../src/server/test-db-guard.js";
 import type {
   OutcomeCloseResponse,
   OutcomeCrossAnalysisResponse,
@@ -314,3 +322,79 @@ test("a close moves only the closure-aware counts covering the closed row; every
     "by_agent_result stays closure-blind",
   );
 });
+
+// order: the planner may group by hash or by sort, and only ORDER BY makes both return one order.
+
+describe("by_agent_result comes back by agent, then result", () => {
+  // Its own summary marker → the ?q reads of the other tests never count these rows; the cid keeps them in the cleanup.
+  const orderMarker = `by-agent-order-test-${randomUUID()}`;
+  const agents = SEED_RESULTS.map((_, index) => seedAgent(index));
+  const results = [...ALLOWED_RESULTS].sort();
+  const expected = agents.flatMap((agent) => results.map((result) => `${agent} ${result}`));
+
+  before(async () => {
+    await getPrisma().$executeRaw`
+      INSERT INTO core.outcomes
+        (record_ts, agent, task_type, result, summary, cid)
+      SELECT
+        NOW() - (row_number() OVER () * INTERVAL '1 second'),
+        agent,
+        'feature'::core."TaskType",
+        result::core."OutcomeResult",
+        ${`by-agent order seed ${orderMarker}`},
+        ${`${SUITE_MARKER}-order`}
+      FROM unnest(${agents}::text[]) AS agent
+      CROSS JOIN unnest(${results}::text[]) AS result
+    `;
+  });
+
+  // Turning one grouping strategy off leaves the planner the other; an incremental sort is a sort with its own switch.
+  const plans = [
+    { name: "grouped by hash", disabled: ["enable_sort", "enable_incremental_sort"] },
+    { name: "grouped by sort", disabled: ["enable_hashagg"] },
+  ];
+  for (const plan of plans) {
+    test(plan.name, async () => {
+      const rows = await loadByAgentResult(orderMarker, plan.disabled);
+      assert.deepStrictEqual(rows.map((row) => `${row.agent} ${row.result}`), expected);
+    });
+  }
+});
+
+/** by_agent_result of the rows whose summary holds `marker`, read on a connection with the named planner settings off. */
+async function loadByAgentResult(
+  marker: string,
+  disabledSettings: readonly string[],
+): Promise<OutcomeCrossAnalysisResponse["by_agent_result"]> {
+  assertTestDatabaseSelected();
+  const prisma = new PrismaClient({
+    adapter: new PrismaPg({
+      connectionString: process.env.DATABASE_URL,
+      options: ["timezone=UTC", ...disabledSettings.map((name) => `${name}=off`)].map((option) => `-c ${option}`).join(" "),
+    }),
+  });
+  try {
+    const applied = await prisma.$queryRaw<{ name: string }[]>`
+      SELECT name FROM pg_settings WHERE name = ANY(${[...disabledSettings]}::text[]) AND setting = 'off'
+    `;
+    assert.strictEqual(applied.length, disabledSettings.length, `${disabledSettings.join(" and ")} off on this connection`);
+    const filters: ParsedFilters = {
+      days: "all",
+      agent: null,
+      task_type: null,
+      result: null,
+      confidence: undefined,
+      metric_pass: undefined,
+      review_flag: null,
+      q: marker,
+      attribution_source: null,
+      cid: null,
+      needs_attention: false,
+    };
+    const scope = buildCrossAnalysisScope(filters, false, await loadCanonicalAgentKeys());
+    const { byAgentResult } = await loadCrossAnalysis(prisma, filters, false, scope);
+    return byAgentResult;
+  } finally {
+    await prisma.$disconnect();
+  }
+}

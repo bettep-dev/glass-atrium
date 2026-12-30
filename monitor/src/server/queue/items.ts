@@ -6,6 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { Prisma, type QueueItem, type QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { type CallAgent, type CollectedDeny, heldCalls } from "./held-calls.js";
@@ -52,6 +53,8 @@ const PROMPT_ITEM = {
   title: "Waiting at a permission prompt",
   body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot.",
 } as const;
+
+const PROMPT_WITHDRAWN = Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'prompt_closed'`;
 
 /** The posting session's notice for an item the monitor or the owner withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
 const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
@@ -122,6 +125,7 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
     return { id: Number(item.id) };
   });
   if (body.kind === "secret-approval") await linkSecretRequest(created.id, body.requestId);
+  queueChanges.publish();
   return created;
 }
 
@@ -144,7 +148,7 @@ export interface PromptItemReport extends Pick<PromptReport, "id" | "sessionId" 
  */
 export async function putPromptItem(report: PromptItemReport, confirmedAt: Date | null): Promise<{ id: number } | null> {
   const facts = { promptCalls: report.calls.map(toStoredCall), ...(confirmedAt === null ? {} : { promptConfirmedAt: confirmedAt }) };
-  return getPrisma().$transaction(async (tx) => {
+  const raised = await getPrisma().$transaction(async (tx) => {
     const session = await lockSession(tx, report.sessionId);
     if (session === null || session.state === "exited") return null;
     const stored = await tx.queueItem.findUnique({ where: { promptReportId: report.id }, select: { id: true } });
@@ -152,10 +156,12 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
       const moved = await tx.queueItem.updateMany({ where: { id: stored.id, status: "open" }, data: facts });
       return moved.count === 0 ? null : { id: Number(stored.id) };
     }
-    await withdrawPromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null, hasCall: report.calls.length > 0 }, tx);
+    await closePromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null, hasCall: report.calls.length > 0 }, PROMPT_WITHDRAWN, tx);
     const item = await tx.queueItem.create({ data: { ...buildPromptRow(report), ...facts }, select: { id: true } });
     return { id: Number(item.id) };
   });
+  if (raised !== null) queueChanges.publish();
+  return raised;
 }
 
 /**
@@ -163,12 +169,14 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
  * An item the owner marked as read stays as it is.
  * @returns how many items it closed
  */
-export async function withdrawPromptItems(target: PromptItemTarget, client: Prisma.TransactionClient = getPrisma()): Promise<number> {
-  return closePromptItems(target, Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'prompt_closed'`, client);
+export async function withdrawPromptItems(target: PromptItemTarget): Promise<number> {
+  const closedCount = await closePromptItems(target, PROMPT_WITHDRAWN, getPrisma());
+  if (closedCount > 0) queueChanges.publish();
+  return closedCount;
 }
 
 /**
- * The owner marked a prompt item as read.
+ * The owner marked a prompt item as read; the caller raises the change signal.
  * @returns whether the item was still open
  */
 export async function putPromptItemSeen(promptReportId: string): Promise<boolean> {
@@ -182,10 +190,11 @@ export async function putPromptItemSeen(promptReportId: string): Promise<boolean
 export async function putPressSent({ sessionId, agentId }: CallAgent, call: Omit<PromptPress, "state">): Promise<void> {
   permissionPrompts.putPressSent({ sessionId, agentId }, call);
   const press: PromptPress = { ...call, state: "sent" };
-  await getPrisma().$executeRaw`
+  const markedCount = await getPrisma().$executeRaw`
     UPDATE "monitor"."queue_items"
     SET "prompt_calls" = jsonb_set("prompt_calls", '{-1,press}', ${JSON.stringify(press)}::jsonb), "updated_at" = now()
     WHERE ${getPromptTargetWhere({ sessionId, promptAgentId: agentId, hasCall: true })} AND "status" = 'open'`;
+  if (markedCount > 0) queueChanges.publish();
 }
 
 /**
@@ -202,7 +211,7 @@ export function takeDeny(callId: string, nonce: string): CollectedDeny | null {
 
 /** In any status: the item may have closed between the press and the collect. */
 async function putPressTaken(callId: string): Promise<void> {
-  await getPrisma().$executeRaw`
+  const markedCount = await getPrisma().$executeRaw`
     UPDATE "monitor"."queue_items"
     SET "updated_at" = now(),
         "prompt_calls" = (
@@ -210,6 +219,7 @@ async function putPressTaken(callId: string): Promise<void> {
           FROM jsonb_array_elements("prompt_calls") WITH ORDINALITY AS c(call, place)
         )
     WHERE "prompt_report_id" IS NOT NULL AND "prompt_calls" @> ${JSON.stringify([{ press: { callId } }])}::jsonb`;
+  if (markedCount > 0) queueChanges.publish();
 }
 
 /** Closes the open items and drops their calls' targets, a pressed call's program included, in one write → no closed item keeps what a call asked for. */
@@ -240,7 +250,8 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
   // another session's item answers the same as a missing one → no existence leak
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   if (item.kind === "relay" && item.relayFetchedAt === null) {
-    await getPrisma().queueItem.updateMany({ where: { id: item.id, relayFetchedAt: null }, data: { relayFetchedAt: new Date() } });
+    const stamped = await getPrisma().queueItem.updateMany({ where: { id: item.id, relayFetchedAt: null }, data: { relayFetchedAt: new Date() } });
+    if (stamped.count > 0) queueChanges.publish();
   }
   const isWithheld = item.ownerWithdrawnAt !== null;
   return {

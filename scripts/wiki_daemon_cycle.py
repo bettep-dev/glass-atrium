@@ -4,6 +4,8 @@ Responsibilities:
     Backlog: count the raw files under ``wiki/raw/`` that have no compiled note
         (``detect_unprocessed_raw``, the same hybrid definition
         wiki-daily-compile.sh uses) and publish it as ``true_backlog``.
+    Shared addresses: name each source_url clash neither nightly step has named
+        (``tell_new_collisions``).
     Index sync: call ``wiki-sync.sh --force-index`` once per cycle to refresh
         the search index and ``index/master-index.md``.
 
@@ -31,6 +33,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 # -- Constants --------------------------------------------------------------
@@ -49,9 +52,21 @@ DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
 # the run row partial.
 EXIT_SYNC_FAILED = 4
 
-# Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is
-# out of the backlog; test_wiki_source_raw.py binds the two paths.
-SKIP_RECORD_RELPATH = "index/compile-skips.tsv"
+SYNC = SimpleNamespace(
+    # wiki-sync.sh → EXIT_MIRROR_SKIPPED: local index current, nothing mirrored to the database
+    MIRROR_SKIPPED=5,
+    # empirically <5s for typical 50-note vaults
+    TIMEOUT_SEC=60,
+)
+
+# Records under the wiki root shared with wiki-daily-compile.sh
+RECORD_RELPATH = SimpleNamespace(
+    # Batch skip record (SKIP_RECORD) — a listed raw with no note is out of the backlog;
+    # test_wiki_source_raw.py binds the two paths.
+    SKIP="index/compile-skips.tsv",
+    # Told source_url clashes (COLLISION_RECORD) — one line format in both scripts
+    COLLISION="index/collisions-told.tsv",
+)
 # hooks/ is not on this module's sys.path — self-locate it from THIS file (store:
 # ~/.glass-atrium/{scripts,hooks} siblings; CI checkout: repo/{scripts,hooks}).
 # ~/.claude/hooks is no longer farmed, so a HOME-anchored insert breaks fresh installs.
@@ -64,9 +79,6 @@ import ga_paths  # noqa: E402 — sys.path insert immediately above
 # GA_DATA_ROOT-overridable) — daemon-reports moved in the .claude→.glass-atrium
 # data migration; matches the autoagent daemon_cycle.py DEFAULT_REPORTS_DIR.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
-
-# wiki-sync.sh timeout — empirically <5s for typical 50-note vaults.
-SYNC_TIMEOUT_SEC = 60
 
 # Type aliases (assignment form — the PEP 695 `type` statement is 3.12+ syntax and
 # the CI unittest matrix floor is Python 3.11).
@@ -268,7 +280,7 @@ def _collect_note_source_raws(notes_dir: Path) -> set[str]:
 def _collect_skipped_raws(wiki_root: Path) -> set[str]:
     """Raw basenames in the skip record (first tab field per line); absent record → empty set."""
     try:
-        text = (wiki_root / SKIP_RECORD_RELPATH).read_text(encoding="utf-8", errors="replace")
+        text = (wiki_root / RECORD_RELPATH.SKIP).read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return set()
     return {first for line in text.splitlines() if (first := line.split("\t", 1)[0])}
@@ -306,6 +318,44 @@ def _collect_collision_source_urls(raw_dir: Path) -> dict[str, list[str]]:
     return {url: raws for url, raws in url_to_raws.items() if len(raws) > 1}
 
 
+def _collect_told_collisions(record: Path) -> list[str]:
+    """Lines of the told record; absent or unreadable → none, so every clash is named again."""
+    try:
+        text = record.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line for line in text.split("\n") if line]
+
+
+def tell_new_collisions(wiki_root: Path, *, is_dry_run: bool) -> None:
+    """Warn about each source_url clash the told record lacks, then make the record match the raws.
+
+    A raw that joins a told clash makes it new again; a clash that is gone leaves the record. A dry
+    run warns and records nothing. A record that cannot be written costs a repeated warning, never
+    the cycle.
+    """
+    record = wiki_root / RECORD_RELPATH.COLLISION
+    told = _collect_told_collisions(record)
+    clashes = _collect_collision_source_urls(wiki_root / "raw")
+    url_by_pair = {f"{raw}\t{url}": url for url, raws in clashes.items() for raw in raws}
+    for url in sorted({url_by_pair[pair] for pair in url_by_pair.keys() - set(told)}):
+        sys.stderr.write(
+            "[wiki-daemon-cycle] WARN: new source_url collision — %s shared by raws %s; "
+            "these raws are matched by source_raw or basename only\n"
+            % (url, ", ".join(sorted(clashes[url])))
+        )
+    pairs = sorted(url_by_pair)
+    if is_dry_run or pairs == told:
+        return
+    try:
+        _write_text_atomic(record, "\n".join(pairs) + "\n")
+    except (OSError, UnicodeError) as exc:
+        sys.stderr.write(
+            "[wiki-daemon-cycle] WARN: the record of told collisions could not be written (%s) — "
+            "the next run names the same collisions again: %s\n" % (record, exc)
+        )
+
+
 def detect_unprocessed_raw(wiki_root: Path) -> set[str]:
     """Return the slugs (basename without ``.md``) of every raw file that is
     unprocessed per the hybrid definition.
@@ -324,7 +374,7 @@ def detect_unprocessed_raw(wiki_root: Path) -> set[str]:
        is NOT in the collision set.
 
     A raw matching none of them but listed in the batch skip record
-    (``SKIP_RECORD_RELPATH``) is skipped, not returned.
+    (``RECORD_RELPATH.SKIP``) is skipped, not returned.
 
     Collision-set guard (source_url path only): a source_url shared across MORE
     THAN ONE raw is unsafe — raw-alpha's compiled (slug-renamed) note carries
@@ -350,14 +400,6 @@ def detect_unprocessed_raw(wiki_root: Path) -> set[str]:
     # for these (basename-only), preventing one raw's note from masking another.
     collision_source_urls = _collect_collision_source_urls(raw_dir)
     skipped_raws = _collect_skipped_raws(wiki_root)
-    if collision_source_urls:
-        for url in sorted(collision_source_urls):
-            sys.stderr.write(
-                "[wiki-daemon-cycle] WARN: source_url collision — "
-                "%s shared by raws %s; source_url fast-path disabled for these "
-                "(basename-only processed check)\n"
-                % (url, ", ".join(sorted(collision_source_urls[url])))
-            )
 
     unprocessed: set[str] = set()
     for entry in _iter_raw_md(raw_dir):
@@ -399,7 +441,7 @@ def run_force_index_sync(
     *,
     sync_script: Path = DEFAULT_SYNC_SCRIPT,
     dry_run: bool = False,
-    timeout_sec: int = SYNC_TIMEOUT_SEC,
+    timeout_sec: int = SYNC.TIMEOUT_SEC,
 ) -> SyncResult:
     """Run ``wiki-sync.sh --force-index`` exactly once per cycle.
 
@@ -454,31 +496,40 @@ def run_force_index_sync(
     )
 
 
-def describe_sync_failure(result: SyncResult | None) -> str:
-    """Say why the forced index sync counts as failed; empty when it does not.
+def describe_sync_shortfall(result: SyncResult | None) -> str:
+    """Say how the forced index sync fell short, 'partial' or 'failed'; empty when it did not.
 
-    A sync left out on request ('dry-run') is not a failure. Every other outcome but a run that
-    exited 0 is: the script was missing or not executable ('skipped'), the run timed out, or it
-    exited non-zero. The index was due and is not known to be current.
+    - exited 0, or left out on request ('dry-run') → empty
+    - exited SYNC.MIRROR_SKIPPED → partial: the local index is current
+    - script missing or not executable ('skipped'), timed out, any other status → failed: the index
+      was due and is not known to be current
     """
     if result is None or result.mode == "dry-run":
         return ""
     if result.mode == "real" and result.exit_code == 0:
         return ""
-    return f"mode={result.mode} exit_code={result.exit_code}: {result.stderr_tail.strip()}"
+    verdict = "partial" if result.exit_code == SYNC.MIRROR_SKIPPED else "failed"
+    return f"{verdict}: mode={result.mode} exit_code={result.exit_code}: {result.stderr_tail.strip()}"
 
 
 # -- Report emission --------------------------------------------------------
 
 
 def emit_report(report: CycleReport, out_path: Path) -> None:
-    """Atomic JSON write — mktemp + os.replace within the same directory.
+    """Write the report as JSON.
 
     Idempotent: re-running on the same UTC day overwrites the file (latest
-    cycle wins). The temp file is cleaned up on any error path.
+    cycle wins).
+    """
+    _write_text_atomic(out_path, render_report_json(report) + "\n")
+
+
+def _write_text_atomic(out_path: Path, text: str) -> None:
+    """Atomic text write — mktemp + os.replace within the same directory.
+
+    The temp file is cleaned up on any error path.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(_report_to_dict(report), ensure_ascii=False, indent=2)
     fd, tmp_name = tempfile.mkstemp(
         prefix=out_path.name + ".",
         suffix=".tmp",
@@ -486,10 +537,9 @@ def emit_report(report: CycleReport, out_path: Path) -> None:
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.write("\n")
+            fh.write(text)
         os.replace(tmp_name, out_path)
-    except OSError:
+    except (OSError, UnicodeError):
         try:
             os.unlink(tmp_name)
         except FileNotFoundError:
@@ -522,7 +572,7 @@ def run_cycle(
     sync_script: Path = DEFAULT_SYNC_SCRIPT,
     skip_sync: bool = False,
 ) -> CycleReport:
-    """Full cycle — count the backlog → force-index.
+    """Full cycle — name new address clashes → count the backlog → force-index.
 
     Returns the in-memory ``CycleReport``. Caller decides where to persist it.
     """
@@ -531,6 +581,8 @@ def run_cycle(
         cycle_date=now.strftime("%Y-%m-%d"),
         generated_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
     )
+
+    tell_new_collisions(wiki_root, is_dry_run=skip_sync)
 
     # Reuse detect_unprocessed_raw (the single SoT predicate) — never re-derive
     # the hybrid test here.
@@ -576,9 +628,9 @@ def _main(argv: list[str]) -> int:
     else:
         sys.stdout.write(payload + "\n")
 
-    sync_failure = describe_sync_failure(report.force_index_result)
-    if sync_failure:
-        sys.stderr.write(f"[wiki-daemon-cycle] forced index sync failed: {sync_failure}\n")
+    sync_shortfall = describe_sync_shortfall(report.force_index_result)
+    if sync_shortfall:
+        sys.stderr.write(f"[wiki-daemon-cycle] forced index sync {sync_shortfall}\n")
         return EXIT_SYNC_FAILED
     return 0
 

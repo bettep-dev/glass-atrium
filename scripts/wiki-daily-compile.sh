@@ -195,6 +195,9 @@ SKIP_RECORD="$WIKI_ROOT/index/compile-skips.tsv"
 # Cut record — one line per note compiled from a raw larger than WIKI_RAW_INLINE_MAX_BYTES:
 # raw basename, bytes inlined, raw size, UTC date. Delete the note and its line to compile again.
 CUT_RECORD="$WIKI_ROOT/index/compile-cuts.tsv"
+# Told clashes — one `<raw basename>\t<source_url>` line per raw whose address another raw shares,
+# byte-sorted. The log names a clash once: both nightly steps read this record before they warn.
+COLLISION_RECORD="$WIKI_ROOT/index/collisions-told.tsv"
 # Withheld note bodies — one file per raw whose note matched a secret pattern, kept for the owner
 # until its skip-record line is released or deleted (see the promotion secret scan in the header).
 WITHHELD_DIR="$WIKI_ROOT/index/withheld"
@@ -208,6 +211,8 @@ LOG_FILE="$LOG_DIR/wiki-compile-$(date -u +%Y-%m-%d).log"
 # relative to this script (WIKI_COMPILE_SELF_DIR) rather than the removed farm.
 LOCK_SCRIPT="$WIKI_COMPILE_SELF_DIR/wiki-lock.sh"
 SYNC_SCRIPT="$WIKI_COMPILE_SELF_DIR/wiki-sync.sh"
+# wiki-sync.sh's own status (its header) for: local index current, nothing mirrored to the database.
+SYNC_MIRROR_SKIPPED=5
 
 # Background-worker model id from the daemon-config.json SoT, via atrium_resolve_worker_model
 # (lib/atrium-config.sh). DAEMON_CONFIG override hook → canonical default when empty.
@@ -370,30 +375,49 @@ _collect_collision_source_urls() {
   # uniq -d keeps lines occurring 2+ times → the collision set (grep -v drops the
   # trailing blank). The 0-url case: grep -v matches nothing (exit 1) → under pipefail
   # + set -e the assignment would abort, but an empty collision set is correct → suppress.
-  printf '%s' "${_all}" | grep -v '^$' | sort | uniq -d || true # GA-ABSORB[benign]: uniq -d exits 1 with no duplicates — an empty collision set is the correct result
-}
-
-# List, per colliding source_url, the basenames of the raws sharing it — the body
-# of the loud collision WARN. bash 3.2 compatible (string scan, no declare -A).
-_collision_warn_lines() {
-  local _dir="$1"
-  local _collisions="$2"
-  local _u _rf _ru _sharers
-  while IFS= read -r _u; do
-    [[ -n "${_u}" ]] || continue
-    _sharers=""
-    for _rf in "${_dir}"/*.md; do
-      [[ -f "${_rf}" ]] || continue
-      _ru=$(_extract_source_url "${_rf}")
-      [[ "${_ru}" == "${_u}" ]] && _sharers="${_sharers}$(basename "${_rf}") "
-    done
-    printf '  source_url=%s shared by: %s\n' "${_u}" "${_sharers% }"
-  done <<<"${_collisions}"
+  # LC_ALL=C: compare bytes, as wiki_daemon_cycle.py does — a locale can rank two different ones as equal.
+  printf '%s' "${_all}" | grep -v '^$' | LC_ALL=C sort | LC_ALL=C uniq -d || true # GA-ABSORB[benign]: uniq -d exits 1 with no duplicates — an empty collision set is the correct result
 }
 
 # Whole-line fixed match of $2 in the newline-separated set $1 — in-shell, so no early-exit reader races the writer.
 _has_line() {
   [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]
+}
+
+# One `<raw basename>\t<source_url>` line, byte-sorted, per raw in $1 whose source_url is in the
+# collision set $2 — the lines of the told record.
+_collect_collision_pairs() {
+  local _dir="$1" _collisions="$2" _rf _u
+  for _rf in "${_dir}"/*.md; do
+    [[ -f "${_rf}" ]] || continue
+    _u=$(_extract_source_url "${_rf}")
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    if [[ -n "${_u}" ]] && _has_line "${_collisions}" "${_u}"; then
+      printf '%s\t%s\n' "${_rf##*/}" "${_u}"
+    fi
+  done | LC_ALL=C sort
+}
+
+# One line per address in the pairs $1 that has a pair the told set $2 lacks, naming every raw that
+# shares it — a raw that joins a told clash makes the clash new again.
+_collision_warn_lines() {
+  local _pairs="$1" _told="$2" _pair _other _u _sharers _shown=""
+  while IFS= read -r _pair; do
+    _u="${_pair#*$'\t'}"
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    if [[ -z "${_pair}" ]] || _has_line "${_told}" "${_pair}" || _has_line "${_shown}" "${_u}"; then
+      continue
+    fi
+    _shown="${_shown}${_u}"$'\n'
+    _sharers=""
+    while IFS= read -r _other; do
+      if [[ "${_other#*$'\t'}" == "${_u}" ]]; then
+        _sharers="${_sharers}, ${_other%%$'\t'*}"
+      fi
+    done <<<"${_pairs}"
+    printf 'WARN: new source_url collision — %s shared by raws %s; these raws are matched by source_raw or basename only\n' \
+      "${_u}" "${_sharers#, }"
+  done <<<"${_pairs}"
 }
 
 # Collect the skip record's raw basenames (first tab field of each line) as a newline-separated
@@ -451,8 +475,8 @@ _set_skip_state() {
   return 1
 }
 
-# Copy file $3 to $1/$2 through a sibling temp and an atomic rename, so a reader never sees half a
-# file. mktemp creates the temp 0600 and the rename keeps that mode.
+# Copy file $3 (`-` = stdin) to $1/$2 through a sibling temp and an atomic rename, so a reader never
+# sees half a file. mktemp creates the temp 0600 and the rename keeps that mode.
 _copy_file_atomic() {
   local _dir="$1" _name="$2" _source="$3" _tmp
   _tmp=$(mktemp "${_dir}/.${_name}.XXXXXX") || return 1
@@ -464,6 +488,15 @@ _copy_file_atomic() {
     rm -f -- "${_tmp:?}"
   fi
   return 1
+}
+
+# The daemon_runs status a wiki-sync exit status stands for.
+_get_sync_status() {
+  case "$1" in
+    0) printf 'ok' ;;
+    "${SYNC_MIRROR_SKIPPED}") printf 'partial' ;;
+    *) printf 'error' ;;
+  esac
 }
 
 # Keep withheld note body $3 for the owner as $1/$2; the directory is the owner's alone.
@@ -768,10 +801,25 @@ COLLISION_URLS=$(_collect_collision_source_urls "${RAW_DIR}")
 SKIPPED_RAWS=$(_collect_skipped_raws "${SKIP_RECORD}")
 # A non-empty collision set means several raws claim one source_url — those raws
 # are basename-matched only, so the shared url cannot mask an uncompiled twin.
-# Surface it loudly (Precondition Loud-Fail / observability).
+# A clash the told record does not hold is named in the log. The record then becomes this run's
+# pairs, so a clash that is gone leaves it.
+COLLISION_PAIRS=""
 if [ -n "$COLLISION_URLS" ]; then
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: source_url collisions detected (basename-only match enforced for these raws):" >>"$LOG_FILE"
-  _collision_warn_lines "${RAW_DIR}" "${COLLISION_URLS}" >>"$LOG_FILE"
+  COLLISION_PAIRS=$(_collect_collision_pairs "${RAW_DIR}" "${COLLISION_URLS}")
+fi
+TOLD_PAIRS=""
+if [ -f "$COLLISION_RECORD" ] && [ -r "$COLLISION_RECORD" ]; then
+  TOLD_PAIRS=$(cat -- "$COLLISION_RECORD")
+fi
+if [ "$COLLISION_PAIRS" != "$TOLD_PAIRS" ]; then
+  while IFS= read -r collision_line; do
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${collision_line}" >>"$LOG_FILE"
+  done < <(_collision_warn_lines "${COLLISION_PAIRS}" "${TOLD_PAIRS}")
+  # shellcheck disable=SC2310  # status branched on — a clash told twice must not stop the compile
+  if ! { mkdir -p -- "${COLLISION_RECORD%/*}" \
+    && _copy_file_atomic "${COLLISION_RECORD%/*}" "${COLLISION_RECORD##*/}" - <<<"$COLLISION_PAIRS"; }; then
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: the record of told collisions could not be written (${COLLISION_RECORD}) — the next run names the same collisions again" >>"$LOG_FILE"
+  fi
 fi
 UNPROCESSED=()
 while IFS= read -r -d '' file; do
@@ -781,19 +829,27 @@ while IFS= read -r -d '' file; do
 done < <(find "$RAW_DIR" -maxdepth 1 -type f -name '*.md' -print0)
 
 if [ ${#UNPROCESSED[@]} -eq 0 ]; then
-  # 0 unprocessed files → record PG status 'ok' (with monitor-card counts), exit.
+  # 0 unprocessed files → record a PG row (with monitor-card counts) whose status is the sync's, 'ok' when none ran.
   # Emit an explicit human-readable trace line so a clean 0-work day is visibly
   # distinct from a crash (Precondition Loud-Fail / observability).
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki-daily-compile: 0 unprocessed raw sources — nothing to compile, exiting clean" >>"$LOG_FILE"
+  SYNC_EXIT=0
+  SKIP_NOTE="no unprocessed files"
   if [ "$RELEASED_COUNT" -gt 0 ]; then
     # A released note is new to the index even on a day with nothing to compile.
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] invoking wiki-sync for ${RELEASED_COUNT} released note(s)" >>"$LOG_FILE"
-    bash "$SYNC_SCRIPT" >>"$LOG_FILE" 2>&1 \
-      || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: wiki-sync failed (rc=$?) after the release pass — the released notes are indexed by the next sync" >>"$LOG_FILE"
+    bash "$SYNC_SCRIPT" >>"$LOG_FILE" 2>&1 || SYNC_EXIT=$?
+    SKIP_NOTE="${SKIP_NOTE}, released=${RELEASED_COUNT}, wiki-sync exit=${SYNC_EXIT}"
   fi
+  SKIP_STATUS=$(_get_sync_status "$SYNC_EXIT")
+  case "$SKIP_STATUS" in
+    partial) echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: wiki-sync partial (rc=${SYNC_EXIT}) after the release pass — the released notes are in the local index and were not mirrored to the database" >>"$LOG_FILE" ;;
+    error) echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: wiki-sync failed (rc=${SYNC_EXIT}) after the release pass — the released notes may be missing from the index" >>"$LOG_FILE" ;;
+    *) ;;
+  esac
   if [ -x "$PG_HELPER" ]; then
-    SKIP_ENVELOPE=$(printf '{"op":"write_daemon_run","args":{"daemon_name":"wiki","run_date":"%s","started_at":"%s","ended_at":"%s","status":"ok","compiled_count":%d,"compiled_total":%d,"notes":"wiki-daily-compile skipped: no unprocessed files"}}' \
-      "$WIKI_RUN_DATE" "$WIKI_STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 0 0)
+    SKIP_ENVELOPE=$(printf '{"op":"write_daemon_run","args":{"daemon_name":"wiki","run_date":"%s","started_at":"%s","ended_at":"%s","status":"%s","compiled_count":%d,"compiled_total":%d,"notes":"wiki-daily-compile skipped: %s"}}' \
+      "$WIKI_RUN_DATE" "$WIKI_STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SKIP_STATUS" 0 0 "$SKIP_NOTE")
     pg_write_report "no-unprocessed-skip" "$SKIP_ENVELOPE"
   fi
   exit 0
@@ -1354,23 +1410,21 @@ for file in "${UNPROCESSED[@]}"; do
     *) FAILED+=("$(basename "$file")") ;;
   esac
 done
-FAIL_COUNT=${#FAILED[@]}
-if [ "$SYNC_EXIT" -ne 0 ]; then
-  FAIL_COUNT=$((FAIL_COUNT + 1))
-fi
 
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki-daily-compile finished success=${SUCCESS}/${TOTAL} skipped=${SKIPPED} failed=${#FAILED[@]} sync_exit=${SYNC_EXIT}" >>"$LOG_FILE"
-
-# Write the aggregate core.daemon_runs row for the wiki cycle — the monitor wiki screen
-# reads its compiled counts (wiki-sync writes per-step).
-# status: sync-fail or nothing compiled or skipped → error / some fail → partial / all ok → ok (no 'fail' in
-# the DaemonStatus enum). Best-effort: a PG failure MUST NOT block the script.
-WIKI_AGG_STATUS="ok"
-if [ "$SYNC_EXIT" -ne 0 ] || [ $((SUCCESS + SKIPPED)) -eq 0 ]; then
+# The cycle's status — a failed sync, or nothing compiled or skipped → error · a skipped mirror or
+# some failed raws → partial · else ok (the DaemonStatus enum has no 'fail').
+WIKI_AGG_STATUS=$(_get_sync_status "$SYNC_EXIT")
+if [ $((SUCCESS + SKIPPED)) -eq 0 ]; then
   WIKI_AGG_STATUS="error"
-elif [ "$FAIL_COUNT" -gt 0 ]; then
+elif [ "$WIKI_AGG_STATUS" = "ok" ] && [ ${#FAILED[@]} -gt 0 ]; then
   WIKI_AGG_STATUS="partial"
 fi
+
+echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki-daily-compile finished status=${WIKI_AGG_STATUS} success=${SUCCESS}/${TOTAL} skipped=${SKIPPED} failed=${#FAILED[@]} sync_exit=${SYNC_EXIT}" >>"$LOG_FILE"
+
+# Write the aggregate core.daemon_runs row for the wiki cycle — the monitor wiki screen
+# reads its compiled counts (wiki-sync writes per-step). Best-effort: a PG failure MUST NOT block
+# the script.
 if [ -x "$PG_HELPER" ]; then
   WIKI_AGG_ENVELOPE=$(printf '{"op":"write_daemon_run","args":{"daemon_name":"wiki","run_date":"%s","started_at":"%s","ended_at":"%s","status":"%s","compiled_count":%d,"compiled_total":%d,"notes":"wiki-daily-compile via cron, wiki-sync exit=%d, skipped=%d"}}' \
     "$WIKI_RUN_DATE" "$WIKI_STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WIKI_AGG_STATUS" "$SUCCESS" "$TOTAL" "$SYNC_EXIT" "$SKIPPED")
