@@ -1275,3 +1275,33 @@ collision_line() {
   log_body | grep -qF "WARN: the record of told collisions could not be written (${WIKI_ROOT}/index/collisions-told.tsv)"
   [ "$(notes_file_count)" -eq 2 ]
 }
+
+# The job's second step on the same wiki; its warnings land in SECOND_STEP_LINES.
+run_second_step() {
+  run --separate-stderr python3 "${GA}/scripts/wiki_daemon_cycle.py" --wiki-root "${WIKI_ROOT}" \
+    --sync-script "${SANDBOX}/wiki-sync.sh" --out "${WORK}/report.json"
+  [ "$status" -eq 0 ] || { echo "status ${status}: ${stderr}"; return 1; }
+  SECOND_STEP_LINES="$(printf '%s\n' "${stderr}" | grep -o 'WARN: .*' || true)"
+}
+
+@test "a clash that one nightly step has named is silent in the other, whichever came first" {
+  make_sandbox
+  local told="${WIKI_ROOT}/index/collisions-told.tsv" first
+  # capitals and letters past ASCII: a record sorted by locale and one sorted by bytes differ
+  seed_shared_raws 'café' Zeta.md alpha.md 'élan.md'
+  run_night
+  first="$(cksum <"${told}")"
+  run_second_step
+  [ -z "${SECOND_STEP_LINES}" ] || { echo "second step: ${SECOND_STEP_LINES}"; return 1; }
+  [ "$(cksum <"${told}")" = "${first}" ] || { cat "${told}"; return 1; }
+
+  mv -- "${told}" "${WORK}/told-by-the-first-step.tsv"
+  run_second_step
+  [ "${SECOND_STEP_LINES}" = "$(collision_line 'café' 'Zeta.md, alpha.md, élan.md')" ] || {
+    echo "second step alone: ${SECOND_STEP_LINES}"
+    return 1
+  }
+  [ "$(cksum <"${told}")" = "${first}" ] || { cat "${told}"; return 1; }
+  run_night
+  [ -z "${NIGHT_LINES}" ] || { echo "first step after the second: ${NIGHT_LINES}"; return 1; }
+}
