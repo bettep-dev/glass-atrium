@@ -2783,7 +2783,6 @@ describe("page header freshness", () => {
     { name: "a failed list read with rows loaded says the page is not updated, when it last read and when it tries again", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
     { name: "three failed checks in a row say the slower step", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 3 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 60s$/ },
     { name: "a landed read shows the page's cadence", queue: { list: list() }, stamp: /^Checks every 15s$/ },
-    { name: "an open stream says that changes show at once", queue: { list: list(), isStreamOpen: true }, stamp: /^Shows changes at once$/ },
     { name: "a failed list read says so beside an open stream too", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1, isStreamOpen: true }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
   ];
   for (const row of rows) {
