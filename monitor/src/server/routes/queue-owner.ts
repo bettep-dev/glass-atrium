@@ -48,8 +48,6 @@ const IMAGE_SERVE_HEADERS = {
 } as const;
 // a captured line or a held call may hold a real secret, the machine's waiting line a client's folder name → no cache on the Mac, the phone or between them keeps a copy
 const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
-// the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
-const CHANGE_STREAM_HEADERS = { "content-type": "text/event-stream; charset=utf-8", connection: "close" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 
@@ -112,7 +110,8 @@ function registerChangeStreamRoute(app: FastifyInstance): void {
       work: async () => {
         // the reply to a HEAD has no body → no stream is opened for it
         const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
-        reply.headers(CHANGE_STREAM_HEADERS);
+        // the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
+        reply.headers({ "content-type": "text/event-stream; charset=utf-8", connection: "close" });
         return stream;
       },
     });
