@@ -254,6 +254,7 @@ ga_init_env() {
     "PreToolUse	advisory-subagent-budget.sh	"
     "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit|MultiEdit"
     "PreToolUse	block-dangerous-commands.sh	Bash"
+    "PreToolUse	block-monitor-browser.sh	mcp__.*"
     "PreToolUse	block-owner-impersonation.sh	Bash"
     "PreToolUse	enforce-commit-guard.sh	Bash"
     "PreToolUse	enforce-delegation.sh	NotebookEdit"
@@ -321,14 +322,17 @@ ga_init_env() {
   # per-binding command options: "<event>\t<hook-basename>\t<options JSON object>", applied to every command
   # of that (event, basename) under any matcher. A separate table, never a 4th EXPECTED_HOOK_BINDINGS column:
   # tab is IFS whitespace, so an empty matcher collapses and every `read -r event hook matcher` reader would
-  # take the options as the matcher. Managed keys = the keys a row declares (asyncRewake, timeout —
+  # take the options as the matcher. Managed keys = the keys a row declares (asyncRewake, onFailure, timeout —
   # test/hook-bindings-complete.bats holds the allowlist); every other command key stays the user's own.
   # Read through get_expected_binding_option_rows (lib/ga-config-hooks.sh), never directly.
   # queue-listener.sh: the host SIGTERMs an asyncRewake hook at its timeout → one hour above the listener's own lifetime
   # (scripts/atrium-queue.sh → LISTEN_LIFETIME_S); measured runs: scoped/shared-hook-capability-contract.md → 1c
   # queue-permission-prompt.sh: the dialog, and the agent's next step, may wait for the hook → a short timeout, above the
   # hook's own REPORT_DEADLINE_S
+  # block-monitor-browser.sh: a crashed or timed-out run refuses the call (the hook's header); it takes the host's own time
+  # limit. Under a dispatcher: HOOK_FAIL_CLOSED_GATES
   EXPECTED_HOOK_BINDING_OPTIONS=(
+    "PreToolUse	block-monitor-browser.sh	{\"onFailure\":\"block\"}"
     "SessionStart	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
     "Stop	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
     "PermissionRequest	queue-permission-prompt.sh	{\"timeout\":10}"
@@ -355,13 +359,14 @@ ga_init_env() {
   # exit status — has given no verdict, and the call is blocked, the way the dispatcher already ends a
   # call whose hooks it cannot pick. The host itself lets such a call through, and so does the
   # dispatcher for every hook not listed here.
-  # Listed: the gates that keep a secret, the owner's voice, a protected file or history from the call.
+  # Listed: the gates that keep a secret, the owner's voice, the owner's page, a protected file or history from the call.
   # Not listed, though they can block: advisory-subagent-budget.sh (a stuck-loop brake), enforce-heavy-command.sh and
   # enforce-machine-load.sh (a full machine takes no heavy command and no new builder) and
   # lint-workflow-template-literal.sh (a lint) — a fault in one of those must not stop every call.
   # hooks/test/hook-dispatch.bats fails for a bound PreToolUse hook that can block and is in neither set.
   HOOK_FAIL_CLOSED_GATES=(
     "block-dangerous-commands.sh"
+    "block-monitor-browser.sh"
     "block-owner-impersonation.sh"
     "enforce-commit-guard.sh"
     "enforce-delegation.sh"

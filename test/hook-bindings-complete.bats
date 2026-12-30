@@ -15,6 +15,7 @@ CORE="${GA}/lib/ga-env.sh"
 # convenience — the set membership must name, so a vanished binding fails by name.
 SECURITY_CRITICAL_HOOKS=(
   block-dangerous-commands.sh
+  block-monitor-browser.sh
   block-owner-impersonation.sh
   detect-secret-file-write.sh
   validate-pre-write-raw.sh
@@ -80,6 +81,25 @@ drive_engine() {
   }
 }
 
+@test "wiring binds the monitor page gate once, to every tool of a tool server, so that a failed run of it blocks, and unwiring takes it out" {
+  local settings="${BATS_TEST_TMPDIR}/settings.json" bound
+  mkdir -p "${BATS_TEST_TMPDIR}/home"
+  printf '{}\n' >"${settings}"
+  HOME="${BATS_TEST_TMPDIR}/home" run drive_engine wire_hooks
+  bound="$(jq -cS '[.hooks | to_entries[] | .key as $event | .value[]
+    | select(any(.hooks[]; .command | endswith("/block-monitor-browser.sh")))
+    | {$event, matcher, hooks: (.hooks | map(del(.command)))}]' "${settings}")"
+  [[ "${status}" -eq 0 && "${bound}" == '[{"event":"PreToolUse","hooks":[{"onFailure":"block","type":"command"}],"matcher":"mcp__.*"}]' ]] || {
+    echo "wired as ${bound}: ${output}"
+    return 1
+  }
+  HOME="${BATS_TEST_TMPDIR}/home" run drive_engine unwire_hooks
+  [[ "${status}" -eq 0 && "$(cat -- "${settings}")" != *block-monitor-browser* ]] || {
+    echo "after unwiring: ${output}"
+    return 1
+  }
+}
+
 @test "every binding-options row is a JSON object of managed keys for an expected (event, hook) pair" {
   local rows expected event hook options bad=""
   rows="$(drive_engine get_expected_binding_option_rows)" || {
@@ -89,7 +109,7 @@ drive_engine() {
   expected="$(drive_engine _get_expected_binding_keys)"
   while IFS=$'\t' read -r event hook options; do
     [[ -n "${event}" ]] || continue
-    jq -e 'type == "object" and length > 0 and ((keys - ["asyncRewake", "timeout"]) | length) == 0' \
+    jq -e 'type == "object" and length > 0 and ((keys - ["asyncRewake", "onFailure", "timeout"]) | length) == 0' \
       <<<"${options}" >/dev/null 2>&1 || bad="${bad} ${event}/${hook}:unmanaged-or-not-an-object"
     [[ $'\n'"${expected}" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]] || bad="${bad} ${event}/${hook}:no-binding-row"
   done <<<"${rows}"
