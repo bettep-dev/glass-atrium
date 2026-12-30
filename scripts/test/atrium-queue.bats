@@ -1616,6 +1616,45 @@ SHIM
   }
 }
 
+@test "a wait ended by a signal while it still builds its ask sends none" {
+  start_stub
+  start_owner
+  export ATRIUM_QUEUE_WAIT_HOLD_S=60
+  set_reply '200 hold' '{"items":[]}'
+  local t="${BATS_TEST_TMPDIR}"
+  # jq shim: the ask's query is built only once the wait's end has listed what to end
+  cat >"${t}/bin/jq" <<SHIM
+#!/usr/bin/env bash
+if [[ "\$*" == *holdS=* ]]; then
+  : >"${t}/building"
+  tries=0
+  while [[ ! -e "${t}/listed" ]] && ((tries < 100)); do
+    sleep 0.05
+    tries=\$((tries + 1))
+  done
+fi
+exec "$(command -v jq)" "\$@"
+SHIM
+  # pgrep shim: after the listing, the time an ask that goes on needs to reach the monitor
+  cat >"${t}/bin/pgrep" <<SHIM
+#!/usr/bin/env bash
+"$(command -v pgrep)" "\$@"
+status=\$?
+: >"${t}/listed"
+sleep 2
+exit "\${status}"
+SHIM
+  chmod 755 "${t}/bin/jq" "${t}/bin/pgrep"
+  start_waiter
+  await_file_or_exit "${t}/building" "${WAITER_PID}"
+  kill -TERM "${WAITER_PID}"
+  await_exit "${WAITER_PID}"
+  [[ "${AWAITED_STATUS}" == 143 && -e "${t}/listed" && ! -s "${t}/requests.log" && ! -s "${t}/waiter.err" ]] || {
+    echo "status=${AWAITED_STATUS} $(cat "${t}/requests.log" "${t}/waiter.err")"
+    return 1
+  }
+}
+
 @test "a signal and the end of the owning Claude process each end a wait during its pause, silently and before the pause is over" {
   start_stub
   # a pause past the ten seconds the test waits → its own end cannot be what ends the wait

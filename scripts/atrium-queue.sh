@@ -610,10 +610,15 @@ watch_owner() {
 # ends the watcher, and the child with its own children, and removes the child's file
 stop_child() {
   local helpers=""
-  if [[ -n "${child_pid}" ]]; then helpers="$(pgrep -P "${child_pid}")" || helpers=""; fi
-  # the child ahead of its own children → it is gone before it could report their end on stderr
+  if [[ -n "${child_pid}" ]]; then
+    # stopped ahead of the listing → it starts no curl the listing misses, which would hold its ask with no wait to read it
+    kill -STOP "${child_pid}" 2>/dev/null || true
+    helpers="$(pgrep -P "${child_pid}")" || helpers=""
+  fi
   # shellcheck disable=SC2086  # an unset pid is no argument, and the last holds one pid per line
   kill ${watcher_pid} ${child_pid} ${helpers} 2>/dev/null || true
+  # its own end is the first thing it meets → it never reports its children's on stderr
+  if [[ -n "${child_pid}" ]]; then kill -CONT "${child_pid}" 2>/dev/null || true; fi
   # shellcheck disable=SC2310  # a refused path skips the delete
   if ga_guard_path "${CHILD_OUT}"; then rm -f -- "${CHILD_OUT:?}"; fi
 }
