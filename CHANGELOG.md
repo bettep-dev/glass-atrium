@@ -1155,6 +1155,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
+- The nightly improvement run judges an agent you added by the scope file its
+  registry row names, with the guardrails of that scope. When the database driver
+  is missing, a loop event that could not be written is named in the log and not
+  counted as stored.
 
 ### Fixed
 
