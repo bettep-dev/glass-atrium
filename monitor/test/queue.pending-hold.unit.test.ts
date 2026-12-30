@@ -5,6 +5,7 @@ import test, { type TestContext, afterEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -331,6 +332,13 @@ const lookAtNothing = async (): Promise<string[]> => [];
 const settle = async (): Promise<void> => {
   for (let turn = 0; turn < 5; turn += 1) await nextTurn();
 };
+
+test("the queue CLI wishes for no longer hold than the monitor keeps, so it can tell a whole one", () => {
+  const cli = readFileSync(new URL("../../scripts/atrium-queue.sh", import.meta.url), "utf8");
+  const holdMs = Number(/^readonly WAIT_HOLD_S=(\d+)$/m.exec(cli)?.[1]) * 1_000;
+
+  assert.ok(holdMs > 0 && holdMs <= MAX_MS, `the CLI wishes for ${holdMs} ms, the monitor keeps ${MAX_MS} ms`);
+});
 
 describe("the service that holds them", () => {
   test("a change that lands during the first look is looked at too", async (t) => {

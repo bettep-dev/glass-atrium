@@ -24,7 +24,8 @@ DECISION='{"title":"Pick the retention window","body":"Backups now take 40 GB a 
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the CLI under test
   unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CONFIG_DIR CLAUDE_CODE_MESSAGING_SOCKET ATRIUM_QUEUE_PROBE \
-    CLAUDE_CODE_MESSAGING_TOKEN ATRIUM_MONITOR_PORT CLAUDE_JOB_DIR ATRIUM_QUEUE_WAIT_POLL_S ATRIUM_QUEUE_WAIT_BOUND_S
+    CLAUDE_CODE_MESSAGING_TOKEN ATRIUM_MONITOR_PORT CLAUDE_JOB_DIR ATRIUM_QUEUE_WAIT_POLL_S ATRIUM_QUEUE_WAIT_BOUND_S \
+    ATRIUM_QUEUE_WAIT_HOLD_S
   export GA_ROOT="${BATS_TEST_TMPDIR}/ga-root"
   # the profile config the register hook's shadowing check reads → never the running user's own
   export HOME="${BATS_TEST_TMPDIR}/home"
@@ -217,8 +218,20 @@ start_stub() {
   export ATRIUM_MONITOR_PORT
 }
 
+# <path> → the body of each request on it, whatever its query
 request_body() {
-  jq -r --arg p "$1" 'select(.path == $p) | .body' "${BATS_TEST_TMPDIR}/requests.log"
+  jq -r --arg p "$1" 'select((.path | split("?")[0]) == $p) | .body' "${BATS_TEST_TMPDIR}/requests.log"
+}
+
+# → the seconds the monitor was asked to hold each wait's ask, one line per ask
+wished_holds() {
+  jq -r '.path | select(startswith("/api/queue/pending")) | capture("holdS=(?<s>[0-9]+)$").s // "none"' \
+    "${BATS_TEST_TMPDIR}/requests.log"
+}
+
+# → what ended each held ask (reply · time · caller), one line each
+held_ends() {
+  jq -r '.by' "${BATS_TEST_TMPDIR}/requests.log.held" 2>/dev/null || true
 }
 
 run_cli() {
@@ -1161,6 +1174,78 @@ ${foreign/\%s/6}" \
   }
 }
 
+@test "an answer that arrives while the monitor holds the wait's ask ends the wait in that same ask" {
+  start_stub
+  start_owner
+  # a poll and a hold past the ten seconds the test waits → neither a next ask nor the hold's end can bring the answer
+  export ATRIUM_QUEUE_WAIT_POLL_S=60 ATRIUM_QUEUE_WAIT_HOLD_S=60
+  set_reply '200 hold' '{"items":[]}'
+  start_waiter
+  await_requests 1
+  set_reply 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\"}]}"
+  await_exit "${WAITER_PID}"
+  [[ "${AWAITED_STATUS}" == 0 && "$(<"${BATS_TEST_TMPDIR}/waiter.out")" == *" get 17"* && "$(held_ends)" == reply &&
+    "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" == 1 ]] || {
+    echo "status=${AWAITED_STATUS} ends=$(held_ends) $(cat "${BATS_TEST_TMPDIR}/waiter.out" "${BATS_TEST_TMPDIR}/waiter.err")"
+    return 1
+  }
+}
+
+@test "a wait asks again with no pause after each whole hold that brought nothing" {
+  start_stub
+  start_owner
+  # a pause of one poll would keep the second ask out of the ten seconds the test waits
+  export ATRIUM_QUEUE_WAIT_POLL_S=60 ATRIUM_QUEUE_WAIT_HOLD_S=2
+  set_reply '200 hold' '{"items":[]}'
+  start_waiter
+  await_requests 3
+  local gaps
+  gaps="$(jq -sr '[range(1; length) as $n | .[$n].at - .[$n - 1].at >= 2] | map(tostring) | join(" ")' \
+    "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${gaps}" == "true true"* && "$(held_ends | head -n 2)" == $'time\ntime' ]] || {
+    echo "gaps of a hold or more: ${gaps:-none}; ends: $(held_ends)"
+    cat "${BATS_TEST_TMPDIR}/waiter.err"
+    return 1
+  }
+}
+
+@test "a monitor that answers a wish for a hold at once with nothing is asked once per poll, in the body it has always read" {
+  start_stub
+  start_owner
+  use_fast_wait 5
+  set_reply 200 '{"items":[]}'
+  run_cli wait
+  local asks fields
+  asks="$(request_body /api/queue/pending | wc -l | tr -d ' ')"
+  fields="$(request_body /api/queue/pending | jq -c 'keys' | sort -u)"
+  # one ask at the start, one per passed poll, the one at the bound counted among them
+  [[ "${status}" -eq 4 && -z "${stderr}" && "${fields}" == '["pid","sessionId","wait"]' ]] && ((asks >= 2 && asks <= 6)) || {
+    echo "status=${status} asks=${asks} fields=${fields} ${output}${stderr}"
+    return 1
+  }
+}
+
+@test "no ask of a wait wishes for a longer hold than the wait has left" {
+  start_stub
+  start_owner
+  export ATRIUM_QUEUE_WAIT_BOUND_S=3
+  set_reply '200 hold' '{"items":[]}'
+  start_waiter
+  await_exit "${WAITER_PID}"
+  local hold holds
+  holds="$(wished_holds)"
+  [[ "${AWAITED_STATUS}" == 4 && -n "${holds}" ]] || {
+    echo "status=${AWAITED_STATUS} holds=${holds} $(cat "${BATS_TEST_TMPDIR}/waiter.err")"
+    return 1
+  }
+  while IFS= read -r hold; do
+    [[ "${hold}" =~ ^[0-9]+$ ]] && ((hold <= 3)) || {
+      echo "asked for a hold of ${hold} s with 3 s of waiting at most"
+      return 1
+    }
+  done <<<"${holds}"
+}
+
 @test "wait ends with exit 4 and a start-again line when the bound passes with nothing claimed and no listener started" {
   start_stub
   start_owner
@@ -1285,6 +1370,23 @@ ${foreign/\%s/6}" \
       }
     fi
   done
+}
+
+@test "a wait whose lock another Claude process takes during a hold ends as taken over with that hold" {
+  start_stub
+  start_owner
+  export ATRIUM_QUEUE_WAIT_POLL_S=60 ATRIUM_QUEUE_WAIT_HOLD_S=3
+  set_reply '200 hold' '{"items":[]}'
+  start_waiter displaced
+  local displaced="${WAITER_PID}"
+  await_requests 1
+  start_owner
+  start_waiter newcomer
+  await_exit "${displaced}"
+  [[ "${AWAITED_STATUS}" == 5 && "$(readlink "${GA_ROOT}/data/queue/waits/${SESSION_ID}")" == "${WAITER_PID}|"* ]] || {
+    echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/waiter.displaced.err")"
+    return 1
+  }
 }
 
 @test "a wait that ends after another wait took its lock over neither moves nor re-creates the newcomer's lock" {
@@ -1503,17 +1605,18 @@ SHIM
   }
 }
 
-@test "a wait ended by a signal exits 143 and the next wait of the session starts" {
+@test "a wait ended by a signal exits 143 with its held ask cut off, and the next wait of the session starts" {
   start_stub
   start_owner
-  use_fast_wait 30
-  set_reply 200 '{"items":[]}'
+  export ATRIUM_QUEUE_WAIT_HOLD_S=60
+  set_reply '200 hold' '{"items":[]}'
   start_waiter
   await_requests 1
   kill -TERM "${WAITER_PID}"
   await_exit "${WAITER_PID}"
-  [[ "${AWAITED_STATUS}" == 143 ]] || {
-    echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/waiter.err")"
+  await_file_or_exit "${BATS_TEST_TMPDIR}/requests.log.held" "${STUB_PID}"
+  [[ "${AWAITED_STATUS}" == 143 && "$(held_ends)" == caller ]] || {
+    echo "status=${AWAITED_STATUS} ends=$(held_ends) $(cat "${BATS_TEST_TMPDIR}/waiter.err")"
     return 1
   }
   use_fast_wait 1
@@ -1535,6 +1638,55 @@ SHIM
   await_exit "${WAITER_PID}"
   [[ "${AWAITED_STATUS}" == 4 && ! -s "${BATS_TEST_TMPDIR}/waiter.out" && ! -s "${BATS_TEST_TMPDIR}/waiter.err" ]] || {
     echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/waiter.out" "${BATS_TEST_TMPDIR}/waiter.err")"
+    return 1
+  }
+}
+
+@test "an owner that ends during a hold ends the wait silently and its ask, so an answer that comes then waits for the next wait" {
+  start_stub
+  start_owner
+  export ATRIUM_QUEUE_WAIT_HOLD_S=60
+  set_reply '200 hold' '{"items":[]}'
+  start_waiter ownerless
+  await_requests 1
+  kill "${OWNER_PID}"
+  await_exit "${WAITER_PID}"
+  await_file_or_exit "${BATS_TEST_TMPDIR}/requests.log.held" "${STUB_PID}"
+  [[ "${AWAITED_STATUS}" == 4 && "$(held_ends)" == caller && ! -s "${BATS_TEST_TMPDIR}/waiter.ownerless.out" &&
+    ! -s "${BATS_TEST_TMPDIR}/waiter.ownerless.err" ]] || {
+    echo "status=${AWAITED_STATUS} ends=$(held_ends) $(cat "${BATS_TEST_TMPDIR}/waiter.ownerless."*)"
+    return 1
+  }
+  set_reply 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\"}]}"
+  start_owner
+  run_cli wait
+  [[ "${status}" -eq 0 && "${output}" == *" get 17"* ]] || {
+    echo "the next wait: status=${status} ${output}${stderr}"
+    return 1
+  }
+}
+
+@test "the waits of three sessions come back from a monitor restart with a pause that grows, then are held again" {
+  start_stub
+  start_owner
+  # a poll of 1 s → pauses of 2 s, then 4 s
+  export ATRIUM_QUEUE_WAIT_POLL_S=1 ATRIUM_QUEUE_WAIT_HOLD_S=60
+  set_reply '200 hold' '{"items":[]}'
+  local id pauses
+  for id in 1 2 3; do CLAUDE_CODE_SESSION_ID="${SESSION_ID%?}${id}" start_waiter "session-${id}"; done
+  await_requests 3
+  set_reply 503 '{"error":"monitor_stopping","reason":"the monitor is stopping"}'
+  await_requests 6
+  set_reply '200 hold' '{"items":[]}'
+  await_requests 9
+  # each session's asks, its first pause counted from the end of its hold
+  pauses="$(jq -sr --slurpfile ended "${BATS_TEST_TMPDIR}/requests.log.held" 'map({id: (.body | fromjson.sessionId), at})
+    | group_by(.id) | map(. as $asks | first($ended[] | select(.body | fromjson.sessionId == $asks[0].id)).at as $end
+      | [($asks[1].at - $end >= 2), ($asks[2].at - $asks[1].at >= 4), length] | map(tostring) | join(" ")) | join("|")' \
+    "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${pauses}" == "true true 3|true true 3|true true 3" ]] || {
+    echo "per session, 2 s kept, 4 s kept, asks: ${pauses}"
+    jq -c '[.at, .body]' "${BATS_TEST_TMPDIR}/requests.log"
     return 1
   }
 }
