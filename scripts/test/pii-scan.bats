@@ -111,23 +111,19 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
 @test "dir mode: clean tree -> exit 0" {
   printf 'port = 16145\npath = "/usr/local/share"\n' >"${WORK}/clean.toml"
   run bash "${SCANNER}" "${WORK}"
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"worktree-clean: PASS"* ]]
+  [[ "${status}" -eq 0 && "${output}" == *"worktree-clean: PASS"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "dir mode: HOME path literal in a file -> exit 1 + hit line names the file" {
   printf 'log_root = "%s/logs"\n' "${HOME}" >"${WORK}/pii-fixture.txt"
   run bash "${SCANNER}" "${WORK}"
-  [[ "${status}" -eq 1 ]]
-  [[ "${output}" == *"pii-fixture.txt"* ]]
-  [[ "${output}" == *"FAIL"* ]]
+  [[ "${status}" -eq 1 && "${output}" == *"pii-fixture.txt"* && "${output}" == *"FAIL"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "dir mode: bare USER token -> exit 1 (word-boundary match)" {
   printf 'owner: %s\n' "${USER}" >"${WORK}/owner.md"
   run bash "${SCANNER}" "${WORK}"
-  [[ "${status}" -eq 1 ]]
-  [[ "${output}" == *"owner.md"* ]]
+  [[ "${status}" -eq 1 && "${output}" == *"owner.md"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "dir mode: USER embedded inside a longer token -> no false positive" {
@@ -571,8 +567,7 @@ require_ga_repo() {
 
 @test "tracked mode: --worktree-only rejects directory arguments (exit 2 loud-fail)" {
   run bash "${SCANNER}" --worktree-only "${WORK}"
-  [[ "${status}" -eq 2 ]]
-  [[ "${output}" == *"--worktree-only is tracked-mode only"* ]]
+  [[ "${status}" -eq 2 && "${output}" == *"--worktree-only is tracked-mode only"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 # ---------------------------------------------------------------------------
@@ -604,10 +599,7 @@ require_ga_repo() {
   #   ${repo}/scripts/ and run it from there.
   install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
-  [[ "${output}" == *"worktree-clean: PASS"* ]]
-  [[ "${output}" == *"history-clean: FAIL"* ]]
-  [[ $((status & 4)) -eq 4 ]]
-  [[ $((status & 1)) -eq 0 ]]
+  [[ "${status}" -eq 4 && "${output}" == *"worktree-clean: PASS"* && "${output}" == *"history-clean: FAIL"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "history scan: a hit prints the short hash of the commit and nothing of its text, a first and a signed commit included" {
@@ -648,11 +640,7 @@ require_ga_repo() {
   export USER="bettep"
   printf 'owner: bettep\nhome = "/Users/bettep"\n' >"${WORK}/approved.txt"
   run bash "${SCANNER}" "${WORK}"
-  [[ "${output}" == *"worktree-clean: PASS"* ]]
-  # The last assertion is compound — a bare mid-body `[[ ]]` is inert on bash 3.2.57
-  #   though CI's bash 5.3.9 gates it, so the decisive gates are combined into the
-  #   single FINAL command, which gates on both.
-  [[ "${status}" -eq 0 && "${output}" == *"approved-disclosure identifier skipped"* ]]
+  [[ "${status}" -eq 0 && "${output}" == *"worktree-clean: PASS"* && "${output}" == *"approved-disclosure identifier skipped"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "approved ids: git-config seam — maintainer email skipped in worktree AND history (exit 0)" {
@@ -670,10 +658,9 @@ require_ga_repo() {
   git -C "${repo}" commit -qm "add contact"
   install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
-  [[ "${output}" == *"approved-disclosure identifier skipped"* ]]
-  [[ "${output}" == *"worktree-clean: PASS"* ]]
-  # Compound final assertion — a bare mid-body `[[ ]]` is inert on bash 3.2.57 (see approved USER seam)
-  [[ "${status}" -eq 0 && "${output}" == *"history-clean: PASS"* ]]
+  [[ "${status}" -eq 0 && "${output}" == *"approved-disclosure identifier skipped"* \
+    && "${output}" == *"worktree-clean: PASS"* && "${output}" == *"history-clean: PASS"* ]] \
+    || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "foreign email via git-config seam -> worktree bit1 + history bit4 (exit 5)" {
@@ -690,9 +677,7 @@ require_ga_repo() {
   git -C "${repo}" commit -qm "add contact"
   install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
-  [[ "${output}" == *"worktree-clean: FAIL"* ]]
-  # Compound final assertion — a bare mid-body `[[ ]]` is inert on bash 3.2.57 (see approved USER seam)
-  [[ "${status}" -eq 5 && "${output}" == *"history-clean: FAIL"* ]]
+  [[ "${status}" -eq 5 && "${output}" == *"worktree-clean: FAIL"* && "${output}" == *"history-clean: FAIL"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "approved ids: exact-match only — near-miss username still flagged (exit 1)" {
@@ -701,7 +686,6 @@ require_ga_repo() {
   export USER="bettep${u_tail}"
   printf 'owner: %s\n' "${USER}" >"${WORK}/near-miss.txt"
   run bash "${SCANNER}" "${WORK}"
-  # Compound final assertion — a bare mid-body `[[ ]]` is inert on bash 3.2.57 (see approved USER seam)
   [[ "${status}" -eq 1 && "${output}" == *"near-miss.txt"* ]]
 }
 
