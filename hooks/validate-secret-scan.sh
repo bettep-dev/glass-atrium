@@ -474,7 +474,7 @@ get_payload_text() {
 #   SECRET_TARGET — the secrets file (basename .env / .envrc / secrets* /
 #                   credentials*) appearing as a write target across nine
 #                   shell write methods, OR'd into one coherent alternation:
-#                     (1) `>`/`>>` redirect   (2) heredoc → secrets file
+#                     (1) redirect (REDIRECT) (2) heredoc → secrets file
 #                     (3) `tee`/`tee -a` arg  (4) `dd of=` target
 #                     (5) inline python/node `open('<secretsfile>','w'|'a')`
 #                     (6) `cp`/`mv` whose DESTINATION (final positional arg) is a
@@ -517,16 +517,24 @@ get_payload_text() {
 #   file's content would be a SEPARATE detection layer (detection-AFTER-write, NOT
 #   prevention) covering the runtime-value residuals above; this PreToolUse hook is a
 #   high-signal first line, not a complete exfiltration barrier.
+# REDIRECT — every operator bash and zsh write a file with, and the blanks behind it: > >> >| >& &>> >! and their
+#   combinations. A stream sent into a stream (2>&1) is no write: no file name follows it.
+REDIRECT='>>?&?[|!]?[[:blank:]]*'
 # SECRETS_FILE — reusable basename fragment shared by every method alternative.
 SECRETS_FILE='[^ ]*(\.env(\.[a-z]+)?|\.envrc|secrets?(\.[a-z]+)?|credentials?(\.[a-z]+)?)'
-SECRET_TARGET='(>>?[ ]*'"${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[^ ]*[ ]*>>?[ ]*[^ ]*(\.env|\.envrc|secrets?|credentials?)|(^|[ |;&])tee( +-a)?( +-[^ ]+)* +'"${SECRETS_FILE}"'|(^|[ |;&])dd( +[^ ]+)* +of='"${SECRETS_FILE}"'|open\([ ]*["'"'"'][^"'"'"']*(\.env(\.[a-z]+)?|\.envrc|secrets?(\.[a-z]+)?|credentials?(\.[a-z]+)?)["'"'"'][ ]*,[ ]*["'"'"'](w|a)["'"'"']|(^|[ |;&])(cp|mv)( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#]|$)|(^|[ |;&])sed( +[^ ;&|]+)*( +(-i[^ ]*|--in-place[^ ]*))( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])install( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])ed( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$))'
+SECRET_TARGET='('"${REDIRECT}${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[^ ]*[ ]*'"${REDIRECT}"'[^ ]*(\.env|\.envrc|secrets?|credentials?)|(^|[ |;&])tee( +-a)?( +-[^ ]+)* +'"${SECRETS_FILE}"'|(^|[ |;&])dd( +[^ ]+)* +of='"${SECRETS_FILE}"'|open\([ ]*["'"'"'][^"'"'"']*(\.env(\.[a-z]+)?|\.envrc|secrets?(\.[a-z]+)?|credentials?(\.[a-z]+)?)["'"'"'][ ]*,[ ]*["'"'"'](w|a)["'"'"']|(^|[ |;&])(cp|mv)( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#]|$)|(^|[ |;&])sed( +[^ ;&|]+)*( +(-i[^ ]*|--in-place[^ ]*))( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])install( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])ed( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$))'
 CRED_VALUE='(AKIA[0-9A-Z]{16}|gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|xox[bpoa]-[0-9a-zA-Z-]+|(password|passwd|api[_-]?key|secret|token|access[_-]?key|aws_secret_access_key)["'"'"' ]*[:=][ ]*["'"'"']?[^[:space:]"'"'"']{8,})'
 
 # Inspect a Bash command for a high-signal secret write; exit 2 on match.
+# Read as typed and, below that, with its continued lines joined; a failed join leaves the typed text alone.
 # Args: $1=command string
 scan_bash_command() {
   local cmd="${1}"
   [[ -z "${cmd}" ]] && return 0
+  if [[ "${cmd}" == *\\$'\n'* ]]; then
+    # shellcheck disable=SC2310  # the join's status is the verdict
+    cmd+=$'\n'"$(hook_join_continued_lines "${cmd}")" || cmd="${1}"
+  fi
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${SECRET_TARGET}" \
     && printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${CRED_VALUE}"; then

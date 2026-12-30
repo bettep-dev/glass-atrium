@@ -1,0 +1,3 @@
+# How finished branches of this repository join: scripts/ga-bundle.sh --help
+both-sides CHANGELOG.md
+made-anew manifest.json

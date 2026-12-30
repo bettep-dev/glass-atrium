@@ -22,10 +22,10 @@
 # preserved.
 #
 # Three hardenings on top of that reclaim design (incident #58325 defects 2-4):
-#   * recycled-PID guard — the holder record carries a `fingerprint` file (the
-#     pid's process start time) so a recycled pid no longer reads as a live
-#     holder forever; a fingerprint-less (legacy) lock keeps the bare kill -0
-#     semantics.
+#   * recycled-PID guard — the holder record carries a `fingerprint_utc` file (the
+#     pid's process start time, in one zone and locale for every caller) so a
+#     recycled pid does not read as a live holder forever; a lock without that file
+#     keeps the bare kill -0 semantics.
 #   * single-winner reclaim — a stale lock is taken over by an atomic mv-aside
 #     (rename) instead of rm-then-mkdir, so two concurrent reclaimers can never
 #     both acquire, and a late reclaimer can never destroy the winner's freshly
@@ -117,20 +117,21 @@ _apply_lock_tomb_guard() {
 # Echo the identity fingerprint of pid $1: its process start time via
 # `ps -p PID -o lstart=` (BSD ps and GNU procps both support lstart; no procfs
 # assumption). Capture and probe MUST both use this one helper so the two
-# strings compare byte-identically; leading/trailing whitespace is trimmed
-# because macOS pads lstart with trailing spaces. Empty output = pid gone (died
-# between probes) or ps unavailable — callers treat empty as "no fingerprint".
+# strings compare byte-identically: lstart follows TZ and the locale, so both are
+# fixed here, and leading/trailing whitespace is trimmed because macOS pads
+# lstart with trailing spaces. Empty output = pid gone (died between probes) or
+# ps unavailable — callers treat empty as "no fingerprint".
 _apply_lock_pid_fingerprint() {
   local pid="$1" fp
   # GA-ABSORB[benign]: ps rc1 when the pid is gone; empty fp is the no-fingerprint value
-  fp="$(ps -p "${pid}" -o lstart= 2>/dev/null || true)"
+  fp="$(LC_ALL=C TZ=UTC0 ps -p "${pid}" -o lstart= 2>/dev/null || true)"
   fp="${fp#"${fp%%[![:space:]]*}"}" # ltrim
   fp="${fp%"${fp##*[![:space:]]}"}" # rtrim
   printf '%s\n' "${fp}"
 }
 
 # Record the holder identity INSIDE the lock dir (temp + rename): the pid file,
-# plus a `fingerprint` file carrying the pid's process start time (the
+# plus a `fingerprint_utc` file carrying the pid's process start time (the
 # recycled-PID guard consumed by _apply_lock_holder_live). The dir already
 # exists (the caller just mkdir'd it), so the writes cannot race dir creation,
 # and each rename gives a contending reader an all-or-nothing record (no
@@ -157,7 +158,7 @@ _apply_lock_write_pid() {
   tmp="${lock_dir}/.fp.tmp.$$"
   # GA-ABSORB[handled@write_pid-fingerprint-error-branch]: fp-write failure → stderr ERROR + rc 1
   if ! printf '%s\n' "${fp}" >"${tmp}" 2>/dev/null \
-    || ! mv -f -- "${tmp}" "${lock_dir}/fingerprint" 2>/dev/null; then # GA-ABSORB[handled@fingerprint-error-branch]: rename rc → ERROR + rc 1
+    || ! mv -f -- "${tmp}" "${lock_dir}/fingerprint_utc" 2>/dev/null; then # GA-ABSORB[handled@fingerprint-error-branch]: rename rc → ERROR + rc 1
     printf '[apply-lock] ERROR: fingerprint-write failed (recycled-PID guard unrecorded): %s\n' \
       "${lock_dir}" >&2
     return 1
@@ -170,7 +171,7 @@ _apply_lock_write_pid() {
 # foreign file aborts the removal instead of being destroyed.
 _apply_lock_delete_partial() {
   local lock_dir="$1" record=""
-  for record in "${lock_dir}/.pid.tmp.$$" "${lock_dir}/.fp.tmp.$$" "${lock_dir}/pid" "${lock_dir}/fingerprint"; do
+  for record in "${lock_dir}/.pid.tmp.$$" "${lock_dir}/.fp.tmp.$$" "${lock_dir}/pid" "${lock_dir}/fingerprint_utc"; do
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${record}"; then
       rm -f -- "${record:?}"
@@ -185,10 +186,12 @@ _apply_lock_delete_partial() {
 # mkdir but before writing its pid), AND a live pid whose recorded fingerprint no
 # longer matches its current process start time — a RECYCLED pid; without this a
 # dead lock inheriting a busy pid reads live forever (permanent wedge, since the
-# TTL gate only bounds not-live locks). A lock with NO fingerprint record (legacy
-# holder, or ps unavailable at acquire) keeps the bare kill -0 semantics — never
-# instantly reclaimable, never fingerprint-checked. Not-live alone NEVER reclaims;
-# the caller additionally requires the TTL age gate.
+# TTL gate only bounds not-live locks). A lock with NO fingerprint_utc record (a
+# holder on an older version, or ps unavailable at acquire) keeps the bare kill -0
+# semantics — never instantly reclaimable, never fingerprint-checked. An older
+# version's `fingerprint` file is not read: it is in its writer's own zone and
+# locale, so a difference would not prove another process. Not-live alone NEVER
+# reclaims; the caller additionally requires the TTL age gate.
 _apply_lock_holder_live() {
   local lock_dir="$1" pid="" recorded="" current=""
   if [[ -f "${lock_dir}/pid" ]]; then
@@ -201,12 +204,12 @@ _apply_lock_holder_live() {
   esac
   # GA-ABSORB[benign]: kill -0 rc1 IS the not-live verdict, not an absorbed error
   kill -0 "${pid}" 2>/dev/null || return 1
-  if [[ -f "${lock_dir}/fingerprint" ]]; then
+  if [[ -f "${lock_dir}/fingerprint_utc" ]]; then
     # GA-ABSORB[handled@legacy-fingerprint-branch]: empty record → bare kill -0 semantics
-    recorded="$(cat -- "${lock_dir}/fingerprint" 2>/dev/null || true)"
+    recorded="$(cat -- "${lock_dir}/fingerprint_utc" 2>/dev/null || true)"
   fi
   if [[ -z "${recorded}" ]]; then
-    return 0 # legacy lock (no fingerprint) → live by the bare kill -0 probe
+    return 0 # no UTC record → live by the bare kill -0 probe
   fi
   current="$(_apply_lock_pid_fingerprint "${pid}")"
   if [[ -z "${current}" ]]; then
@@ -338,7 +341,7 @@ apply_lock_acquire() {
 # matches $$, OR is absent/empty = our own crashed-mid-acquire partial lock). A
 # reclaimer may have taken over a lock we were wrongly presumed to abandon;
 # destroying its lock here would break mutual exclusion. rm -rf (not rmdir)
-# because the dir now holds the pid + fingerprint files. Idempotent; always
+# because the dir now holds the pid + fingerprint_utc files. Idempotent; always
 # returns 0.
 apply_lock_release() {
   local lock_dir="$1" held=""

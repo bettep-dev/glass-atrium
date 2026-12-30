@@ -253,7 +253,7 @@ ga_resolve_backup_dir() {
     atrium_backup_dir
     return 0
   fi
-  log "warn: backup-dir resolver unavailable (${lib}) — using the default location"
+  log "WARN: backup-dir resolver unavailable (${lib}) — using the default location"
   printf '%s\n' "${GA_DB_BACKUP_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/backups/postgres}"
 }
 

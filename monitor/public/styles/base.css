@@ -536,6 +536,61 @@ label.ctl-checkbox-hit {
 	height: calc(100dvh - 2 * var(--gap-page));
 	min-height: 608px;
 }
+/* the machine's waiting line (screens/queue-line.jsx) — one folded card line between the header and the desk; opened, its rows and the answer to a
+   press share four rows and the edge of a fifth, and the list scrolls inside them → the desk keeps its room */
+.queue-line {
+	--queue-line-row: var(--ctl-min-h);
+	flex: none;
+	margin-block-end: var(--gap-section);
+}
+.queue-line-body {
+	display: flex;
+	flex-direction: column;
+	max-height: calc(4 * (var(--queue-line-row) + var(--gap-list)) + var(--gap-list));
+	font-size: var(--fs-meta);
+	line-height: var(--lh-row);
+	color: rgb(var(--dim));
+}
+.queue-line-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap-list);
+	min-height: 0;
+	overflow-y: auto;
+}
+/* the reading measure → a row's act stands beside its words on a wide desk */
+.queue-line-row {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	max-width: var(--measure-prose);
+	min-height: var(--ctl-min-h);
+}
+.queue-line-words {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.queue-line-row > .btn {
+	flex: none;
+}
+/* the list clips what reaches past its edge */
+.queue-line-row > .btn:focus-visible {
+	outline-offset: calc(-1 * var(--focus-ring-offset));
+}
+.queue-line-note {
+	flex: none;
+}
+.queue-line-note:not(:empty) {
+	margin-block-start: var(--gap-list);
+}
+/* the desk gives the line its room: a lower floor → an opened list still scrolls no page in a 759-high window */
+@media (min-width: 641px) {
+	.queue-line + .queue-desk {
+		min-height: 400px;
+	}
+}
 /* three fixed-role columns above the phone's 640 (spec §3.2): the rail steps with the viewport; the middle pane is the 66ch page and its two
    32 gutters, yielding only where Orders would drop under its minimum; Orders takes the rest. The ch resolves on the desk's 15px text.
    Under 1440 Orders yields 48 → the rail keeps "All sessions" whole and a list title holds about 12 Hangul */
@@ -626,6 +681,18 @@ button.remote-banner-device {
 		min-height: 0;
 		margin-inline: calc(-1 * var(--gap-page));
 		margin-block-end: calc(-1 * var(--gap-page));
+	}
+	/* the line bleeds as the panes do and stands on the view below it: one 44 line, the pane's own edge the hairline between them */
+	.queue-line {
+		--queue-line-row: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+		margin-inline: calc(-1 * var(--gap-page));
+		margin-block-end: 0;
+		border-radius: 0;
+		border-inline-width: 0;
+		border-block-end-width: 0;
+	}
+	.queue-line > h2 {
+		padding-block: 0;
 	}
 	.queue-desk[data-view="list"] > :is(.queue-sessions, .queue-orders),
 	.queue-desk[data-view="sessions"] > :is(.queue-list-slot, .queue-sheet, .queue-orders),

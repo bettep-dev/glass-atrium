@@ -891,3 +891,29 @@ class BodyComparatorsReadBodyLinesAsGitDoes(unittest.TestCase):
         )
         diff = self._diff("@@ -1,1 +1,0 @@\n-guard line\n")
         self.assertTrue(dc._diff_modifies_out_of_region(diff, target))
+
+    def _get_removal_verdict(self, diff: str, target: Path) -> str:
+        stdout = StringIO()
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            dc._emit_removal_evidence(diff, target)
+        return stdout.getvalue().split("\t")[0]
+
+    def test_should_answer_for_a_body_that_is_not_utf8(self) -> None:
+        target = self._write_body("guard line", "<!-- EDITABLE:BEGIN -->", "keep", "landed", "<!-- EDITABLE:END -->")
+        target.write_bytes(target.read_bytes() + b"broken \xff byte\n")
+        add = self._diff("@@ -3,1 +3,2 @@\n keep\n+landed\n")
+        remove = self._diff("@@ -1,1 +1,0 @@\n-guard line\n")
+        for reader, read, expected in (
+            ("already applied", lambda: dc._stored_diff_already_applied(add, target), False),
+            ("removal outside every region", lambda: dc._diff_modifies_out_of_region(remove, target), False),
+            ("stale", lambda: dc._proposal_diff_is_stale(add, target), True),
+            ("re-derivation", lambda: dc._rederive_diff_against_file(add, target), ""),
+            ("removal evidence", lambda: self._get_removal_verdict(remove, target), dc.REMOVAL_VERDICT_UNREADABLE),
+            ("applied edit gone", lambda: self._is_gone(add, target), True),
+        ):
+            with self.subTest(reader):
+                self.assertEqual(read(), expected)
+
+    def _is_gone(self, diff: str, target: Path) -> bool:
+        with redirect_stderr(StringIO()):
+            return dc._is_applied_edit_gone(diff, str(target))

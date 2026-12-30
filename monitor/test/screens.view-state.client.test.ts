@@ -27,6 +27,9 @@ interface Mounted {
   runHook: <T>(name: string) => T;
 }
 
+// the files beside a screen that it imports: the pieces both Learning views share · the Queue's waiting line
+const NEIGHBOURS: Record<string, string[]> = { "improvement.jsx": ["improvement-shared.jsx"], "queue.jsx": ["queue-line.jsx"] };
+
 async function mount(screenFile: string, component: string, hash: string): Promise<Mounted> {
   const win = createHashWindow(hash);
   await loadScreenModule(resolve(SRC, "ui.jsx"), { window: win });
@@ -40,8 +43,7 @@ async function mount(screenFile: string, component: string, hash: string): Promi
   win.fetch = fetch;
   win.localStorage = { getItem: () => null, setItem: () => undefined };
   win.Recharts = new Proxy({}, { get: (_target, name: string) => (props: Record<string, unknown>) => ({ __element: true, type: `recharts-${name}`, props }) });
-  // the Learning screen imports the pieces it shares with its instrumentation view
-  const neighbours = screenFile === "improvement.jsx" ? [resolve(SRC, "screens", "improvement-shared.jsx")] : [];
+  const neighbours = (NEIGHBOURS[screenFile] ?? []).map((file) => resolve(SRC, "screens", file));
   const mod = await loadScreenModule(resolve(SRC, "screens", screenFile), {
     window: win,
     React: stateful.react,

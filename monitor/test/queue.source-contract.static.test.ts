@@ -1,27 +1,29 @@
-// Source contract over public/src/screens/queue.jsx: images drawn with <img> only, no embedding element, no raw HTML.
+// Source contract over the Queue page's files in public/src/screens: images drawn with <img> only, no embedding element, no raw HTML.
 // Read as a syntax tree, never evaluated → a word inside a string or a comment is no hit.
 // Runner: npx tsx --test test/queue.source-contract.static.test.ts
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const SCREEN_PATH = fileURLToPath(new URL("../public/src/screens/queue.jsx", import.meta.url));
+const SCREENS_DIR = fileURLToPath(new URL("../public/src/screens/", import.meta.url));
+const PAGE_FILES = ["queue.jsx", "queue-line.jsx"];
 const EMBEDDING_TAGS = new Set(["iframe", "object", "embed"]);
 const RAW_HTML_NAMES = new Set(["dangerouslySetInnerHTML", "innerHTML"]);
 
 test("the queue page creates no iframe, object or embed element and sets no raw HTML", () => {
-  const file = ts.createSourceFile("queue.jsx", readFileSync(SCREEN_PATH, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-  assert.deepEqual(getRawHtmlSites(file), []);
+  assert.deepEqual(PAGE_FILES.flatMap(getRawHtmlSites), []);
 });
 
-function getRawHtmlSites(file: ts.SourceFile): string[] {
+function getRawHtmlSites(fileName: string): string[] {
+  const file = ts.createSourceFile(fileName, readFileSync(path.join(SCREENS_DIR, fileName), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
   const sites: string[] = [];
   const visit = (node: ts.Node): void => {
     const name = getElementName(node, file) ?? getPropertyName(node);
-    if (name !== null) sites.push(`${name} at line ${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`);
+    if (name !== null) sites.push(`${name} in ${fileName} at line ${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`);
     ts.forEachChild(node, visit);
   };
   visit(file);

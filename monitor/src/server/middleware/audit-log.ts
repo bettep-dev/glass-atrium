@@ -74,6 +74,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/queue/held-calls/open", HELD_CALL_RESOURCE],
   // The owner's press on one: the row names the call, the door and a device's id, never the one-time value or its hash
   ["/api/queue/owner/held-calls/:id/press", HELD_CALL_RESOURCE],
+  // The owner's raise of a waiting call: the row names its lock and its entry, never the project
+  ["/api/queue/owner/line/raise", "queue-line"],
   // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
   ["/api/queue/attachments", "queue-image"],
   // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name
@@ -95,7 +97,7 @@ export const SESSION_ACTOR_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 // Routes whose handler writes files with no transaction to roll back → the trail must hold the attempt before the write
-export const AWAITED_INTENT_ROUTES: ReadonlySet<string> = new Set(["/api/model-config/agents"]);
+export const AWAITED_INTENT_ROUTES: ReadonlySet<string> = new Set(["/api/model-config/agents", "/api/queue/owner/line/raise"]);
 
 /** Curated identifiers of what a mutation acted on (ids, names, changed field names) → never a body or credential value. */
 export type AuditTarget = Readonly<Record<string, unknown>>;

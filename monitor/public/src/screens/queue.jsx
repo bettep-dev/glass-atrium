@@ -10,6 +10,7 @@ import {
   getProseBlocks, getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
+import { WaitingLine, useWaitingLine } from "./queue-line.js";
 
 const {
 	useState: useStateQ,
@@ -489,11 +490,17 @@ function getListGroupsQ(items, reads, filter, ids) {
 	return [...getGroupsQ(visible), ...getDoneGroupsQ(getDoneRowsQ(reads, visible, { filter, ids }))];
 }
 
-// the open list leaves a redacted copy out → a send on its way holding one takes its missing copies from the relay read (layout §1)
+// ponytail: a send older than the loaded relay pages shows the list's copies alone until Show more reads it; upgrade = the list read answers each send whole
+/**
+ * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
+ * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
+ */
 function getOpenItemsQ(items, relays) {
 	const ids = new Set(items.map((item) => item.id));
+	const listedSends = new Set(items.map(getFoldKeyQ));
+	const isRedactedOnWay = (copies) => copies.some((copy) => copy.relay.redaction !== null) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
 	const added = getFoldedRowsQ(relays)
-		.filter((row) => row.copies.some((copy) => copy.relay.redaction !== null) && row.copies.some((copy) => getRelayOutcomeQ(copy) === null))
+		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
 		.flatMap((row) => row.copies)
 		.filter((copy) => !ids.has(copy.id));
 	return [...items, ...added];
@@ -568,7 +575,12 @@ function getDoneGroupsQ(rows, now = new Date()) {
 
 /** The row the hash's item opens on the sheet: a loaded row of the list as it stands that has a sheet; none, or an order's row → null. */
 function getSelectedIdQ(groups, hashItemId) {
-	return getSheetRowsQ(groups).find((row) => String(row.id) === hashItemId)?.id ?? null;
+	return getSheetRowsQ(groups).find((row) => isAddressedQ(row, hashItemId))?.id ?? null;
+}
+
+// a send's row id is its lowest loaded copy, so it moves with what the reads hold → any of its copies names the row, and its send id always does
+function isAddressedQ({ id, copies }, address) {
+	return String(id) === address || copies.some((copy) => String(copy.id) === address || copy.sendId === address);
 }
 
 // every row but an order's opens on a sheet (spec §4.2), a refusal's included → the rows stepping and the position count
@@ -594,12 +606,13 @@ function getRowQ(groups, id) {
  */
 function getSheetStateQ(groups, hashItemId, held, ids = []) {
 	if (!hashItemId) return { kind: "none", id: null };
-	if (held !== null && hashItemId === String(held.item.id) && isHeldGoneQ(held.item, getRowQ(groups, held.item.id))) {
+	const id = getSelectedIdQ(groups, hashItemId);
+	const row = id === null ? undefined : getRowQ(groups, id);
+	if (held !== null && isAddressedQ(held, hashItemId) && isHeldGoneQ(held.item, row)) {
 		const isInScope = ids.length === 0 || held.copies.some((copy) => isTickedQ(copy, ids));
 		return isInScope ? { kind: "left", id: held.item.id, item: held.item, copies: held.copies } : { kind: "none", id: null };
 	}
-	const id = getSelectedIdQ(groups, hashItemId);
-	return id === null ? { kind: "none", id: null } : { kind: "item", id, item: getRowQ(groups, id).item };
+	return row === undefined ? { kind: "none", id: null } : { kind: "item", id, item: row.item };
 }
 
 // a relay is never open → gone once its row is; any other held item once it is no longer open
@@ -656,6 +669,7 @@ function ScreenQueue({ onRetryHarness, onReadQueueCount, onOpenMenu }) {
 		<div className="queue-screen">
 			<TypeScaleStyle />
 			<QueueHeaderQ queue={queue} onOpenMenu={onOpenMenu} />
+			<WaitingLine line={queue.line} getAge={getRowAgeQ} />
 			<QueueDeskQ queue={queue} />
 		</div>
 	);
@@ -822,7 +836,8 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
-	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount });
+	const line = useWaitingLine({ send: sendOwnerRequestQ, getActionError: getActionErrorQ });
+	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount });
 	const setDraft = useCallbackQ((id, patch) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } })), []);
 	const setImages = useCallbackQ((id, update) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], images: update(prev[id]?.images ?? []) } })), []);
 	// opening a row, focusing it or its row showing in the list is the owner seeing it → the arrival ends (spec §4.4)
@@ -831,7 +846,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [view, setView] = useDeskViewQ();
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
-		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
+		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
@@ -921,11 +936,11 @@ function useListReadQ(list, setList) {
 }
 
 /** The page's own tick (getPageReadQ) on its cadence, and the checks failed in a row the header line words its interval from. */
-function usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		() => getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }),
-		[readList, sessions, orders, done, relays, setStatus, onReadQueueCount],
+		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
+		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
 	useAutoReadQ(tick, setFailedChecks);
 	return { failedChecks };
@@ -934,9 +949,11 @@ function usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onR
 /**
  * One tick (spec §4.4): the items, the sessions, the nav count, the thread (always on screen), both Done reads' loaded pages and the resume
  * record, whose foot button has no other read to keep it current. An arrival is said on the open list's status line.
+ * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
+	line.read();
 	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
@@ -1085,6 +1102,7 @@ function getShowTicksQ(ids, items, copyId) {
 /**
  * The middle pane's state: the opened item (`item=` in the hash), the current row (the one last opened), the open item held while it is on the sheet.
  * openItem(id) → its sheet in the list's place · closeSheet() → the list again (spec §4.3) · a tick change that leaves the item out → the list, the focus kept on the box.
+ * A relay's sheet goes by its send id once shown (isAddressedQ), in the hash too, so a reload finds it by whichever copies are loaded then.
  */
 function useSheetQ(groups, ids) {
 	const [openId, setOpenId] = useStateQ(() => getHashStateQ().item);
@@ -1101,6 +1119,14 @@ function useSheetQ(groups, ids) {
 	const shownCopyIds = shown?.copies.map((copy) => copy.id).join(",");
 	useEffectQ(() => { if (shown !== null) setHeld(shown); }, [shown?.item, shownCopyIds]);
 	const setMove = useSheetMovesQ(currentId, groups.find((group) => group.rows.some((row) => row.id === currentId))?.key);
+	const sendId = sheet.kind === "item" ? sheet.item?.sendId : null;
+	// before paint → no press falls between the sheet drawn and its address set
+	useLayoutEffectQ(() => {
+		if (!sendId) return;
+		setCurrentId(sheet.id);
+		setOpenId(sendId);
+		setHashStateQ({ item: sendId });
+	}, [openId, sendId, sheet.id]);
 	const putOpenId = useCallbackQ((value) => { setOpenId(value); setHashStateQ({ item: value }); setHeld(null); }, []);
 	const openItem = useCallbackQ((id) => { setMove("sheet"); putOpenId(String(id)); setCurrentId(id); }, [setMove, putOpenId]);
 	const closeSheet = useCallbackQ(() => { setMove("list"); putOpenId(""); }, [setMove, putOpenId]);
@@ -2166,7 +2192,7 @@ function RowTagsQ({ tags }) {
 	})}</>;
 }
 
-// the age column's 32 (spec §4.2): the shared relative time without `ago`, under a minute `now`
+// the age column's 32 (spec §4.2) and a wait on the waiting line: the shared relative time without `ago`, under a minute `now`
 function getRowAgeQ(iso) {
 	const label = formatRelativeTime(iso).replace(/ ago$/, "");
 	return /^\d+s$/.test(label) ? "now" : label;
@@ -2424,7 +2450,7 @@ function QueueSheetQ({ queue }) {
 	if (sheet.kind !== "item" && sheet.kind !== "left") return null;
 	const row = getRowQ(queue.groups, sheet.id);
 	if (row?.refusal) return <RefusedSheetQ key={sheet.id} refusal={row.refusal} queue={queue} />;
-	return <ItemSheetQ key={sheet.id} item={sheet.item} copies={row?.copies ?? sheet.copies} queue={queue} cliPath={queue.list.data?.cliPath} hasLeft={sheet.kind === "left"} isDone={sheet.kind === "item" && row?.isDone === true} />;
+	return <ItemSheetQ key={getFoldKeyQ(sheet.item)} item={sheet.item} copies={row?.copies ?? sheet.copies} queue={queue} cliPath={queue.list.data?.cliPath} hasLeft={sheet.kind === "left"} isDone={sheet.kind === "item" && row?.isDone === true} />;
 }
 
 /**
@@ -4870,7 +4896,7 @@ function ConfirmQ({ title, commit, isBusy, error, onCancel, children }) {
 	);
 	return (
 		<div ref={placeRef} className="queue-confirm-place" style={place}>
-			<DetailSurface open variant="confirm" suppressOutsideClose onClose={isBusy ? () => undefined : onCancel} title={title} footer={footer}>
+			<DetailSurface open variant="confirm" suppressOutsideClose isBusy={isBusy} onClose={onCancel} title={title} footer={footer}>
 				{children}
 				<p ref={alertRef} role="alert" className="fs-meta queue-relay-error">
 					{error !== null && <><span aria-hidden="true" className="text-crit">{`${TONE_GLYPH.crit} `}</span>{error}</>}
