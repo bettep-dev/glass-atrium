@@ -85,11 +85,8 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
 
 export async function putSeen(id: number): Promise<void> {
   const { promptReportId } = await getOpenItemOrThrow(id, "report");
-  if (promptReportId !== null) {
-    if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
-    return;
-  }
-  await putOpenTransition(id, { status: "seen" });
+  if (promptReportId === null) await putOpenTransition(id, { status: "seen" });
+  else if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
   queueChanges.publish();
 }
 

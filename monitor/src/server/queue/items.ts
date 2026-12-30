@@ -176,13 +176,11 @@ export async function withdrawPromptItems(target: PromptItemTarget): Promise<num
 }
 
 /**
- * The owner marked a prompt item as read.
+ * The owner marked a prompt item as read; the caller raises the change signal.
  * @returns whether the item was still open
  */
 export async function putPromptItemSeen(promptReportId: string): Promise<boolean> {
-  const closedCount = await closePromptItems({ promptReportId }, Prisma.sql`"status" = 'seen'`, getPrisma());
-  if (closedCount > 0) queueChanges.publish();
-  return closedCount === 1;
+  return (await closePromptItems({ promptReportId }, Prisma.sql`"status" = 'seen'`, getPrisma())) === 1;
 }
 
 /**
