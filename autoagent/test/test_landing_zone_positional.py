@@ -11,6 +11,8 @@ Pinned here, on both sides of the write:
   * the guard applies the diff to a scratch copy with the apply's own ``git apply`` flags and
     refuses any change to a byte outside the editable spans (frontmatter, marker lines,
     protected sections), a marker added or dropped, and a patch git reads as another file's;
+  * an addition at a region's first or last line passes with the marker and the lines past it
+    as context, and only when the scratch apply proves every outside byte unchanged;
   * ``verify_patched`` (daemon-apply.sh) asks the same question of the bytes the real apply
     wrote, so a failure hands off to the transaction's atomic restore;
   * an ordinary in-region edit still passes both, and a diff that no longer applies still
@@ -23,6 +25,7 @@ Run with either runner:
 
 from __future__ import annotations
 
+import difflib
 import os
 import shutil
 import subprocess
@@ -40,6 +43,8 @@ if str(_LIB_DIR) not in sys.path:
     sys.path.insert(0, str(_LIB_DIR))
 
 import landing_zone_guard as lz  # noqa: E402
+
+from daemon_cycle_parts import haiku_text  # noqa: E402 — lz puts the package's parent on the path
 
 _NAME = "probe-agent.md"
 
@@ -153,6 +158,193 @@ class TestGuardPositionalVerdict(unittest.TestCase):
         self.target.write_text("# Probe Agent\nplain line one\nplain line two\n", encoding="utf-8")
         diff = _diff("@@ -2,2 +2,3 @@\n plain line one\n+inserted\n plain line two\n")
         self.assertEqual(self.verdict(diff), "no_marker")
+
+
+_BEGIN = "<!-- EDITABLE:BEGIN -->\n"
+_END = "<!-- EDITABLE:END -->\n"
+_ADDED = "- a rule the loop adds\n"
+
+# A one-line region and a longer one, close enough for one three-line-context hunk to span both.
+_EDGE_BODY = (
+    "---\n"
+    "name: probe-agent\n"
+    "---\n"
+    "# Probe Agent\n"
+    "\n"
+    "## Goal\n"
+    f"{_BEGIN}"
+    "Keep the probe honest.\n"
+    f"{_END}"
+    "\n"
+    "## Absolute Rules\n"
+    "- Never push.\n"
+    "## Work Rules\n"
+    f"{_BEGIN}"
+    "- read the file first\n"
+    "- cite the file you read\n"
+    "- keep the notes short\n"
+    f"{_END}"
+    "\n"
+    "## Output\n"
+    "plain protected tail\n"
+)
+
+
+def _get_diff(before: str, after: str, width: int) -> str:
+    return "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            f"a/{_NAME}",
+            f"b/{_NAME}",
+            n=width,
+        )
+    )
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH — the guard's dry-run needs it")
+class TestRegionEdge(unittest.TestCase):
+    """A region's first and last line take an addition; its markers and its surroundings do not move."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="lz-edge-"))
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        self.target = self.work / _NAME
+
+    def verdict(self, before: str, diff: str) -> str:
+        self.target.write_bytes(before.encode("utf-8"))
+        return lz.get_verdict(diff, str(self.target))
+
+    def test_an_added_line_passes_exactly_where_it_lands_between_a_marker_pair(self) -> None:
+        lines = _EDGE_BODY.splitlines(keepends=True)
+        for index in range(len(lines) + 1):
+            above = lines[:index]
+            is_inside = above.count(_BEGIN) > above.count(_END)
+            after = "".join([*above, _ADDED, *lines[index:]])
+            for width in (1, 2, 3):
+                with self.subTest(line=index + 1, width=width):
+                    self.assertEqual(
+                        self.verdict(_EDGE_BODY, _get_diff(_EDGE_BODY, after, width)),
+                        "ok" if is_inside else "out_of_region",
+                    )
+
+    def test_one_hunk_over_two_regions_passes_only_without_a_change_between_them(self) -> None:
+        edges = _EDGE_BODY.replace("honest.\n", f"honest.\n{_ADDED}").replace(
+            "- read the file first\n", f"{_ADDED}- read the file first\n"
+        )
+        rows = {
+            "both additions inside": (edges, "ok"),
+            "a third between the regions": (
+                edges.replace("- Never push.\n", f"- Never push.\n{_ADDED}"),
+                "out_of_region",
+            ),
+        }
+        for name, (after, expected) in rows.items():
+            with self.subTest(name):
+                diff = _get_diff(_EDGE_BODY, after, 3)
+                self.assertEqual(diff.count("\n@@ "), 1)
+                self.assertEqual(self.verdict(_EDGE_BODY, diff), expected)
+
+    def test_a_change_to_a_marker_beside_an_addition_is_refused(self) -> None:
+        last = "- keep the notes short\n"
+        first = "- read the file first\n"
+        rows = {
+            "END removed": (f"{last}{_END}", f"{last}{_ADDED}"),
+            "END reworded": (f"{last}{_END}", f"{last}{_ADDED}<!-- EDITABLE:STOP -->\n"),
+            "END indented": (f"{last}{_END}", f"{last}{_ADDED}  {_END}"),
+            "END moved up": (f"{last}{_END}", f"{_ADDED}{_END}{last}"),
+            "END moved down": (f"{_END}\n## Output\n", f"{_ADDED}\n## Output\n{_END}"),
+            "BEGIN removed": (f"{_BEGIN}{first}", f"{_ADDED}{first}"),
+            "BEGIN moved up": (f"## Work Rules\n{_BEGIN}", f"{_BEGIN}## Work Rules\n{_ADDED}"),
+            "a marker pair added": (f"{last}{_END}", f"{last}{_END}{_ADDED}{_BEGIN}{_END}"),
+        }
+        for name, (old, new) in rows.items():
+            for width in (1, 2, 3):
+                with self.subTest(name, width=width):
+                    self.assertEqual(_EDGE_BODY.count(old), 1)
+                    diff = _get_diff(_EDGE_BODY, _EDGE_BODY.replace(old, new), width)
+                    self.assertIn(
+                        self.verdict(_EDGE_BODY, diff), ("out_of_region", "marker_changed")
+                    )
+
+    def test_a_removed_line_beside_a_marker_is_refused(self) -> None:
+        rows = {
+            "the last line rewritten": ("- keep the notes short\n", _ADDED),
+            "the only line removed": ("Keep the probe honest.\n", ""),
+        }
+        for name, (old, new) in rows.items():
+            for width in (1, 2, 3):
+                with self.subTest(name, width=width):
+                    diff = _get_diff(_EDGE_BODY, _EDGE_BODY.replace(old, new), width)
+                    self.assertEqual(self.verdict(_EDGE_BODY, diff), "out_of_region")
+
+    def test_a_marker_that_bounds_no_region_admits_nothing_beside_it(self) -> None:
+        # Region text beside the marker: the hunk reads as a region edge, only its landing refuses it.
+        copied = "- read the file first\n- cite the file you read\n- keep the notes short\n"
+        rows = {
+            "BEGIN with no END after it": (
+                f"{_EDGE_BODY}{_BEGIN}{copied}",
+                f"tail\n{_BEGIN}",
+                f"tail\n{_BEGIN}{_ADDED}",
+            ),
+            "END with no BEGIN before it": (
+                _EDGE_BODY.replace("# Probe Agent\n", f"{copied}{_END}# Probe Agent\n"),
+                f"{_END}# Probe Agent\n",
+                f"{_ADDED}{_END}# Probe Agent\n",
+            ),
+        }
+        for name, (before, old, new) in rows.items():
+            for width in (1, 2, 3):
+                with self.subTest(name, width=width):
+                    self.assertEqual(before.count(old), 1)
+                    diff = _get_diff(before, before.replace(old, new), width)
+                    self.assertEqual(self.verdict(before, diff), "outside_region_changed")
+
+    def test_context_that_names_no_region_or_no_longer_matches_stays_refused(self) -> None:
+        # A marker and a blank line are the same text at every region, so neither says which one.
+        blank_led = _EDGE_BODY.replace(
+            f"{_BEGIN}- read the file first\n", f"{_BEGIN}\n- read the file first\n"
+        )
+        at_blank = blank_led.replace(f"{_BEGIN}\n", f"{_BEGIN}{_ADDED}\n")
+        at_end = _EDGE_BODY.replace(f"short\n{_END}", f"short\n{_ADDED}{_END}")
+        rows = {
+            "no context": (_EDGE_BODY, _get_diff(_EDGE_BODY, at_end, 0)),
+            "a marker and a blank line only": (blank_led, _get_diff(blank_led, at_blank, 1)),
+            "a line past the marker drifted": (
+                _EDGE_BODY,
+                _get_diff(_EDGE_BODY, at_end, 3).replace(" ## Output\n", " ## Outcome\n"),
+            ),
+        }
+        for name, (before, diff) in rows.items():
+            with self.subTest(name):
+                self.assertIn(_ADDED, diff)
+                self.assertEqual(self.verdict(before, diff), "out_of_region")
+
+    def test_a_line_ending_conversion_past_the_marker_is_refused_at_an_edge_only(self) -> None:
+        # core.autocrlf=input: git rewrites every CRLF of the target, protected lines included.
+        before = _EDGE_BODY.replace("\n", "\r\n")
+        rows = {
+            "at the edge": (f"short\n{_END}", f"short\n{_ADDED}{_END}", "outside_region_changed"),
+            "inside": ("- cite the file", f"{_ADDED}- cite the file", "ok"),
+        }
+        config = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.autocrlf",
+            "GIT_CONFIG_VALUE_0": "input",
+        }
+        for name, (old, new, expected) in rows.items():
+            with self.subTest(name), mock.patch.dict(os.environ, config):
+                diff = _get_diff(_EDGE_BODY, _EDGE_BODY.replace(old, new), 1)
+                self.assertEqual(self.verdict(before, diff), expected)
+
+    def test_both_generator_templates_say_which_lines_may_serve_as_context(self) -> None:
+        placement_rules = [
+            template[template.index("- Place additions inside") :]
+            for template in (haiku_text._PROMPT_TEMPLATE, haiku_text._CONSOLIDATED_PROMPT_TEMPLATE)
+        ]
+        self.assertEqual(placement_rules[0], placement_rules[1])
+        self.assertIn("one non-blank context line from inside that section", placement_rules[0])
+        self.assertIn("marker line", placement_rules[0])
 
 
 class TestOutsideRegionVerdict(unittest.TestCase):

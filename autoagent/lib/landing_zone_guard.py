@@ -12,6 +12,8 @@ Two layers, both must pass:
   1. the anchor scan — each hunk's context/removed text is found inside some region. It reads
      TEXT, so on its own it is satisfiable by a coincidence: `---` is a substring of every table
      delimiter row (`|---|---|`), so a hunk anchored on the frontmatter fence reads in-region.
+     An addition at a region's first or last line also carries the marker, and the lines past
+     it, as context: they are neutral, and the positional check then has to prove the landing.
   2. the positional check — the diff is applied to a scratch copy with the apply's own
      `git apply` flags, and every byte OUTSIDE the editable spans (frontmatter, marker lines,
      protected sections) must come out identical. This is the layer that decides; the scan
@@ -65,12 +67,6 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     if not regions:
         return "no_marker"
 
-    def in_some_region(needle):
-        s = needle.strip()
-        if not s:
-            return True  # blank line carries no landing-zone signal
-        return any(s in region for region in regions)
-
     # Hunk-aware scan. A unified diff lands each hunk by matching its ANCHOR
     # lines (context + removed) against the current file at one position; the
     # added lines are placed among those anchors. The landing zone of a hunk is
@@ -80,6 +76,9 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     #   2. Each hunk MUST carry at least one anchor resolving inside a region.
     #      A pure-add hunk with no in-region anchor cannot be confirmed to land
     #      editable → reject (fail-closed).
+    #   3. A pure-add hunk that fails 1 or 2 as written is read once more without its
+    #      marker lines and the context past them (region edge) → the positional layer
+    #      must then prove the landing.
     hunks = []
     current_hunk = None
     for raw in lines:
@@ -94,31 +93,13 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     if not hunks:
         return "out_of_region"  # headers but no hunk body = malformed
 
+    is_edge = False
     for hunk in hunks:
-        anchor_in_region = False
-        for raw in hunk:
-            if not raw:
-                continue
-            marker, body = raw[0], raw[1:]
-            # Compute the landing-zone hit ONCE per line; both branches reuse it.
-            region_hit = in_some_region(body)
-            if marker == "-":
-                # Removed text must currently exist inside an editable region.
-                if body.strip() and not region_hit:
-                    return "out_of_region"
-                if body.strip() and region_hit:
-                    anchor_in_region = True
-            elif marker == " ":
-                # Context anchor. If the file holds it OUTSIDE every region the
-                # hunk sits in a protected zone → reject; inside → positive anchor.
-                if body.strip():
-                    if body in current and not region_hit:
-                        return "out_of_region"
-                    if region_hit:
-                        anchor_in_region = True
-            # Added lines carry no landing anchor of their own.
-        if not anchor_in_region:
-            return "out_of_region"  # no in-region anchor → fail-closed
+        if _is_anchored(hunk, current, regions):
+            continue
+        if not _is_anchored(_get_region_side(hunk), current, regions):
+            return "out_of_region"
+        is_edge = True
 
     # Post-region structural integrity (RC1). Every hunk anchors in-region, but
     # an in-region insert can STILL split a GFM table by dropping a non-pipe line
@@ -128,10 +109,52 @@ def get_verdict(diff_text: str, target_path: str) -> str:
         return "table_break"
 
     # Positional layer: where the bytes actually land decides, not what the hunk text resembles.
-    return _get_positional_verdict(diff_text, target_path)
+    return _get_positional_verdict(diff_text, target_path, is_edge=is_edge)
 
 
-def _get_positional_verdict(diff_text, target_path):
+def _is_anchored(hunk, current, regions):
+    """True when the hunk's removed and context lines read as in-region text, at least one of them.
+
+    - blank lines and added lines → no landing signal
+    - context the file does not hold → no signal either (stale, git's to refuse)
+    """
+    has_anchor = False
+    for raw in hunk:
+        marker, text = raw[:1], raw[1:].strip()
+        if marker not in ("-", " ") or not text:
+            continue
+        if any(text in region for region in regions):
+            has_anchor = True
+        elif marker == "-" or raw[1:] in current:
+            return False
+    return has_anchor
+
+
+def _get_region_side(hunk):
+    """A pure-add hunk without its marker lines and the context on their protected side.
+
+    - a marker is the same text at every region → it tells the sides apart, never names a region
+    - a removed line, or a line added on the protected side → the hunk comes back whole, and the
+      scan refuses it
+    """
+    markers = [raw.strip() for raw in hunk if _is_marker_context(raw)]
+    is_inside = markers[:1] != [_BEGIN]
+    region_side = []
+    for raw in hunk:
+        if raw.startswith("-") or (raw.startswith("+") and not is_inside):
+            return hunk
+        if _is_marker_context(raw):
+            is_inside = raw.strip() == _BEGIN
+        elif is_inside:
+            region_side.append(raw)
+    return region_side
+
+
+def _is_marker_context(raw):
+    return raw.startswith(" ") and raw.strip() in (_BEGIN, _END)
+
+
+def _get_positional_verdict(diff_text, target_path, *, is_edge):
     """Apply the diff to a scratch copy and compare the bytes outside the editable spans.
 
     - foreign_target: the patch, as git reads it, touches a path other than the target —
@@ -141,13 +164,16 @@ def _get_positional_verdict(diff_text, target_path):
     - a diff git will not apply lands no bytes on the scratch copy and none on the real
       target either: it stays `ok` here so the apply reports it as needs_regen, its
       existing route; verify_patched re-checks the same invariant after the real write.
+    - is_edge: the anchor scan passed only by ignoring a marker, so nothing but this check
+      vouches for the landing → an unappliable diff stays out_of_region, and a line-ending
+      conversion outside the regions counts as a change.
     """
     status, before, after = _get_dry_run(diff_text, target_path)
     if status in ("foreign_target", "dry_run_error"):
         return status
     if status == "unappliable":
-        return "ok"
-    return get_outside_region_verdict(before, after)
+        return "out_of_region" if is_edge else "ok"
+    return get_outside_region_verdict(before, after, is_crlf_folded=not is_edge)
 
 
 def _get_dry_run(diff_text, target_path):
@@ -201,7 +227,9 @@ def _run_git(args):
     )
 
 
-def get_outside_region_verdict(before: bytes, after: bytes) -> str:
+def get_outside_region_verdict(
+    before: bytes, after: bytes, *, is_crlf_folded: bool = True
+) -> str:
     """ok when `after` differs from `before` only INSIDE before's editable regions.
 
     - no_marker: before holds no region, so no byte of it is editable.
@@ -211,7 +239,10 @@ def get_outside_region_verdict(before: bytes, after: bytes) -> str:
       differs.
     CRLF is folded to LF on both sides first: git's write can convert line endings of lines the
     diff never names, and a line-ending conversion is not a protected-zone edit.
+    is_crlf_folded=False compares the bytes as they are.
     """
+    if is_crlf_folded:
+        before, after = before.replace(b"\r\n", b"\n"), after.replace(b"\r\n", b"\n")
     before_count, before_outside, before_markers = _get_outside_spans(before)
     if before_count == 0:
         return "no_marker"
@@ -230,7 +261,6 @@ def _get_outside_spans(data: bytes):
     marker belongs to the outside span beside it, so a marker edit is an outside edit.
     """
     begin, end = _BEGIN.encode("ascii"), _END.encode("ascii")
-    data = data.replace(b"\r\n", b"\n")
     spans = []
     pos = 0
     while True:
