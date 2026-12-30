@@ -186,11 +186,26 @@ has_lines() {
   run_refused "cannot read the commit ''" ''
   mkdir -p "${BATS_TEST_TMPDIR}/bare"
   FROM="${BATS_TEST_TMPDIR}/bare" run_refused 'no repository here'
-  # git names a file it cannot open and goes on with the others
-  put lonely.sh 'echo'
-  printf '#!/bin/sh\ncase " $* " in *" grep "*) echo "error: x.sh: Permission denied" >&2 ;; esac\nexec "%s" "$@"\n' \
-    "$(command -v git)" >"${BIN}/git"
+}
+
+# put_git FIRST LAST — git on the path from here on: a search runs FIRST, then the real git, then LAST.
+put_git() {
+  printf '#!/bin/sh\ncase " $* " in *" grep "*) ;; *) exec "%s" "$@" ;; esac\n%s\n"%s" "$@"\ncode=$?\n%s\nexit "${code}"\n' \
+    "${REAL_GIT}" "$1" "${REAL_GIT}" "$2" >"${BIN}/git"
   chmod +x "${BIN}/git"
+}
+
+@test "a file that git reports and passes over ends the answer, whether or not git finds others" {
+  local report='echo "error: x.sh: Permission denied" >&2'
+  REAL_GIT="$(command -v git)"
+  put app.ts 'x'
+  put_git "${report}" :
+  run_refused 'x.sh: Permission denied'
+  # every search finds a file: the report stands behind its lines
+  put start '#!/bin/sh'
+  save
+  put lonely.sh 'echo'
+  put_git : "${report}"
   run_refused 'x.sh: Permission denied'
 }
 
