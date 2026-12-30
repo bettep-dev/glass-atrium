@@ -2940,7 +2940,7 @@
     "scripts/test/wiki-sync.bats": "f4be1728e33cc738d29217a7b9486d73c4cae1b29ecbb63d0c0d7e92519063e4",
     "scripts/update.sh": "94d3c8262e057b07b661eb10b0f79795862d59718b21356991a0cb17bfcb917d",
     "scripts/wiki-daemon-cycle.sh": "f000e7d05f4e2ebea3278e380c78d987a3e4e98559901dd251f706b399948640",
-    "scripts/wiki-daily-compile.sh": "79369d737ed914b30725b11cb6f2c4c44116feefc09ce6522ea54d4ed69f2777",
+    "scripts/wiki-daily-compile.sh": "07043d6fca02b3c2bd9e44c3f9110c8041dd1af18357243711c1c20f56903f75",
     "scripts/wiki-deadlinks.sh": "843e375f60f21e99f70a849a4319257ba7552190b28fa5d70f30226217ddafb8",
     "scripts/wiki-dedup.sh": "17e3b04c952a7305ac2dea176aa0f12388434b1f60122335822a9792675b0cdf",
     "scripts/wiki-init-db.sh": "860ef176888cb957749ef76fb93b901b12171ea2336e72aba38ac2f9cff65d7b",
