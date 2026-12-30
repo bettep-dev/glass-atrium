@@ -182,13 +182,16 @@ async function putWorktreeRoot(row: { sessionId: string; cwd: string; worktreeRo
   if (moved.count > 0) queueChanges.publish();
 }
 
-// Asked again under the row lock → an ack or a register that committed after the listing read decides
+// Asked again under the row lock, isolation pinned to READ COMMITTED → an ack or a register that committed after the listing read, or while the lock was waited for, decides
 async function clearLapsedMarker(sessionId: string, now: Date): Promise<boolean> {
-  return getPrisma().$transaction(async (tx) => {
-    await lockSession(tx, sessionId);
-    const cleared = await tx.queueSession.updateMany({ where: { AND: [{ sessionId }, buildLapsedMarkerWhere(now)] }, data: { resumeAwaitingRegisterAt: null } });
-    return cleared.count === 1;
-  });
+  return getPrisma().$transaction(
+    async (tx) => {
+      await lockSession(tx, sessionId);
+      const cleared = await tx.queueSession.updateMany({ where: { AND: [{ sessionId }, buildLapsedMarkerWhere(now)] }, data: { resumeAwaitingRegisterAt: null } });
+      return cleared.count === 1;
+    },
+    { isolationLevel: "ReadCommitted" },
+  );
 }
 
 // ponytail: silence past the window stands for the process's end → read the host's listing (host-state.ts) first if an unregistered session ever works longer

@@ -27,7 +27,7 @@ import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { getOwnerItemOrThrow } from "../src/server/queue/owner-views.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { deregisterSession, findWorktreeRoot, registerSession } from "../src/server/queue/registry.js";
-import { buildWorktreeLockKey, claimResume, findClaimableSessionIds, getRereadOutcome } from "../src/server/queue/resume-claim.js";
+import { buildWorktreeLockKey, claimResume, clearLapsedMarkers, findClaimableSessionIds, getRereadOutcome } from "../src/server/queue/resume-claim.js";
 import { type ClaudeLauncher, type LaunchRequest, buildResumeArgs, spawnClaudeLauncher } from "../src/server/queue/resume-spawn.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
@@ -1063,6 +1063,35 @@ describe("session marker", () => {
 
     assert.equal(spawnsInWindow, 1);
     assert.deepEqual([harness.fake.calls.length, (await getResumeRows(secondItemId)).length], [2, 1]);
+  });
+
+  test("an ack that commits after the sweep listed a lapsed marker and before the clear's transaction keeps the marker", async (t) => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("late-ack") });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness([sessionId]);
+    t.mock.timers.enable({ apis: ["Date"], now: harness.clock.ms });
+    await runPasses(harness, 1);
+    const [row] = await getResumeRows(itemId);
+    passTime(t, harness, 31 * MINUTE_MS);
+    // this pass gives the item back and leaves the marker to the clear below
+    await runPasses(harness, 1);
+    const prisma = getPrisma();
+    const original = prisma.$transaction;
+    let ack = "no clear was tried";
+    // only a listed marker opens a transaction here; the client is a Proxy node:test's mock.method finds no method descriptor on → a plain swap
+    const ackFirst = async (...args: unknown[]): Promise<unknown> => {
+      prisma.$transaction = original;
+      ack = await ackItem(Number(itemId), sessionId, row?.msgId ?? "");
+      return Reflect.apply(original, prisma, args);
+    };
+    prisma.$transaction = ackFirst as typeof original;
+    t.after(() => {
+      prisma.$transaction = original;
+    });
+
+    await clearLapsedMarkers({ sessionId: { in: [sessionId] } }, new Date(harness.clock.ms));
+
+    assert.deepEqual({ ack, isMarked: await isMarked(sessionId) }, { ack: "first", isMarked: true });
   });
 
   test("a pass that clears a lapsed marker raises the change signal once; the next pass, with none to clear, raises none", async (t) => {
