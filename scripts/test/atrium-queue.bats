@@ -1616,19 +1616,31 @@ SHIM
   }
 }
 
-@test "a wait ends silently once its owning Claude process is gone" {
+@test "a signal and the end of the owning Claude process each end a wait during its pause, silently and before the pause is over" {
   start_stub
-  start_owner
-  use_fast_wait 30
+  # a pause past the ten seconds the test waits → its own end cannot be what ends the wait
+  export ATRIUM_QUEUE_WAIT_POLL_S=60
   set_reply 200 '{"items":[]}'
-  start_waiter
-  await_requests 1
-  kill "${OWNER_PID}"
-  await_exit "${WAITER_PID}"
-  [[ "${AWAITED_STATUS}" == 4 && ! -s "${BATS_TEST_TMPDIR}/waiter.out" && ! -s "${BATS_TEST_TMPDIR}/waiter.err" ]] || {
-    echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/waiter.out" "${BATS_TEST_TMPDIR}/waiter.err")"
-    return 1
-  }
+  local row ended expected tries
+  for row in "a signal|143" "the owner's end|4"; do
+    expected="${row#*|}"
+    start_owner
+    start_waiter paused
+    tries=0
+    while ! pgrep -P "${WAITER_PID}" sleep >/dev/null && ((tries < 200)); do
+      sleep 0.05
+      tries=$((tries + 1))
+    done
+    ended="${WAITER_PID}"
+    [[ "${row}" == "a signal|"* ]] || ended="${OWNER_PID}"
+    kill -TERM "${ended}"
+    await_exit "${WAITER_PID}"
+    [[ "${AWAITED_STATUS}" == "${expected}" && "${tries}" -lt 200 && ! -s "${BATS_TEST_TMPDIR}/waiter.paused.out" &&
+      ! -s "${BATS_TEST_TMPDIR}/waiter.paused.err" ]] || {
+      echo "${row%|*}: status=${AWAITED_STATUS} tries=${tries} $(cat "${BATS_TEST_TMPDIR}/waiter.paused."*)"
+      return 1
+    }
+  done
 }
 
 @test "an owner that ends during a hold ends the wait silently and its ask, so an answer that comes then waits for the next wait" {

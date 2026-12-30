@@ -457,7 +457,7 @@ run_wait_loop() {
     if ((outcome == 1)); then delay="$(get_backoff_s "${delay}")"; else delay="${poll_s}"; fi
     if ((SECONDS >= deadline)); then end_wait_at_bound "${outcome}"; fi
     ((outcome == 1 || is_hold_whole == 0)) || continue
-    sleep "$((delay < deadline - SECONDS ? delay : deadline - SECONDS))"
+    run_child sleep "$((delay < deadline - SECONDS ? delay : deadline - SECONDS))"
   done
 }
 
