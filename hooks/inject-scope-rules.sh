@@ -397,8 +397,8 @@ extract_scope_block() {
   printf '%s' "${block}"
 }
 
-# The whole maxTurns line: one integer, quoted or not, with at most a comment behind it.
-readonly MAX_TURNS_LINE_ERE="^maxTurns:[[:space:]]*[\"']?([0-9]+)[\"']?([[:space:]]+#.*)?[[:space:]]*\$"
+# The whole maxTurns line: one integer of at most four digits, quoted or not, with at most a comment behind it.
+readonly MAX_TURNS_LINE_ERE="^maxTurns:[[:space:]]*[\"']?([0-9]{1,4})[\"']?([[:space:]]+#.*)?[[:space:]]*\$"
 
 # Read the maxTurns integer from an agent's frontmatter. fail-open: un-derivable agent_type,
 # file absent, or field missing/non-integer → empty stdout (caller treats empty as "no meter").
@@ -420,9 +420,9 @@ read_max_turns() {
   printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
-# The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
+# The longest directory text the meter carries: with it, and a maxTurns of four digits, the emit and
 # meter pair stays under the 2048B preview. METER_DIR_IN_WORDS keeps to it too.
-readonly METER_DIR_MAX_CHARS=74
+readonly METER_DIR_MAX_CHARS=71
 readonly METER_DIR_IN_WORDS="the session's own progress directory, the one progress-tracker.sh reads"
 
 # The checkpoint directory as the meter names it: the progress tracker's own (scripts/lib/

@@ -526,8 +526,8 @@ run_hook_emit_meter_only() {
 }
 
 @test "EMIT + METER combined stays < 2048 bytes whatever the checkpoint directory is" {
-  local row name expected setting ctx nbytes longest
-  longest="/$(printf '%*s' 72 '' | tr ' ' 'p')"
+  local row name expected setting ctx nbytes longest MAX_TURNS_LINE="maxTurns: 4000"
+  longest="/$(printf '%*s' 69 '' | tr ' ' 'p')"
   # name | expected directory text | env setting
   local rows=(
     "neither variable set|${METER_DIR_DEFAULT}|UNRELATED=1"
@@ -554,6 +554,8 @@ run_hook_emit_meter_only() {
     "a bare number|40|maxTurns: 40"
     "a comment with a number behind it|40|maxTurns: 40 # was 25"
     "a quoted number with blanks behind it|40|maxTurns: \"40\"  "
+    "a number of four digits|4000|maxTurns: 4000"
+    "a number of five digits|none|maxTurns: 40000"
     "a decimal|none|maxTurns: 12.5"
     "an exponent|none|maxTurns: 8e1"
     "two numbers|none|maxTurns: 40 25"
