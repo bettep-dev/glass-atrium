@@ -1130,3 +1130,148 @@ PY
     [ ! -e "${left}" ] || { echo "a child ran and left ${left}"; return 1; }
   done
 }
+
+# ---------------------------------------------------------------------------
+# How the index sync ended: the run's status and the lines that tell it
+# ---------------------------------------------------------------------------
+
+# Make the sync stand-in end with exit status $1.
+set_sync_exit() {
+  printf '#!/bin/sh\nexit %s\n' "$1" >"${SANDBOX}/wiki-sync.sh"
+}
+
+# The status wiki-sync.sh gives for "indexed, nothing mirrored", read from the script that owns it.
+mirror_skipped_exit() {
+  sed -n 's/^EXIT_MIRROR_SKIPPED = \([0-9][0-9]*\)$/\1/p' "${GA}/scripts/wiki-sync.sh"
+}
+
+@test "a compile reads ok, partial or error by how its index sync ended" {
+  make_sandbox
+  local mirror_skipped row code expected
+  mirror_skipped="$(mirror_skipped_exit)"
+  [ -n "${mirror_skipped}" ] || { echo "no EXIT_MIRROR_SKIPPED in wiki-sync.sh"; return 1; }
+  # row = the sync's exit status | the run's status
+  for row in "0|ok" "${mirror_skipped}|partial" "1|error"; do
+    code="${row%%|*}"
+    expected="${row##*|}"
+    : >"${PG_RECORD}"
+    seed_raw "sync-ends-${code}.md"
+    set_sync_exit "${code}"
+    run bash "${SANDBOX}/wiki-daily-compile.sh"
+    [ "$status" -eq 0 ] || { echo "${row}: status ${status}: ${output}"; return 1; }
+    grep -q "\"status\":\"${expected}\",\"compiled_count\":1," "${PG_RECORD}" || {
+      echo "${row}: $(cat "${PG_RECORD}")"
+      return 1
+    }
+    log_body | grep -q "finished status=${expected} success=1/1 .*sync_exit=${code}\$" || {
+      echo "${row}: $(log_body | grep finished)"
+      return 1
+    }
+  done
+}
+
+@test "a release pass reports how its index sync ended in the run's status and, unless it was clean, in one warning" {
+  make_sandbox
+  local mirror_skipped row code expected
+  mirror_skipped="$(mirror_skipped_exit)"
+  [ -n "${mirror_skipped}" ] || { echo "no EXIT_MIRROR_SKIPPED in wiki-sync.sh"; return 1; }
+  for row in "0|ok" "${mirror_skipped}|partial" "1|error"; do
+    code="${row%%|*}"
+    expected="${row##*|}"
+    : >"${PG_RECORD}"
+    seed_skip_line "released-${code}.md" release
+    seed_kept_body "released-${code}.md"
+    set_sync_exit "${code}"
+    run bash "${SANDBOX}/wiki-daily-compile.sh"
+    [ "$status" -eq 0 ] || { echo "${row}: status ${status}: ${output}"; return 1; }
+    grep -q "\"status\":\"${expected}\",.*released=1, wiki-sync exit=${code}\"" "${PG_RECORD}" || {
+      echo "${row}: $(cat "${PG_RECORD}")"
+      return 1
+    }
+  done
+
+  run grep -ho 'WARN: wiki-sync.*' "${WIKI_LOG_DIR}"/wiki-compile-*.log
+  [ "${output}" = "$(printf '%s\n' \
+    "WARN: wiki-sync partial (rc=${mirror_skipped}) after the release pass — the released notes are in the local index and were not mirrored to the database" \
+    "WARN: wiki-sync failed (rc=1) after the release pass — the released notes may be missing from the index")" ] || {
+    echo "${output}"
+    return 1
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Raws that share one source address: the log names a clash once
+# ---------------------------------------------------------------------------
+
+# $1 = address path, then the raws that carry it.
+seed_shared_raws() {
+  local address="https://example.test/$1" base
+  shift
+  for base in "$@"; do
+    printf -- '---\nsource_url: %s\n---\nraw body of %s\n' "${address}" "${base}" >"${RAW_DIR}/${base}"
+  done
+}
+
+# One nightly run; NIGHT_LINES = the collision lines it added to the log, without their time stamp.
+run_night() {
+  local before all
+  before="$(cat "${WIKI_LOG_DIR}"/wiki-compile-*.log 2>/dev/null | grep -c 'source_url collision' || true)"
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { echo "status ${status}: ${output}"; return 1; }
+  all="$(log_body | grep -o 'WARN: .*source_url collision.*' || true)"
+  NIGHT_LINES="$(printf '%s\n' "${all}" | tail -n "+$((before + 1))")"
+}
+
+collision_line() {
+  printf 'WARN: new source_url collision — https://example.test/%s shared by raws %s; these raws are matched by source_raw or basename only' "$1" "$2"
+}
+
+@test "a clash the log has named is silent the next night, and a new clash or a new raw in it draws one line" {
+  make_sandbox
+  seed_shared_raws red red-a.md red-b.md
+  run_night
+  [ "${NIGHT_LINES}" = "$(collision_line red 'red-a.md, red-b.md')" ] || { echo "first night: ${NIGHT_LINES}"; return 1; }
+
+  run_night
+  [ -z "${NIGHT_LINES}" ] || { echo "same clash: ${NIGHT_LINES}"; return 1; }
+
+  seed_shared_raws blue blue-a.md blue-b.md
+  run_night
+  [ "${NIGHT_LINES}" = "$(collision_line blue 'blue-a.md, blue-b.md')" ] || { echo "new clash: ${NIGHT_LINES}"; return 1; }
+
+  seed_shared_raws red red-c.md
+  run_night
+  [ "${NIGHT_LINES}" = "$(collision_line red 'red-a.md, red-b.md, red-c.md')" ] || { echo "new raw: ${NIGHT_LINES}"; return 1; }
+}
+
+@test "a clash that is gone leaves the told record, so its return is named again" {
+  make_sandbox
+  local told="${WIKI_ROOT}/index/collisions-told.tsv"
+  seed_shared_raws red red-a.md red-b.md
+  seed_shared_raws blue blue-a.md blue-b.md
+  run_night
+  [ "$(cat "${told}")" = "$(printf '%s\thttps://example.test/%s\n' blue-a.md blue blue-b.md blue red-a.md red red-b.md red)" ] || {
+    cat "${told}"
+    return 1
+  }
+
+  mv -- "${RAW_DIR}/red-b.md" "${WORK}/red-b.md"
+  run_night
+  [ -z "${NIGHT_LINES}" ] || { echo "clash gone: ${NIGHT_LINES}"; return 1; }
+  [ "$(cut -f1 "${told}")" = "$(printf 'blue-a.md\nblue-b.md')" ] || { cat "${told}"; return 1; }
+
+  mv -- "${WORK}/red-b.md" "${RAW_DIR}/red-b.md"
+  run_night
+  [ "${NIGHT_LINES}" = "$(collision_line red 'red-a.md, red-b.md')" ] || { echo "clash back: ${NIGHT_LINES}"; return 1; }
+}
+
+@test "a told record that cannot be written is named in the log and the compile goes on" {
+  make_sandbox
+  seed_shared_raws red red-a.md red-b.md
+  printf 'a file where the index directory belongs\n' >"${WIKI_ROOT}/index"
+
+  run_night
+  [ -n "${NIGHT_LINES}" ]
+  log_body | grep -qF "WARN: the record of told collisions could not be written (${WIKI_ROOT}/index/collisions-told.tsv)"
+  [ "$(notes_file_count)" -eq 2 ]
+}
