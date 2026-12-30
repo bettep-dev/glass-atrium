@@ -1080,9 +1080,9 @@ update_consume_editable_reset() {
 # record / show / cancel / restore. Each runs under the apply-lock, so a request can
 # never appear between the plan and the verify process of a running update.
 
-# Copy one restore image from the resolved real path, so a symlinked source yields a
-# regular file holding its bytes rather than a link to the file the run overwrites.
-# rc 1 unless the image is a regular file equal to the source. $1 = source, $2 = image.
+# Copy one file from its resolved real path, so a symlinked source yields a regular file
+# holding its bytes rather than a link to a file the run overwrites. rc 1 unless the copy
+# is a regular file equal to the source. $1 = source, $2 = copy.
 update_copy_image() {
   local real
   real="$(update_realpath "$1")" \
@@ -2530,7 +2530,7 @@ update_capture_roster_base_image() {
 # Args: $1 = new-release tree root · $2 = new manifest · $3 = live install root.
 update_dispatch_roster_merge() {
   local new_dir="$1" manifest="$2" root="$3"
-  local rel release_file local_file candidate merge_dir records plan_rc mode
+  local rel release_file local_file candidate merge_dir records plan_line plan_rc mode
   : "${manifest:?manifest}"
   _update_merge_lib_dir="${ATRIUM_UPDATE_MERGE_LIB_DIR:-${_update_merge_lib_dir}}"
   _update_state_dir="$(spine_baseline_dir)"
@@ -2572,19 +2572,19 @@ update_dispatch_roster_merge() {
       continue
     fi
 
-    # Read before the plan, which writes an entry where none is: that path takes no entry
-    # copy, and a restore then removes the entry the run brought.
-    mode=first-merge
-    [[ ! -f "$(update_base_entry_path "${rel}" "$(update_base_store_dir)")" ]] || mode=merge
     plan_rc=0
-    python3 "${_update_merge_lib_dir}/roster_merge.py" plan \
+    plan_line="$(python3 "${_update_merge_lib_dir}/roster_merge.py" plan \
       --target "${rel}" --local "${local_file}" --release "${release_file}" \
       --out "${candidate}" --agents-dir "${root}/agents" \
-      --state-dir "${_update_state_dir}" >/dev/null || plan_rc=$?
+      --state-dir "${_update_state_dir}")" || plan_rc=$?
     if [[ "${plan_rc}" -ne 0 ]]; then
       update_log "roster merge: DECLINED ${rel} (rc ${plan_rc}) — left at its local version; the release content for this row is NOT installed until the refusal above is resolved"
       continue
     fi
+    # The plan writes an entry where it found none: that entry gets no copy, so a restore
+    # removes it.
+    mode=merge
+    [[ "$(update_plan_field bootstrap "${plan_line}")" != 1 ]] || mode=first-merge
     printf '%s\t%s\t%s\n' "${rel}" "${mode}" "${candidate}" >>"${records}"
   done < <(spine_get_roster_paths)
 
@@ -4249,12 +4249,9 @@ update_restore_before_images() {
 # writer can produce. An agent key holds no slash, so both compositions are
 # unchanged for it.
 update_restore_base_entry() {
-  local name="$1" restore_dir="$2" store="$3" base_bak base_target
-  local next_merge='safe gated 2-way next merge'
+  local name="$1" restore_dir="$2" store="$3" base_bak base_target next_merge
   base_bak="${restore_dir}/${name##*/}.base.bak"
   base_target="$(update_base_entry_path "${name}" "${store}")"
-  [[ "${base_target}" != "$(update_roster_base_store_dir)/"* ]] \
-    || next_merge="the next update takes the release's values and keeps every name only this install has"
   if [[ -f "${base_bak}" ]]; then
     if spine_atomic_swap "${base_bak}" "${base_target}"; then
       update_log "reverted base-content store entry for ${name}"
@@ -4263,6 +4260,9 @@ update_restore_base_entry() {
       return 1
     fi
   elif [[ -e "${base_target}" ]]; then
+    next_merge='safe gated 2-way next merge'
+    [[ "${base_target}" == "${store}/"* ]] \
+      || next_merge="the next update takes the release's values and keeps every name only this install has"
     if update_delete_files "${base_target}"; then
       update_log "deleted base-content store entry for ${name} (no prior base snapshot → ${next_merge})"
     else

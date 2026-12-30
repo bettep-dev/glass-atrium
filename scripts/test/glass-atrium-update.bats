@@ -4026,9 +4026,13 @@ seed_edited_roster_install() {
   seed_baseline "${STATE}/update-state" "agents/dev-a.md"
 }
 
-# shellcheck disable=SC2046  # one word per manifest row by design
+# $1 = the mode recorded for the registry, or none. One that is not octal ends the update after its
+# roster step.
 write_roster_manifest() {
-  write_manifest "${WORK}/manifest.json" $(roster_quartet_manifest_rows) 'agents/dev-a.md'
+  # shellcheck disable=SC2046  # one word per manifest row by design
+  write_manifest "${WORK}/plain.json" $(roster_quartet_manifest_rows) 'agents/dev-a.md'
+  jq --arg mode "${1:-}" 'if $mode == "" then . else .modes = {"agent-registry.json": $mode} end' \
+    "${WORK}/plain.json" >"${WORK}/manifest.json"
 }
 
 # Checksum of each installed roster file and of its base entry, an absent one named as such.
@@ -4045,8 +4049,8 @@ get_roster_digest() {
   done < <(roster_quartet_manifest_rows)
 }
 
-# Take back the one update this sandbox ran.
-run_restore_only_cycle() {
+# Take back the one update this sandbox ran. rc 1, with the output printed, unless that succeeds.
+restore_only_cycle() {
   local cycles=("${INSTALL}/agents-bak/"*)
   [[ "${#cycles[@]}" -eq 1 ]] || { echo "cycles: ${cycles[*]}"; return 1; }
   run env \
@@ -4054,21 +4058,22 @@ run_restore_only_cycle() {
     AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
     ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
     bash "${SKILL}" --restore-agents "${cycles[0]##*/}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 }
 
 @test "taking an update back leaves every roster file and its base entry as the update found them" {
-  # name | what is done to the run | its exit status | a line it prints
+  # name | what is done to the run | the registry's mode | its exit status | a line it prints
   local rows=(
-    "an update that finished|none|0|roster merged + applied: agent-registry.json"
-    "an update that failed after the roster step|badmode|1|is not a valid octal mode"
-    "a roster file whose merge was rolled back|repeat|0|roster merge verify failed"
-    "an install that held no base entry|noentry|0|ROSTER BOOTSTRAP: agent-registry.json"
+    "an update that finished|none||0|roster merged + applied: agent-registry.json"
+    "an update that failed after the roster step|none|rw|1|is not a valid octal mode"
+    "a roster file whose merge was rolled back|repeat||0|roster merge verify failed"
+    "an install that held no base entry|noentry||0|ROSTER BOOTSTRAP: agent-registry.json"
   )
-  local top="${WORK}" row name change want line before i=0
+  local top="${WORK}" row name change mode want line before i=0
   # Per-row sandbox in locals: teardown keeps the whole test's WORK.
   local WORK INSTALL NEWSRC STATE
   for row in "${rows[@]}"; do
-    IFS='|' read -r name change want line <<<"${row}"
+    IFS='|' read -r name change mode want line <<<"${row}"
     i=$((i + 1))
     WORK="${top}/row-${i}"
     INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
@@ -4077,19 +4082,14 @@ run_restore_only_cycle() {
     [[ "${change}" != noentry ]] || mv -- "${STATE}/update-state/base-roster" "${WORK}/no-entries"
     [[ "${change}" != repeat ]] \
       || printf 'readonly STYLEREF_AGENTS=" dev-a "\n' >>"${NEWSRC}/hooks/lib/styleref-roster.sh"
-    write_roster_manifest
-    if [[ "${change}" == badmode ]]; then
-      jq '.modes = {"agent-registry.json": "rw"}' "${WORK}/manifest.json" >"${WORK}/changed"
-      mv -- "${WORK}/changed" "${WORK}/manifest.json"
-    fi
+    write_roster_manifest "${mode}"
     before="$(get_roster_digest)"
 
     run_roster_update
     [[ "${status}" -eq "${want}" && "${output}" == *"${line}"* ]] \
       || { echo "${name}: status ${status}"; echo "${output}"; return 1; }
     [[ "$(get_roster_digest)" != "${before}" ]] || { echo "${name}: the update changed nothing"; return 1; }
-    run_restore_only_cycle || { echo "${name}: ${output}"; return 1; }
-    [[ "${status}" -eq 0 ]] || { echo "${name}: ${output}"; return 1; }
+    restore_only_cycle || { echo "${name}"; return 1; }
     [[ "$(get_roster_digest)" == "${before}" ]] \
       || { echo "${name}"; diff <(printf '%s\n' "${before}") <(get_roster_digest); return 1; }
   done
@@ -4098,13 +4098,10 @@ run_restore_only_cycle() {
 @test "the update after one that failed and was taken back keeps the user's roster lines" {
   local rel
   seed_edited_roster_install
-  write_roster_manifest
-  jq '.modes = {"agent-registry.json": "rw"}' "${WORK}/manifest.json" >"${WORK}/changed"
-  mv -- "${WORK}/changed" "${WORK}/manifest.json"
+  write_roster_manifest rw
   run_roster_update
   [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
-  run_restore_only_cycle || { echo "${output}"; return 1; }
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  restore_only_cycle || return 1
 
   write_roster_manifest
   run_roster_update
@@ -4122,9 +4119,7 @@ run_restore_only_cycle() {
   mkdir -p "${WORK}/bin"
   cat >"${WORK}/bin/cp" <<STUB
 #!/bin/sh
-for arg in "\$@"; do
-  case "\${arg}" in *agent-registry.json.base.bak*) exit 1 ;; esac
-done
+case "\$*" in *agent-registry.json.base.bak*) exit 1 ;; esac
 exec "$(command -v cp)" "\$@"
 STUB
   chmod +x "${WORK}/bin/cp"
