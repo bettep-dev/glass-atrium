@@ -2820,8 +2820,9 @@ safe local line
   seed_registry "${INSTALL}" "dev-a" "dev-b"
   # The registry reaches the roster merge now, and a merge honours a release-side
   # removal only against a base that CARRIED the dropped key: with no base entry the
-  # first run seeds one from the release, and dev-b then reads as a live-only key the
-  # merge must preserve. The prior-vendor registry is that base.
+  # first run takes what the installed file shares with the release as its base, and
+  # dev-b then reads as a live-only key the merge must preserve. The prior-vendor
+  # registry is that base.
   seed_registry "${STATE}/update-state/base-roster" "dev-a" "dev-b"
   seed_file "${INSTALL}" "scripts/tool.sh" "old tool"
   seed_file "${NEWSRC}" "agents/dev-a.md" "x"
