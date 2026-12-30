@@ -1679,9 +1679,11 @@ describe("how the page hears of a change", () => {
     await openLive(server);
 
     await React.act(async () => page.root?.unmount());
+    // read before any time passes → the bound on a silent stream has closed nothing yet
+    const openOnceLeft = server.open.size;
     await passTime(MINUTE_MS);
 
-    assert.deepEqual([server.open.size, server.asks], [0, 1]);
+    assert.deepEqual([openOnceLeft, server.asks], [0, 1]);
   });
 
   const standing = [
