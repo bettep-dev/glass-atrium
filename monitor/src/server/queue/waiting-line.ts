@@ -2,27 +2,24 @@
 // Program, argument, folder and environment are fixed here → no value from a request reaches the call.
 // The owner's raise is the one thing written: a small file beside the entry it names, in the form hooks/lib/line-store.sh reads (line_raise_load).
 
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { Readable } from "node:stream";
 
 import { z } from "zod";
 
 import { type TtlCache, createTtlCache } from "../architecture/ttl-cache.js";
 import { logger } from "../logger.js";
-import { killChildGroup } from "./child-group.js";
 import { getCwdSegments } from "./cwd-tail.js";
 import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
+import { getListingTextOrThrow } from "./host-state.js";
 import { getDisplayText } from "./prompt-target.js";
 
 /** Code points a shown name has at most → a raise names no longer one. */
 export const LINE_NAME_MAX = 64;
 /** TIMEOUT_MS: one call, start to end · KEPT_MS: how long an answer serves later reads. */
-const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000, STDOUT_BYTES: 1024 * 1024 } as const;
+const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000 } as const;
 /** Below the home folder the listing is called with. */
 const LINE_FOLDER = path.join(".glass-atrium", "data", "ga-waiting-line");
 
@@ -150,7 +147,7 @@ export class WaitingLineProvider {
   }
 
   private async getTextOrThrow(): Promise<string> {
-    const listing = (this.running ??= getListingText(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
+    const listing = (this.running ??= getScriptTextOrThrow(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
       this.running = null;
     }));
     const text = await listing;
@@ -161,37 +158,9 @@ export class WaitingLineProvider {
 /**
  * The script goes by the data root and the settings file its environment names, but not inside a session
  * → without those variables, and below no project's folder, it reads the line the sessions use.
- * Past a limit its whole process group is killed, and the call settles without waiting for that end.
  */
-async function getListingText(scriptPath: string, timeoutMs: number): Promise<string> {
-  const child = spawn(scriptPath, LISTING.ARGUMENTS, {
-    cwd: "/",
-    env: { HOME: homedir(), PATH: "/usr/bin:/bin" },
-    stdio: ["ignore", "pipe", "ignore"],
-    detached: true,
-  });
-  try {
-    const [text] = await Promise.all([getOutputOrThrow(child.stdout), once(child, "close", { signal: AbortSignal.timeout(timeoutMs) })]);
-    if (child.exitCode === 0) return text;
-  } catch (error) {
-    killChildGroup(child, "waiting line listing already gone at its end");
-    // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
-    child.stdout.destroy();
-    throw error;
-  }
-  throw new Error(`the listing ended with ${child.exitCode ?? child.signalCode}`);
-}
-
-async function getOutputOrThrow(stdout: Readable): Promise<string> {
-  const chunks: Buffer[] = [];
-  let byteCount = 0;
-  // no encoding is set on the stream → every chunk is a Buffer
-  for await (const chunk of stdout as AsyncIterable<Buffer>) {
-    byteCount += chunk.length;
-    if (byteCount > LISTING.STDOUT_BYTES) throw new Error(`the listing is past ${LISTING.STDOUT_BYTES} bytes`);
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
+function getScriptTextOrThrow(scriptPath: string, timeoutMs: number): Promise<string> {
+  return getListingTextOrThrow({ program: scriptPath, args: LISTING.ARGUMENTS, env: { HOME: homedir(), PATH: "/usr/bin:/bin" }, cwd: "/", timeoutMs });
 }
 
 function getLine(text: string): WaitingLine {

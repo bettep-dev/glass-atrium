@@ -144,16 +144,22 @@ describe("reading the listing", () => {
     });
   }
 
-  test("a hanging call is unreadable at the time limit, and its processes are gone", async () => {
-    const pidPath = path.join(WORK_DIR, "hanging-pid");
-    const claudePath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
-    const startedAt = performance.now();
-    assert.deepEqual(await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
-    assert.ok(performance.now() - startedAt < 10_000, "the call outlived its limit");
-    const pid = Number(await waitForFile(pidPath));
-    for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
-    assert.ok(!isRunning(pid), "a child of the call still runs");
-  });
+  const hanging = [
+    { name: "a hanging call", output: "echo '[]'" },
+    { name: "a hanging call that closed its output", output: "exec >&-" },
+  ];
+  for (const [index, { name, output }] of hanging.entries()) {
+    test(`${name} is unreadable at the time limit, and its processes are gone`, async () => {
+      const pidPath = path.join(WORK_DIR, `hanging-pid-${index}`);
+      const claudePath = writeClaude(`${output}; ${HANG} & echo $! > '${pidPath}'; wait`);
+      const startedAt = performance.now();
+      assert.deepEqual(await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
+      assert.ok(performance.now() - startedAt < 10_000, "the call outlived its limit");
+      const pid = Number(await waitForFile(pidPath));
+      for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
+      assert.ok(!isRunning(pid), "a child of the call still runs");
+    });
+  }
 
   test("a process that left the call's group and holds its output open delays no result past the limit", async () => {
     const pidPath = path.join(WORK_DIR, "escaped-pid");

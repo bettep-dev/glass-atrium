@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { listPageFiles } from "./lib/jsx-source.js";
 import { PROBE_MARKUP_LINES, PROBE_PROPS, PROBE_TAGS } from "./lib/probe-markup.js";
 import { collectText, createStatefulReact, findNodes, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
-const QUEUE_SRCS = ["queue.jsx", "queue-line.jsx"].map((name) => resolve(__dirname, "../public/src/screens", name));
+const QUEUE_SRCS = listPageFiles(resolve(__dirname, "../public/src/screens/queue.jsx"));
 
 type Component = (props: Record<string, unknown>) => unknown;
 interface ProseList {

@@ -6,8 +6,8 @@ import {
   AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
-  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getDayBefore, getErrorCopy,
-  getProseBlocks, getRegionView,
+  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatKstTimeOnDay, formatRelativeTime, getDayBefore,
+  getErrorCopy, getProseBlocks, getRegionView, isSessionRefusal,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 import { WaitingLine, useWaitingLine } from "./queue-line.js";
@@ -489,7 +489,7 @@ function getFoldKeyQ(item) {
 /**
  * The one list's bands (spec §4.6): the open bands as getGroupsQ draws them, then the Done bands. Both parts in the ticks' and the account's scope;
  * an item or a send both parts hold is drawn once, in its open band.
- * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread · `redactAskedAt` as useRedactAsksQ
+ * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread · `listEnd` as getListEndQ
  */
 function getListGroupsQ(items, reads, filter, ids) {
 	const visible = getVisibleItemsQ(getOpenItemsQ(items, reads), filter, ids);
@@ -499,19 +499,36 @@ function getListGroupsQ(items, reads, filter, ids) {
 // ponytail: a send older than the loaded relay pages shows the list's copies alone until Show more reads it; upgrade = the list read answers each send whole
 /**
  * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
- * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
- * A copy whose redaction was asked for since the relay read counts as redacted: that read cannot say so yet.
+ * A send the list holds no copy of is added while the relay read shows a copy on its way that is redacted, or that the loaded list would hold.
+ * That one has ended or was redacted since the relay read, or was sent after the list read → its row stands without its words: a redacted text
+ * leaves the page with this list read. The next good relay read tells the first two apart, the next good list read brings the words of the third.
  */
-function getOpenItemsQ(items, { relays, redactAskedAt }) {
+function getOpenItemsQ(items, { relays, listEnd }) {
 	const ids = new Set(items.map((item) => item.id));
 	const listedSends = new Set(items.map(getFoldKeyQ));
-	const isRedacted = (copy) => copy.relay.redaction !== null || redactAskedAt?.get(copy.id) > copy.readStartedAt;
-	const isRedactedOnWay = (copies) => copies.some(isRedacted) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
-	const added = getFoldedRowsQ(relays.items)
-		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
-		.flatMap((row) => row.copies)
-		.filter((copy) => !ids.has(copy.id));
+	const isMissing = (copy) => copy.relay.redaction === null && copy.queuePosition <= listEnd && !copy.isBeyondRead;
+	const getAdded = ({ item, copies }) => {
+		if (listedSends.has(getFoldKeyQ(item))) return copies;
+		const onWay = copies.filter((copy) => getRelayOutcomeQ(copy) === null);
+		if (onWay.some(isMissing)) return copies.map(getWordlessCopyQ);
+		return onWay.some((copy) => copy.relay.redaction !== null) ? copies : [];
+	};
+	const added = getFoldedRowsQ(relays.items).flatMap(getAdded).filter((copy) => !ids.has(copy.id));
 	return [...items, ...added];
+}
+
+// one per copy read → the item an open sheet holds is the same at every render (useSheetQ)
+const wordlessCopiesQ = new WeakMap();
+
+// a relay's copy with a null title and body: the page may no longer show them, and does not know yet what became of them
+function getWordlessCopyQ(copy) {
+	if (!wordlessCopiesQ.has(copy)) wordlessCopiesQ.set(copy, { ...copy, title: null, body: null });
+	return wordlessCopiesQ.get(copy);
+}
+
+// the last queue position the loaded list, or one read of it, covers: none loaded → no position, a whole list → every one
+function getListEndQ(data) {
+	return data === null ? -Infinity : (data.nextCursor ?? Infinity);
 }
 
 /**
@@ -618,7 +635,7 @@ function getSheetStateQ(groups, hashItemId, held, ids = []) {
 	const row = id === null ? undefined : getRowQ(groups, id);
 	if (held !== null && isAddressedQ(held, hashItemId) && isHeldGoneQ(held.item, row)) {
 		const isInScope = ids.length === 0 || held.copies.some((copy) => isTickedQ(copy, ids));
-		return isInScope ? { kind: "left", id: held.item.id, item: held.item, copies: held.copies } : { kind: "none", id: null };
+		return isInScope ? { kind: "left", id: held.item.id, ...getLeftItemQ(held) } : { kind: "none", id: null };
 	}
 	return row === undefined ? { kind: "none", id: null } : { kind: "item", id, item: row.item };
 }
@@ -626,6 +643,12 @@ function getSheetStateQ(groups, hashItemId, held, ids = []) {
 // a relay is never open → gone once its row is; any other held item once it is no longer open
 function isHeldGoneQ(item, row) {
 	return item.kind === "relay" ? row === undefined : row?.item.status !== "open";
+}
+
+// a relay last seen on its way may have been redacted since → the list read that no longer has it takes its words off the sheet too (getOpenItemsQ)
+function getLeftItemQ({ item, copies }) {
+	const isWordless = item.kind === "relay" && copies.some((copy) => getRelayOutcomeQ(copy) === null);
+	return isWordless ? { item: getWordlessCopyQ(item), copies: copies.map(getWordlessCopyQ) } : { item, copies };
 }
 
 // what the sheet keeps once the read drops it: an open item, or a relay with the copies its row last had (spec §9.9 Part 3); a refusal keeps nothing
@@ -832,8 +855,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const sessions = useSessionsStateQ(filter.profile, setStatus);
 	const done = useThreadQ({ selectedIds: sessions.selectedIds, kind: "item", profile: filter.profile });
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
-	const { redactAskedAt, putRedactAsk } = useRedactAsksQ();
-	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread, redactAskedAt }, filter, sessions.selectedIds);
+	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread, listEnd: getListEndQ(list.data) }, filter, sessions.selectedIds);
 	const { sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
 	const readList = useListReadQ(list, setList);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
@@ -846,10 +868,13 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
 	const reloadWithDone = useCallbackQ(() => { reload(); done.reread(); }, [reload, done.reread]);
-	// a redaction → both list parts read again, settled before the sheet takes the focus back (layout §2)
-	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
+	// a redaction → both list parts read again, each landing as it answers; the open list's settles before the sheet takes the focus back (layout §2)
+	const rereadLists = useCallbackQ(() => {
+		done.reread();
+		relays.reread();
+		return readList();
+	}, [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
-	const redact = useCallbackQ((copies) => { putRedactAsk(copies); return actions.redact(copies); }, [putRedactAsk, actions.redact]);
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
 	const line = useWaitingLine({ send: sendOwnerRequestQ, getActionError: getActionErrorQ });
 	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount });
@@ -862,44 +887,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
 		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
-		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, redact, ...ticks,
-	};
-}
-
-/**
- * When the owner asked for each relay copy's redaction, by copy id. The server saves it before it answers → a check meanwhile can find the copy
- * gone from the open list while the relay read still shows it as it was (getOpenItemsQ).
- */
-function useRedactAsksQ() {
-	const [redactAskedAt, setRedactAskedAt] = useStateQ(() => new Map());
-	const putRedactAsk = useCallbackQ((copies) => {
-		const asked = copies.map((copy) => [copy.id, Date.now()]);
-		setRedactAskedAt((prev) => new Map([...prev, ...asked]));
-	}, []);
-	return { redactAskedAt, putRedactAsk };
-}
-
-/**
- * The open list and both Done reads read again as one set: the open list leaves a redacted copy out and the relay read brings it back,
- * so each answer waits for the other two → one render takes all three, and a row on its way never drops between them.
- */
-function getListsRereadQ(readList, rereadDone, rereadRelays) {
-	const land = getLandingQ(3);
-	return Promise.all([readList({ land }), rereadDone({ land }), rereadRelays({ land })]);
-}
-
-/**
- * A meeting point for `count` reads: each read's answer calls `land()` and awaits it, and all resume in one microtask run once the last
- * answer arrives → React batches their state into one render.
- */
-function getLandingQ(count) {
-	let arrived = 0;
-	let release = () => undefined;
-	const all = new Promise((resolve) => { release = resolve; });
-	return () => {
-		arrived += 1;
-		if (arrived === count) release();
-		return all;
+		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
 
@@ -957,7 +945,7 @@ function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
 	const flight = useRefQ(null);
-	return useCallbackQ(({ land } = {}) => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, land })), [setList]);
+	return useCallbackQ(() => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current })), [setList]);
 }
 
 /** The page's own tick (getPageReadQ) at each change and on its cadence · what the header line words: the checks failed in a row, the stream open or not. */
@@ -1167,7 +1155,7 @@ function isStreamQ(response) {
 
 // too many streams, a server error and a page session not renewed yet (ui.jsx → installOwnerFetch) pass; every other answer stands
 async function isRefusalFinalQ(response) {
-	if (response.status === 403) return (await response.json().catch(() => null))?.error !== "owner_session";
+	if (response.status === 403) return !(await isSessionRefusal(response));
 	return response.status < 500 && response.status !== 429;
 }
 
@@ -1262,7 +1250,7 @@ function getShowTicksQ(ids, items, copyId) {
  */
 function useSheetQ(groups, ids) {
 	const [openId, setOpenId] = useStateQ(() => getHashStateQ().item);
-	const [currentId, setCurrentId] = useStateQ(() => Number(getHashStateQ().item) || null);
+	const [currentId, setCurrentId] = useCurrentRowQ(groups);
 	const [held, setHeld] = useStateQ(null);
 	const lastIndex = useRefQ(-1);
 	const lastKind = useRefQ("none");
@@ -1279,10 +1267,9 @@ function useSheetQ(groups, ids) {
 	// before paint → no press falls between the sheet drawn and its address set
 	useLayoutEffectQ(() => {
 		if (!sendId) return;
-		setCurrentId(sheet.id);
 		setOpenId(sendId);
 		setHashStateQ({ item: sendId });
-	}, [openId, sendId, sheet.id]);
+	}, [openId, sendId]);
 	const putOpenId = useCallbackQ((value) => { setOpenId(value); setHashStateQ({ item: value }); setHeld(null); }, []);
 	const openItem = useCallbackQ((id) => { setMove("sheet"); putOpenId(String(id)); setCurrentId(id); }, [setMove, putOpenId]);
 	const closeSheet = useCallbackQ(() => { setMove("list"); putOpenId(""); }, [setMove, putOpenId]);
@@ -1290,6 +1277,21 @@ function useSheetQ(groups, ids) {
 		if (wasShown && sheet.kind === "none" && openId !== "") { setMove("scroll"); putOpenId(""); }
 	}, [ids.join(",")]);
 	return { sheet, steps, currentId, setCurrentId, openItem, closeSheet };
+}
+
+/**
+ * The list's current row, the one last opened, by the id it has now, its sheet open or not: a send's row id is its lowest loaded copy, so it moves
+ * with what the reads hold → once found, the row goes by its send id (isAddressedQ).
+ * @returns [currentId, setCurrentId(id)] — a row no read lists keeps the id it was opened by
+ */
+function useCurrentRowQ(groups) {
+	const [address, setAddress] = useStateQ(() => getHashStateQ().item);
+	const found = useRefQ({ address, sendId: null });
+	if (found.current.address !== address) found.current = { address, sendId: null };
+	const row = getRowsQ(groups).find((one) => isAddressedQ(one, found.current.sendId ?? address));
+	found.current.sendId ??= row?.item?.sendId ?? null;
+	const setCurrentId = useCallbackQ((id) => setAddress(String(id)), []);
+	return [row?.id ?? (Number(address) || null), setCurrentId];
 }
 
 /**
@@ -1589,19 +1591,17 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
 	const read = useCallbackQ(() => getThreadQ({ ...scope, before: null }), [key]);
 	useEffectQ(() => { read(); }, [read]);
 	const showEarlier = useCallbackQ(() => getThreadQ({ ...scope, before: thread.nextCursor }), [key, thread.nextCursor]);
-	const reread = useCallbackQ(({ land } = {}) => getThreadQ({ ...scope, before: null, limit: getReadLimitQ(getFoldedRowsQ(latestThread.current.items).length, ORDERS_Q.PAGE, ORDERS_Q.MAX), isQuiet: true, land }), [key]);
+	const reread = useCallbackQ(() => getThreadQ({ ...scope, before: null, limit: getReadLimitQ(getFoldedRowsQ(latestThread.current.items).length, ORDERS_Q.PAGE, ORDERS_Q.MAX), isQuiet: true }), [key]);
 	return { thread, read, showEarlier, reread };
 }
 
 /**
  * One page of the history read (getReadThreadQ says how it joins the thread).
  * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no loaded order leaves
- * @param land - a set of reads' meeting point (getLandingQ): the answer waits there before it joins the thread
  */
-async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
+async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "" }) {
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "loading" }));
 	const answer = await getStampedItemsQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
-	await land?.();
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
 		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
 	}
@@ -1637,11 +1637,12 @@ function getRefusalsBeyondQ(refusals, page) {
 /**
  * A re-read merged into what is loaded (spec §4.4): rows the read covers take its state; loaded rows past its end stay, and while any stay the loaded cursor stays.
  * A row that stays takes the read's stamp alone: a row past the read's cap is in no re-read → its own stamp would keep it locked after an act (getItemBusyQ).
+ * `isBeyondRead` marks it: no read corrects its state (getOpenItemsQ).
  * @param isPast - a loaded row the read did not return lies past its end
  */
 function getKeptBeyondQ(prev, read, isPast) {
 	const ids = new Set(read.items.map((item) => item.id));
-	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item)).map((item) => ({ ...item, readStartedAt: read.readStartedAt }));
+	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item)).map((item) => ({ ...item, readStartedAt: read.readStartedAt, isBeyondRead: true }));
 	return { items: [...read.items, ...beyond], nextCursor: beyond.length > 0 ? prev.nextCursor : read.nextCursor ?? null };
 }
 
@@ -1683,13 +1684,11 @@ function useFilterQ() {
  * One read of the list, merged by item id into the list as it stands when the answer lands (getMergedDataQ).
  * A failure with rows loaded keeps them and their read time; with none loaded it is the list's error state.
  * @param getList - the list now; absent → nothing loaded
- * @param land - a set of reads' meeting point (getLandingQ): the answer waits there before it lands
  * @returns `{ isGood, arrived, turned }` — `arrived` the items this read tracks as arrivals, in server order; `turned` as getMergedDataQ
  */
-async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
+async function getListQ({ setList, getList = () => EMPTY_LIST_Q }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
 	const answers = await getListAnswersQ(getList().data);
-	await land?.();
 	const prev = getList();
 	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
 	if (failed === undefined) {
@@ -1723,7 +1722,7 @@ function getListAnswersQ(loaded) {
  */
 function getMergedDataQ(prev, answer, behind = null) {
 	if (prev === null) return { data: answer, arrived: [], turned: [] };
-	const isPast = (item) => answer.nextCursor !== null && item.queuePosition > answer.nextCursor;
+	const isPast = (item) => item.queuePosition > getListEndQ(answer);
 	const merged = { ...answer, ...getKeptBeyondQ(prev, answer, isPast) };
 	const data = behind === null ? merged : { ...merged, items: putLastQ(merged.items, behind.items), nextCursor: behind.nextCursor };
 	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
@@ -2316,6 +2315,7 @@ function getArrowTitleQ({ from, idPrefix, to, text, isQuiet, tip }) {
 	);
 }
 
+// null → a copy without its words (getWordlessCopyQ)
 function getRelayTitleQ(item) {
 	return item.relay.redaction === null ? item.title : RELAY_REDACTED_Q;
 }
@@ -2350,8 +2350,13 @@ function RowTagsQ({ tags }) {
 
 // the age column's 32 (spec §4.2) and a wait on the waiting line: the shared relative time without `ago`, under a minute `now`
 function getRowAgeQ(iso) {
-	const label = formatRelativeTime(iso).replace(/ ago$/, "");
+	const label = getTimeAgoQ(iso).replace(/ ago$/, "");
 	return /^\d+s$/.test(label) ? "now" : label;
+}
+
+// every time here is a past one the server stamped → one ahead of this device's clock is just now
+function getTimeAgoQ(iso) {
+	return formatRelativeTime(iso, Math.max(Date.now(), Date.parse(iso)));
 }
 
 // a settled receipt is a mark and a word, no shell (spec §9.4) → the mark rides the text, hidden from screen readers
@@ -2513,15 +2518,16 @@ function getMissedStateQ(item) {
 function getRowLabelQ(row, cells, isNameShown, names) {
 	if (row.refusal) {
 		const { sender, to, reason } = getRefusalEndsQ(row.refusal, names);
-		return `${REFUSED_KIND_Q} from ${sender} to ${to}: ${reason}, ${formatRelativeTime(row.refusal.at)}`;
+		return `${REFUSED_KIND_Q} from ${sender} to ${to}: ${reason}, ${getTimeAgoQ(row.refusal.at)}`;
 	}
 	const { item } = row;
 	const kind = getRowKindQ(row);
 	const tags = cells.tags.map((tag) => tag.word ?? tag.text);
-	const age = `${getAgeVerbQ(row)} ${formatRelativeTime(getRowAtQ(row))}`;
+	const age = `${getAgeVerbQ(row)} ${getTimeAgoQ(getRowAtQ(row))}`;
 	const title = item.kind === "relay" ? getRelayTitleQ(item) : item.title;
+	const lead = `${kind}${getLabelEndsQ(row, isNameShown, names)}`;
 	const cellWords = [...tags, cells.fact].filter((word) => word !== kind);
-	const parts = [getItemNumberQ(item), `${kind}${getLabelEndsQ(row, isNameShown, names)}: ${title}`, ...cellWords, ...cells.extras, age].filter(Boolean);
+	const parts = [getItemNumberQ(item), title === null ? lead : `${lead}: ${title}`, ...cellWords, ...cells.extras, age].filter(Boolean);
 	return parts.join(", ");
 }
 
@@ -2628,7 +2634,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
 			<div className="card-bar"><NamesNoteQ /></div>
 			<div className="card-body" tabIndex={-1}>
-				<SheetBodyQ item={item} copies={copies} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
+				<SheetBodyQ item={item} copies={copies} busy={queue.busy} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>
 			{foot !== null && <div className="card-foot">{foot}</div>}
 		</div>
@@ -2663,15 +2669,15 @@ function getEndTimeQ(iso) {
 /**
  * A relay's foot (layout §2): §4.5's note line — never a field, an ink button or a send; its one act, a quiet `Redact text`
  * at the line's end while a copy holds its text, confirmed over the sheet.
- * @param busy - the page's acts (getItemBusyQ) → a relay opened again before the page has read its redaction reads as redacted
+ * @param busy - the page's acts → a relay opened again before the page has read its redaction reads as redacted (isRedactedQ)
  * @param onRedact - redacts the copies, each one's answer returned
  * @param onReread - both list parts read again once a redaction settles → the row and the sheet show the redaction line
  * @param isDone - every copy ended → how and when in place of the read-only note
  */
 function RelayFootQ({ copies, busy, onRedact, onReread, hasLeft = false, isDone = false }) {
 	const redaction = useRelayRedactionQ(onRedact, onReread, () => SHEET_TITLE_ID_Q);
-	const kept = copies.filter((copy) => copy.relay.redaction === null);
-	const isRedacted = redaction.isRedacted || (kept.length > 0 && kept.every((copy) => getItemBusyQ(busy, copy).isBusy));
+	const kept = copies.filter((copy) => !isRedactedQ(copy, busy));
+	const isRedacted = redaction.isRedacted || (kept.length === 0 && copies.some((copy) => copy.relay.redaction === null));
 	return (
 		<div className="queue-composer">
 			<div className="queue-note">
@@ -2830,7 +2836,7 @@ function getDateTimeQ(iso) {
 // a done item's delivery lines (receipt, pull, not received) belong to In delivery → its sheet keeps the answer record alone
 // a secret approval draws its card in the text's place: the item body's facts are the card's rows, so the body stays in the answered fold
 // a permission prompt draws its card in the text's place too: its body is the server's fixed words, and the card has its own
-function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath, hasLeft = false, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
+function SheetBodyQ({ item, copies = [item], busy, rails = [], draft, onDraft, cliPath, hasLeft = false, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
 	const isAnsweredDecision = item.kind === "decision" && Boolean(item.answeredAt);
 	return (
 		<div className="queue-sheet-body">
@@ -2838,7 +2844,7 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 				<span className="queue-date-facts">{isDone ? item.kind === "relay" && <RelayEndFactQ item={item} copies={copies} /> : <LetterheadFactsQ item={item} copies={copies} />}</span>
 				<LetterheadTimeQ item={item} />
 			</p>
-			{item.kind === "relay" ? <RelayBlockQ item={item} copies={copies} rails={rails} isDone={isDone} /> : (
+			{item.kind === "relay" ? <RelayBlockQ item={item} copies={copies} busy={busy} rails={rails} isDone={isDone} /> : (
 				<>
 					<h3 className="queue-sheet-title">{item.title}</h3>
 					<SentOnFromLineQ item={item} />
@@ -3130,18 +3136,22 @@ function getScanEndLineQ(state, at) {
  * A relay's kind block (spec §9.9): a title in the page's own words — the sender cannot write the sheet's largest line —
  * who wrote to whom, the text as sent and whole (a peer's syntax never becomes the page's elements), its hop,
  * and that it carries none of the owner's authority. Redacted only once every copy is → until then a kept copy's text.
+ * No copy's text may show, and the read has yet to say it is redacted → neither text nor line, the foot says what is known.
+ * @param busy - the page's acts (isRedactedQ)
  */
-function RelayBlockQ({ item, copies, rails = [], isDone = false }) {
+function RelayBlockQ({ item, copies, busy, rails = [], isDone = false }) {
 	const { sender } = item.relay;
 	const from = getSenderLabelQ(sender);
 	const { name } = getSenderWhoQ(sender);
-	const kept = copies.find((copy) => copy.relay.redaction === null);
+	const kept = copies.find((copy) => copy.body !== null && !isRedactedQ(copy, busy));
+	const isReadRedacted = copies.every((copy) => copy.relay.redaction !== null);
 	return (
 		<>
 			<h3 id={SHEET_TITLE_ID_Q} tabIndex={-1} className="queue-sheet-title">{"Message from "}<NoWrap>{name}</NoWrap>{" to "}<NoWrap>{getCopiesNameQ(copies)}</NoWrap></h3>
 			<RelayWhoQ sender={sender} copies={copies} rails={rails} isDone={isDone} />
-			<p className="fs-meta font-semibold text-dim">{"What "}<NoWrap>{name}</NoWrap>{" wrote"}{kept !== undefined && <span className="font-normal text-faint">{" · shown as sent"}</span>}</p>
-			{kept === undefined ? <p className="fs-meta text-dim">{getRedactionLineQ(item.relay.redaction)}</p> : <ItemProseQ item={kept} />}
+			{(kept !== undefined || isReadRedacted) && <p className="fs-meta font-semibold text-dim">{"What "}<NoWrap>{name}</NoWrap>{" wrote"}{kept !== undefined && <span className="font-normal text-faint">{" · shown as sent"}</span>}</p>}
+			{kept !== undefined && <ItemProseQ item={kept} />}
+			{isReadRedacted && <p className="fs-meta text-dim">{getRedactionLineQ(item.relay.redaction)}</p>}
 			<DocumentsLineQ item={item} />
 			<RelayHopLineQ relay={item.relay} at={item.askedAt} />
 			{copies.map((copy) => <MissedLineQ key={copy.id} item={copy} />)}
@@ -3151,6 +3161,11 @@ function RelayBlockQ({ item, copies, rails = [], isDone = false }) {
 			<p className="fs-meta text-dim">{RELAY_NO_LOGIN_Q}</p>
 		</>
 	);
+}
+
+// by the read, or by an act of this page the read has yet to show: a relay's one act, and for good → a later read past the copy takes nothing back
+function isRedactedQ(copy, busy) {
+	return copy.relay.redaction !== null || busy?.get(copy.id)?.takenAt !== undefined;
 }
 
 // the page's own line from the stored time and length, never the stored marker
@@ -4054,7 +4069,7 @@ function SessionNameQ({ row }) {
  * not yet registered · takes no message · ended. `tag` (`warn` · `pause`) and its spoken `word` only where the row draws a tag.
  */
 function getRailStateQ(row, notReceived) {
-	const age = formatRelativeTime(row.lastActivityAt);
+	const age = getTimeAgoQ(row.lastActivityAt);
 	if (notReceived > 0) {
 		const word = getNotReceivedFactQ(notReceived).text;
 		return { tag: "warn", word, hover: `${word}. Resend ${notReceived === 1 ? "it" : "them"} under the order.` };
@@ -4638,7 +4653,7 @@ function getOrderTextQ(item) {
 
 // a receipt's time, then the item a sent-on reply came from: `Received · 14:52 · sent on from #41`
 function getRecipientFactsQ(copy) {
-	const time = getReceiptQ(copy) === "received" && copy.deliveredAt ? formatKstTime(copy.deliveredAt) : copy.ownerWithdrawnAt && getTimeOnDayQ(copy.ownerWithdrawnAt, copy.answeredAt, getEndTimeQ);
+	const time = getReceiptQ(copy) === "received" && copy.deliveredAt ? formatKstTime(copy.deliveredAt) : copy.ownerWithdrawnAt && formatKstTimeOnDay(copy.ownerWithdrawnAt, copy.answeredAt, getEndTimeQ);
 	const from = copy.sentOn?.fromId && `sent on from #${copy.sentOn.fromId}`;
 	return [getCopyReceiptFactQ(copy), ...[time, from].filter(Boolean).map((text) => ({ text }))];
 }
@@ -5000,7 +5015,7 @@ function useRelayRedactionQ(onRedact, onDone, getFocusId) {
 	return { target, ...state, ask, cancel, confirm };
 }
 
-// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (getItemBusyQ)
+// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (isRedactedQ)
 async function putRelayRedactionQ(copies, setBusy) {
 	const answers = [];
 	for (const copy of copies.filter((one) => one.relay.redaction === null)) {
@@ -5301,7 +5316,7 @@ function getUnresolvedTextQ(count) {
 function RelayHopLineQ({ relay, at }) {
 	const { sender, hop, parent } = relay;
 	if (hop === 0 || parent === null) return null;
-	const time = getTimeOnDayQ(parent.sentAt, at, getDateTimeQ);
+	const time = formatKstTimeOnDay(parent.sentAt, at, getDateTimeQ);
 	const sentence = `Hop ${hop} · sent after ${getSenderLabelQ(sender)} received relay #${parent.id} from ${getSenderLabelQ(parent.sender)} at ${time}`;
 	return (
 		<p className="fs-meta text-dim" title={sentence}>
@@ -5352,14 +5367,9 @@ function RelayOutcomeQ({ copy, at }) {
 		<span className="fs-meta" title={outcome.title}>
 			<span aria-hidden="true" className={`text-${outcome.tone}`}>{`${TONE_GLYPH[outcome.tone] ?? ""} `}</span>
 			<span className="text-dim">{outcome.word}</span>
-			<span className="text-faint tabular-nums">{` ${getTimeOnDayQ(outcome.at, at, getEndTimeQ)}`}</span>
+			<span className="text-faint tabular-nums">{` ${formatKstTimeOnDay(outcome.at, at, getEndTimeQ)}`}</span>
 		</span>
 	);
-}
-
-// a time on `dayIso`'s day → `14:52`; on another day → `getOtherDay`'s form of it (a Done band's day, or the full date)
-function getTimeOnDayQ(iso, dayIso, getOtherDay) {
-	return formatKstDate(iso) === formatKstDate(dayIso) ? formatKstTime(iso) : getOtherDay(iso);
 }
 
 // lapsed (the sweep's close) outranks a fetch: the copy left delivery unacknowledged
