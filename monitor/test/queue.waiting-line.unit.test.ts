@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
-import { logger } from "../src/server/logger.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { killChildGroup } from "../src/server/queue/child-group.js";
 import { QueueEnvironmentError } from "../src/server/queue/errors.js";
@@ -357,45 +356,6 @@ describe("a raise", () => {
     renameSync(`${entriesPath}-moved`, entriesPath);
     await provider.putRaise(RAISED);
     assert.deepEqual(readdirSync(entriesPath), [RAISE_FILE]);
-  });
-
-  describe("clears what a monitor that ended while it wrote has left", () => {
-    const LEFT_DRAFT = ".raise-draft.3f0c2b1e-8d5a-4c77-9b1f-2a6d9e0c4b58";
-
-    test("the draft is gone after the next raise, and every other file of the folder stays", async () => {
-      // the script's own draft, an entry and the raise of another call
-      const others = [".draft.812", "0000000008-812", "raise-0000000008-812"];
-      for (const name of [LEFT_DRAFT, ...others]) writeFileSync(path.join(entriesPath, name), name);
-      await new WaitingLineProvider(writeScript(getListingBody(WAITING))).putRaise(RAISED);
-      assert.deepEqual(readdirSync(entriesPath).sort(), [...others, RAISE_FILE].sort());
-      assert.deepEqual(others.map((name) => readFileSync(path.join(entriesPath, name), "utf8")), others);
-    });
-
-    test("one that cannot be cleared stops no raise", async (t) => {
-      const warned = t.mock.method(logger, "warn", () => undefined);
-      mkdirSync(path.join(entriesPath, LEFT_DRAFT));
-      await new WaitingLineProvider(writeScript(getListingBody(WAITING))).putRaise(RAISED);
-      assert.deepEqual([getRaise().start, warned.mock.callCount()], ["Tue_Dec_29_14:09:00_2026", 1]);
-    });
-
-    test("one that both listeners of a monitor clear at once is no warning", async (t) => {
-      const warned = t.mock.method(logger, "warn", () => undefined);
-      const providers = [1, 2].map(() => new WaitingLineProvider(writeScript(getListingBody(WAITING)), { keptMs: 60_000 }));
-      for (let round = 1; round <= 40; round += 1) {
-        writeFileSync(path.join(entriesPath, LEFT_DRAFT), "");
-        await Promise.all(providers.map((provider) => provider.putRaise(RAISED)));
-      }
-      assert.deepEqual([warned.mock.callCount(), readdirSync(entriesPath)], [0, [RAISE_FILE]]);
-    });
-
-    test("a draft another listener of this monitor still writes is left alone", async () => {
-      // each listener has its own provider, and neither waits for the other's writes
-      const providers = [1, 2].map(() => new WaitingLineProvider(writeScript(getListingBody(WAITING)), { keptMs: 60_000 }));
-      for (let round = 1; round <= 40; round += 1) {
-        const raises = await Promise.allSettled(providers.flatMap((provider) => [provider.putRaise(RAISED), provider.putRaise(RAISED), provider.putRaise(RAISED)]));
-        assert.deepEqual(raises.filter(({ status }) => status === "rejected"), [], `round ${round}`);
-      }
-    });
   });
 
   test("the second of two presses that share one look is refused when no later time is left, never written with the first one's", async () => {

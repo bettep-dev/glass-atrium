@@ -3,7 +3,7 @@
 // The owner's raise is the one thing written: a small file beside the entry it names, in the form hooks/lib/line-store.sh reads (line_raise_load).
 
 import { randomUUID } from "node:crypto";
-import { lstat, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -22,8 +22,6 @@ export const LINE_NAME_MAX = 64;
 const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000 } as const;
 /** Below the home folder the listing is called with. */
 const LINE_FOLDER = path.join(".glass-atrium", "data", "ga-waiting-line");
-/** OWN: how this process's drafts begin → one that begins otherwise was left by a monitor that ended while it wrote. */
-const DRAFT_PREFIX = { ANY: ".raise-draft.", OWN: `.raise-draft.${randomUUID()}.` } as const;
 
 export interface LineHolder {
   /** uncertain → whether its process still runs could not be told · damaged → its record cannot be read; both count as held. */
@@ -198,7 +196,6 @@ async function createRaiseOrThrow({ entry, start }: RaisableEntry, raised: numbe
   try {
     await checkOwnFolderOrThrow(linePath);
     await checkOwnFolderOrThrow(entriesPath);
-    await deleteLeftDrafts(entriesPath);
     await putFileOrThrow(path.join(entriesPath, `raise-${entry}`), `start=${start}\nraised=${raised}\n`);
   } catch (error) {
     throw new QueueEnvironmentError("the raise could not be written", { cause: error });
@@ -210,32 +207,9 @@ async function checkOwnFolderOrThrow(folderPath: string): Promise<void> {
   if (!stats.isDirectory() || stats.uid !== process.getuid?.()) throw new Error("the line's folder is a link or another account's");
 }
 
-/**
- * A draft is never read, so one that cannot be removed stops no raise.
- * This process's own are left alone: another listener may still write one.
- */
-async function deleteLeftDrafts(entriesPath: string): Promise<void> {
-  try {
-    const names = await readdir(entriesPath);
-    const left = names.filter((name) => name.startsWith(DRAFT_PREFIX.ANY) && !name.startsWith(DRAFT_PREFIX.OWN));
-    await Promise.all(left.map((name) => deleteDraftOrThrow(path.join(entriesPath, name))));
-  } catch (error) {
-    logger.warn({ err: error }, "a draft left by an earlier raise could not be removed");
-  }
-}
-
-// gone meanwhile → another listener's raise removed it
-async function deleteDraftOrThrow(draftPath: string): Promise<void> {
-  try {
-    await unlink(draftPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-}
-
 // The draft is always a new file under a name the script never looks for; the rename replaces a link and writes through none
 async function putFileOrThrow(filePath: string, text: string): Promise<void> {
-  const draftPath = path.join(path.dirname(filePath), `${DRAFT_PREFIX.OWN}${randomUUID()}`);
+  const draftPath = path.join(path.dirname(filePath), `.raise-draft.${randomUUID()}`);
   try {
     await writeFile(draftPath, text, { flag: "wx", mode: 0o600 });
     await rename(draftPath, filePath);
