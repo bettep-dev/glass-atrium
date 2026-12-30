@@ -363,12 +363,12 @@ export async function deregisterSession(body: DeregisterBody): Promise<Deregiste
 
 /**
  * - another process's pid → marker cleared; on a live or stale row the state stays (that process's end proves nothing here)
- * - stored pid or no pid → a live or stale row ends; an exited row keeps its reason
+ * - stored pid or no pid → a live or stale row ends, last seen now; an exited row keeps its reason and time
  */
 function buildDeregisterUpdate(session: LockedSession, isOtherProcess: boolean): Prisma.QueueSessionUpdateInput {
   if (isOtherProcess) return { resumeAwaitingRegisterAt: null };
   if (session.state === "exited") return {};
-  return { state: "exited", exitReason: "ended" };
+  return { state: "exited", exitReason: "ended", lastSeenAt: new Date() };
 }
 
 function getDeregisterPid(body: DeregisterBody): number | null {

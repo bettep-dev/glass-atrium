@@ -26,6 +26,7 @@ import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { HELD_CALL_LIMIT, heldCalls } from "../src/server/queue/held-calls.js";
 import { deregisterSession, registerSession } from "../src/server/queue/registry.js";
+import { MARKER_LAPSE_MS } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { BATCH_LIMIT, type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
@@ -484,10 +485,29 @@ describe("a failure of one session in a pass", () => {
     assert.ok(settled.every((status) => status !== "delivering"), `another session's overdue item did not settle: ${settled.join(", ")}`);
     assert.deepEqual(getLoggedSessionIds(warn.mock.calls), [[failing], [failing]]);
   });
+
+  test("a waiting mark whose check fails stays for the next pass, and the other session's old mark is cleared", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const [failing, other] = [await seedSession({ state: "exited" }), await seedSession({ state: "exited" })];
+    await getPrisma().queueSession.updateMany({ where: { sessionId: { in: [failing, other] } }, data: { resumeAwaitingRegisterAt: new Date(Date.now() - MARKER_LAPSE_MS) } });
+    refuseRowLock(t, failing);
+
+    await runSweepPass(buildDeps([failing, other]));
+
+    const marked = await getPrisma().queueSession.findMany({ where: { sessionId: { in: [failing, other] }, resumeAwaitingRegisterAt: { not: null } }, select: { sessionId: true } });
+    assert.deepEqual(marked, [{ sessionId: failing }]);
+  });
 });
 
 describe("relay settlement", () => {
   const DAY_MS = 24 * 60 * MINUTE_MS;
+  const seedRelay = async (recipientId: string, status: QueueItemStatus): Promise<bigint> => {
+    const senderId = await seedSession();
+    const relay = await getPrisma().queueItem.create({
+      data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status },
+    });
+    return relay.id;
+  };
   const rows: Array<{ name: string; recipient: SessionSeed; status: QueueItemStatus; missedCount?: number; expected: QueueItemStatus }> = [
     { name: "an undelivered relay on a row that died stays answered and never turns resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "answered", expected: "answered" },
     { name: "a relay claim past its deadline on an exited row goes back to answered, never resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "delivering", missedCount: 1, expected: "answered" },
@@ -500,16 +520,37 @@ describe("relay settlement", () => {
   ];
   for (const row of rows) {
     test(row.name, async () => {
-      const [senderId, recipientId] = [await seedSession(), await seedSession(row.recipient)];
-      const { id: itemId } = await getPrisma().queueItem.create({
-        data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status: row.status },
-      });
+      const recipientId = await seedSession(row.recipient);
+      const itemId = await seedRelay(recipientId, row.status);
       for (let missed = 0; missed < (row.missedCount ?? 0); missed += 1) await seedDelivery(itemId, "pull", -MINUTE_MS);
 
-      await runSweepPass(buildDeps([senderId, recipientId]));
+      await runSweepPass(buildDeps([recipientId]));
 
       const settled = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId }, select: { status: true, relayClosedAt: true } });
       assert.deepEqual([settled.status, settled.relayClosedAt !== null], [row.expected, row.expected === "withdrawn"], row.name);
+    });
+  }
+
+  const ends: Array<{ name: string; getPid: () => Promise<number>; end: (sessionId: string, pid: number) => Promise<unknown> }> = [
+    { name: "signs off", getPid: async () => livePid.pid, end: (sessionId, pid) => deregisterSession({ sessionId, pid }) },
+    { name: "is found dead by a pass", getPid: getGonePid, end: (sessionId) => runSweepPass(buildDeps([sessionId])) },
+  ];
+  for (const row of ends) {
+    test(`a relay to a session of four days that ${row.name} stays for three days from that end, then lapses`, async () => {
+      const pid = await row.getPid();
+      const recipientId = await seedSession({ pid, lastSeenAt: new Date(Date.now() - 4 * DAY_MS) });
+      const itemId = await seedRelay(recipientId, "answered");
+      await row.end(recipientId, pid);
+      const endedMs = Date.now();
+      const getStatusAfter = async (ms: number): Promise<QueueItemStatus> => {
+        await runSweepPass(buildDeps([recipientId], { now: () => new Date(endedMs + ms) }));
+        return getStatus(itemId);
+      };
+
+      const statuses = [await getStatusAfter(0), await getStatusAfter(3 * DAY_MS - MINUTE_MS), await getStatusAfter(3 * DAY_MS)];
+
+      assert.equal((await getSession(recipientId)).state, "exited");
+      assert.deepEqual(statuses, ["answered", "answered", "withdrawn"]);
     });
   }
 });

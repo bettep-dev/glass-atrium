@@ -1,5 +1,5 @@
 // Owner queue automatic resume: the per-attempt and per-session bounds, the worktree occupancy rule with its root
-// refresh and claim lock, the session marker, the pre-spawn re-read, the payload and the captured bg id.
+// refresh and claim lock, the session marker and its lapse, the pre-spawn re-read, the payload and the captured bg id.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.resume.test.ts
 // A fake launcher runs /bin/sh in place of `claude` and counts every spawn; sweeps are scoped to this file's sessions.
 
@@ -15,6 +15,8 @@ import "dotenv/config";
 
 import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { logger } from "../src/server/logger.js";
+import { queueChanges } from "../src/server/queue/changes.js";
 import { ackItem, claimPendingItems } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
@@ -25,9 +27,9 @@ import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { getOwnerItemOrThrow } from "../src/server/queue/owner-views.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { deregisterSession, findWorktreeRoot, registerSession } from "../src/server/queue/registry.js";
-import { buildWorktreeLockKey, claimResume, findClaimableSessionIds, getRereadOutcome } from "../src/server/queue/resume-claim.js";
+import { MARKER_LAPSE_MS, buildWorktreeLockKey, claimResume, findClaimableSessionIds, getRereadOutcome } from "../src/server/queue/resume-claim.js";
 import { type ClaudeLauncher, type LaunchRequest, buildResumeArgs, spawnClaudeLauncher } from "../src/server/queue/resume-spawn.js";
-import { startQueueScheduler } from "../src/server/queue/scheduler.js";
+import { SWEEP_INTERVAL_MS, startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
@@ -783,7 +785,8 @@ describe("owner send to another session", () => {
     const harness = buildHarness([sessionId]);
     await runPasses(harness, 1);
     harness.clock.ms += 31 * MINUTE_MS;
-    await runPasses(harness, 3);
+    // one pass: it closes the resume's window, and the next one clears the lapsed marker
+    await runPasses(harness, 1);
     const before = { status: await getStatus(itemId), marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
     await assert.rejects(putResend(Number(itemId)), isRefused("session_marker_set"));
     const receiver = await seedLiveSession(repo, repo);
@@ -868,7 +871,8 @@ describe("owner removal", () => {
     const harness = buildHarness([sessionId]);
     await runPasses(harness, 1);
     harness.clock.ms += 31 * MINUTE_MS;
-    await runPasses(harness, 3);
+    // one pass: it closes the resume's window, and the next one clears the lapsed marker
+    await runPasses(harness, 1);
     const before = { status: await getStatus(itemId), marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
     await assert.rejects(putResend(Number(itemId)), isRefused("session_marker_set"));
 
@@ -933,14 +937,17 @@ describe("owner removal", () => {
 });
 
 describe("session marker", () => {
-  async function seedAckedResume(): Promise<{ sessionId: string; secondItemId: bigint; harness: ResumeHarness; identity: { pid: number; startTime: string } }> {
+  /** @param resumedMsAgo - how long before the ack the resume started, on the harness's clock */
+  async function seedAckedResume(resumedMsAgo = 0): Promise<{ sessionId: string; secondItemId: bigint; harness: ResumeHarness; identity: { pid: number; startTime: string } }> {
     const identity = await spawnLiveProcess();
     const sessionId = await seedSession({ cwd: newFixtureDir("marker"), identity: { pid: 999_998, startTime: "Mon Jan  1 00:00:00 2026" } });
     const firstItemId = await seedItem(sessionId, "resume_pending");
     const harness = buildHarness([sessionId]);
+    harness.clock.ms -= resumedMsAgo;
     await runPasses(harness, 1);
     const [row] = await getResumeRows(firstItemId);
     await ackItem(Number(firstItemId), sessionId, row?.msgId ?? "");
+    harness.clock.ms += resumedMsAgo;
     const secondItemId = await seedItem(sessionId, "resume_pending");
     return { sessionId, secondItemId, harness, identity };
   }
@@ -1007,6 +1014,76 @@ describe("session marker", () => {
     assert.equal(await getStatus(firstItemId), "delivering");
     assert.equal(harness.fake.calls.length, 1);
     assert.deepEqual(await getSkipReason(secondItemId), { kind: "in_flight" });
+  });
+
+  test("a marker lapses after three sweep intervals", () => {
+    assert.equal(MARKER_LAPSE_MS, 3 * SWEEP_INTERVAL_MS);
+  });
+
+  const lapseRows: Array<{ name: string; seedMarked: (repo: string) => Promise<string>; ageMs: number; isCleared: boolean }> = [
+    { name: "an old marker is cleared with one log line, and the other session is started", seedMarked: (repo) => seedSession({ cwd: repo }), ageMs: MARKER_LAPSE_MS, isCleared: true },
+    { name: "a fresh marker of a session that ended hours ago stays, and nothing is started", seedMarked: (repo) => seedSession({ cwd: repo }), ageMs: MARKER_LAPSE_MS - 1_000, isCleared: false },
+    { name: "an old marker of a live session stays, and nothing is started", seedMarked: (repo) => seedLiveSession(repo), ageMs: 60 * MINUTE_MS, isCleared: false },
+  ];
+  for (const row of lapseRows) {
+    test(`two sessions in one worktree: ${row.name}`, async (t) => {
+      const warn = t.mock.method(logger, "warn", () => undefined);
+      const repo = makeRepo(newFixtureDir("lapse"));
+      const [markedId, waitingId] = [await row.seedMarked(repo), await seedSession({ cwd: repo })];
+      await seedItem(waitingId, "resume_pending");
+      const harness = buildHarness([markedId, waitingId]);
+      const getPast = (ms: number): Date => new Date(harness.clock.ms - ms);
+      await getPrisma().queueSession.update({ where: { sessionId: markedId }, data: { resumeAwaitingRegisterAt: getPast(row.ageMs), lastSeenAt: getPast(180 * MINUTE_MS) } });
+
+      await runPasses(harness, 1);
+
+      const startedIds = harness.fake.calls.map((call) => call.args[1]);
+      const loggedIds = warn.mock.calls.map((call) => (call.arguments[0] as { sessionIds?: string[] }).sessionIds);
+      assert.deepEqual({ isMarked: await isMarked(markedId), startedIds, loggedIds }, row.isCleared ? { isMarked: false, startedIds: [waitingId], loggedIds: [[markedId]] } : { isMarked: true, startedIds: [], loggedIds: [] });
+    });
+  }
+
+  test("a pass that clears an old marker raises the change signal once; the next pass, with none to clear, raises none", async (t) => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("lapse-signal") });
+    const harness = buildHarness([sessionId]);
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { resumeAwaitingRegisterAt: new Date(harness.clock.ms - MARKER_LAPSE_MS) } });
+    let count = 0;
+    t.after(queueChanges.subscribe(() => (count += 1)));
+
+    await runPasses(harness, 1);
+    const afterClear = count;
+    await runPasses(harness, 1);
+
+    assert.deepEqual([afterClear, count], [1, 1]);
+  });
+
+  test("a resume that never registers nor acks holds its worktree until its ack window closes, then the other session is started", async () => {
+    const repo = makeRepo(newFixtureDir("silent-resume"));
+    const ids = [await seedSession({ cwd: repo }), await seedSession({ cwd: repo })];
+    for (const sessionId of ids) await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness(ids);
+    await runPasses(harness, 1);
+
+    harness.clock.ms += 29 * MINUTE_MS;
+    await runPasses(harness, 2);
+    const inWindow = { spawns: harness.fake.calls.length, isMarked: await isMarked(ids[0] ?? "") };
+    harness.clock.ms += 2 * MINUTE_MS;
+    await runPasses(harness, 2);
+
+    assert.deepEqual(inWindow, { spawns: 1, isMarked: true });
+    assert.deepEqual(harness.fake.calls.map((call) => call.args[1]), ids);
+  });
+
+  test("an ack keeps an old marker for one more lapse time; after it, the session's second item is resumed once", async () => {
+    const { sessionId, secondItemId, harness } = await seedAckedResume(5 * MINUTE_MS);
+
+    await runPasses(harness, 1);
+    const afterAck = { spawns: harness.fake.calls.length, isMarked: await isMarked(sessionId) };
+    harness.clock.ms += MARKER_LAPSE_MS + MINUTE_MS;
+    await runPasses(harness, 2);
+
+    assert.deepEqual(afterAck, { spawns: 1, isMarked: true });
+    assert.deepEqual([harness.fake.calls.length, (await getResumeRows(secondItemId)).length], [2, 1]);
   });
 });
 
