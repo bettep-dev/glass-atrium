@@ -21,13 +21,15 @@ export function listJsx(dir: string): string[] {
   return listSourceFiles(dir, [".jsx"]);
 }
 
-/** The files that make up one page, as absolute paths: `entry`, then every file of its own folder that it imports, directly or through another. */
+/** The files that make up one page, as absolute paths: `entry`, then every file of its own folder that it imports, directly or through another, however the path is written. */
 export function listPageFiles(entry: string): string[] {
+  const folder = dirname(entry);
   const files = new Set([entry]);
   // a set hands out what is added while it is walked
   for (const file of files) {
     for (const { fileName } of ts.preProcessFile(readFileSync(file, "utf8")).importedFiles) {
-      if (fileName.startsWith("./")) files.add(resolve(dirname(file), fileName.replace(/\.js$/, ".jsx")));
+      const path = resolve(folder, fileName.replace(/\.js$/, ".jsx"));
+      if (fileName.startsWith(".") && dirname(path) === folder) files.add(path);
     }
   }
   return [...files];
