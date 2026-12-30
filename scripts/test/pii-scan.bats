@@ -498,20 +498,21 @@ require_ga_repo() {
   ln -s "/srv/$(fake_sk_token)" "${repo}/token"
   ln -s /srv/docs "${repo}/neutral"
   ln -s /srv/docs "${repo}/plain"
+  ln -s /srv/docs "${repo}/-" # the first entry git lists, and for many tools the word for their input
   ln -s /srv/docs "${repo}/moved"
   printf 'port = 16145\n' >"${repo}/replaced"
-  git -C "${repo}" add home owner token neutral plain moved replaced
+  git -C "${repo}" add home owner token neutral plain - moved replaced
   git -C "${repo}" commit -qm "add entries"
-  mv "${repo}/plain" "${repo}/moved" "${repo}/replaced" "${WORK}"
-  printf '%s/logs' "${HOME}" >"${repo}/plain" # what a checkout without links writes
+  mv "${repo}/plain" "${repo}/-" "${repo}/moved" "${repo}/replaced" "${WORK}"
+  printf '%s/logs' "${HOME}" | tee "${repo}/plain" >"${repo}/-" # what a checkout without links writes
   ln -s "${HOME}/logs" "${repo}/moved"
   ln -s "${HOME}/logs" "${repo}/replaced"
   run bash "${repo}/scripts/pii-scan.sh"
   for text in "${HOME}" "${USER}" "$(fake_body 32 Q)"; do
     [[ "${output}" != *"${text}"* ]] || { echo "text of a hit was printed"; return 1; }
   done
-  found="$(grep -x -E '[a-z]+:[0-9]+' <<<"${output}" | sort)"
-  [[ "${status}" -eq 5 && "${found}" == $'home:1\nmoved:1\nowner:1\nplain:1\nreplaced:1\ntoken:1' ]] \
+  found="$(grep -x -E '[a-z-]+:[0-9]+' <<<"${output}" | LC_ALL=C sort)"
+  [[ "${status}" -eq 5 && "${found}" == $'-:1\nhome:1\nmoved:1\nowner:1\nplain:1\nreplaced:1\ntoken:1' ]] \
     || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 

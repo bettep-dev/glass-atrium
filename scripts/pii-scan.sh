@@ -290,7 +290,8 @@ set_link_texts() {
       check_link_missing "${path}"
       continue
     fi
-    text="$("${reader}" -- "${path}" 2>>"${READ_ERRORS}")" || set_unread_step "reading a tracked link"
+    # "./": cat takes the bare name "-" for its input, which is this loop's list of entries
+    text="$("${reader}" -- "./${path}" 2>>"${READ_ERRORS}")" || set_unread_step "reading a tracked link"
     LINK_PATHS+=("${path}")
     LINK_TEXTS+=("${text}")
   done <"${entries}"
