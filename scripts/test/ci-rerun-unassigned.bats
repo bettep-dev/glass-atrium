@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # ci-rerun-unassigned.bats — the re-run workflow re-runs a job of ci or macos-suites only when
 # GitHub's own annotation says no hosted runner took it, within a fixed number of attempts, and does
-# nothing whenever it cannot tell. Runs the workflow's real step body against a stub gh; job shapes and annotation
-# texts are those GitHub returned for this repository's runs.
+# nothing whenever it cannot tell. Runs the workflow's real step body against a stub gh; job shapes
+# and annotation texts are those GitHub returned for this repository's runs.
 #
 # Run via: bats scripts/test/ci-rerun-unassigned.bats
 # Requires: bats >= 1.5.0, bash 3.2+, jq
