@@ -206,7 +206,7 @@ async function redact(): Promise<void> {
   await settle();
 }
 
-const isDrawn = (node: Element) => node.closest("[hidden]") === null;
+const isDrawn = (node: Element) => node.closest("[hidden], .hidden") === null;
 const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
 
 // the numbers of the listed reports (buildReports)
@@ -1263,6 +1263,19 @@ describe("the machine's waiting line above the desk", () => {
 
     assert.equal(opened.length, 4);
     assert.deepEqual({ whileFailed, after: getRows() }, { whileFailed: [], after: opened });
+  });
+
+  test("counted or failed, it is one card that the stylesheet's rules for the line and for the desk beside it reach", async () => {
+    // base.css: the card's own form on a phone · its title's one line there · the desk's lower floor
+    const places = [".card.queue-line", ".queue-line > h2", ".queue-line + .queue-desk"];
+    const getReached = () => places.map((selector) => Array.from(document.querySelectorAll(selector)).filter(isDrawn).length);
+    await openLine(BUSY_LINE);
+    const counted = getReached();
+    page.read = (url) => (getPath(url) === "/line" ? answer({ error: "queue_environment_failure" }, 500) : getRead(url));
+
+    await checkPage();
+
+    assert.deepEqual({ counted, failed: getReached() }, { counted: [1, 1, 1], failed: [1, 0, 1] });
   });
 
   test("each check brings the line as it stands then", async () => {

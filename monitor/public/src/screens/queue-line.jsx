@@ -78,6 +78,7 @@ async function getLineOrThrowQL() {
  * The latest read decides: failed → the failure alone, since counts of a line that moves on would mislead; the fold stays mounted unseen → a list
  * the owner opened is open again with the next good read · somebody there → one folded line, which also stays while a press's answer shows: the
  * refused call may have been the last one there.
+ * Each card carries `queue-line` itself and stands right before the desk → base.css reaches card, title and desk by it.
  * @param line - what useWaitingLine returns
  * @param getAge - the desk rows' own wording of a time's age, so a wait reads as they do
  */
@@ -86,20 +87,19 @@ function WaitingLine({ line: { region, read, notice, raise }, getAge }) {
 	const { holders = [], waiting = [] } = region.data ?? {};
 	const shownNotice = notice !== null && Date.now() - notice.at < LINE_QL.NOTICE_MS ? notice : null;
 	const hasFold = holders.length + waiting.length > 0 || shownNotice !== null;
-	if (!isFailed && !hasFold) return null;
 	return (
-		<div className="queue-line">
-			{isFailed && <div className="card"><RegionUnavailable source={LINE_QL.SOURCE} error={region.error} isBusy={region.busy} onRetry={read} /></div>}
-			{hasFold && <div hidden={isFailed}><LineFoldQL holders={holders} waiting={waiting} notice={shownNotice} getAge={getAge} onRaise={raise} /></div>}
-		</div>
+		<>
+			{isFailed && <div className="card queue-line"><RegionUnavailable source={LINE_QL.SOURCE} error={region.error} isBusy={region.busy} onRetry={read} /></div>}
+			{hasFold && <LineFoldQL isHidden={isFailed} holders={holders} waiting={waiting} notice={shownNotice} getAge={getAge} onRaise={raise} />}
+		</>
 	);
 }
 
-function LineFoldQL({ holders, waiting, notice, getAge, onRaise }) {
+function LineFoldQL({ isHidden, holders, waiting, notice, getAge, onRaise }) {
 	// a damaged record blocks its place until a person looks → the shared fold opens itself on warn
 	const tone = holders.some((holder) => holder.state === "damaged") ? "warn" : undefined;
 	return (
-		<Disclosure title={getCountsQL(holders.length, waiting.length)} tone={tone}>
+		<Disclosure className={isHidden ? "queue-line hidden" : "queue-line"} title={getCountsQL(holders.length, waiting.length)} tone={tone}>
 			<div className="queue-line-body">
 				<ol className="queue-line-list" role="list" tabIndex={0} aria-label="Running, then waiting in the order they start">
 					{holders.map((holder, index) => <HolderRowQL key={`holder-${index}`} holder={holder} />)}
