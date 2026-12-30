@@ -13,6 +13,8 @@ Pinned here, on both sides of the write:
     protected sections), a marker added or dropped, and a patch git reads as another file's;
   * an addition at a region's first or last line passes with the marker and the lines past it
     as context, and only when the scratch apply proves every outside byte unchanged;
+  * an addition the pipeline rebuilds is put beside a marker only where its own lines put it,
+    and one whose context names no place stays refused;
   * ``verify_patched`` (daemon-apply.sh) asks the same question of the bytes the real apply
     wrote, so a failure hands off to the transaction's atomic restore;
   * an ordinary in-region edit still passes both, and a diff that no longer applies still
@@ -26,12 +28,14 @@ Run with either runner:
 from __future__ import annotations
 
 import difflib
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -39,12 +43,13 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _LIB_DIR = _REPO_ROOT / "autoagent" / "lib"
 _DAEMON_APPLY_SH = _REPO_ROOT / "autoagent" / "daemon-apply.sh"
 
-if str(_LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(_LIB_DIR))
+for _anchor in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent", _LIB_DIR):
+    if str(_anchor) not in sys.path:
+        sys.path.insert(0, str(_anchor))
 
+import daemon_cycle as dc  # noqa: E402
 import landing_zone_guard as lz  # noqa: E402
-
-from daemon_cycle_parts import haiku_text  # noqa: E402 — lz puts the package's parent on the path
+from daemon_cycle_parts import haiku_text  # noqa: E402
 
 _NAME = "probe-agent.md"
 
@@ -343,6 +348,110 @@ class TestRegionEdge(unittest.TestCase):
         self.assertEqual(placement_rules[0], placement_rules[1])
         self.assertIn("one non-blank context line from inside that section", placement_rules[0])
         self.assertIn("marker line", placement_rules[0])
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH — the gate and the guard need it")
+class TestRebuiltAddition(unittest.TestCase):
+    """A rebuilt addition stands beside a marker only where its own lines put it."""
+
+    GOAL = " Keep the probe honest.\n"
+    RULE = f"+{_ADDED}"
+    PAST_GOAL = f" {_END} \n ## Absolute Rules\n"
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="lz-rebuilt-"))
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        subprocess.run(["git", "init", "-q", str(self.work)], check=True)
+        self.target = self.work / _NAME
+        self.target.write_text(_EDGE_BODY, encoding="utf-8")
+
+    def get_answers(self, fragment: str) -> dict[str, str]:
+        """Per rebuild path, the guard's verdict on the diff it makes; "no diff" when it makes none."""
+        stored = _diff(f"@@ -1,1 +1,2 @@\n{fragment}")
+        unreadable = _diff(f"@@ -x,y +x,y @@\n{fragment}")
+        with redirect_stderr(io.StringIO()):
+            rebuilt = {
+                "headerless": dc._normalize_to_unified_diff(fragment, self.target),
+                "stale": dc._rederive_diff_against_file(stored, self.target),
+                "unreadable": dc._gate_validated_diff(unreadable, self.target, self.work),
+            }
+            stored_as = {
+                path: diff and dc._gate_validated_diff(diff, self.target, self.work)
+                for path, diff in rebuilt.items()
+            }
+        self.assertEqual(stored_as, rebuilt)
+        return {
+            path: lz.get_verdict(diff, str(self.target)) if diff else "no diff"
+            for path, diff in rebuilt.items()
+        }
+
+    def assert_refused(self, fragment: str) -> None:
+        refused = {"headerless": "out_of_region", "stale": "no diff", "unreadable": "out_of_region"}
+        self.assertEqual(self.get_answers(fragment), refused)
+
+    def test_an_addition_whose_context_names_no_place_stays_refused(self) -> None:
+        rows = {
+            "no context": self.RULE,
+            "a marker first": f" {_BEGIN}{self.RULE}{self.GOAL}",
+            "a line the file does not hold": f" - a line since removed\n{self.RULE}",
+        }
+        for name, fragment in rows.items():
+            with self.subTest(name):
+                self.assert_refused(fragment)
+
+    def test_an_addition_with_no_line_to_stand_beside_stays_refused(self) -> None:
+        # Below the header row it would split the table; the only other line is the region's last.
+        table = "| Case | Action |\n|---|---|\n| drift | re-read |\n"
+        body = f"## Cases\n{_BEGIN}{table}{_END}## Goal\n{_BEGIN}Keep the probe honest.\n{_END}"
+        self.target.write_text(body, encoding="utf-8")
+        self.assert_refused(f" | Case | Action |\n{self.RULE}")
+
+    def test_a_marker_quoted_in_a_sentence_gives_an_addition_no_place(self) -> None:
+        # The quoted BEGIN opens a span down to the real END, so the real BEGIN line lies in it.
+        quoted = f"Keep `{_BEGIN.strip()}` / `{_END.strip()}` as they are.\n"
+        table = "|---|---|\n| drift | re-read |\n"
+        rows = {
+            "the real BEGIN line named first": (
+                f"## Goal\n{_BEGIN}Keep the probe honest.\n{_END}## Output\ntail\n",
+                f" {_BEGIN} ## Output\n{self.RULE}",
+            ),
+            "the real BEGIN line chosen for a table that takes no line": (
+                f"## Goal\n{_BEGIN}| Aim | Do |\n{table}{_END}## Cases\n{_BEGIN}| Case | Do |\n{table}{_END}",
+                f" | Case | Do |\n{self.RULE}",
+            ),
+        }
+        for name, (body, fragment) in rows.items():
+            with self.subTest(name):
+                self.target.write_text(f"{quoted}{body}", encoding="utf-8")
+                self.assert_refused(fragment)
+
+    def test_an_addition_at_a_region_end_is_rebuilt_only_beside_the_line_it_names(self) -> None:
+        inside = {
+            "after the line": f"{self.GOAL}{self.RULE}",
+            "before the line": f"{self.RULE}{self.GOAL}",
+            "with the lines past the marker": f"{self.GOAL}{self.RULE}{self.PAST_GOAL}",
+        }
+        expected = _EDGE_BODY.replace(self.GOAL[1:], f"{self.GOAL[1:]}{_ADDED}").encode()
+        for name, fragment in inside.items():
+            with self.subTest(name):
+                answers = self.get_answers(fragment)
+                self.assertEqual((answers["headerless"], answers["stale"]), ("ok", "ok"))
+                diff = dc._normalize_to_unified_diff(fragment, self.target)
+                self.assertEqual(lz._get_dry_run(diff, str(self.target))[2], expected)
+        elsewhere = {
+            "past the marker": f"{self.GOAL} {_END} \n{self.RULE} ## Absolute Rules\n",
+            "a second hunk in another section": (
+                f"{self.GOAL}{self.RULE}@@ -15,1 +16,2 @@\n - read the file first\n+- a second rule\n"
+            ),
+            "a line of another section after it": f"{self.GOAL}{self.RULE} - read the file first\n",
+            "an addition on each side of the line": f"{self.RULE}{self.GOAL}+- a second rule\n",
+            "a line past the marker drifted": (
+                f"{self.GOAL}{self.RULE}{self.PAST_GOAL}".replace("Absolute", "Former")
+            ),
+        }
+        for name, fragment in elsewhere.items():
+            with self.subTest(name):
+                self.assert_refused(fragment)
 
 
 class TestOutsideRegionVerdict(unittest.TestCase):

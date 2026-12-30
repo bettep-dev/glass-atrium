@@ -1988,7 +1988,8 @@ verify_target_in_agents() {
 #   ok            — every hunk positively anchors inside some editable region.
 #   no_marker     — the target file has NO editable region at all → fail-closed.
 #   out_of_region — a hunk anchor lands outside every region, OR a hunk has no
-#                   in-region anchor at all (pure-add into a protected zone).
+#                   in-region anchor at all (pure-add into a protected zone), OR an
+#                   addition at a region's first or last line that git does not apply.
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
 #                   between two GFM table rows (splits a table) → fail-closed (the
 #                   apply-side catch: an in-region insert that corrupts a table).

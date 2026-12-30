@@ -124,7 +124,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _split_fragment_lines,
     _diff_is_replace_shape,
     _editable_spans as _editable_spans,
-    _build_difflib_append_diff,
+    _build_unplaced_diff,
     _diff_header_target_basename as _diff_header_target_basename,
     _get_foreign_header_basename,
     _diff_deletes_file,
@@ -2267,9 +2267,9 @@ def _gate_validated_diff(
       1. `git apply --check` passes (rc != 128) → return diff unchanged.
       2. rc=128 → recompute @@ counts via `_recount_hunk_header`, re-check.
          Repair succeeded → return repaired diff (logs what was repaired).
-      3. Repair still rc=128 AND target on disk → rebuild from scratch against
-         the CURRENT file via the difflib append builder (always-parseable),
-         re-check. Success → return rebuilt diff.
+      3. Repair still rc=128 AND target on disk → keep the added lines alone, as a
+         parseable diff without a place, re-check. Success → return it: the
+         landing-zone guard refuses it, and the row still shows the text.
       4. All paths exhausted → log the final stderr excerpt + return "" so the
          caller stores an EMPTY diff (caught downstream as nothing-to-apply)
          rather than a known-broken one that funnels to rc=128 on every drain.
@@ -2340,7 +2340,8 @@ def _gate_validated_diff(
             return repaired
         stderr_excerpt = re_stderr
 
-    # Step 3 — full rebuild against the current file (added-only lines).
+    # Step 3 — the added lines without a place: a hunk git cannot read says nothing
+    # reliable about where they belong.
     if target_file.exists():
         try:
             target_lines = target_file.read_text(encoding="utf-8").splitlines(
@@ -2361,16 +2362,17 @@ def _gate_validated_diff(
             )
             return ""
         if added_lines:
-            rebuilt = _build_difflib_append_diff(
+            rebuilt = _build_unplaced_diff(
                 rel_name=target_file.name,
-                target_lines=target_lines,
+                line_count=len(target_lines),
                 added_lines=added_lines,
             )
             rb_parseable, rb_stderr = _validate_unified_diff(rebuilt, agents_dir)
             if rb_parseable:
                 sys.stderr.write(
-                    f"[daemon-cycle] DIFF GATE: rebuilt diff from current file "
-                    f"for {target_file.name} (counts unrecoverable in-place)\n"
+                    f"[daemon-cycle] DIFF GATE: kept only the added lines of the diff "
+                    f"for {target_file.name} (counts unrecoverable in-place) — it names "
+                    f"no place, so the landing-zone guard refuses it\n"
                 )
                 return rebuilt
             stderr_excerpt = rb_stderr
@@ -2440,8 +2442,8 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     storage, which:
       - Strips ```diff / ``` markdown fences the LLM keeps emitting,
       - Detects whether the LLM-emitted body is already a valid unified diff,
-      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching
-        or difflib append-to-EOF.
+      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching,
+        or for an addition without a place, which the landing-zone guard refuses.
     This eliminates the rc=128 "No valid patches in input" funnel that routes
     a malformed patch into the pending-resolver target_drift bucket.
 
