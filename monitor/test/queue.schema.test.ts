@@ -732,37 +732,47 @@ describe("monitor.queue_items owner withdrawal", () => {
   });
 });
 
-/** One withdrawn item per reason the owner withdrawals brought, the item an answer was sent on as, and one still open. */
-async function seedItems(prisma: PrismaClient): Promise<void> {
-  const { sessionId } = await prisma.queueSession.create({ data: buildSession(41066), select: { sessionId: true } });
-  const byOwner = { status: "withdrawn", ownerWithdrawnAt: ACK_DEADLINE_AT } as const;
-  const create = (data: Prisma.QueueItemUncheckedCreateInput) => prisma.queueItem.create({ data, select: { id: true } });
-  const original = await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, ...byOwner, withdrawReason: "owner_sent_on" });
-  await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, sentOnFromId: original.id });
-  await create({ ...buildMessage(sessionId), ...byOwner, withdrawReason: "owner_removed" });
-  await create({ ...buildSecretApproval(sessionId), status: "withdrawn", withdrawReason: "monitor_request_gone" });
-  await create(buildReport(sessionId));
-}
+describe("a migration adding columns to a queue in use", () => {
+  const rows: readonly { name: string; migration: string; added: Record<string, null> }[] = [
+    {
+      name: "accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty",
+      migration: "20261226000000_add_queue_item_prompt",
+      added: { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null },
+    },
+    {
+      name: "leaves every stored item as it stands with its act columns empty",
+      migration: "20261230000000_add_act_records_and_document_streams",
+      added: { act_outcome: null, act_reason: null, act_ended_at: null, act_condition: null, act_condition_at: null },
+    },
+  ];
 
-async function findItems(sql: Client): Promise<object[]> {
-  return (await sql.query<{ item: object }>(`SELECT to_jsonb(i) AS "item" FROM "monitor"."queue_items" i ORDER BY i."id"`)).rows.map((row) => row.item);
-}
+  /** One withdrawn item per reason stored before every row's migration, the item an answer was sent on as, and one still open. */
+  const seedItems = async (prisma: PrismaClient): Promise<void> => {
+    const { sessionId } = await prisma.queueSession.create({ data: buildSession(41066), select: { sessionId: true } });
+    const byOwner = { status: "withdrawn", ownerWithdrawnAt: ACK_DEADLINE_AT } as const;
+    const create = (data: Prisma.QueueItemUncheckedCreateInput) => prisma.queueItem.create({ data, select: { id: true } });
+    const original = await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, ...byOwner, withdrawReason: "owner_sent_on" });
+    await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, sentOnFromId: original.id });
+    await create({ ...buildMessage(sessionId), ...byOwner, withdrawReason: "owner_removed" });
+    await create({ ...buildSecretApproval(sessionId), status: "withdrawn", withdrawReason: "monitor_request_gone" });
+    await create(buildReport(sessionId));
+  };
+  const findItems = async (sql: Client): Promise<object[]> =>
+    (await sql.query<{ item: object }>(`SELECT to_jsonb(i) AS "item" FROM "monitor"."queue_items" i ORDER BY i."id"`)).rows.map((row) => row.item);
 
-describe("the permission-prompt migration on a queue in use", () => {
-  const PROMPT_MIGRATION = "20261226000000_add_queue_item_prompt";
-  const EMPTY_PROMPT = { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null };
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const { sql, prisma } = await openOwnDatabase(t);
+      await applyMigrations(sql, getMigrationNames().filter((name) => name < row.migration));
+      await seedItems(prisma);
+      const before = await findItems(sql);
 
-  test("accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty", async (t) => {
-    const { sql, prisma } = await openOwnDatabase(t);
-    await applyMigrations(sql, getMigrationNames().filter((name) => name < PROMPT_MIGRATION));
-    await seedItems(prisma);
-    const before = await findItems(sql);
+      await applyMigrations(sql, [row.migration]);
 
-    await applyMigrations(sql, [PROMPT_MIGRATION]);
-
-    assert.equal(before.length, 5);
-    assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...EMPTY_PROMPT })));
-  });
+      assert.equal(before.length, 5);
+      assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...row.added })));
+    });
+  }
 });
 
 describe("monitor.queue_items act record", () => {
@@ -834,23 +844,6 @@ describe("monitor.queue_items act record", () => {
       else await assert.rejects(work, row.error);
     });
   }
-});
-
-describe("the act-record migration on a queue in use", () => {
-  const ACT_MIGRATION = "20261230000000_add_act_records_and_document_streams";
-  const EMPTY_ACT = { act_outcome: null, act_reason: null, act_ended_at: null, act_condition: null, act_condition_at: null };
-
-  test("leaves every stored item as it stands with its act columns empty", async (t) => {
-    const { sql, prisma } = await openOwnDatabase(t);
-    await applyMigrations(sql, getMigrationNames().filter((name) => name < ACT_MIGRATION));
-    await seedItems(prisma);
-    const before = await findItems(sql);
-
-    await applyMigrations(sql, [ACT_MIGRATION]);
-
-    assert.equal(before.length, 5);
-    assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...EMPTY_ACT })));
-  });
 });
 
 describe("monitor.queue_items sent-on link", () => {

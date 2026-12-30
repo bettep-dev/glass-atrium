@@ -96,7 +96,7 @@ describe("monitor.document_streams of one document", () => {
 });
 
 describe("monitor.document_streams reference and look", () => {
-  const rows: readonly { name: string; stream: Omit<Prisma.ClaudedDocStreamUncheckedCreateInput, "documentId" | "name"> & { name?: string }; error?: RegExp }[] = [
+  const rows: readonly { name: string; stream: Partial<Prisma.ClaudedDocStreamUncheckedCreateInput>; error?: RegExp }[] = [
     { name: "accepts a reference nobody looked up", stream: { reference: PULL_REQUEST } },
     { name: "accepts a look that learned no state", stream: { reference: PULL_REQUEST, lookedAt: LOOKED_AT } },
     { name: "rejects a state with no time of the look", stream: { reference: PULL_REQUEST, referenceState: "merged" }, error: /document_streams_look_check/ },
