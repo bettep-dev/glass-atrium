@@ -147,6 +147,8 @@ const SIGNED_LINE_RAISE_LINE = "POST /api/queue/owner/line/raise page";
 // the Queue page's change-stream row appended after the line-raise row
 const CHANGE_STREAM_CID = "2026-12-30T1242_sec-1157-row_192e";
 const SIGNED_CHANGE_STREAM_LINE = "GET /api/queue/owner/changes page";
+// the Resend reason re-signed in place for the lapse of the waiting mark: route, class and order kept, so the 133-row digest stays
+const WAITING_MARK_CID = "2026-12-30T2203_sec-1164-row_6ab3";
 // eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
 const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
@@ -169,7 +171,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, held-call and line-raise sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, held-call, line-raise and waiting-mark sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -484,13 +486,19 @@ const RESIGNED_CLAUSES = [
     signed:
       "an answer serves every read for at most 10 s and stays in process memory until the next one replaces it or an owner's raise at the same listener drops it",
   },
+  {
+    route: "POST /api/queue/owner/items/:id/resend",
+    replaced: "refused while the session's earlier resume has not registered",
+    signed:
+      "refused while the session's earlier resume has not registered, until a sign-off naming another process than the registered one or a sweep pass clears the waiting mark, the pass only once 30 minutes have gone since that resume's claim and since the session's last ack and no item of the session is in delivery; a resumed process that runs on unregistered can then get a second one started beside it",
+  },
 ];
 /** SHA-256 over `route reason` lines (getReasonsDigest), each reason as its sign-off signed it. */
 const REASONS_SHA256 = {
   // the rows the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE)
   scan: "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6",
   // every row of the live table → changes only with a sign-off that signs the changed reason
-  live: "eb197db0c85c9aaa37890ff1bb1f00e1849afe5855607b2fc21c8ba58fa415a2",
+  live: "9450b330a2dcb6f44687bcada16baf37d625d76076bb62966d92c3479745db53",
 };
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
@@ -603,9 +611,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the change-stream reason it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the Resend reason it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [CHANGE_STREAM_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [WAITING_MARK_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -681,6 +689,7 @@ describe("reviewer sign-offs", () => {
         [[HELD_CALLS_CID], HELD_CALLS_TABLE.rowCount, HELD_CALLS_TABLE.sha256, WAITING_LINE_CID],
         [[WAITING_LINE_CID], WAITING_LINE_TABLE.rowCount, WAITING_LINE_TABLE.sha256, LINE_RAISE_CID],
         [[LINE_RAISE_CID], LINE_RAISE_TABLE.rowCount, LINE_RAISE_TABLE.sha256, CHANGE_STREAM_CID],
+        [[CHANGE_STREAM_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, WAITING_MARK_CID],
       ],
     );
   });

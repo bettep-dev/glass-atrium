@@ -116,6 +116,8 @@ const WAITING_LINE_CID = "2026-12-29T2018_sec-l318-row_a678";
 const LINE_RAISE_CID = "2026-12-30T0316_sec-l319-row_00c9";
 // the Queue page's change-stream row appended after row 132 → the 132-row digest still verifies as its prefix
 const CHANGE_STREAM_CID = "2026-12-30T1242_sec-1157-row_192e";
+// the POST /api/queue/owner/items/:id/resend reason re-signed in place for the lapse of the waiting mark: route, class and order kept → same digest
+const WAITING_MARK_CID = "2026-12-30T2203_sec-1164-row_6ab3";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -1052,6 +1054,24 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     cids: [CHANGE_STREAM_CID],
     rowCount: 133,
     sha256: "d211269fd5e993b12ec48144d9e6f4f08e2866163db8ffbb5e4d79e7109e124a",
+    supersededBy: WAITING_MARK_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "waiting-mark",
+    // every row carried unchanged in route, class and order, so the 133-row digest of the entry before it still verifies; one reason re-signed in place, in its one clause on when Resend is refused: POST /api/queue/owner/items/:id/resend
+    // every condition of the entries before it stands as signed, not re-judged by this verdict
+    // conditions of this change, M1-M4 by its own numbering — a later change that breaks one needs a new sign-off:
+    // M1 owner-items.ts → putResend reads the waiting mark under the session's row lock and refuses while it is set
+    // M2 the sweep clears a mark only under that lock and only where resume-claim.ts → buildLapsedMarkerWhere holds: the claim and the last ack both at least RESUME.ACK_WINDOW_MS (30 minutes) old, no item in delivery
+    // M3 a clear writes the mark alone, no item and no delivery; a later start goes only through resume-claim.ts → claimResume, one resume for each item and attempt
+    // M4 delivery.ts → ackItem answers first once for an item, whichever process of the session asks and whichever of its deliveries it names
+    // residual: silence is no proof that a process ended; a resumed session that never registers and works on past the 30 minutes can get a second process of its own, or a neighbour in its worktree, beside it, and both can then write one working tree and one index
+    // a code read, no test run by the reviewer
+    // the owner approved the clause of the Resend row on 2026-12-30
+    cids: [WAITING_MARK_CID],
+    rowCount: 133,
+    sha256: "d211269fd5e993b12ec48144d9e6f4f08e2866163db8ffbb5e4d79e7109e124a",
   },
 ];
 
@@ -1147,7 +1167,7 @@ export const REVIEWED_ROUTES: readonly ReviewedRoute[] = [
   { route: "GET /api/queue/owner/images/:id", cls: "page", reason: "page calls it; route read: serves image bytes with content type from the stored sniffed type only, nosniff, same-origin resource policy and the sandbox CSP on both dispositions; the download flag sets an attachment disposition whose file name comes from the label, stripped of control and path characters, with its extension forced to the sniffed type and a <uuid>.<ext> ASCII fallback; any same-user local process can read any image by id (accepted residual: same OS-user boundary as the folder on disk). Session images keep their metadata (EXIF and text chunks) in slice 1; they reach the owner's own devices only, and a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension." },
   { route: "POST /api/queue/owner/items/:id/later", cls: "page", reason: "page calls it; route read: item status transition, empty body schema" },
   { route: "POST /api/queue/owner/items/:id/seen", cls: "page", reason: "page calls it; route read: item status transition, empty body schema" },
-  { route: "POST /api/queue/owner/items/:id/resend", cls: "page", reason: "page function, high-impact kept page by owner decision: re-queues the item for a new round of deliveries, up to three before it counts as not received, or one where it is an approval answered more than an hour ago, plus at most one each time its session returns, and, for an ended session, lets the sweep start a local claude process again; handler read: empty body, only an unacked or expired item or a resume-pending one whose attempt is used, refused while the session's earlier resume has not registered; a relay in any state is refused 409 and nothing is written, so a relay is never re-queued or resumed through this route; no caller text" },
+  { route: "POST /api/queue/owner/items/:id/resend", cls: "page", reason: "page function, high-impact kept page by owner decision: re-queues the item for a new round of deliveries, up to three before it counts as not received, or one where it is an approval answered more than an hour ago, plus at most one each time its session returns, and, for an ended session, lets the sweep start a local claude process again; handler read: empty body, only an unacked or expired item or a resume-pending one whose attempt is used, refused while the session's earlier resume has not registered, until a sign-off naming another process than the registered one or a sweep pass clears the waiting mark, the pass only once 30 minutes have gone since that resume's claim and since the session's last ack and no item of the session is in delivery; a resumed process that runs on unregistered can then get a second one started beside it; a relay in any state is refused 409 and nothing is written, so a relay is never re-queued or resumed through this route; no caller text" },
   { route: "POST /api/remote/registration", cls: "remote-admin", reason: "loopback only; Sec-Fetch-Site exactly same-origin, the fixed page header only the page's own script sets, empty body, open-rate limit; audit row before the code, no row → no code; code in this response body only, no-store" },
   { route: "GET /api/remote/devices", cls: "remote-admin", reason: "loopback only; same Sec-Fetch-Site and page-header rule although a GET; devices: id, label, created, last seen only, nothing else; no-store" },
   { route: "DELETE /api/remote/devices/:id", cls: "remote-admin", reason: "loopback only; same rule, decimal id, no body; remote.revoke after the revoke, audit failure never blocks it; one device_not_found" },
