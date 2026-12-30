@@ -3730,6 +3730,68 @@ safe local line
   done
 }
 
+# Drive the install's roster seed over this sandbox: $1 = a dir ahead of PATH, or empty.
+run_seed_roster_base() {
+  run env PATH="${1:+$1:}${PATH}" \
+    GA_LIB_DIR="${GA}/scripts/lib" \
+    GA_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    bash -c '
+      set -Eeuo pipefail
+      # shellcheck source=/dev/null
+      source "$1"
+      ga_init_env "$2"
+      capture_base_roster_store
+    ' _ "${GA}/lib/ga-core.sh" "${INSTALL}"
+}
+
+@test "an install keeps the older roster base entry where its copy is not the release's own file" {
+  local rel="scoped/scope-dev.md" row name change shim entry stray i=0
+  local rows=(
+    "a link planted over a file that holds the release's text|link"
+    "a file edited while it is copied|edit"
+  )
+  local top="${WORK}"
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state" shim=""
+    entry="${STATE}/update-state/base-roster/${rel}"
+    seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a
+    seed_roster_quartet "${NEWSRC}" "vendor-new" dev-a
+    seed_roster_quartet "${INSTALL}" "vendor-new" dev-a
+    # shellcheck disable=SC2046  # one word per manifest row by design
+    write_manifest "${WORK}/manifest.json" $(roster_quartet_manifest_rows)
+    if [[ "${change}" == link ]]; then
+      mv -- "${INSTALL}/${rel}" "${WORK}/planted"
+      ln -s -- "${WORK}/planted" "${INSTALL}/${rel}"
+    else
+      shim="${WORK}/bin"
+      mkdir -p "${shim}"
+      cat >"${shim}/cp" <<STUB
+#!/bin/sh
+case "\$*" in *"${INSTALL}/${rel}"*) echo "a line of the user" >>"${INSTALL}/${rel}" ;; esac
+exec "$(command -v cp)" "\$@"
+STUB
+      chmod +x "${shim}/cp"
+    fi
+
+    run_seed_roster_base "${shim}"
+    [[ "${status}" -eq 0 && "${output}" == *"not the release's body"*"${rel}"* ]] \
+      || { echo "${name}: ${output}"; return 1; }
+    [[ ! -L "${entry}" ]] && grep -q 'vendor-old' "${entry}" \
+      || { echo "${name}: the older entry was replaced"; cat "${entry}"; return 1; }
+    stray="$(find "${STATE}/update-state/base-roster" -name '*.tmp.*')"
+    [[ -z "${stray}" ]] || { echo "${name}: left behind ${stray}"; return 1; }
+    # The files beside it took the release, so the entry above was judged on its own.
+    cmp "${NEWSRC}/agent-registry.json" "${STATE}/update-state/base-roster/agent-registry.json" \
+      || { echo "${name}: the untouched file was not seeded: ${output}"; return 1; }
+  done
+}
+
 # === The roster dispatch, driven end-to-end ==================================
 # The claim widening's load-bearing probes. Everything below runs a REAL update
 # against a sandbox install whose four roster files each carry a live-only member,
