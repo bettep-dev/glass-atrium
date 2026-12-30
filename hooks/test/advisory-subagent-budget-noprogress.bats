@@ -172,6 +172,15 @@ get_call() {
     "Bash:git --no-pager log --pretty=oneline -1"
     "Bash:gh api repos/o/r/actions/runs/1/jobs --jq '.jobs[] | .status'"
     "Bash:bash scripts/ga-wait.sh pid 4242"
+    $'Bash:# look at the log, it\'s long\ntail -5 build.log'
+    $'Bash:gh run view 12 \\\n  --json status'
+    "Bash:ls | cut -d '|' -f 2; grep -c '|' build.log"
+    "Bash:find . \\( -name '*.log' -o -name '*.txt' \\) -newer build.log"
+    "Bash:NAME='the build'; tail -5 build.log; echo \"\${NAME}\""
+    "Bash:(tail -5 build.log); { wc -l build.log; } >&2"
+    "Bash:for run in 12 13; do gh run view \"\${run}\"; sleep 5; done; gh run list -w build"
+    "Bash:until ! kill -0 4242 2>/dev/null; do sleep 5; done; date -u +%T"
+    "Bash:LC_ALL=C sort build.log | uniq -c"
   )
   local others=(
     "Read:${BATS_TEST_TMPDIR}/no-such-file"
@@ -199,16 +208,65 @@ get_call() {
     "Bash:file -C -m magic"
     "Bash:gh api -XDELETE repos/o/r/actions/runs/1"
     "Bash:gh api repos/o/r/issues -f title=late"
+    "Bash:./test unit"
+    "Bash:sed -i s/a/b/ build.log"
+    "Bash:sed -n \"\$p\" build.log"
+    "Bash:tail -5 build.log | xargs make"
+    "Bash:tail -5 build.log | sh"
+    "Bash:find . -name '*.log' -exec make ';'"
+    "Bash:find . \$'\\x2dexec' make ';'"
+    "Bash:(tail -5 build.log; make)"
+    "Bash:tail <(make)"
+    "Bash:[[ -n \`tail build.log > copy.log\` ]]; tail build.log"
+    $'Bash:cat <<END\nbuild\nEND'
+    "Bash:tail build.log >& copy.log"
+    $'Bash:tail -5 build.log \\\n  && make'
+    $'Bash:tail -5 build.log\\\\\nmake'
+    $'Bash:tail -5 build.log # the end\\\nmake'
+    "Bash:NAME='a cat' ./gradlew test"
+    "Bash:GIT_PAGER=./build.sh git log"
+    "Bash:PATH=./bin; tail build.log"
+    "Bash:for PATH in ./bin; do tail build.log; done"
+    "Bash:ACT=-delete; find . \${ACT}"
+    "Bash:ACT=(-delete); find . \${ACT}"
+    "Bash:HOME=.; git log -1"
+    "Bash:path=./bin; tail build.log"
+    "Bash:'LANG=C' tail build.log"
+    "Bash:sort -{o,u} build.log"
+    "Bash:git log --outp=notes.txt"
+    "Bash:git show --ext-diff"
+    "Bash:git fetch"
+    "Bash:gh pr view 12 --web"
+    "Bash:curl -s -w '%output{copy.log}x' http://localhost:8080/health"
+    "Bash:date -s 12:00"
+    "Bash:printf -v PATH ./bin; tail build.log"
+    "Bash:kill 4242; tail build.log"
+    "Bash:scripts/ga-wait.sh take build"
   )
-  LIMIT=2
+  # With both limits at one a call that counts blocks at once.
+  LIMIT=1
   for call in "${polls[@]}" "${others[@]}"; do
     i=$((i + 1))
     ((i <= ${#polls[@]})) || want=2
-    run_hook "$(get_call "agent-${i}" "${call}")" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=2
-    [[ "${status}" -eq 0 ]] || { echo "${call}: first call: ${status}: ${output}" >&2; return 1; }
-    run_hook "$(get_call "agent-${i}" "${call}")" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=2
-    [[ "${status}" -eq "${want}" ]] || { echo "${call}: repeated: wanted ${want}, got ${status}: ${output}" >&2; return 1; }
+    run_hook "$(get_call agent-a "${call}")" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
+    [[ "${status}" -eq "${want}" ]] || { echo "${call}: wanted ${want}, got ${status}: ${output}" >&2; return 1; }
   done
+}
+
+@test "a poll counts where the module that judges it is missing or does not parse" {
+  local poll
+  poll="$(get_call agent-a "Bash:tail -5 build.log")"
+  cp -R "${BATS_TEST_DIRNAME}/.." "${SANDBOX}/hooks"
+  HOOK_SH="${SANDBOX}/hooks/advisory-subagent-budget.sh"
+  LIMIT=1
+  run_hook "${poll}" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
+  [[ "${status}" -eq 0 ]] || { echo "the whole copy: ${status}: ${output}" >&2; return 1; }
+  printf 'def (\n' >"${SANDBOX}/hooks/lib/reading_command.py"
+  run_hook "${poll}" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
+  [[ "${status}" -eq 2 ]] || { echo "a module that does not parse: ${status}: ${output}" >&2; return 1; }
+  mv "${SANDBOX}/hooks/lib/reading_command.py" "${SANDBOX}/judge.away"
+  run_hook "${poll}" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
+  [[ "${status}" -eq 2 ]] || { echo "a missing module: ${status}: ${output}" >&2; return 1; }
 }
 
 @test "the kill switch disables the brake even at the block limit" {

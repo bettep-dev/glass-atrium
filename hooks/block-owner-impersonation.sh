@@ -85,6 +85,7 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# shellcheck source-path=SCRIPTDIR source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
@@ -248,12 +249,11 @@ matches_either() {
 #   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
 #   · a < stands as a word of its own, because the shell ends the tool name or option before it there
-#   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
+#   · each part must start with a tool of hook-utils.sh → READ_ONLY_TOOLS, by its bare name or a path to it
 #   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
 #   · find passes without an action that writes or runs, rg without an option that names a program;
 #     neither passes with an option the shell could still build: a variable, or a brace list that
 #     opens a word or sits in an option (one after other text, `*.{sh,ts}`, cannot become an option)
-readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
 is_plain_read() {
   local text part word built_option='[$]|[[:space:]]([{]|-[^[:space:]]*[{])'
   text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"

@@ -132,58 +132,26 @@ print(json.dumps({
 # A read-only poll echoes POLL_SIGNATURE instead: what it reads may have changed since the last look. A poll is
 #   · a Grep, Glob, WebFetch or WebSearch call
 #   · a Read of a file that is there — a missing one answers nothing, so asking again is the stuck loop
-#   · a shell command whose every part reads (READS, FORMS) or only waits or goes with it (WAITS), one reading at
-#     least; a part with an option of ACTS, a redirection to a file, a substitution or a tool not listed is none.
-#     A tool goes by its bare name or by its path in a system folder: a path anywhere else is a program of the project
+#   · a shell command that only reads, by lib/reading_command.py and hook-utils.sh → READ_ONLY_TOOLS; one that cannot be
+#     judged, that module missing included, is none and counts
 # Args: $1=json_input.
 compute_signature() {
-  printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" 2>/dev/null || true
+  printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" "${BASH_SOURCE[0]%/*}/lib" "${READ_ONLY_TOOLS}" 2>/dev/null || true
 }
 readonly POLL_SIGNATURE="poll"
 # shellcheck disable=SC2016  # python program text
 readonly SIGNATURE_PY='
-import sys, json, hashlib, os, re, shlex
-
-# READS: a tool by its name, the options by which it writes ruled out behind it.
-# FORMS: a whole call, for a tool that an operand or a script makes write.
-READS = re.compile(r"(cat|head|tail|cut|tr|nl|od|strings|ls|wc|stat|readlink|realpath|diff|cmp|md5(sum)?|sha(sum|256sum)"
-                   r"|test|\[\[?|[ef]?grep|find|jq|ps|pgrep|top|uptime|df|du|date|kill -0"
-                   r"|rg(?!.* --(pre|hostname-bin)\b)|sort(?!.* -(\w*o|-o|-co))|file(?!.* -(\w*C|-co))"
-                   r"|git( --no-pager| -C \S+)* (status|log|diff|show)|gh (pr (checks|view|list)|run (view|list|watch))"
-                   r"|gh api(?!.* -(\w*[XfF]|-(method|field|raw-field|input)))"
-                   r"|(bash )?(\S*/)?ga-wait\.sh (pid|ask|wait|list))( |$)", re.S)
-ADDRESS = r"(\d+|\$|/(\\.|[^\\/])*/)"
-FORMS = re.compile(r"curl( -[sSfLIk]+| (-m|--max-time) \d+| -o /dev/null| -w \S+| https?://\S+)+|uniq( -\S+)*( \S+)?"
-                   r"|sed( -[nEr]+)+( -e)? (" + ADDRESS + "(," + ADDRESS + r")?!?[pq=];?)+( [^-\s]\S*)*")
-WAITS = re.compile(r"(sleep|cd|pwd|echo|printf|true|for|done|fi)( |$)")
-ACTS = re.compile(r" (-(delete|exec|ok|fprint|fls)|--output)")
-LEADS = re.compile(r"^((until|while|do|if|then|elif|else|!|\w+=\S*)( |$))*((/usr)?/bin/)?")
-NO_FILE = re.compile(r"[\d&]?>\s*(/dev/null|&\d)(?=[\s;|&)]|$)")
-OPERATORS = set(";|&()<>\n")
-
-
-def is_reading(command):
-    if "$(" in command or "`" in command:
-        return False
-    lexer = shlex.shlex(NO_FILE.sub(" ", command), posix=True, punctuation_chars="".join(OPERATORS))
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, ""
-    parts = [[]]
-    for token in lexer:
-        if token == "<" or not token or set(token) - OPERATORS:
-            parts[-1].append(token)
-        elif set(token) & set("<>"):
-            return False
-        else:
-            parts.append([])
-    texts = [text for text in (LEADS.sub("", " ".join(part)) for part in parts) if text]
-    reads = [bool(READS.match(text) or FORMS.fullmatch(text)) and not ACTS.search(text) for text in texts]
-    return any(reads) and all(read or WAITS.match(text) for read, text in zip(reads, texts))
+import sys, json, hashlib, os
 
 
 def is_poll(tool, ti):
     if tool == "Read":
         return os.path.exists(ti["file_path"])
-    return tool in ("Grep", "Glob", "WebFetch", "WebSearch") or (tool == "Bash" and is_reading(ti["command"]))
+    if tool == "Bash":
+        sys.path.insert(0, sys.argv[2])
+        from reading_command import is_reading
+        return is_reading(ti["command"], sys.argv[3].split())
+    return tool in ("Grep", "Glob", "WebFetch", "WebSearch")
 
 
 try:
