@@ -27,6 +27,7 @@ const HOLD = `?holdS=${MAX_MS / 1_000}`;
 const WAIT_MS = 2_000;
 
 // the client is built and never connects: every call of it that these routes make is replaced below
+// one pair: the flag opens the test-database guard, and only the word that is no address keeps the client from a real one
 process.env[TEST_DB_SELECTED_ENV] = "1";
 process.env.DATABASE_URL = "none";
 
