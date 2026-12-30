@@ -382,7 +382,7 @@ function getMarkerNoteQ(session) {
 function getMarkedOccupantNoteQ(occupant) {
 	return [
 		`Waiting on ${occupant.profileLabel} · ${occupant.cwdTail} · `, { machine: occupant.sessionIdPrefix },
-		", whose resume has not registered. This one waits until that session registers or is resumed. It resumes by itself once that session ends.",
+		", whose resume has not registered. This one waits until that session registers or is resumed. Without a sign, the wait ends after 30 minutes. It resumes by itself once that session ends.",
 	];
 }
 

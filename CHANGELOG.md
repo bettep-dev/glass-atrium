@@ -568,6 +568,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor never starts a queue session under its old id once another session
   replaced it. An answer that session never took waits on the Queue page, where
   `Send to another session` hands it on.
+- A relay to a queue session that ended waits three days from that end, however
+  long the session had run.
+- A queue session the monitor resumed that never registers holds back the other
+  sessions of its worktree for 30 minutes, counted from its start or from the
+  last answer it took. After that the monitor can start one of them, or that
+  session again.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.

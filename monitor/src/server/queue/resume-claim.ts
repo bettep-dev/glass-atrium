@@ -1,5 +1,5 @@
 // Automatic resume claim: one READ COMMITTED transaction per exited session that moves every eligible
-// resume-pending item into one spawn and sets the session marker, plus the pre-spawn re-read and its guarded aborts.
+// resume-pending item into one spawn and sets the session marker, plus the pre-spawn re-read, its guarded aborts and the marker's lapse.
 // Lock order: the per-worktree advisory lock, then the registry row, then item rows (registry.ts lock order).
 
 import { randomUUID } from "node:crypto";
@@ -94,6 +94,26 @@ export async function putWorktreeRoots(scopeWhere: { sessionId?: { in: string[] 
 }
 
 /**
+ * Clears each session marker whose resumed session gave no sign for RESUME.ACK_WINDOW_MS → it blocks neither its worktree nor its own session.
+ * A sign is the claim that set the marker, a claim still in flight or an ack; a register clears the marker itself.
+ * The row's last-seen time is none: nothing refreshes it between the session's end and its next register.
+ */
+export async function clearLapsedMarkers(scopeWhere: { sessionId?: { in: string[] } }, now: Date): Promise<void> {
+  const rows = await getPrisma().queueSession.findMany({ where: { AND: [scopeWhere, buildLapsedMarkerWhere(now)] }, select: { sessionId: true }, take: RESUME.BATCH_LIMIT });
+  const clearedIds: string[] = [];
+  for (const { sessionId } of rows) {
+    const isCleared = await clearLapsedMarker(sessionId, now).catch((error: unknown) => {
+      logger.warn({ err: error, sessionId }, "queue session marker check failed — marker kept until the next pass");
+      return false;
+    });
+    if (isCleared) clearedIds.push(sessionId);
+  }
+  if (clearedIds.length === 0) return;
+  queueChanges.publish();
+  logger.warn({ sessionIds: clearedIds }, "queue session markers cleared — the resumed sessions never registered and gave no further sign");
+}
+
+/**
  * Claims every eligible resume-pending item of one exited session for one spawn; null when nothing is eligible.
  * Isolation pinned to READ COMMITTED, the worktree lock its own statement before the occupancy read → a claim that
  * waited on the lock reads the marker the previous claim committed.
@@ -160,6 +180,27 @@ async function putWorktreeRoot(row: { sessionId: string; cwd: string; worktreeRo
   if (root === row.worktreeRoot) return;
   const moved = await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, cwd: row.cwd }, data: { worktreeRoot: root } });
   if (moved.count > 0) queueChanges.publish();
+}
+
+// Asked again under the row lock, isolation pinned to READ COMMITTED → an ack or a register that committed after the listing read, or while the lock was waited for, decides
+async function clearLapsedMarker(sessionId: string, now: Date): Promise<boolean> {
+  return getPrisma().$transaction(
+    async (tx) => {
+      await lockSession(tx, sessionId);
+      const cleared = await tx.queueSession.updateMany({ where: { AND: [{ sessionId }, buildLapsedMarkerWhere(now)] }, data: { resumeAwaitingRegisterAt: null } });
+      return cleared.count === 1;
+    },
+    { isolationLevel: "ReadCommitted" },
+  );
+}
+
+// ponytail: silence past the window stands for the process's end → read the host's listing (host-state.ts) first if an unregistered session ever works longer
+function buildLapsedMarkerWhere(now: Date) {
+  const cutoff = new Date(now.getTime() - RESUME.ACK_WINDOW_MS);
+  return {
+    resumeAwaitingRegisterAt: { lte: cutoff },
+    items: { none: { OR: [{ status: "delivering" }, { deliveredAt: { gt: cutoff } }] } },
+  } satisfies Prisma.QueueSessionWhereInput;
 }
 
 async function lockWorktree(tx: Prisma.TransactionClient, root: string): Promise<void> {
