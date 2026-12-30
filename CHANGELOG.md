@@ -478,8 +478,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A subagent that polls by reading, such as a repeated `tail` of a log or a
   `gh pr checks`, is not held by the no-progress brake; other identical calls in
   a row are. The turn-budget notice takes the number of an agent's `maxTurns`
-  line alone, and while `scripts/machine-state.sh --log` runs, the notes about
-  an idle subagent name the machine's state and load.
+  line alone. The notes about an idle subagent name this machine's load and, when
+  the machine is full, what makes it so.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
