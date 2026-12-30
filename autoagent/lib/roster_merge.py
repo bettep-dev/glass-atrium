@@ -13,6 +13,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -339,6 +340,53 @@ def _get_shared_value(live_value: object, release_value: object) -> object:
     return live_value
 
 
+def _get_bootstrap_notice(
+    roster_path: str,
+    live_slots: dict[str, dict[str, object]],
+    release_slots: dict[str, dict[str, object]],
+) -> str:
+    """Say what a first merge does and name each difference inside the slots.
+
+    A slot the release retired is left out: the merge keeps none of its names.
+    """
+    differences = [
+        difference
+        for slot, members in release_slots.items()
+        for difference in _find_differences(live_slots.get(slot, {}), members, slot)
+    ]
+    changed = ", ".join(path for path, is_live_only in differences if not is_live_only)
+    live_only = ", ".join(path for path, is_live_only in differences if is_live_only)
+    notice = (
+        f"ROSTER BOOTSTRAP: {roster_path} had no base entry — the installed file "
+        "stands in as the base: a value that differs takes the release's, and a "
+        "name only the installed file carries is kept, even one the release removed."
+        + (f" Values that differ: {changed}." if changed else "")
+        + (f" Names only the installed file carries: {live_only}." if live_only else "")
+        + " If this run declines the file, a later run merges it that way without "
+        "another notice"
+    )
+    # the names are the installed file's own text → no line break may reach the log
+    return "".join(char if char.isprintable() else "?" for char in notice)
+
+
+def _find_differences(
+    live: object, release: object, path: str
+) -> Iterator[tuple[str, bool]]:
+    """Yield each difference's dotted path and whether only the live side holds it."""
+    if isinstance(live, list) and isinstance(release, list):
+        live = {_get_member_key(value): value for value in live}
+        release = {_get_member_key(value): value for value in release}
+    if not (isinstance(live, dict) and isinstance(release, dict)):
+        if live != release:
+            yield path, False
+        return
+    for name, live_value in live.items():
+        if name in release:
+            yield from _find_differences(live_value, release[name], f"{path}.{name}")
+        else:
+            yield f"{path}.{name}", True
+
+
 # -- closed-vocabulary validation ---------------------------------------------
 
 
@@ -413,13 +461,7 @@ def build_roster_candidate(
         set_roster_base_text(
             roster_path, set_slot_members(local_text, base_slots, shape), state_dir
         )
-        notices.append(
-            f"ROSTER BOOTSTRAP: {roster_path} had no base entry — the installed file "
-            "stands in as the base: a value that differs takes the release's, and a "
-            "name only the installed file carries is kept, even one the release "
-            "removed. If this run declines the file, a later run merges it that way "
-            "without another notice"
-        )
+        notices.append(_get_bootstrap_notice(roster_path, live_slots, release_slots))
     resolved = {
         slot: _resolve_members(
             base_slots.get(slot, {}), live_slots.get(slot, {}), members

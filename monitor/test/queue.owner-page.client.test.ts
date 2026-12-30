@@ -501,7 +501,7 @@ describe("sheet precedence notes", () => {
   const markedLine = [
     "Waiting on personal · wt/owner-queue · ",
     { machine: "9b2e7c41" },
-    ", whose resume has not registered. This one waits until that session registers or is resumed. It resumes by itself once that session ends.",
+    ", whose resume has not registered. This one waits until that session registers or is resumed. Without a sign, the wait ends after 30 minutes. It resumes by itself once that session ends.",
   ];
   const generic = ["another session is live or resuming in this worktree. This one resumes once it ends."];
   const capturedIdNote = [

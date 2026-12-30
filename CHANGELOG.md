@@ -504,9 +504,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
-  install that recorded no such base takes the release's values, keeps every name
-  only that install holds and says so, even where it declines the file; the update
-  after it is a full three-way merge.
+  install that recorded no such base says so and names each agent value that
+  differs and each name only that install holds; it takes the release's values and
+  keeps those names, and the update after it is a full three-way merge. A file such
+  an update declines keeps your values until a later update accepts it.
+- When an update run by this version or later, even one that failed part-way, is
+  taken back with `glass-atrium update --restore-agents`, the agent registry and
+  the three rosters get back the base recorded before it, where there was one, so
+  the next update keeps the names and values you changed.
 - An update that stopped after its first file swap is finished by the next
   `glass-atrium update`: the mirror refresh, hook wiring, dependency, migration
   and build steps run even when no file differs any more. A dashboard update that
@@ -568,6 +573,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor never starts a queue session under its old id once another session
   replaced it. An answer that session never took waits on the Queue page, where
   `Send to another session` hands it on.
+- A relay to a queue session that ended waits three days from that end, however
+  long the session had run.
+- A queue session the monitor resumed that never registers holds back the other
+  sessions of its worktree for 30 minutes, counted from its start or from the
+  last answer it took. After that the monitor can start one of them, or that
+  session again.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
@@ -1186,6 +1197,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   group or others can write to to owner-only, goes on with the other logs when
   one fails and then exits 1, and covers `autoagents-eval.log`, which each
   evaluation makes readable by the owner only.
+- The nightly backup rotates a dump only when 14 dumps under the script's own
+  names are newer both by the time in the name and by file time, so a wrong time
+  in the name alone does not rotate it, and a dump you named yourself takes no
+  place of the 14. The nightly log rotation leaves a log it cannot rotate safely
+  as it is and exits 1. Of a log it cannot empty it keeps one copy, which a later
+  run finishes.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.

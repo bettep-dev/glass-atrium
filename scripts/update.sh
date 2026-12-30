@@ -1080,10 +1080,10 @@ update_consume_editable_reset() {
 # record / show / cancel / restore. Each runs under the apply-lock, so a request can
 # never appear between the plan and the verify process of a running update.
 
-# Copy one restore image from the resolved real path, so a symlinked source yields a
-# regular file holding its bytes rather than a link to the file the reset overwrites.
-# rc 1 unless the image is a regular file equal to the source. $1 = source, $2 = image.
-update_reset_copy_image() {
+# Copy one file from its resolved real path, so a symlinked source yields a regular file
+# holding its bytes rather than a link to a file the run overwrites. rc 1 unless the copy
+# is a regular file equal to the source. $1 = source, $2 = copy.
+update_copy_image() {
   local real
   real="$(update_realpath "$1")" \
     && [[ -f "${real}" && ! -L "${real}" ]] \
@@ -1110,9 +1110,9 @@ update_reset_capture_images() {
     return 0
   fi
   if mkdir -p -- "${dir}" \
-    && update_reset_copy_image "${live}" "${image}" \
+    && update_copy_image "${live}" "${image}" \
     && { [[ ! -f "${base_entry}" ]] \
-      || update_reset_copy_image "${base_entry}" "${dir}/${name}.base.bak"; }; then
+      || update_copy_image "${base_entry}" "${dir}/${name}.base.bak"; }; then
     return 0
   fi
   update_delete_files "${image}" "${dir}/${name}.base.bak" \
@@ -2510,6 +2510,16 @@ update_withhold_failed_creates() {
   mv -f -- "${tmp}" "${records}"
 }
 
+# Copy a roster path's base entry beside the before-image its transaction takes. Taken
+# before the apply, so a restore finds the entry the run started from however far the run
+# got: landed, rolled back or stopped. rc 1 → no usable copy. $1 = roster path.
+update_capture_roster_base_image() {
+  local rel="$1" entry
+  entry="$(update_base_entry_path "${rel}" "$(update_base_store_dir)")"
+  mkdir -p -- "${_update_agent_backup_dir}" \
+    && update_copy_image "${entry}" "${_update_agent_backup_dir}/${rel##*/}.base.bak"
+}
+
 # Drive the base-aware roster merge for every declared roster path, in two stages
 # with the withhold backstop between them: stage one resolves a candidate per path,
 # stage two applies each candidate that survived the backstop. Each applied path is
@@ -2520,7 +2530,7 @@ update_withhold_failed_creates() {
 # Args: $1 = new-release tree root · $2 = new manifest · $3 = live install root.
 update_dispatch_roster_merge() {
   local new_dir="$1" manifest="$2" root="$3"
-  local rel release_file local_file candidate merge_dir records plan_rc mode
+  local rel release_file local_file candidate merge_dir records plan_line plan_rc mode
   : "${manifest:?manifest}"
   _update_merge_lib_dir="${ATRIUM_UPDATE_MERGE_LIB_DIR:-${_update_merge_lib_dir}}"
   _update_state_dir="$(spine_baseline_dir)"
@@ -2563,15 +2573,18 @@ update_dispatch_roster_merge() {
     fi
 
     plan_rc=0
-    python3 "${_update_merge_lib_dir}/roster_merge.py" plan \
+    plan_line="$(python3 "${_update_merge_lib_dir}/roster_merge.py" plan \
       --target "${rel}" --local "${local_file}" --release "${release_file}" \
       --out "${candidate}" --agents-dir "${root}/agents" \
-      --state-dir "${_update_state_dir}" >/dev/null || plan_rc=$?
+      --state-dir "${_update_state_dir}")" || plan_rc=$?
     if [[ "${plan_rc}" -ne 0 ]]; then
       update_log "roster merge: DECLINED ${rel} (rc ${plan_rc}) — left at its local version; the release content for this row is NOT installed until the refusal above is resolved"
       continue
     fi
-    printf '%s\t%s\t%s\n' "${rel}" merge "${candidate}" >>"${records}"
+    # entry written by the plan itself → no copy, a restore removes it
+    mode=merge
+    [[ "$(update_plan_field bootstrap "${plan_line}")" != 1 ]] || mode=first-merge
+    printf '%s\t%s\t%s\n' "${rel}" "${mode}" "${candidate}" >>"${records}"
   done < <(spine_get_roster_paths)
 
   # Between the two stages: every candidate is resolved and none is applied yet, so
@@ -2592,6 +2605,10 @@ update_dispatch_roster_merge() {
       continue
     fi
 
+    if [[ "${mode}" == 'merge' ]] && ! update_capture_roster_base_image "${rel}"; then
+      update_log "WARN: roster merge aborted before apply (its recorded base could not be copied to ${_update_agent_backup_dir}) — ${rel} left at its local version"
+      continue
+    fi
     _update_roster_verify_target="${rel}"
     GIT_TXN_RC=""
     # BARE invocation (git-txn.sh header contract): it returns 0 for every handled
@@ -2781,10 +2798,10 @@ update_capture_base_content() {
       continue
     fi
     roster_target="$(update_base_entry_path "${rel}" "${store}")"
-    if mkdir -p -- "${roster_target%/*}" && cp -p -- "${roster_src}" "${roster_target}"; then
+    if mkdir -p -- "${roster_target%/*}" && update_copy_image "${roster_src}" "${roster_target}"; then
       roster_count=$((roster_count + 1))
     else
-      update_log "WARN: roster base-content capture failed for ${rel} (next update falls back to gated 2-way for it)"
+      update_log "WARN: roster base-content capture failed for ${rel} (the next update merges it from the entry it had, or from the installed file)"
     fi
   done < <(spine_get_roster_paths)
   update_log "roster base-content store updated: ${roster_count} advanced, ${roster_kept} kept at prior base → ${roster_store}"
@@ -4218,10 +4235,13 @@ update_restore_before_images() {
 # (the release created the FIRST base for this agent, or the capture-time snapshot
 # failed) → DELETE the live base entry so load_base_text returns None and the next
 # merge falls back to the deterministic gated 2-way present-both path (strictly
-# safer than a poisoned diff3 base). Args: $1 = a capture key — an agent `<name>.md`
-# or a declared roster path · $2 = restore cycle dir · $3 = FLAT base-content store
-# dir. rc 1 on a revert/delete failure — LOUD, never silent (the caller marks the
-# whole restore failed).
+# safer than a poisoned diff3 base). A roster path's snapshot is taken in
+# update_dispatch_roster_merge, which merges no path it could not snapshot: its
+# absence there means the run found no entry, or an earlier updater, which took no
+# roster snapshot, ran the cycle — nothing in the cycle tells the two apart.
+# Args: $1 = a capture key — an agent `<name>.md` or a declared roster path · $2 =
+# restore cycle dir · $3 = FLAT base-content store dir. rc 1 on a revert/delete
+# failure — LOUD, never silent (the caller marks the whole restore failed).
 #
 # The store side resolves through update_base_entry_path, so a roster key reverses
 # against its own namespace; the SNAPSHOT side stays basename-flat because the
@@ -4229,7 +4249,7 @@ update_restore_before_images() {
 # writer can produce. An agent key holds no slash, so both compositions are
 # unchanged for it.
 update_restore_base_entry() {
-  local name="$1" restore_dir="$2" store="$3" base_bak base_target
+  local name="$1" restore_dir="$2" store="$3" base_bak base_target next_merge
   base_bak="${restore_dir}/${name##*/}.base.bak"
   base_target="$(update_base_entry_path "${name}" "${store}")"
   if [[ -f "${base_bak}" ]]; then
@@ -4240,8 +4260,11 @@ update_restore_base_entry() {
       return 1
     fi
   elif [[ -e "${base_target}" ]]; then
+    next_merge='safe gated 2-way next merge'
+    [[ "${base_target}" == "${store}/"* ]] \
+      || next_merge="the next update takes the release's values and keeps every name only this install has"
     if update_delete_files "${base_target}"; then
-      update_log "deleted base-content store entry for ${name} (no prior base snapshot → safe gated 2-way next merge)"
+      update_log "deleted base-content store entry for ${name} (no prior base snapshot → ${next_merge})"
     else
       update_log "WARN: base-content store delete FAILED for ${name}"
       return 1
@@ -4301,6 +4324,12 @@ update_restore_agents() {
         ;;
       *) ;;
     esac
+    # a link snapshot would itself land as the base entry; refused before the live write → file and entry stay a pair
+    if [[ -L "${restore_dir}/${rel##*/}.base.bak" ]]; then
+      update_log "WARN: agents-bak restore: ${rel} REFUSED (reason=image-symlink) — a restore image under ${restore_dir} is a symlink, not the captured copy"
+      fail=1
+      continue
+    fi
     bak="${restore_dir}/${bak_name}"
     if [[ ! -f "${bak}" ]]; then
       update_log "WARN: restore index names a missing before-image: ${bak_name}"
