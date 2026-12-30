@@ -498,10 +498,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - An install records the agent registry and the three rosters it lays down as the
   base of its first update, so that update keeps the names and values you changed,
   takes the release's changes and drops what the release removed. An update of an
-  install that recorded no such base says so, takes the release's values and keeps
-  every name only that install holds; the update after it is a full three-way
-  merge. A file such an update declines keeps your values until a later update
-  accepts it.
+  install that recorded no such base says so and names each agent value that
+  differs and each name only that install holds; it takes the release's values and
+  keeps those names, and the update after it is a full three-way merge. A file such
+  an update declines keeps your values until a later update accepts it.
 - Taking an update back with `glass-atrium update --restore-agents`, one that
   failed part-way too, also puts back the recorded base of the agent registry and
   the three rosters, so the next update keeps the names and values you changed.
