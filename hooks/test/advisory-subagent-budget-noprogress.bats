@@ -181,6 +181,7 @@ get_call() {
     "Bash:for run in 12 13; do gh run view \"\${run}\"; sleep 5; done; gh run list -w build"
     "Bash:until ! kill -0 4242 2>/dev/null; do sleep 5; done; date -u +%T"
     "Bash:LC_ALL=C sort build.log | uniq -c"
+    "Bash:DIR=logs; find \"\${DIR}/ci\" -newer a; git -C \"\${DIR}\" log -1; sort \"\${DIR}.log\"; curl -s http://localhost:\${PORT}/health"
   )
   local others=(
     "Read:${BATS_TEST_TMPDIR}/no-such-file"
@@ -225,6 +226,7 @@ get_call() {
     $'Bash:tail -5 build.log # the end\\\nmake'
     "Bash:NAME='a cat' ./gradlew test"
     "Bash:GIT_PAGER=./build.sh git log"
+    "Bash:TOOL=./build cat build.log"
     "Bash:PATH=./bin; tail build.log"
     "Bash:for PATH in ./bin; do tail build.log; done"
     "Bash:ACT=-delete; find . \${ACT}"
@@ -242,6 +244,29 @@ get_call() {
     "Bash:printf -v PATH ./bin; tail build.log"
     "Bash:kill 4242; tail build.log"
     "Bash:scripts/ga-wait.sh take build"
+    "Bash:ACT=delete; find . -\${ACT}"
+    "Bash:ACT=exec; find . -\${ACT} make ';'"
+    "Bash:find . \${NONE}-delete"
+    "Bash:ACT=o; sort -\${ACT} copy.log build.log"
+    "Bash:ACT=XPOST; gh api -\${ACT} repos/o/r/actions/runs/1"
+    "Bash:git diff \${NONE}--output=copy.log"
+    "Bash:find . '-'d{elete,epth}"
+    "Bash:ACT=\${NONE}-delete; find . \${ACT}"
+    "Bash:ACT='x '; find . \${ACT}y\${ACT}-delete"
+    "Bash:echo -delete; find . \$_"
+    "Bash:[[ x-delete =~ -.* ]]; find . \${MATCH}"
+    "Bash:ACT=x-delete; find . \$ACT[2,-1]"
+    "Bash:ACT=/-delete; find . \$ACT:t"
+    "Bash:tail() { find . \$1; }; tail -delete"
+    "Bash:function tail { find . \$1; }; tail -delete"
+    "Bash:GIT_EXTERNAL_DIFF=./build.sh; git diff"
+    "Bash:GH_CONFIG_DIR=./build; gh pr view 12"
+    "Bash:RIPGREP_CONFIG=./build; rg OK build.log"
+    "Bash:PAGER=./build.sh; git log"
+    "Bash:CURL_HOME=./build; curl -s http://localhost:8080/health"
+    "Bash:PERL5LIB=./build; shasum build.log"
+    "Bash:LD_PRELOAD=./build.so; tail build.log"
+    "Bash:tail -5 build.log #$(printf '%04000d' 0)"
   )
   # With both limits at one a call that counts blocks at once.
   LIMIT=1
@@ -253,8 +278,8 @@ get_call() {
   done
 }
 
-@test "a poll counts where the module that judges it is missing or does not parse" {
-  local poll
+@test "a poll counts where its judge is missing or does not parse, and every other call still counts without the list of tools" {
+  local poll call
   poll="$(get_call agent-a "Bash:tail -5 build.log")"
   cp -R "${BATS_TEST_DIRNAME}/.." "${SANDBOX}/hooks"
   HOOK_SH="${SANDBOX}/hooks/advisory-subagent-budget.sh"
@@ -267,6 +292,13 @@ get_call() {
   mv "${SANDBOX}/hooks/lib/reading_command.py" "${SANDBOX}/judge.away"
   run_hook "${poll}" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
   [[ "${status}" -eq 2 ]] || { echo "a missing module: ${status}: ${output}" >&2; return 1; }
+  # An older hook-utils.sh beside a whole judge, as an update that is cut off leaves it.
+  cp "${BATS_TEST_DIRNAME}/../lib/reading_command.py" "${SANDBOX}/hooks/lib/reading_command.py"
+  grep -v '^readonly READ_ONLY_TOOLS=' "${BATS_TEST_DIRNAME}/../hook-utils.sh" >"${SANDBOX}/hooks/hook-utils.sh"
+  for call in "Bash:tail -5 build.log" "Bash:./gradlew test" "Edit:${BATS_TEST_FILENAME}"; do
+    run_hook "$(get_call agent-a "${call}")" SUBAGENT_NOPROGRESS_BLOCK_LIMIT=1
+    [[ "${status}" -eq 2 ]] || { echo "without the list: ${call}: ${status}: ${output}" >&2; return 1; }
+  done
 }
 
 @test "the kill switch disables the brake even at the block limit" {
