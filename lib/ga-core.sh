@@ -377,26 +377,22 @@ capture_base_agent_store() {
 }
 
 # Replace one base entry by a copy of $1, judged on the copy: the source can change, or turn into a link,
-# while it is read. $2 = entry · $3 = the release's hash. rc 1 → not copied · 2 → the copy is not the
-# release's body; the entry stays as it was on both.
+# while it is read. $2 = entry · $3 = the release's hash, empty when unknown. rc 1 → not copied · 2 → not
+# the release's own file; the entry stays as it was on both.
 set_base_roster_entry() {
-  local src="$1" dst="$2" shipped="$3" copy="$2.tmp.$$" stored="" rc=0
+  local src="$1" dst="$2" shipped="$3" copy="$2.tmp.$$" rc=1
+  [[ -n "${shipped}" && -f "${src}" && ! -L "${src}" ]] || return 2
   # shellcheck disable=SC2310  # copy in a condition by design — verdict branched on
-  if ! { mkdir -p -- "${dst%/*}" && spine_copy_entry "${src}" "${copy}"; }; then
-    rc=1
-  else
-    # shellcheck disable=SC2310,SC2311  # no hash → not provably the release's
-    if [[ ! -L "${copy}" ]]; then stored="$(spine_sha256_of "${copy}")" || stored=""; fi
-    if [[ -z "${stored}" || "${stored}" != "${shipped}" ]]; then
+  if mkdir -p -- "${dst%/*}" && spine_copy_entry "${src}" "${copy}"; then
+    # shellcheck disable=SC2311,SC2312  # no hash → empty → not the release's
+    if [[ -L "${copy}" || "$(spine_sha256_of "${copy}")" != "${shipped}" ]]; then
       rc=2
-    elif ! mv -f -- "${copy}" "${dst}"; then
-      rc=1
+    elif mv -f -- "${copy}" "${dst}"; then
+      return 0
     fi
   fi
-  if [[ "${rc}" -ne 0 ]]; then
-    # shellcheck disable=SC2310  # guard verdict branched on — a refusal leaves the copy, never aborts
-    if ga_guard_path "${copy}"; then rm -f -- "${copy:?}"; fi
-  fi
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal leaves the copy, never aborts
+  if ga_guard_path "${copy}"; then rm -f -- "${copy:?}"; fi
   return "${rc}"
 }
 
@@ -407,19 +403,16 @@ set_base_roster_entry() {
 # - at that hash an older entry is replaced: the store outlives an uninstall, a re-install lays a new release
 # - ADVISORY + loud: a file left out is named, never fatal; the merge handles a file with no entry
 capture_base_roster_store() {
-  local store rel src shipped rc copied=0 left=""
+  local store rel shipped rc copied=0 left=""
   # shellcheck disable=SC2311
   store="$(spine_baseline_dir)/base-roster"
   # shellcheck disable=SC2311,SC2312
   while IFS= read -r rel; do
-    src="${GA_ROOT}/${rel}" rc=2
     # shellcheck disable=SC2310,SC2311  # an unreadable manifest or no hash tool → not provably shipped → left out
     shipped="$(spine_get_manifest_hash "${MANIFEST}" "${rel}")" || shipped=""
-    if [[ -n "${shipped}" && -f "${src}" && ! -L "${src}" ]]; then
-      rc=0
-      # shellcheck disable=SC2310  # rc branched on below — one miss never aborts the install
-      set_base_roster_entry "${src}" "${store}/${rel}" "${shipped}" || rc=$?
-    fi
+    rc=0
+    # shellcheck disable=SC2310  # rc branched on below — one miss never aborts the install
+    set_base_roster_entry "${GA_ROOT}/${rel}" "${store}/${rel}" "${shipped}" || rc=$?
     case "${rc}" in
       0) copied=$((copied + 1)) ;;
       2) left="${left:+${left}, }${rel}" ;;
