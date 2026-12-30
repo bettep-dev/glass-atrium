@@ -256,7 +256,8 @@ setup_file() {
     return 1
   }
   while IFS= read -r agent; do
-    turns="$(grep -m1 '^maxTurns:' "${AGENTS_DIR}/${agent}.md" | tr -cd '0-9' || true)"
+    # The number alone, as the hook reads it: a comment behind it may hold another one.
+    turns="$(sed -n -E "s/^maxTurns:[[:space:]]*[\"']?([0-9]+).*/\\1/p" "${AGENTS_DIR}/${agent}.md")"
     check_count "${agent}" "${EMIT_NEEDLE}" 1
     if [[ -n "${turns}" && "${turns}" -ge "${floor}" ]]; then
       check_count "${agent}" "${METER_NEEDLE}" 1

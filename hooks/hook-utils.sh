@@ -734,6 +734,13 @@ hook_get_multi_unit_advice() {
   printf 'carries units=%s work-units — one work-unit per DEV spawn is the default, so split it unless every unit is tiny: tiny units (one file each, no test change) may share a spawn while its [SIZE-EST] stays under the split triggers (skills/glass-atrium-ops-orchestrator-role.md → Spawn Granularity). Advisory only — a prompt to check, not an error.' "${1}"
 }
 
+# Tools that read what they are given and write no file by it, for a hook that lets a command pass because it only reads:
+# block-owner-impersonation.sh → is_plain_read, advisory-subagent-budget.sh → compute_signature. A tool added here passes
+# in both. What makes one of them write or run something all the same (an option of find or rg) each reader judges itself.
+# A blank stands on both sides of every name.
+# shellcheck disable=SC2034  # read by those hooks
+readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
+
 # Runtime log/data roots — HOME-anchored (GA_DATA_ROOT override), DECOUPLED from the install-tree GA_ROOT,
 # which is unset in the CLI-fired-hook + launchd-daemon contexts these consumers run in. Python twin:
 # hooks/ga_paths.py. Default-only change: an exported GA_DATA_ROOT still redirects both roots.

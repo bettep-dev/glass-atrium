@@ -479,6 +479,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
+- A subagent that polls by reading, such as a repeated `tail` of a log or a
+  `gh pr checks`, is not held by the no-progress brake; other identical calls in
+  a row are. Only the agent's turn cap ends a read that is repeated without end.
+  The turn-budget notice takes the number of an agent's `maxTurns` line alone.
+  The notes about an idle subagent name this machine's load and, when the
+  machine is full, what makes it so.
 - An agent-file improvement can add a rule as the first or the last line of an
   editable region, a region of one line included; nothing outside the region
   may change. A proposal stored before this version that adds a line there
