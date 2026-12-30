@@ -2820,8 +2820,9 @@ safe local line
   seed_registry "${INSTALL}" "dev-a" "dev-b"
   # The registry reaches the roster merge now, and a merge honours a release-side
   # removal only against a base that CARRIED the dropped key: with no base entry the
-  # first run seeds one from the release, and dev-b then reads as a live-only key the
-  # merge must preserve. The prior-vendor registry is that base.
+  # first run takes what the installed file shares with the release as its base, and
+  # dev-b then reads as a live-only key the merge must preserve. The prior-vendor
+  # registry is that base.
   seed_registry "${STATE}/update-state/base-roster" "dev-a" "dev-b"
   seed_file "${INSTALL}" "scripts/tool.sh" "old tool"
   seed_file "${NEWSRC}" "agents/dev-a.md" "x"
@@ -3730,6 +3731,68 @@ safe local line
   done
 }
 
+# Drive the install's roster seed over this sandbox: $1 = a dir ahead of PATH, or empty.
+run_seed_roster_base() {
+  run env PATH="${1:+$1:}${PATH}" \
+    GA_LIB_DIR="${GA}/scripts/lib" \
+    GA_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    bash -c '
+      set -Eeuo pipefail
+      # shellcheck source=/dev/null
+      source "$1"
+      ga_init_env "$2"
+      capture_base_roster_store
+    ' _ "${GA}/lib/ga-core.sh" "${INSTALL}"
+}
+
+@test "an install keeps the older roster base entry where its copy is not the release's own file" {
+  local rel="scoped/scope-dev.md" row name change shim entry stray i=0
+  local rows=(
+    "a link planted over a file that holds the release's text|link"
+    "a file edited while it is copied|edit"
+  )
+  local top="${WORK}"
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state" shim=""
+    entry="${STATE}/update-state/base-roster/${rel}"
+    seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a
+    seed_roster_quartet "${NEWSRC}" "vendor-new" dev-a
+    seed_roster_quartet "${INSTALL}" "vendor-new" dev-a
+    # shellcheck disable=SC2046  # one word per manifest row by design
+    write_manifest "${WORK}/manifest.json" $(roster_quartet_manifest_rows)
+    if [[ "${change}" == link ]]; then
+      mv -- "${INSTALL}/${rel}" "${WORK}/planted"
+      ln -s -- "${WORK}/planted" "${INSTALL}/${rel}"
+    else
+      shim="${WORK}/bin"
+      mkdir -p "${shim}"
+      cat >"${shim}/cp" <<STUB
+#!/bin/sh
+case "\$*" in *"${INSTALL}/${rel}"*) echo "a line of the user" >>"${INSTALL}/${rel}" ;; esac
+exec "$(command -v cp)" "\$@"
+STUB
+      chmod +x "${shim}/cp"
+    fi
+
+    run_seed_roster_base "${shim}"
+    [[ "${status}" -eq 0 && "${output}" == *"not the release's body"*"${rel}"* ]] \
+      || { echo "${name}: ${output}"; return 1; }
+    [[ ! -L "${entry}" ]] && grep -q 'vendor-old' "${entry}" \
+      || { echo "${name}: the older entry was replaced"; cat "${entry}"; return 1; }
+    stray="$(find "${STATE}/update-state/base-roster" -name '*.tmp.*')"
+    [[ -z "${stray}" ]] || { echo "${name}: left behind ${stray}"; return 1; }
+    # The files beside it took the release, so the entry above was judged on its own.
+    cmp "${NEWSRC}/agent-registry.json" "${STATE}/update-state/base-roster/agent-registry.json" \
+      || { echo "${name}: the untouched file was not seeded: ${output}"; return 1; }
+  done
+}
+
 # === The roster dispatch, driven end-to-end ==================================
 # The claim widening's load-bearing probes. Everything below runs a REAL update
 # against a sandbox install whose four roster files each carry a live-only member,
@@ -3944,6 +4007,162 @@ assert_withheld_from_every_roster() {
     cat "${INSTALL}/hooks/lib/styleref-roster.sh"
     return 1
   }
+}
+
+# Taking an update back: the roster files and the base entries they are next merged from.
+
+# The three anchors with the user's part in the install: a name in every roster and a value of a
+# vendor row. The release changes the rows and drops legacy-y.
+seed_edited_roster_install() {
+  seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a legacy-y
+  seed_roster_quartet "${INSTALL}" "vendor-old" dev-a legacy-y user-x
+  jq '.agents["dev-a"].scope = "USER"' "${INSTALL}/agent-registry.json" >"${WORK}/edited.json"
+  mv -- "${WORK}/edited.json" "${INSTALL}/agent-registry.json"
+  seed_roster_quartet "${NEWSRC}" "vendor-new" dev-a
+  seed_file "${INSTALL}" "agents/dev-a.md" "a"
+  seed_file "${INSTALL}" "agents/legacy-y.md" "dropped"
+  seed_file "${INSTALL}" "agents/user-x.md" "mine"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "a"
+  seed_baseline "${STATE}/update-state" "agents/dev-a.md"
+}
+
+# $1 = the mode recorded for the registry, or none. One that is not octal ends the update after its
+# roster step.
+write_roster_manifest() {
+  # shellcheck disable=SC2046  # one word per manifest row by design
+  write_manifest "${WORK}/plain.json" $(roster_quartet_manifest_rows) 'agents/dev-a.md'
+  jq --arg mode "${1:-}" 'if $mode == "" then . else .modes = {"agent-registry.json": $mode} end' \
+    "${WORK}/plain.json" >"${WORK}/manifest.json"
+}
+
+# Checksum of each installed roster file and of its base entry, an absent one named as such.
+get_roster_digest() {
+  local rel file
+  while IFS= read -r rel; do
+    for file in "${INSTALL}/${rel}" "${STATE}/update-state/base-roster/${rel}"; do
+      if [[ -e "${file}" ]]; then
+        printf '%s  %s\n' "$(sha256_of "${file}")" "${file}"
+      else
+        printf 'absent  %s\n' "${file}"
+      fi
+    done
+  done < <(roster_quartet_manifest_rows)
+}
+
+# Take back the one update this sandbox ran. rc 1, with the output printed, unless that succeeds.
+restore_only_cycle() {
+  local cycles=("${INSTALL}/agents-bak/"*)
+  [[ "${#cycles[@]}" -eq 1 ]] || { echo "cycles: ${cycles[*]}"; return 1; }
+  run env \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    bash "${SKILL}" --restore-agents "${cycles[0]##*/}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "taking an update back leaves every roster file and its base entry as the update found them" {
+  # name | what is done to the run | the registry's mode | its exit status | a line it prints
+  local rows=(
+    "an update that finished|none||0|roster merged + applied: agent-registry.json"
+    "an update that failed after the roster step|none|rw|1|is not a valid octal mode"
+    "a roster file whose merge was rolled back|repeat||0|roster merge verify failed"
+    "an install that held no base entry|noentry||0|ROSTER BOOTSTRAP: agent-registry.json"
+  )
+  local top="${WORK}" row name change mode want line before i=0
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change mode want line <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    mkdir -p "${WORK}"
+    seed_edited_roster_install
+    [[ "${change}" != noentry ]] || mv -- "${STATE}/update-state/base-roster" "${WORK}/no-entries"
+    [[ "${change}" != repeat ]] \
+      || printf 'readonly STYLEREF_AGENTS=" dev-a "\n' >>"${NEWSRC}/hooks/lib/styleref-roster.sh"
+    write_roster_manifest "${mode}"
+    before="$(get_roster_digest)"
+
+    run_roster_update
+    [[ "${status}" -eq "${want}" && "${output}" == *"${line}"* ]] \
+      || { echo "${name}: status ${status}"; echo "${output}"; return 1; }
+    [[ "$(get_roster_digest)" != "${before}" ]] || { echo "${name}: the update changed nothing"; return 1; }
+    restore_only_cycle || { echo "${name}"; return 1; }
+    [[ "$(get_roster_digest)" == "${before}" ]] \
+      || { echo "${name}"; diff <(printf '%s\n' "${before}") <(get_roster_digest); return 1; }
+  done
+}
+
+@test "the update after one that failed and was taken back keeps the user's roster lines" {
+  local rel
+  seed_edited_roster_install
+  write_roster_manifest rw
+  run_roster_update
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  restore_only_cycle || return 1
+
+  write_roster_manifest
+  run_roster_update
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  run jq -r '.agents["dev-a"] | .scope, .domains[]' "${INSTALL}/agent-registry.json"
+  [[ "${output}" == $'USER\nvendor-new' ]] || { echo "${output}"; return 1; }
+  while IFS= read -r rel; do
+    grep -q 'user-x' "${INSTALL}/${rel}" || { echo "the user's name is gone from ${rel}"; return 1; }
+    ! grep -q 'legacy-y' "${INSTALL}/${rel}" || { echo "${rel} keeps a name the release dropped"; return 1; }
+  done < <(roster_quartet_manifest_rows)
+}
+
+@test "taking an update back refuses a roster file whose base snapshot is a link and restores the others" {
+  local rel="agent-registry.json" row name target snapshot entry landed others
+  local rows=(
+    "a link to a file|held"
+    "a link to nothing|absent"
+  )
+  entry="${STATE}/update-state/base-roster/${rel}"
+  seed_edited_roster_install
+  write_roster_manifest
+  others="$(get_roster_digest | grep -vF "${rel}")"
+  run_roster_update
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  landed="$(get_roster_digest | grep -F "${rel}")"
+  snapshot="$(printf '%s\n' "${INSTALL}/agents-bak/"*"/${rel}.base.bak")"
+  mv -- "${snapshot}" "${WORK}/held"
+
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name target <<<"${row}"
+    ln -sfn -- "${WORK}/${target}" "${snapshot}"
+    if restore_only_cycle; then echo "${name}: not refused: ${output}"; return 1; fi
+    [[ "${status}" -eq 10 && "${output}" == *"${rel} REFUSED (reason=image-symlink)"* ]] \
+      || { echo "${name}: status ${status}: ${output}"; return 1; }
+    # Neither half moves: a restored file over the release's base entry would hide what the release changed.
+    [[ ! -L "${entry}" && "$(get_roster_digest | grep -F "${rel}")" == "${landed}" ]] \
+      || { echo "${name}: the refused file or its entry changed"; get_roster_digest; return 1; }
+    [[ "$(get_roster_digest | grep -vF "${rel}")" == "${others}" ]] \
+      || { echo "${name}: another roster file was not restored"; get_roster_digest; return 1; }
+  done
+}
+
+@test "a roster file whose base entry cannot be copied aside is not merged" {
+  # A cp that fails on the entry's copy alone: every other copy of the run is the real one.
+  mkdir -p "${WORK}/bin"
+  cat >"${WORK}/bin/cp" <<STUB
+#!/bin/sh
+case "\$*" in *agent-registry.json.base.bak*) exit 1 ;; esac
+exec "$(command -v cp)" "\$@"
+STUB
+  chmod +x "${WORK}/bin/cp"
+  local before sibling="hooks/lib/styleref-roster.sh"
+  seed_edited_roster_install
+  write_roster_manifest
+  before="$(get_roster_digest | grep agent-registry.json)"
+
+  PATH="${WORK}/bin:${PATH}" run_roster_update
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"WARN: "*"agent-registry.json"*"left at its local version"* ]] || { echo "${output}"; return 1; }
+  [[ "$(get_roster_digest | grep agent-registry.json)" == "${before}" ]] || { get_roster_digest; return 1; }
+  grep -q 'vendor-new' "${INSTALL}/${sibling}" || { echo "${sibling} was not merged"; return 1; }
 }
 
 @test "a roster path whose shape does not read is DECLINED, left byte-identical, and named" {

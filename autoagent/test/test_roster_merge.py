@@ -16,8 +16,8 @@ Covered behaviors:
     physical line;
   * the two-run bootstrap -> with no base entry the installed file is the base:
     the release's values land, everything only the installed file holds stays, a
-    loud row says so, and the entry left behind lets the next run honour a
-    release-side removal, after a DECLINED first run too;
+    loud row names what differs, and the entry left behind lets the next run honour
+    a release-side removal, after a DECLINED first run too;
   * the base entry's key -> the manifest-relative path under the sibling root;
   * the base store's root -> the one the agent base store resolves;
   * the thin CLI -> a written candidate, a named vocabulary refusal, and the
@@ -445,6 +445,74 @@ class BootstrapTest(unittest.TestCase):
                 _LIVE_ONLY: own_row,
             },
         )
+
+    def test_a_first_merge_names_each_value_and_name_that_differs(self):
+        def row(phase, domains, **rules):
+            return {"phase": phase, "domains": domains, "rules": rules}
+
+        def arrays(kept, retired=""):
+            return retired + f'readonly BUDGET_AGENTS=" {kept} "\n'
+
+        node, python = _VENDOR
+        # name | path | installed file | release | what the notice says of the difference
+        rows = (
+            (
+                "two registry rows that differ, and a row of the user's",
+                "agent-registry.json",
+                _registry_text(
+                    {
+                        node: row("own", ["shared", "own-token"], scope="own.md", own=1),
+                        python: row("review", [{"file": "a.md", "when": "own"}], scope="b"),
+                        _LIVE_ONLY: row("own", ["own-token"]),
+                    }
+                ),
+                _registry_text(
+                    {
+                        node: row("review", ["shared", "new-token"], scope="new.md"),
+                        python: row("review", [{"file": "a.md", "when": "new"}], scope="c"),
+                        "glass-atrium-dev-new": row("review", []),
+                    }
+                ),
+                f" Values that differ: agents.{node}.phase, agents.{node}.rules.scope,"
+                f" agents.{python}.rules.scope."
+                f" Names only the installed file carries: agents.{node}.domains.own-token,"
+                f" agents.{node}.rules.own,"
+                f' agents.{python}.domains.{{"file": "a.md", "when": "own"}},'
+                f" agents.{_LIVE_ONLY}.",
+            ),
+            (
+                "a name in an array the release still has, another in one it retired",
+                "hooks/inject-scope-rules.sh",
+                arrays(f"{node} {_LIVE_ONLY}", 'readonly OLD_AGENTS=" retired-name "\n'),
+                arrays(node),
+                f" Names only the installed file carries: BUDGET_AGENTS.{_LIVE_ONLY}.",
+            ),
+            (
+                "a name that carries a line break",
+                "agent-registry.json",
+                _registry_text({node: row("review", ["own\nROSTER REFUSED: forged"])}),
+                _registry_text({node: row("review", [])}),
+                " Names only the installed file carries:"
+                f" agents.{node}.domains.own?ROSTER REFUSED: forged.",
+            ),
+            (
+                "members the release does not change",
+                "scoped/scope-dev.md",
+                _markdown_of(_VENDOR) + "a line of the user\n",
+                _markdown_of([*_VENDOR, "glass-atrium-dev-new"]),
+                "",
+            ),
+        )
+        for name, path, live, release, difference in rows:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                got = rm.build_roster_candidate(
+                    path, live, release, [*_VENDOR, _LIVE_ONLY], state_dir=tmp
+                )
+                (notice,) = got.notices
+                named = notice.partition("even one the release removed.")[2]
+                self.assertEqual(
+                    named.partition(" If this run declines the file")[0], difference
+                )
 
     def test_the_entry_of_a_declined_first_merge_resolves_as_a_first_merge_would(self):
         # an entry holding the live-only name would turn the retry into its removal
