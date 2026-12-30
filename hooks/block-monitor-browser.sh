@@ -11,8 +11,8 @@
 # Log: one line per judged call of a browser tool in LOG_FILE — time, tool, caller, verdict; never a value of the input.
 # Exit codes: 0 = the call goes on · 2 = refused, the reason on stderr (channel a). No other end: see the EXIT traps.
 #
-# The binding (lib/ga-env.sh) carries onFailure "block", which the host knows from 2.1.295 on: it then refuses a call
-# whose run of this gate crashed or reached the host's time limit.
+# The binding (lib/ga-env.sh) carries onFailure "block": the host refuses a call whose run of this gate crashed or
+# reached the host's time limit.
 set -Eeuo pipefail
 IFS=$'\n\t'
 # Every end but a pass is a refusal, a library that does not load included.
