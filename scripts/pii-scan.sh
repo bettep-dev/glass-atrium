@@ -250,7 +250,6 @@ readonly SEARCH_CHECK='command "$@" || [ "$?" -eq 1 ]'
 
 # shellcheck disable=SC2329  # invoked through the EXIT trap set in main
 cleanup_work_dir() {
-  # shellcheck disable=SC2310  # guard verdict branched on — empty before build_text_list runs
   if ga_guard_path "${WORK_DIR}"; then rm -rf -- "${WORK_DIR:?}"; fi
 }
 
@@ -277,18 +276,21 @@ list_tracked() {
 LINK_PATHS=()
 LINK_TEXTS=()
 set_link_texts() {
-  local entries="${WORK_DIR}/entries" entry path text
+  local entries="${WORK_DIR}/entries" entry path reader text
   list_tracked -s >"${entries}" 2>>"${READ_ERRORS}" || set_unread_step "listing the tracked links"
   while IFS= read -r -d '' entry; do
     path="${entry#*$'\t'}"
     if [[ -L "${path}" ]]; then
-      text="$(readlink -- "${path}")" || set_unread_step "reading a tracked link"
-    elif [[ "${entry}" == "120000 "* && -f "${path}" ]]; then
-      text="$(cat -- "${path}" 2>>"${READ_ERRORS}")" || set_unread_step "reading a tracked link"
+      reader="readlink"
+    elif [[ "${entry}" != "120000 "* ]]; then
+      continue
+    elif [[ -f "${path}" ]]; then
+      reader="cat"
     else
-      [[ "${entry}" != "120000 "* ]] || check_link_missing "${path}"
+      check_link_missing "${path}"
       continue
     fi
+    text="$("${reader}" -- "${path}" 2>>"${READ_ERRORS}")" || set_unread_step "reading a tracked link"
     LINK_PATHS+=("${path}")
     LINK_TEXTS+=("${text}")
   done <"${entries}"
@@ -369,9 +371,9 @@ scan_text_list() {
 }
 
 # git grep over TEXT_LIST, $@ = its matching options. It names a file it could not read on stderr and exits 0 or
-#   1 all the same, so its status alone is no proof: an "error:" line fails the search too.
+#   1 all the same, so its status alone is no proof: an "error:" line in READ_ERRORS fails the search too.
 scan_tracked_files() {
-  local errors="${WORK_DIR}/git-grep-errors" messages search_status=0
+  local messages search_status=0
   # --literal-pathspecs: a path holding glob characters names exactly that file
   # core.precomposeUnicode=false: git takes each path and pattern byte for byte, as the files hold them
   # --no-recurse-submodules: a submodule is another repository, so submodule.recurse adds none of its files
@@ -379,9 +381,8 @@ scan_tracked_files() {
   xargs -0 sh -c "${SEARCH_CHECK}" sh \
     git -C "${GA_ROOT}" -c core.precomposeUnicode=false --literal-pathspecs \
     grep --no-recurse-submodules --no-color -a -n --null "$@" -- \
-    <"${TEXT_LIST}" 2>"${errors}" || search_status=$?
-  messages="$(<"${errors}")" || return
-  if [[ -n "${messages}" ]]; then printf '%s\n' "${messages}" >>"${READ_ERRORS}" || return; fi
+    <"${TEXT_LIST}" 2>>"${READ_ERRORS}" || search_status=$?
+  messages="$(<"${READ_ERRORS}")" || return
   [[ "${search_status}" -eq 0 && $'\n'"${messages}" != *$'\n'"error: "* ]]
 }
 
