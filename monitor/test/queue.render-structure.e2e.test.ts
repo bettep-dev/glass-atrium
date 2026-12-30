@@ -401,7 +401,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual([busy.folded.desk, busy.opened.desk, crowded.opened.desk], [desk, desk, desk], `${size}: the desk`);
       assert.deepEqual(busy.folded.line, { height: 42, above: 16, below: 16, isDeskWide: true, rows: [], listHeight: 0, isListWhole: true }, `${size}: folded`);
       assert.deepEqual([busy.opened.line.rows.length, busy.opened.line.isListWhole], [4, true], `${size}: opened, its few rows show whole`);
-      assert.deepEqual([crowded.opened.line.rows.length, crowded.opened.line.listHeight, crowded.opened.line.isListWhole], [13, 168, false], `${size}: a long list scrolls inside its own six rows`);
+      assert.deepEqual([crowded.opened.line.rows.length, crowded.opened.line.listHeight, crowded.opened.line.isListWhole], [13, 168, false], `${size}: a long list scrolls inside the body's height`);
     }
   });
 

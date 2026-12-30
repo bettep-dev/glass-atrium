@@ -37,6 +37,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor's Queue page shows how many commands run on this machine and how
   many wait for it, in one line above the desk; opened, it lists them in the order
   they will be served, with project, time and place.
+- On the monitor's Queue page `Move to front` puts a call that waits for this
+  machine ahead of the others that wait for the same lock or a heavy slot; what
+  runs keeps running, and a later press on another call goes before it.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
   fits; `join` merges that set in a new worktree on a new branch. A project
