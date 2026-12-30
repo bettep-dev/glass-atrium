@@ -835,7 +835,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const readList = useListReadQ(list, setList);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
 	const reload = useCallbackQ(() => {
-		readList({ isFresh: true });
+		readList();
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
@@ -868,7 +868,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
  */
 function getListsRereadQ(readList, rereadDone, rereadRelays) {
 	const land = getLandingQ(3);
-	return Promise.all([readList({ isFresh: true, land }), rereadDone({ land }), rereadRelays({ land })]);
+	return Promise.all([readList({ land }), rereadDone({ land }), rereadRelays({ land })]);
 }
 
 /**
@@ -935,22 +935,19 @@ function setStoredQ(storage, key, value) {
 	}
 }
 
-// one list read at a time (getJoinedReadQ), merged into the list as it stands when the answer lands
+// one list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands
 function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
 	const flight = useRefQ(null);
-	return useCallbackQ(({ isFresh = false, land } = {}) => {
-		const start = () => getListQ({ setList, getList: () => latestList.current, land });
-		return getJoinedReadQ(flight, start, isFresh);
-	}, [setList]);
+	return useCallbackQ(({ land } = {}) => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, land })), [setList]);
 }
 
 /** The page's own tick (getPageReadQ) at each change and on its cadence · what the header line words: the checks failed in a row, the stream open or not. */
 function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		({ isFresh }) => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isFresh }),
+		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
 		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
 	const isStreamOpen = useAutoReadQ(tick, setFailedChecks);
@@ -959,14 +956,14 @@ function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatu
 
 /**
  * One tick (spec §4.4): the items, the sessions, the nav count, the thread (always on screen), both Done reads' loaded pages and the resume
- * record, whose foot button has no other read to keep it current. An arrival is said on the open list's status line.
+ * record, whose foot button has no other read to keep it current. The open list and both Done reads land as one set (getListsRereadQ): a tick
+ * may read a redaction before its act is answered. An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
- * @param isFresh - a change asked for the tick → a list read already in flight may miss it, so one more runs after it
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isFresh }) {
+async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	line.read();
-	const [read] = await Promise.all([readList({ isFresh }), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
+	const [[read]] = await Promise.all([getListsRereadQ(readList, done.reread, relays.reread), sessions.read(), onReadQueueCount?.(), orders.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
 }
@@ -987,7 +984,7 @@ function getNotReceivedNoteQ(turned) {
 /**
  * Re-runs `tick` at each change and on the page's cadence while the page is mounted. A hidden tab holds no stream and keeps its timer at the
  * browser's own throttle; a tab shown again asks for its stream and ticks at once when its last read is older than the step.
- * @param tick - told `{ isFresh }` (createReadClockQ), resolves true when the list read landed
+ * @param tick - resolves true when the list read landed
  * @returns true while the page hears of changes
  */
 function useAutoReadQ(tick, onSettle) {
@@ -995,7 +992,7 @@ function useAutoReadQ(tick, onSettle) {
 	const latestTick = useRefQ(tick);
 	latestTick.current = tick;
 	useEffectQ(() => {
-		const clock = createReadClockQ((how) => latestTick.current(how), (fails) => {
+		const clock = createReadClockQ(() => latestTick.current(), (fails) => {
 			onSettle(fails);
 			if (fails === 0) stream.putRead();
 		});
@@ -1019,7 +1016,6 @@ function useAutoReadQ(tick, onSettle) {
 /**
  * A timer chain → each tick schedules the next once it settles, and never two run at once. A change calls the next tick forward:
  * at once, or once GAP_MS has passed since the last tick a change caused; changes meanwhile share it, one during a tick gets a tick after it.
- * @param tick - told `{ isFresh }`: true when a change asked for it
  * @param onSettle - told the failures in a row after each tick
  */
 function createReadClockQ(tick, onSettle) {
@@ -1050,16 +1046,16 @@ function putNextTickQ(clock) {
 async function runTickQ(clock) {
 	if (clock.isBusy) return;
 	clearTimeout(clock.timer);
-	const isFresh = clock.change.isDue;
+	const { isDue: isChangeDue } = clock.change;
 	clock.isBusy = true;
 	clock.change.isDue = false;
 	let isGood = false;
 	// a throw → a failed read for the backoff, the chain kept; the error still reaches the browser as an unhandled rejection
 	try {
-		isGood = await clock.tick({ isFresh });
+		isGood = await clock.tick();
 	} finally {
 		Object.assign(clock, { isBusy: false, settledAt: Date.now(), fails: isGood ? 0 : clock.fails + 1 });
-		if (isFresh) clock.change.settledAt = clock.settledAt;
+		if (isChangeDue) clock.change.settledAt = clock.settledAt;
 		clock.onSettle?.(clock.fails);
 		putNextTickQ(clock);
 	}
@@ -1163,11 +1159,10 @@ async function readMarksQ(body, { onHeard, onChange }) {
 }
 
 /**
- * One read in flight: a read asked for meanwhile joins it; a fresh one — after an owner act the read in flight may predate — runs after it.
- * @param flight - ref holding the read in flight, null when none
+ * One read at a time: the one in flight may predate the act or the change that asks for the next → the next runs after it.
+ * @param flight - ref holding the last read asked for, null when none
  */
-function getJoinedReadQ(flight, start, isFresh = false) {
-	if (flight.current !== null && !isFresh) return flight.current;
+function getQueuedReadQ(flight, start) {
 	const read = (flight.current ?? Promise.resolve()).then(() => start());
 	flight.current = read;
 	read.finally(() => {

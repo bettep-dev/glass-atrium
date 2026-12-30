@@ -758,7 +758,7 @@ describe("relay refusals and redaction", () => {
       return [call<{ kind: string }>("getSheetStateQ", groups, "415", held).kind, row?.copies.some((copy) => copy.relay.redaction !== null) ?? null];
     };
     const seeded = run();
-    await Promise.all([seeded.readList({ isFresh: true }), seeded.done.read(), seeded.relays.read()]);
+    await Promise.all([seeded.readList(), seeded.done.read(), seeded.relays.read()]);
     const before = getShown();
     isRedacted = true;
     const reads = run();
@@ -2598,16 +2598,20 @@ describe("the page re-reads itself", () => {
     });
   }
 
-  test("a read asked for while one is in flight joins it; a fresh one runs after it", async () => {
+  test("a read asked for while one is in flight runs after it", async () => {
     const flight = { current: null as Promise<unknown> | null };
     const started: string[] = [];
-    const start = (label: string) => () => { started.push(label); return Promise.resolve(label); };
-    const join = screen.getJoinedReadQ as (flight: unknown, start: () => Promise<unknown>, isFresh?: boolean) => Promise<unknown>;
-    const first = join(flight, start("action"), true);
-    const joined = join(flight, start("tick"));
-    const fresh = join(flight, start("next action"), true);
-    assert.deepEqual(await Promise.all([first, joined, fresh]), ["action", "action", "next action"]);
-    assert.deepEqual(started, ["action", "next action"]);
+    let release: () => void = () => undefined;
+    const firstLate = new Promise<void>((resolve) => { release = resolve; });
+    const put = screen.getQueuedReadQ as (flight: unknown, start: () => Promise<unknown>) => Promise<unknown>;
+    const reads = [
+      put(flight, async () => { started.push("action"); await firstLate; return "action"; }),
+      put(flight, async () => { started.push("tick"); return "tick"; }),
+    ];
+    await new Promise((resolve) => setImmediate(resolve));
+    const whileFirst = [...started];
+    release();
+    assert.deepEqual([whileFirst, await Promise.all(reads), started], [["action"], ["action", "tick"], ["action", "tick"]]);
     assert.equal(flight.current, null);
   });
 

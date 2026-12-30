@@ -1402,6 +1402,15 @@ describe("how the page hears of a change", () => {
     await settle();
   }
 
+  // the relay to one session once redacted: the open list leaves its copy out, the relay read holds it without its text
+  function getRedactedFixture(): QueueFixture {
+    const { items, relays, ...rest } = getRelayRowFixture();
+    const text = "[relay text redacted by the owner]";
+    const redact = (copy: (typeof items)[number]) => ({ ...copy, title: text, body: text, relay: { ...copy.relay!, redaction: { at: new Date(FIXTURE_NOW).toISOString(), length: 64 } } });
+    const isRedacted = (copy: (typeof items)[number]) => copy.id === RELAY_ROW_IDS.one;
+    return { ...rest, items: items.filter((copy) => !isRedacted(copy)), relays: { ...relays, items: relays.items.map((copy) => (isRedacted(copy) ? redact(copy) : copy)) } };
+  }
+
   // the page's timers in their order on its own clock; an open stream's heartbeat comes with them unless it is silent
   async function passTime(ms: number, server?: StreamServer): Promise<void> {
     const until = PageDate.now() + ms;
@@ -1505,6 +1514,35 @@ describe("how the page hears of a change", () => {
     await land();
 
     assert.equal(isListed(2), true);
+  });
+
+  test("a relay being redacted keeps its row and its open sheet when the change is read before the act is answered and the relay read is late", async () => {
+    const RELAY = /Relay from .* to meadow/;
+    const server = createServer();
+    page.fixture = getRelayRowFixture();
+    await openLive(server);
+    await press(RELAY);
+    const getShown = () => ({ rows: getControls(RELAY).length, isRedacted: document.body.textContent!.includes("Text redacted") });
+    const posted = hold<Response>();
+    let landRelays = async (): Promise<void> => undefined;
+    page.reply = () => {
+      page.fixture = getRedactedFixture();
+      landRelays = holdReads((url) => url.searchParams.get("kind") === "relay");
+      server.send(STREAM_MARK.CHANGE);
+      return posted.held;
+    };
+    const getDrawn = watchText();
+
+    await press("Redact text");
+    // the dialog's own button stands after the one that opened it
+    await React.act(async () => getControls(/^Redact text$/).at(-1)!.click());
+    await passTime(1_000, server);
+    const whileLate = getShown();
+    await posted.land(answer({ ok: true }));
+    await landRelays();
+
+    assert.deepEqual([whileLate, getShown()], [{ rows: 1, isRedacted: false }, { rows: 1, isRedacted: true }]);
+    assert.doesNotMatch(getDrawn(), /This relay left the list/);
   });
 
   test("fifty changes in five seconds cost at most four reads of the list, and the last one shows", async () => {
