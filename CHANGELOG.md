@@ -1197,6 +1197,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   group or others can write to to owner-only, goes on with the other logs when
   one fails and then exits 1, and covers `autoagents-eval.log`, which each
   evaluation makes readable by the owner only.
+- The nightly backup rotates a dump only when 14 dumps under the script's own
+  names are newer both by the time in the name and by file time, so a wrong time
+  in the name alone does not rotate it, and a dump you named yourself takes no
+  place of the 14. The nightly log rotation leaves a log it cannot rotate safely
+  as it is and exits 1. Of a log it cannot empty it keeps one copy, which a later
+  run finishes.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
