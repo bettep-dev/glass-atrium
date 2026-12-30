@@ -76,9 +76,7 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     #   2. Each hunk MUST carry at least one anchor resolving inside a region.
     #      A pure-add hunk with no in-region anchor cannot be confirmed to land
     #      editable → reject (fail-closed).
-    #   3. A pure-add hunk that fails 1 or 2 as written is read once more without its
-    #      marker lines and the context past them (region edge) → the positional layer
-    #      must then prove the landing.
+    #   3. A hunk that fails 1 or 2 as written is read once more by its region side alone.
     hunks = []
     current_hunk = None
     for raw in lines:
@@ -164,9 +162,9 @@ def _get_positional_verdict(diff_text, target_path, *, is_edge):
     - a diff git will not apply lands no bytes on the scratch copy and none on the real
       target either: it stays `ok` here so the apply reports it as needs_regen, its
       existing route; verify_patched re-checks the same invariant after the real write.
-    - is_edge: the anchor scan passed only by ignoring a marker, so nothing but this check
-      vouches for the landing → an unappliable diff stays out_of_region, and a line-ending
-      conversion outside the regions counts as a change.
+    - is_edge: the scan read a region side alone, so only this check vouches for the landing →
+      an unappliable diff stays out_of_region, a line-ending conversion outside the regions
+      counts as a change.
     """
     status, before, after = _get_dry_run(diff_text, target_path)
     if status in ("foreign_target", "dry_run_error"):
@@ -237,9 +235,8 @@ def get_outside_region_verdict(
       against moved, even where the bytes around it still line up.
     - outside_region_changed: a byte of the frontmatter, a marker line or a protected section
       differs.
-    CRLF is folded to LF on both sides first: git's write can convert line endings of lines the
-    diff never names, and a line-ending conversion is not a protected-zone edit.
-    is_crlf_folded=False compares the bytes as they are.
+    is_crlf_folded: CRLF reads as LF on both sides, since git's write can convert line endings of
+    lines the diff never names, and a line-ending conversion is not a protected-zone edit.
     """
     if is_crlf_folded:
         before, after = before.replace(b"\r\n", b"\n"), after.replace(b"\r\n", b"\n")

@@ -263,9 +263,7 @@ class TestRegionEdge(unittest.TestCase):
                 with self.subTest(name, width=width):
                     self.assertEqual(_EDGE_BODY.count(old), 1)
                     diff = _get_diff(_EDGE_BODY, _EDGE_BODY.replace(old, new), width)
-                    self.assertIn(
-                        self.verdict(_EDGE_BODY, diff), ("out_of_region", "marker_changed")
-                    )
+                    self.assertEqual(self.verdict(_EDGE_BODY, diff), "out_of_region")
 
     def test_a_removed_line_beside_a_marker_is_refused(self) -> None:
         rows = {
