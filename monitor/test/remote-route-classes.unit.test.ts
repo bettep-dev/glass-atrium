@@ -147,6 +147,8 @@ const SIGNED_LINE_RAISE_LINE = "POST /api/queue/owner/line/raise page";
 // the Queue page's change-stream row appended after the line-raise row
 const CHANGE_STREAM_CID = "2026-12-30T1242_sec-1157-row_192e";
 const SIGNED_CHANGE_STREAM_LINE = "GET /api/queue/owner/changes page";
+// the two pending reasons re-signed in place for a request held open: route, class and order kept, so the 133-row digest stays
+const HELD_ASK_CID = "2026-12-30T2309_sec-1167-rows_d434";
 // eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
 const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
@@ -169,7 +171,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, held-call and line-raise sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, held-call, line-raise and held-ask sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -181,7 +183,7 @@ const RESIGNED_CLAUSES = [
     replaced:
       "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
     signed:
-      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal of an item whose scan-approval request is gone or an item the owner removed or sent to another session, never the monitor's withdrawal of a permission prompt, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal of an item whose scan-approval request is gone or an item the owner removed or sent to another session, never the monitor's withdrawal of a permission prompt, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; a wait poll whose query asks for it stays open until the session has something to claim, for as long as it asks and 25 s at most beside the time of its reads, each read checking the session and pid again before it claims and claiming nothing for a caller already seen to have left; an item claimed for a caller whose leaving the monitor did not see is a missed delivery; one is held per session over this route and POST /api/queue/pending/count, a newer request that asks to be held and passes the check ending the older, and 64 in the monitor, one past them answered at once; while it waits it holds its connection and none to the database; it ends with its caller or its listener; a plain pull is never held; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
   },
   {
     route: "POST /api/queue/pending/count",
@@ -484,13 +486,19 @@ const RESIGNED_CLAUSES = [
     signed:
       "an answer serves every read for at most 10 s and stays in process memory until the next one replaces it or an owner's raise at the same listener drops it",
   },
+  {
+    route: "POST /api/queue/pending/count",
+    replaced: "marks the session waiting in memory for 10 s; no credential beyond a named session id and pid",
+    signed:
+      "marks the session waiting in memory while a request of it is held, on this route or on POST /api/queue/pending, and for 10 s after each accepted read; a request whose query asks for it stays open until the session has something to claim, for as long as it asks and 25 s at most beside the time of its reads, the session id and pid checked again at every read; one is held per session over both routes, a newer request that asks to be held and passes the check ending the older, and 64 in the monitor, one past them answered at once; while it waits it holds its connection and none to the database; it ends with its caller or its listener; no credential beyond a named session id and pid, so a local process that names them can end that session's held request or take a place, which leaves the session's script asking every 5 s",
+  },
 ];
 /** SHA-256 over `route reason` lines (getReasonsDigest), each reason as its sign-off signed it. */
 const REASONS_SHA256 = {
   // the rows the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE)
   scan: "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6",
   // every row of the live table → changes only with a sign-off that signs the changed reason
-  live: "eb197db0c85c9aaa37890ff1bb1f00e1849afe5855607b2fc21c8ba58fa415a2",
+  live: "9f07a689b5fabd1177a0a0b80490608b60634274263d6133d6599070cb7d6443",
 };
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
@@ -603,9 +611,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the change-stream reason it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the two held-ask reasons it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [CHANGE_STREAM_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [HELD_ASK_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -681,6 +689,7 @@ describe("reviewer sign-offs", () => {
         [[HELD_CALLS_CID], HELD_CALLS_TABLE.rowCount, HELD_CALLS_TABLE.sha256, WAITING_LINE_CID],
         [[WAITING_LINE_CID], WAITING_LINE_TABLE.rowCount, WAITING_LINE_TABLE.sha256, LINE_RAISE_CID],
         [[LINE_RAISE_CID], LINE_RAISE_TABLE.rowCount, LINE_RAISE_TABLE.sha256, CHANGE_STREAM_CID],
+        [[CHANGE_STREAM_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, HELD_ASK_CID],
       ],
     );
   });

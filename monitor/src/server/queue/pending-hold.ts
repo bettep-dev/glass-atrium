@@ -46,7 +46,8 @@ export class PendingHoldService {
 
   /**
    * The ask's answer: at once when there is one, past OPEN_MAX or on a stopped listener; else at the first look that finds something, or
-   * after the last one. A newer ask of the same session, once the checks accepted it, ends the older one, which is answered as empty.
+   * after the last one. A newer ask of the same session, once the checks accepted it, ends the older one, which is answered as empty
+   * unless a read of it under way finds something.
    * @throws QueueRequestError 503 monitor_stopping when the listener closes during the hold; and whatever a look throws
    */
   async getAnswer<T>(ask: PendingAsk<T>): Promise<T> {
