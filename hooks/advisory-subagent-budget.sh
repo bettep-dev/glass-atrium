@@ -133,10 +133,10 @@ print(json.dumps({
 #   · a Grep, Glob, WebFetch or WebSearch call
 #   · a Read of a file that is there — a missing one answers nothing, so asking again is the stuck loop
 #   · a shell command that only reads, by lib/reading_command.py and hook-utils.sh → READ_ONLY_TOOLS; one that cannot be
-#     judged, that module missing included, is none and counts
+#     judged is none and counts, so without the module every one does, and without the list most
 # Args: $1=json_input.
 compute_signature() {
-  printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" "${BASH_SOURCE[0]%/*}/lib" "${READ_ONLY_TOOLS}" 2>/dev/null || true
+  printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" "${BASH_SOURCE[0]%/*}/lib" "${READ_ONLY_TOOLS-}" 2>/dev/null || true
 }
 readonly POLL_SIGNATURE="poll"
 # shellcheck disable=SC2016  # python program text

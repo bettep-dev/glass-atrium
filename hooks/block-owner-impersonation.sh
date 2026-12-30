@@ -249,7 +249,8 @@ matches_either() {
 #   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
 #   · a < stands as a word of its own, because the shell ends the tool name or option before it there
-#   · each part must start with a tool of hook-utils.sh → READ_ONLY_TOOLS, by its bare name or a path to it
+#   · each part must start with a tool of hook-utils.sh → READ_ONLY_TOOLS, by its bare name or a path to it;
+#     beside an older hook-utils.sh without that list nothing is a read: an unset name would end the hook with 1, an allow
 #   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
 #   · find passes without an action that writes or runs, rg without an option that names a program;
 #     neither passes with an option the shell could still build: a variable, or a brace list that
@@ -270,7 +271,7 @@ is_plain_read() {
     [[ -n "${part}" ]] || continue
     word="${part%%[[:space:]]*}"
     word="${word##*/}"
-    [[ "${READ_ONLY_TOOLS}" == *" ${word} "* ]] || return 1
+    [[ "${READ_ONLY_TOOLS-}" == *" ${word} "* ]] || return 1
     if [[ ("${word}" == find || "${word}" == rg) && "${part}" =~ ${built_option} ]]; then return 1; fi
     if [[ "${word}" == find && "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$) ]]; then return 1; fi
     if [[ "${word}" == rg && ("${part}" == *--pre* || "${part}" == *--hostname-bin*) ]]; then return 1; fi
