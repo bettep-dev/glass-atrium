@@ -393,8 +393,10 @@ set_base_roster_entry() {
       rc=1
     fi
   fi
-  # shellcheck disable=SC2310  # guard verdict branched on — a refusal leaves the copy, never aborts
-  if [[ "${rc}" -ne 0 ]] && ga_guard_path "${copy}"; then rm -f -- "${copy:?}"; fi
+  if [[ "${rc}" -ne 0 ]]; then
+    # shellcheck disable=SC2310  # guard verdict branched on — a refusal leaves the copy, never aborts
+    if ga_guard_path "${copy}"; then rm -f -- "${copy:?}"; fi
+  fi
   return "${rc}"
 }
 
