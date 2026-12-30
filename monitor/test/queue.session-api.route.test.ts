@@ -27,6 +27,7 @@ import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/s
 import { putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
 import { putAnswer, putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
+import { PENDING_HOLD, isAskHeld } from "../src/server/queue/pending-hold.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts, lockSession } from "../src/server/queue/registry.js";
 import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
@@ -1437,6 +1438,49 @@ describe("waiting fact", () => {
 
     assert.equal(WAIT_FRESH_MS, 2 * pollSeconds * 1_000);
   });
+});
+
+describe("held ask", () => {
+  const hold = `?holdS=${PENDING_HOLD.MAX_MS / 1_000}`;
+  const asks = [
+    { name: "a wait pull", url: `/api/queue/pending${hold}`, extra: { wait: true }, getIds: (body: { items: Claim[] }) => body.items.map((claim) => claim.id.item), claimed: "delivering" },
+    { name: "a count read", url: `/api/queue/pending/count${hold}`, extra: {}, getIds: (body: { answeredItemIds: number[] }) => body.answeredItemIds, claimed: "answered" },
+  ] as const;
+
+  async function sendHeld({ url, extra }: (typeof asks)[number]) {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const itemId = await seedItem(sessionId, decisionItem());
+    const reply = send("POST", url, { sessionId, pid, ...extra });
+    const deadline = Date.now() + ACK_DEADLINE_MS;
+    while (!isAskHeld(sessionId)) {
+      if (Date.now() > deadline) throw new Error("the ask was not held");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { sessionId, pid, itemId, reply };
+  }
+
+  for (const ask of asks) {
+    test(`${ask.name} is answered by the owner's answer, saved during its hold`, async () => {
+      const { itemId, reply } = await sendHeld(ask);
+
+      await putAnswer(Number(itemId), { code: "R1", attachmentIds: [] }, SIGNAL);
+      const response = await reply;
+
+      assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual(ask.getIds(response.json()), [Number(itemId)]);
+      assert.equal(await getStatus(itemId), ask.claimed);
+    });
+
+    test(`${ask.name} is refused once its session deregisters during its hold`, async () => {
+      const { sessionId, pid, reply } = await sendHeld(ask);
+
+      await send("POST", "/api/queue/sessions/deregister", { sessionId, pid });
+      const response = await reply;
+
+      assert.deepEqual([response.statusCode, response.json().error], [409, "session_not_live"]);
+    });
+  }
 });
 
 describe("ack", () => {
