@@ -270,17 +270,17 @@ b64() {
 }
 
 # write_proposal_row — the stored pending proposal the single lookup returns for
-# the given target + label + diff, in the lookup's nine fields, and the expectation
-# graduation would pass for it. The diff gains a trailing newline to mirror the
-# PG-sourced proposed_diff convention.
+# the given target + label + diff [+ generator input version, '' when none is given],
+# in the lookup's ten fields, and the expectation graduation would pass for it. The
+# diff gains a trailing newline to mirror the PG-sourced proposed_diff convention.
 write_proposal_row() {
-  local target="$1" label="$2" diff="$3" label_b64 agent_b64 target_b64 diff_b64
+  local target="$1" label="$2" diff="$3" input_version="${4:-}" label_b64 agent_b64 target_b64 diff_b64
   label_b64="$(b64 "${label}")"
   agent_b64="$(b64 probe)"
   target_b64="$(b64 "${target}")"
   diff_b64="$(b64 "${diff}"$'\n')"
-  printf '%s|2026-06-26|%s|%s|%s|%s|pending|auto|ok\n' "${PROPOSAL_ID}" "${label_b64}" \
-    "${agent_b64}" "${target_b64}" "${diff_b64}" >"${WORK}/proposal.row"
+  printf '%s|2026-06-26|%s|%s|%s|%s|pending|auto|ok|%s\n' "${PROPOSAL_ID}" "${label_b64}" \
+    "${agent_b64}" "${target_b64}" "${diff_b64}" "${input_version}" >"${WORK}/proposal.row"
   set_graduation_expectation "${diff_b64}"
   set_graduation_evidence_from_row "$(cat "${WORK}/proposal.row")" "${WORK}/home/.glass-atrium"
 }
@@ -375,6 +375,43 @@ applied_log_path() {
   # run grep + status check, not a bare `! grep`).
   run grep -q 'injected protected rule' "${AGENTS}/probe.md"
   [[ "${status}" -ne 0 ]]
+}
+
+@test "an addition at a region's last line lands on a row of this input set only; on a row of an earlier set, or of none, it is refused and the target is byte-unchanged" {
+  printf '%s\n' \
+    '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+    'editable goal line one' '<!-- EDITABLE:END -->' '' \
+    '## Work Rules' '<!-- EDITABLE:BEGIN -->' \
+    'editable work rule one' '<!-- EDITABLE:END -->' >"${AGENTS}/probe.md"
+  snapshot_pristine "${AGENTS}/probe.md"
+
+  local diff='--- a/probe.md
++++ b/probe.md
+@@ -8,4 +8,5 @@
+ ## Work Rules
+ <!-- EDITABLE:BEGIN -->
+ editable work rule one
++a rule at the end of the region
+ <!-- EDITABLE:END -->'
+  local input_version
+  for input_version in '' gen-inputs-2; do
+    write_proposal_row "${AGENTS}/probe.md" "probe-edge" "${diff}" "${input_version}"
+    run_apply
+    [[ "${status}" -eq 9 ]] || {
+      echo "input version '${input_version}': expected exit 9, got ${status}: ${output}" >&2
+      return 1
+    }
+    cmp "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  done
+  [[ "$(grep -c '"verdict":"out_of_region"' "$(applied_log_path)")" -eq 2 ]]
+
+  write_proposal_row "${AGENTS}/probe.md" "probe-edge" "${diff}" gen-inputs-3
+  run_apply
+  [[ "${status}" -eq 0 ]] || {
+    echo "expected exit 0, got ${status}: ${output}" >&2
+    return 1
+  }
+  [[ "$(grep -A1 'editable work rule one' "${AGENTS}/probe.md")" == *$'\na rule at the end of the region' ]]
 }
 
 # ---------------------------------------------------------------------------

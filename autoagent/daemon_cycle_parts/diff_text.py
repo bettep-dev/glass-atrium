@@ -198,8 +198,8 @@ def _recount_hunk_header(diff_text: str) -> str:
     leaving start offsets (a, c) and the body bytes untouched. The start offsets
     are NOT re-derived here (they depend on file position, not body shape);
     count-only repair is the in-place fix for the dominant corruption mode.
-    Start-offset drift is handled by the full difflib re-derivation against the
-    current file.
+    Start-offset drift is handled by the re-derivation against the current file
+    (stale_diff.py → _rederive_diff_against_file).
 
     Line classification per hunk body — the ``_get_diff_line_kinds`` body reading,
     so the counts agree with what ``git apply --recount`` applies:
@@ -211,7 +211,7 @@ def _recount_hunk_header(diff_text: str) -> str:
         body at ``@@ `` and at no other ``@@``-prefixed line
       - '\\ No newline at end of file' markers are ignored (not a content line)
 
-    The stale re-derivation reuses this helper to re-stamp difflib output defensively.
+    The stale re-derivation reuses this helper to re-stamp its own output defensively.
 
     Returns the diff with corrected headers; idempotent on already-correct input.
     Non-hunk text (preamble, file headers) is preserved verbatim.
@@ -249,8 +249,8 @@ def _recount_hunk_header(diff_text: str) -> str:
             elif kind == "removed":
                 old_count += 1
             else:
-                # ' ' context OR a prefix-less line difflib never emits but the
-                # LLM sometimes does — count as context (both sides).
+                # ' ' context OR a prefix-less line, which the LLM sometimes
+                # writes — count as context (both sides).
                 old_count += 1
                 new_count += 1
 

@@ -18,8 +18,8 @@
 #   2. pre-verify   — banner-only stub; the real gate runs inside the cycle
 #                     stage. Exists so external callers have a named stage.
 #   2b.regen-stale  — batch sweep: re-derive each stale pending proposal's diff
-#                     against the current agent file (difflib, no Haiku cost) +
-#                     pre-verify gate validate + UPDATE proposed_diff only. Runs BETWEEN
+#                     at the line its context names in the current agent file (no
+#                     Haiku cost) + diff gate + UPDATE proposed_diff only. Runs BETWEEN
 #                     pg-push and apply in `full` mode so the same cycle's apply
 #                     drains the freshened rows — prevents stale proposals from
 #                     fossilizing as pending forever.
@@ -375,8 +375,8 @@ run_apply_stage() {
 }
 
 # regenerate-stale batch sweep: re-derive EVERY stale pending proposal's
-# diff against the current agent file (difflib — no Haiku cost), validate through
-# the pre-verify gate, UPDATE only proposed_diff (does NOT apply — the SAME cycle's apply
+# diff at the line its context names in the current agent file (no Haiku cost), validate
+# through the diff gate, UPDATE only proposed_diff (does NOT apply — the SAME cycle's apply
 # stage drains the freshened rows next). Without this stage, apply-classification
 # proposals that went stale (needs_regen) fossilize as pending forever — apply
 # would re-skip them every cycle on a stale-diff mismatch.
@@ -1082,7 +1082,7 @@ case "${STAGE_MODE}" in
         # apply-only is the manual operator drain path. Run the no-Haiku-cost
         # regenerate-stale sweep first so an operator draining a backlog of
         # stale pending rows gets them freshened-then-applied in one pass,
-        # consistent with full-mode (freshen → drain). Low-risk: difflib-only,
+        # consistent with full-mode (freshen → drain). Low-risk: no model call,
         # UPDATEs proposed_diff only, never applies.
         run_regenerate_stale_stage
         record_stage_rc "$?"

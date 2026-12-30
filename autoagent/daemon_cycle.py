@@ -2123,7 +2123,8 @@ def _run_haiku_with_retry(
 
 
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
-GENERATOR_INPUT_VERSION = "gen-inputs-2"
+# The apply reads the number too: lib/landing_zone_guard.py → has_placed_edges.
+GENERATOR_INPUT_VERSION = "gen-inputs-3"
 
 
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
@@ -3424,8 +3425,8 @@ def alert_post_apply_regression() -> None:
 # referencing the agent file as it was when authored. Later file drift shifts
 # line numbers, so the stored diff applies at the wrong location — or fails —
 # even after count-fixups, because the start offset is now stale. Re-derive the
-# diff against the current file via difflib so the drain applies it mid-file,
-# not at EOF.
+# diff against the current file from the line its context names; a context that
+# names no line gives no new diff.
 
 
 def regenerate_stale_proposals(
@@ -3437,7 +3438,7 @@ def regenerate_stale_proposals(
 
     For each `core.autoagent_proposals` row with status='pending' whose stored
     diff context no longer 100%-exact-matches its target agent file:
-      1. re-derive a correct diff via `_rederive_diff_against_file` (difflib),
+      1. re-derive a diff at the line its context names (`_rederive_diff_against_file`),
       2. validate it through the diff gate (`_gate_validated_diff`),
       3. UPDATE only `proposed_diff` (id / pattern_label / cycle_date untouched).
 
@@ -3885,7 +3886,7 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
 #   already_applied — change already present in the current file (pre-committed)
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
-#   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
+#   unrecoverable   — re-derivation made no landable diff / file missing / no rows
 
 
 def _classify_single_regen(
@@ -3906,7 +3907,7 @@ def _classify_single_regen(
       1. file missing → unrecoverable
       2. an unfinished apply holds the file → unfinished
       3. stored diff's added content already in file → already_applied
-      4. re-derive (difflib) + diff gate → empty → unrecoverable
+      4. re-derive at the line its context names + diff gate → empty → unrecoverable
       5. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
@@ -3937,7 +3938,7 @@ def _classify_single_regen(
             action="unrecoverable",
             preverify_passed=None,
             preverify_axes=None,
-            reason="no landable diff after difflib re-derivation + diff gate",
+            reason="no landable diff after re-derivation + diff gate",
         )
 
     # Validity check on the re-derived diff (4-axis C1-C4 gate).

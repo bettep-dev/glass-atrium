@@ -1,8 +1,9 @@
 """Apply-time landing-zone guard: does a unified diff land inside the target's EDITABLE regions?
 
 The one copy of the guard: daemon-apply.sh runs this file (diff on stdin, target path as
-argv[1], verdict on stdout) and daemon_cycle imports get_verdict, so the trial gate and the
-apply never diverge. Verdict contract: daemon-apply.sh → assert_diff_in_editable_region.
+argv[1], the row's generator input version as argv[2], verdict on stdout) and daemon_cycle
+imports get_verdict, so the trial gate and the apply never diverge. Verdict contract:
+daemon-apply.sh → assert_diff_in_editable_region.
 A second form, `--outside-region BEFORE AFTER`, prints get_outside_region_verdict for two
 files on disk: daemon-apply.sh → verify_patched asks it after the real write.
 Stdlib only, on the install's python3 3.9 floor; its one import beyond that is the cycle's
@@ -14,6 +15,7 @@ Two layers, both must pass:
      delimiter row (`|---|---|`), so a hunk anchored on the frontmatter fence reads in-region.
      An addition at a region's first or last line also carries the marker, and the lines past
      it, as context: they are neutral, and the positional check then has to prove the landing.
+     Only on a row whose input set placed it there by its own lines (has_placed_edges).
   2. the positional check — the diff is applied to a scratch copy with the apply's own
      `git apply` flags, and every byte OUTSIDE the editable spans (frontmatter, marker lines,
      protected sections) must come out identical. This is the layer that decides; the scan
@@ -43,9 +45,27 @@ _END = "<!-- EDITABLE:END -->"
 _SCRATCH_SUBDIR = "agents"
 _GIT_TIMEOUT_SECS = 15
 
+# The first generator input set (daemon_cycle.GENERATOR_INPUT_VERSION) whose rows hold an addition
+# beside a marker only where the addition's own lines put it.
+_PLACED_EDGE_SET = 3
+_INPUT_VERSION = re.compile(r"gen-inputs-([0-9]+)")
 
-def get_verdict(diff_text: str, target_path: str) -> str:
-    """The guard's verdict on diff_text against the file at target_path."""
+
+def has_placed_edges(input_version: str) -> bool:
+    """True when a row of this input set may be read beside a marker.
+
+    A diff of an earlier set, or of a row without one, can stand at the end of the file's last
+    region because its context named no place. Its text does not say so → refused as written.
+    """
+    found = _INPUT_VERSION.fullmatch(input_version)
+    return found is not None and int(found.group(1)) >= _PLACED_EDGE_SET
+
+
+def get_verdict(diff_text: str, target_path: str, *, is_edge_read: bool = True) -> str:
+    """The guard's verdict on diff_text against the file at target_path.
+
+    is_edge_read: a hunk that fails as written gets its second reading, by the region side.
+    """
     # git apply breaks a diff and a body at "\n" alone
     # str.splitlines also breaks at FF, U+0085, U+2028 and a lone CR
     # a translating open rewrites a lone CR to "\n"
@@ -76,7 +96,8 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     #   2. Each hunk MUST carry at least one anchor resolving inside a region.
     #      A pure-add hunk with no in-region anchor cannot be confirmed to land
     #      editable → reject (fail-closed).
-    #   3. A hunk that fails 1 or 2 as written is read once more by its region side alone.
+    #   3. A hunk that fails 1 or 2 as written is read once more by its region side alone,
+    #      where is_edge_read allows it.
     hunks = []
     current_hunk = None
     for raw in lines:
@@ -95,7 +116,7 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     for hunk in hunks:
         if _is_anchored(hunk, current, regions):
             continue
-        if not _is_anchored(_get_region_side(hunk), current, regions):
+        if not is_edge_read or not _is_anchored(_get_region_side(hunk), current, regions):
             return "out_of_region"
         is_edge = True
 
@@ -443,4 +464,11 @@ if __name__ == "__main__":
         # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff
         # writes (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still
         # fails loudly.
-        sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))
+        row_input_version = sys.argv[2] if len(sys.argv) > 2 else ""
+        sys.stdout.write(
+            get_verdict(
+                sys.stdin.buffer.read().decode("utf-8"),
+                sys.argv[1],
+                is_edge_read=has_placed_edges(row_input_version),
+            )
+        )

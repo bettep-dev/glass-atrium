@@ -15,6 +15,8 @@ Pinned here, on both sides of the write:
     as context, and only when the scratch apply proves every outside byte unchanged;
   * an addition the pipeline rebuilds is put beside a marker only where its own lines put it,
     and one whose context names no place stays refused;
+  * the apply reads a stored row beside a marker only when the row's input set is one whose
+    additions were placed that way;
   * ``verify_patched`` (daemon-apply.sh) asks the same question of the bytes the real apply
     wrote, so a failure hands off to the transaction's atomic restore;
   * an ordinary in-region edit still passes both, and a diff that no longer applies still
@@ -425,6 +427,25 @@ class TestRebuiltAddition(unittest.TestCase):
                 self.target.write_text(f"{quoted}{body}", encoding="utf-8")
                 self.assert_refused(fragment)
 
+    def test_an_addition_before_a_line_that_opens_a_section_stays_refused(self) -> None:
+        # The builder writes after the line it names: past a BEGIN line or a heading that is the
+        # section below it, not the one the addition was written in.
+        quoted = f"Keep `{_BEGIN.strip()}` / `{_END.strip()}` as they are.\n"
+        rows = {
+            "the only BEGIN line, its region opening above the next heading": (
+                f"{quoted}## Goal\n{_BEGIN}## Rules\n- read the file first\n{_END}",
+                f"{self.RULE} {_BEGIN} ## Rules\n",
+            ),
+            "a heading that closes a region": (
+                f"## Goal\n{_BEGIN}- read the file first\n### Notes\n{_END}",
+                f"{self.RULE} ### Notes\n",
+            ),
+        }
+        for name, (body, fragment) in rows.items():
+            with self.subTest(name):
+                self.target.write_text(body, encoding="utf-8")
+                self.assert_refused(fragment)
+
     def test_an_addition_at_a_region_end_is_rebuilt_only_beside_the_line_it_names(self) -> None:
         inside = {
             "after the line": f"{self.GOAL}{self.RULE}",
@@ -452,6 +473,59 @@ class TestRebuiltAddition(unittest.TestCase):
         for name, fragment in elsewhere.items():
             with self.subTest(name):
                 self.assert_refused(fragment)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH — the guard's dry-run needs it")
+class TestStoredRowInputSet(unittest.TestCase):
+    """The guard as daemon-apply.sh runs it: the row's input set decides whether an edge is read."""
+
+    EARLIER = ("", "gen-inputs-1", "gen-inputs-2")
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="lz-stored-"))
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        self.target = self.work / _NAME
+
+    def verdict(self, body: str, diff: str, *input_version: str) -> str:
+        self.target.write_text(body, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(_LIB_DIR / "landing_zone_guard.py"), str(self.target), *input_version],
+            input=diff,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    def test_an_addition_at_the_end_of_a_files_last_region_needs_a_row_of_this_input_set(self) -> None:
+        # Rows of an earlier set hold this diff for an addition whose context named another
+        # section, or none: nothing in the diff says which.
+        admitted = []
+        for file in sorted((_REPO_ROOT / "agents").glob("*.md")):
+            body = file.read_text(encoding="utf-8")
+            above, end, below = body.rpartition(_END)
+            if not end:
+                continue
+            diff = _get_diff(body, f"{above}{_ADDED}{end}{below}", 3)
+            for input_version in self.EARLIER:
+                with self.subTest(file.name, input_version=input_version):
+                    self.assertEqual(self.verdict(body, diff, input_version), "out_of_region")
+            if self.verdict(body, diff, dc.GENERATOR_INPUT_VERSION) == "ok":
+                admitted.append(file.name)
+        self.assertGreater(len(admitted), 1)
+
+    def test_an_input_set_the_guard_cannot_read_admits_no_edge(self) -> None:
+        after = _EDGE_BODY.replace("- read the file first\n", f"{_ADDED}- read the file first\n")
+        diff = _get_diff(_EDGE_BODY, after, 3)
+        self.assertEqual(self.verdict(_EDGE_BODY, diff, "gen-inputs-10"), "ok")
+        self.assertEqual(self.verdict(_EDGE_BODY, diff), "out_of_region")
+        for input_version in ("gen-inputs-", "gen-inputs-3x", "3", "x|gen-inputs-3", "gen-inputs-3\n"):
+            with self.subTest(input_version):
+                self.assertEqual(self.verdict(_EDGE_BODY, diff, input_version), "out_of_region")
+
+    def test_an_edit_inside_a_region_passes_whatever_the_input_set(self) -> None:
+        for input_version in (*self.EARLIER, dc.GENERATOR_INPUT_VERSION):
+            with self.subTest(input_version):
+                self.assertEqual(self.verdict(_BODY, _IN_REGION_DIFF, input_version), "ok")
 
 
 class TestOutsideRegionVerdict(unittest.TestCase):

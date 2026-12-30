@@ -102,7 +102,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
              hunk collides, for example because a sibling proposal already
              occupies the same @@ region. Context-match alone (Signal 1)
              does NOT catch this — only an actual apply-check does.
-         Either way difflib re-derivation against the current file is the fix.
+         Either way re-derivation against the current file is the fix.
 
     Signal (2) is a REAL apply-check (`_diff_applies_to_file`, rc 0 ⇔
     applies) against `target_file`'s own repo — NOT the syntax-only

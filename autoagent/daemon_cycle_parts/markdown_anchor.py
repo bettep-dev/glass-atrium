@@ -136,11 +136,17 @@ def _stands_beside_anchor(
     """Whether the fragment's own lines put every addition beside the line at `anchor`.
 
     - its additions are one run directly before or after its first context line, in one hunk;
-    - its context is the file's text from `anchor` on.
+    - its context is the file's text from `anchor` on;
+    - never before a BEGIN line or a heading: the builder writes after the line, which is the
+      section below it.
     """
     signs = {"hunk": "@", "added": "+"}
     kinds = [kind for kind, _line in _get_diff_line_kinds(diff_text) if kind != "header"]
     shape = "".join(signs.get(kind, " ") for kind in kinds)
+    line = target_lines[anchor - 1]
+    is_opener = line.strip() == _BEGIN_MARKER or _heading_level(line) > 0
+    if is_opener and shape.lstrip("@").startswith("+"):
+        return False
     found = target_lines[anchor - 1 : anchor - 1 + len(context_lines)]
     return _BESIDE_FIRST_LINE_RE.fullmatch(shape) is not None and [
         line[1:] for line in context_lines
