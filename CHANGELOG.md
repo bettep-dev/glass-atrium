@@ -185,6 +185,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   Queue page, and which pull request or commit landed each stream of a plan; no
   page or command uses either yet. This change carries two database migrations
   that change no stored row.
+- The monitor's page is the owner's: the harness refuses an agent's browser tool
+  that would open it.
 
 ### Changed
 
