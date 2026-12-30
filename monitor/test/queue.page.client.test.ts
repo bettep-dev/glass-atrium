@@ -1545,6 +1545,33 @@ describe("how the page hears of a change", () => {
     assert.doesNotMatch(getDrawn(), /This relay left the list/);
   });
 
+  const unanswered = [
+    { name: "the Done read", kind: "item" },
+    { name: "the relay read", kind: "relay" },
+  ];
+  for (const late of unanswered) {
+    test(`with ${late.name} never answered, a check still brings the open list, and a report marked as read still leaves it`, async () => {
+      const server = createServer();
+      page.fixture.items = buildReports(2);
+      await openLive(server);
+      page.read = (url) => (url.searchParams.get("kind") === late.kind ? neverAnswer() : getRead(url));
+      page.reply = () => {
+        page.fixture.items = page.fixture.items.filter((item) => item.id !== 1001);
+        return answer({ ok: true });
+      };
+
+      addReport(3);
+      server.send(STREAM_MARK.CHANGE);
+      await settle();
+      await passTime(1_000, server);
+      const checked = getListed();
+      await press("Report 1.");
+      await press("Mark as read");
+
+      assert.deepEqual({ checked, acted: getListed() }, { checked: [1, 2, 3], acted: [2, 3] });
+    });
+  }
+
   test("fifty changes in five seconds cost at most four reads of the list, and the last one shows", async () => {
     const server = createServer();
     await openLive(server);

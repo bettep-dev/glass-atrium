@@ -489,10 +489,10 @@ function getFoldKeyQ(item) {
 /**
  * The one list's bands (spec §4.6): the open bands as getGroupsQ draws them, then the Done bands. Both parts in the ticks' and the account's scope;
  * an item or a send both parts hold is drawn once, in its open band.
- * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread
+ * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread · `redactAskedAt` as useRedactAsksQ
  */
 function getListGroupsQ(items, reads, filter, ids) {
-	const visible = getVisibleItemsQ(getOpenItemsQ(items, reads.relays.items), filter, ids);
+	const visible = getVisibleItemsQ(getOpenItemsQ(items, reads), filter, ids);
 	return [...getGroupsQ(visible), ...getDoneGroupsQ(getDoneRowsQ(reads, visible, { filter, ids }))];
 }
 
@@ -500,12 +500,14 @@ function getListGroupsQ(items, reads, filter, ids) {
 /**
  * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
  * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
+ * A copy whose redaction was asked for since the relay read counts as redacted: that read cannot say so yet.
  */
-function getOpenItemsQ(items, relays) {
+function getOpenItemsQ(items, { relays, redactAskedAt }) {
 	const ids = new Set(items.map((item) => item.id));
 	const listedSends = new Set(items.map(getFoldKeyQ));
-	const isRedactedOnWay = (copies) => copies.some((copy) => copy.relay.redaction !== null) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
-	const added = getFoldedRowsQ(relays)
+	const isRedacted = (copy) => copy.relay.redaction !== null || redactAskedAt?.get(copy.id) > copy.readStartedAt;
+	const isRedactedOnWay = (copies) => copies.some(isRedacted) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
+	const added = getFoldedRowsQ(relays.items)
 		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
 		.flatMap((row) => row.copies)
 		.filter((copy) => !ids.has(copy.id));
@@ -830,7 +832,8 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const sessions = useSessionsStateQ(filter.profile, setStatus);
 	const done = useThreadQ({ selectedIds: sessions.selectedIds, kind: "item", profile: filter.profile });
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
-	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread }, filter, sessions.selectedIds);
+	const { redactAskedAt, putRedactAsk } = useRedactAsksQ();
+	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread, redactAskedAt }, filter, sessions.selectedIds);
 	const { sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
 	const readList = useListReadQ(list, setList);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
@@ -846,6 +849,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	// a redaction → both list parts read again, settled before the sheet takes the focus back (layout §2)
 	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
+	const redact = useCallbackQ((copies) => { putRedactAsk(copies); return actions.redact(copies); }, [putRedactAsk, actions.redact]);
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
 	const line = useWaitingLine({ send: sendOwnerRequestQ, getActionError: getActionErrorQ });
 	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount });
@@ -858,8 +862,21 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
 		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
-		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
+		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, redact, ...ticks,
 	};
+}
+
+/**
+ * When the owner asked for each relay copy's redaction, by copy id. The server saves it before it answers → a check meanwhile can find the copy
+ * gone from the open list while the relay read still shows it as it was (getOpenItemsQ).
+ */
+function useRedactAsksQ() {
+	const [redactAskedAt, setRedactAskedAt] = useStateQ(() => new Map());
+	const putRedactAsk = useCallbackQ((copies) => {
+		const asked = copies.map((copy) => [copy.id, Date.now()]);
+		setRedactAskedAt((prev) => new Map([...prev, ...asked]));
+	}, []);
+	return { redactAskedAt, putRedactAsk };
 }
 
 /**
@@ -956,14 +973,14 @@ function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatu
 
 /**
  * One tick (spec §4.4): the items, the sessions, the nav count, the thread (always on screen), both Done reads' loaded pages and the resume
- * record, whose foot button has no other read to keep it current. The open list and both Done reads land as one set (getListsRereadQ): a tick
- * may read a redaction before its act is answered. An arrival is said on the open list's status line.
+ * record, whose foot button has no other read to keep it current. Each lands as it answers → a slow one holds the open list back by nothing.
+ * An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
  * @returns true when the list read landed
  */
 async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	line.read();
-	const [[read]] = await Promise.all([getListsRereadQ(readList, done.reread, relays.reread), sessions.read(), onReadQueueCount?.(), orders.reread()]);
+	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
 }

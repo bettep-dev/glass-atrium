@@ -720,6 +720,21 @@ describe("relay refusals and redaction", () => {
     ]);
   });
 
+  // the list left the copy out: a redaction asked for since the relay read explains it, an earlier one does not
+  const asks = [
+    { name: "asked for after the relay read keeps its row", askedAt: 2_000, rows: [415] },
+    { name: "asked for before the relay read keeps none", askedAt: 500, rows: [] },
+  ];
+  for (const ask of asks) {
+    test(`a relay on its way that the open list no longer holds, its redaction ${ask.name}`, () => {
+      const { relay, ...copy } = fixture.items.find((item) => item.id === 415)!;
+      const read = { items: [{ ...copy, relay: { ...relay!, redaction: null }, readStartedAt: 1_000 }], nextCursor: null, refusals: [] };
+      const reads = { done: { items: [], nextCursor: null }, relays: read, redactAskedAt: new Map([[415, ask.askedAt]]) };
+      const groups = call<Array<{ rows: Array<{ id: number }> }>>("getListGroupsQ", [], reads, { profile: "" }, []);
+      assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), ask.rows);
+    });
+  }
+
   // layout §2 → Foot: the open list leaves a redacted copy out and the relay read brings it back → the two land together or the row drops for a render
   test("a redaction's re-read lands the list and both Done reads at once: a relay on its way keeps its row and its sheet while the relay read is late", async () => {
     const redacted = fixture.items.find((item) => item.id === 415)!;
