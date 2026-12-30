@@ -369,8 +369,9 @@ tab.screenshot = async () => {
 @test "an account without the package's own browser build gets the no-browser line" {
   require_browser
   # the package looks for its build below the home folder; the words it answers with are its own
-  mkdir "${BATS_TEST_TMPDIR}/home"
-  HOME="${BATS_TEST_TMPDIR}/home" run_look wiki phone
+  local home="${BATS_TEST_TMPDIR}/home"
+  mkdir "${home}"
+  HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" run_look wiki phone
   check_no_picture "no build" 3 "No browser found that this command can use; no picture was taken"
 }
 
