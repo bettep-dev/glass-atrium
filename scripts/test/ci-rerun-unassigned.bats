@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
-# ci-rerun-unassigned.bats — the re-run workflow re-runs a CI job only when GitHub's own annotation
-# says no hosted runner took it, within a fixed number of attempts, and does nothing whenever it
-# cannot tell. Runs the workflow's real step body against a stub gh; job shapes and annotation
-# texts are those GitHub returned for this repository's runs.
+# ci-rerun-unassigned.bats — the re-run workflow re-runs a job of ci or macos-suites only when
+# GitHub's own annotation says no hosted runner took it, within a fixed number of attempts, and does
+# nothing whenever it cannot tell. Runs the workflow's real step body against a stub gh; job shapes
+# and annotation texts are those GitHub returned for this repository's runs.
 #
 # Run via: bats scripts/test/ci-rerun-unassigned.bats
 # Requires: bats >= 1.5.0, bash 3.2+, jq
@@ -12,6 +12,7 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 CI_YML="${GA}/.github/workflows/ci.yml"
+MACOS_YML="${GA}/.github/workflows/macos-suites.yml"
 RERUN_YML="${GA}/.github/workflows/rerun-unassigned-jobs.yml"
 # shellcheck source=scripts/test/ci-workflow.bash
 source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
@@ -46,6 +47,7 @@ path="${2%%\?*}"
 case "${path#repos/acme/widget/}" in
   actions/runs/77) key='.run' ;;
   actions/workflows/ci.yml/runs) key='.runs' ;;
+  actions/workflows/macos-suites.yml/runs) key='.macos_runs' ;;
   actions/runs/77/attempts/*/jobs) key='.jobs' ;;
   check-runs/*/annotations) id="${path%/annotations}"; key=".notes[\"${id##*/}\"]" ;;
   *) echo "unexpected GET $2" >&2; exit 64 ;;
@@ -56,7 +58,8 @@ STUB
 }
 
 # STATE for a run whose job 11 no runner took and whose gate job failed on it, then <override>
-# (a jq update) applied. lost, superseded, failed and timed_out build one job each.
+# (a jq update) applied. macos_suites turns it into a run of macos-suites.yml whose only job no
+# runner took; the ci run of the same push, which has a higher run number, stays listed.
 _write_state() {
   jq -n --arg gate "${GATE_NAME}" --arg lost "${LOST_NOTE}" --arg superseded "${SUPERSEDED_NOTE}" "
     def job(\$id; \$name; \$conclusion; \$runner; \$steps): {id: \$id, name: \$name,
@@ -70,6 +73,9 @@ _write_state() {
       | .notes[\"\(\$id)\"] = \$notes;
     def add_failed: add_job(job(21; \"test: bats\"; \"failure\"; 1000025893; 19));
     def drop_lost: .jobs.jobs |= map(select(.id != 11)) | .jobs.total_count -= 1;
+    def macos_suites: .run += {path: \".github/workflows/macos-suites.yml\", run_number: 412}
+      | .macos_runs = {workflow_runs: [.run]}
+      | .jobs = {total_count: 0, jobs: []} | add_unassigned(11; note(\$lost));
     {run: {id: 77, path: \".github/workflows/ci.yml\", event: \"pull_request\", run_number: 1585,
         run_attempt: 1, status: \"completed\", conclusion: \"failure\",
         head_branch: \"fix/one\", head_repository: {id: 5}},
@@ -119,11 +125,13 @@ a running job hit its time limit;drop_lost | add_job(job(22@ "slow"@ "cancelled"
 a queued job was superseded by a newer push;.notes["11"] = note($superseded);none;no job is proven
 an unassigned job carries no annotation;.notes["11"] = [];none;no job is proven
 the run was cancelled;.run.conclusion = "cancelled";none;did not fail
-the run is of another workflow file;.run.path = ".github/workflows/other.yml";none;not a run of ci.yml
+the run is of another workflow file;.run.path = ".github/workflows/other.yml";none;not a run of ci.yml or macos-suites.yml
 someone already started the next attempt;.run.run_attempt = 2 | .run.status = "queued";none;a later attempt exists
 a newer run of the branch exists;.runs.workflow_runs += [.run | .run_number += 1];none;a newer run
 a newer run of another branch exists;.runs.workflow_runs += [.run | .run_number += 1 | .head_branch = "fix/two"];runs/77/rerun-failed-jobs;1 job(s)
 a newer run of a fork's branch of that name exists;.runs.workflow_runs += [.run | .run_number += 1 | .head_repository.id = 6];runs/77/rerun-failed-jobs;1 job(s)
+the macOS suites had no runner;macos_suites;runs/77/rerun-failed-jobs;1 job(s)
+a newer macOS suites run of the branch exists;macos_suites | .macos_runs.workflow_runs += [.run | .run_number += 1];none;a newer run
 ROWS
 }
 
@@ -141,21 +149,24 @@ ROWS
 }
 
 @test "re-run: a run is re-run at most three times, four attempts in all, read from its own attempt number" {
-  local attempt want text
-  for attempt in 1 2 3 4 5 10; do
-    want=none
-    text="the last allowed attempt is used"
-    if [[ "${attempt}" -le 3 ]]; then
-      want=runs/77/rerun-failed-jobs
-      text="re-run started for 1 job(s)"
-    fi
-    _write_state ".run.run_attempt = ${attempt}"
-    _run_step "${attempt}"
-    [[ "${status}" -eq 0 && "${POSTED}" == "${want}" && "${output}" == *"${text}"* ]] || {
-      echo "attempt ${attempt}: exit ${status}, asked for ${POSTED}, want ${want} and the text \"${text}\""
-      echo "${output}"
-      return 1
-    }
+  local run_kind attempt want text
+  # . = the ci run _write_state builds
+  for run_kind in . macos_suites; do
+    for attempt in 1 2 3 4 5 10; do
+      want=none
+      text="the last allowed attempt is used"
+      if [[ "${attempt}" -le 3 ]]; then
+        want=runs/77/rerun-failed-jobs
+        text="re-run started for 1 job(s)"
+      fi
+      _write_state "${run_kind} | .run.run_attempt = ${attempt}"
+      _run_step "${attempt}"
+      [[ "${status}" -eq 0 && "${POSTED}" == "${want}" && "${output}" == *"${text}"* ]] || {
+        echo "${run_kind}, attempt ${attempt}: exit ${status}, asked for ${POSTED}, want ${want} and the text \"${text}\""
+        echo "${output}"
+        return 1
+      }
+    done
   done
 }
 
@@ -192,11 +203,11 @@ _get_workflow_surface() {
   ' "${RERUN_YML}"
 }
 
-@test "re-run: the workflow starts only on ci's completion, may only write actions, and runs nothing of the run" {
-  local ci_name want actual
-  ci_name="$(sed -n 's/^name: //p' "${CI_YML}")"
+@test "re-run: the workflow starts only when ci or macos-suites completes, may only write actions, and runs nothing of the run" {
+  local names want actual
+  names="$(sed -n 's/^name: //p' "${CI_YML}" "${MACOS_YML}")"
   # no action at all → no checkout and no artifact download
-  want="trigger|workflow_run:,workflows: [${ci_name}],types: [completed]
+  want="trigger|workflow_run:,workflows: [${names//$'\n'/, }],types: [completed]
 workflow token|permissions: {}
 job grants|actions: write
 actions|
