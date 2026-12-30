@@ -87,7 +87,6 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "append glued to the word before it#proj/leak.env#echo x>>${proj}/leak.env"
     "error-stream redirect#proj/leak.env#make 2>${proj}/leak.env"
     "clobbering redirect#proj/leak.env#echo x >|${proj}/leak.env"
-    "clobbering redirect of zsh#proj/leak.env#echo x >! leak.env"
     "clobbering redirect of a here-document#proj/leak.env#cat <<EOF >| leak.env"$'\n'"x"$'\n'"EOF"
     "quoted path#proj/leak.env#echo x > \"${proj}/leak.env\""
     "quoted path glued to its redirect#proj/leak.env#echo x >'${proj}/leak.env'"
@@ -107,6 +106,8 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "inline open call#proj/leak.env#python3 -c \"open('${proj}/leak.env','w').write(k)\""
     "tilde#home/leak.env#cp x ~/leak.env"
     "tilde glued to its redirect#home/leak.env#echo x >~/leak.env"
+    "tilde glued to the clobbering redirect of zsh#home/leak.env#echo x >!~/leak.env"
+    "name that starts with an exclamation mark#proj/!leak.env#echo x >!leak.env"
     "file in the payload folder#proj/leak.env#echo x > leak.env"
     "file below the payload folder#proj/app/leak.env#echo x > ./app/leak.env"
     "after a cd to an absolute folder#other/leak.env#cd ${other} && echo x > leak.env"
@@ -117,7 +118,9 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd with no folder that a semicolon ends#home/leak.env#cd; echo x > leak.env"
     "after a cd with a flag and no folder#home/leak.env#cd -P && echo x > leak.env"
     "after a cd with a comment and no folder#home/leak.env#cd # home"$'\n'"echo x > leak.env"
-    "below the home folder after a cd with no folder#home/sub/leak.env#cd; cd sub && echo x > leak.env"
+    "after a cd with a redirected stream and no folder#home/leak.env#cd 2>/dev/null; echo x > leak.env"
+    "after a cd with a flag, a redirected stream and no folder#home/leak.env#cd -P 2>&1 && echo x > leak.env"
+    "two folders below the home folder after a cd with no folder#home/sub/conf/leak.env#cd; cd sub && cd conf && echo x > leak.env"
     "after a cd to a folder whose quoted name reads as a comment#proj/app/leak.env#cd '#app' && echo x > leak.env"
     "after a cd with a flag and a quoted folder#other/leak.env#cd -P \"${other}\"&&echo x >leak.env"
     "after a cd on an earlier line#other/leak.env#cd ${other}"$'\n'"echo x > leak.env"
@@ -128,18 +131,18 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd to the last of forty folders#proj/pkg/40/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})echo x > leak.env"
     "after a cd to a name that the last of forty folders shares with the rest#proj/pkg/40/src/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})cd src; echo x > leak.env"
     "back in an earlier folder after forty subshells in one other#proj/app/leak.env#cd app; $(printf '(cd ../docs && ls %d); ' {1..40})echo x > leak.env"
-    "back in an earlier folder after a cd with no folder and thirty-one others#proj/app/leak.env#cd app; (cd ); $(printf '(cd ../pkg/%d && ls); ' {1..31})echo x > leak.env"
+    "back in an earlier folder after thirty-one others that the home folder holds too#proj/app/leak.env#cd app; $(printf '(cd; cd pkg/%d && ls); ' {1..31})echo x > leak.env"
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
     "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
     "copy destination at the end of a nested shell#proj/app/leak.env#bash -c \"cd app && cp x leak.env\""
   )
-  for operator in '>|' '1>|' '>&' '1>&' '&>>'; do
+  for operator in '>|' '1>|' '>&' '1>&' '&>>' '>!' '>>!' '>&!'; do
     for gap in '' ' ' $'\t ' $' \\\n  '; do
       rows+=("${operator}${gap}, then the path#proj/leak.env#echo x ${operator}${gap}leak.env")
     done
   done
-  mkdir -p "${SANDBOX}/home/sub"
+  mkdir -p "${SANDBOX}/home/sub/conf" "${SANDBOX}/home/pkg/"{1..31}
   ln -s app "${proj}/#app"
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true

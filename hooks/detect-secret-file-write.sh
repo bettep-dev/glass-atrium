@@ -22,8 +22,9 @@
 #   2. Content scan: for each .env-class path token that now exists + is readable,
 #      scan its CONTENT for credential-VALUE patterns. A token is read without the operator,
 #      quote or `of=` glued to it; a leading ~/ is the home folder; a relative path is looked for
-#      in the payload folder, in the newest 32 folders the literal `cd` steps before it may
-#      have entered and, after a `cd` with no folder, in the home folder.
+#      in the payload folder and the newest 32 folders the literal `cd` steps before it may
+#      have entered from there; after a `cd` with no folder, in the home folder and the
+#      newest 32 entered from it too.
 #   3. Alert (never the value): on a match emit a SEC-017 stderr WARNING with FILE
 #      PATH + pattern-TYPE label ONLY — NEVER the value (core-security: secrets
 #      must never be logged). Exit 0.
@@ -86,8 +87,9 @@ readonly REDIRECT='>>?&?[|!]?[[:blank:]]*'
 
 # CD_STEP — a `cd <folder>` with its flags, or a `cd` that ends its line; Stage 2 reads the last word.
 readonly CD_STEP='(^| )cd(( +-[^ ]*)* +[^ ]+| *$)'
-# CD_HOME — a step with no folder: nothing, a flag of cd or a comment behind it. Goes to the home folder.
-readonly CD_HOME='^ ?cd(( +-[LPeqs@-]+)*( +#[^ ]*)?) *$'
+# CD_HOME — a step with no folder: nothing, a flag of cd, the stream number of a redirect or a comment behind it.
+# Goes to the home folder.
+readonly CD_HOME='^ ?cd(( +-[LPeqs@-]+)*( +(#[^ ]*|[0-9]+))?) *$'
 
 # WRITE_TARGET — Stage-1 scope-gate discriminator. A bare .env-class PATH MENTION
 # is NOT enough (fired a false SEC-017 on read-only cat/source/grep/--env-file
@@ -167,32 +169,49 @@ get_command_words() {
 }
 
 # `cd` steps and .env-class words in the order written, one per line; a line with a space is a `cd` step.
+# A word with a leading `!` is printed without it too: behind a redirect, zsh reads that `!` as part of the operator.
 # Args: $1 = command text
 get_command_steps() {
-  get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; }
+  get_command_words "${1}" | { grep -oiE -- "${CD_STEP}|${SECRETS_FILE}" 2>/dev/null || true; } \
+    | LC_ALL=C sed -n -e p -e 's/^!//p'
 }
 
-# Folders of the `cd` step just read + those entered before it → `entered`, each once, newest first.
+# Folders of the `cd` step just read + those entered before it → list ${1} of `entered`, each once, newest first.
 # Shares the variables of get_target_paths; no program started, as one per step adds up on a long command.
-# ponytail: newest 32 folders only, so a command of thousands of steps stays bounded; raise the cap for a longer one.
+# ponytail: newest 32 folders per list, so thousands of steps stay bounded; raise the cap for a longer command.
 set_entered() {
   local folder kept=$'\n' count=0
-  for folder in ${found}${entered}; do
+  for folder in ${found}${entered[${1}]}; do
     [[ "${kept}" != *$'\n'"${folder}"$'\n'* ]] || continue
     kept+="${folder}"$'\n'
     ((++count < 32)) || break
   done
-  entered="${kept}"
+  entered[${1}]="${kept}"
+}
+
+# One step tried in each folder given: a file its word names is printed, a folder its `cd` finds goes on the list.
+# Args: $1 = list of `entered`, $2... = folders
+scan_step() {
+  local list="${1}" base found=""
+  shift
+  for base in "$@"; do
+    if [[ "${step}" != *' '* ]]; then
+      [[ ! -f "${base}${path}" ]] || printf '%s\n' "${base}${path}"
+    elif cd -- "${base}${path}" 2>/dev/null; then
+      found+="${PWD%/}/"$'\n'
+    fi
+  done
+  [[ -z "${found}" ]] || set_entered "${list}"
 }
 
 # Existing files the command's .env-class words may name, one path per line.
 # Relative word or `cd` → tried in the payload folder + each folder entered so far: a subshell may have taken a `cd` back.
-# The home folder of a `cd` with none stands beside the newest 32. What reads as a flag or a comment is tried as a
-# folder too: quoted, it may be a name.
+# The home folder of a `cd` with none starts a list of its own: what is found from there takes no place of the first.
+# What reads as a flag, a number or a comment is tried as a folder too: it may be a name.
 # Word splitting, never a here-string: a matched word can hold a value, and bash 3.2 spills a here-string to a file.
 # Args: $1 = command text, $2 = payload folder
 get_target_paths() (
-  entered="" home=""
+  entered=("" "") home=""
   set -f
   IFS=$'\n'
   for step in $(get_command_steps "${1}"); do
@@ -200,18 +219,14 @@ get_target_paths() (
     path="${step##* }"
     path="${path#of=}"
     [[ "${path}" =~ ^~(/|$) ]] && path=~/"${path:2}"
-    # shellcheck disable=SC2206  # split into one folder per line, globbing off
-    bases=(${entered} ${home} "${2%/}/")
-    [[ "${path}" == /* ]] && bases=("")
-    found=""
-    for base in "${bases[@]}"; do
-      if [[ "${step}" != *' '* ]]; then
-        [[ ! -f "${base}${path}" ]] || printf '%s\n' "${base}${path}"
-      elif cd -- "${base}${path}" 2>/dev/null; then
-        found+="${PWD%/}/"$'\n'
-      fi
-    done
-    [[ -z "${found}" ]] || set_entered
+    if [[ "${path}" == /* ]]; then
+      scan_step 0 ""
+      continue
+    fi
+    # shellcheck disable=SC2086  # split into one folder per line, globbing off
+    scan_step 0 ${entered[0]} "${2%/}/"
+    # shellcheck disable=SC2086  # as above
+    [[ -z "${home}" ]] || scan_step 1 ${entered[1]} "${home}"
   done
 )
 
