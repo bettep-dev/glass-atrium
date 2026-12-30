@@ -22,6 +22,7 @@ import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
 import { type RemoteAuditEvent, registerRemoteGate } from "../src/server/remote/gate.js";
 import { closeRemoteApp, setRemoteSocketLimits } from "../src/server/remote/listener.js";
+import type { RouteClass } from "../src/server/remote/route-classes.js";
 import { DEVICE_COOKIE } from "../src/server/remote/session.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { getWithin } from "../src/server/wait.js";
@@ -104,7 +105,7 @@ async function buildLocalApp(t: TestContext): Promise<LocalApp> {
   return { app, logLines, page: { host: LOCAL_HOST, ...PAGE_FETCH, cookie: getCookie(session) } };
 }
 
-async function buildRemoteApp(t: TestContext, { isOpenToDevices = true } = {}): Promise<RemoteApp> {
+async function buildRemoteApp(t: TestContext, routeClass: RouteClass | null = "page"): Promise<RemoteApp> {
   const app = Fastify({ logger: false });
   const devices = new Map<string, DeviceSummary>();
   const events: RemoteAuditEvent[] = [];
@@ -115,7 +116,7 @@ async function buildRemoteApp(t: TestContext, { isOpenToDevices = true } = {}): 
   await registerRemoteGate(app, {
     ...names,
     findDevice: async (presented) => devices.get(presented) ?? null,
-    getRouteClass: () => (isOpenToDevices ? "page" : null),
+    getRouteClass: () => routeClass,
     preAuthRoutes: new Set(),
     connections,
     audit: {
@@ -264,11 +265,18 @@ describe("who gets a stream", () => {
     await stream.assertText(STREAM_MARK.HEARTBEAT + STREAM_MARK.CHANGE);
   });
 
-  test("a registered device is refused where the class is closed to it, with one audit row for the one ask", async (t) => {
-    const { app, events, issueDevice } = await buildRemoteApp(t, { isOpenToDevices: false });
-    assert.deepEqual(await getRefusal(await openStream(app, issueDevice().headers)), { status: 403, error: "route_not_available" });
-    assert.deepEqual(events.map((event) => event.actionKind), ["remote.route_denied"]);
-  });
+  const closed: Array<{ name: string; routeClass: RouteClass | null }> = [
+    { name: "the row has the class agent", routeClass: "agent" },
+    { name: "the route has no row", routeClass: null },
+  ];
+  for (const row of closed) {
+    test(`a registered device is refused and opens no stream where ${row.name}, with one audit row for the one ask`, async (t) => {
+      const { app, events, issueDevice } = await buildRemoteApp(t, row.routeClass);
+      assert.deepEqual(await getRefusal(await openStream(app, issueDevice().headers)), { status: 403, error: "route_not_available" });
+      assert.equal(listeningCount, 0);
+      assert.deepEqual(events.map((event) => event.actionKind), ["remote.route_denied"]);
+    });
+  }
 });
 
 describe("how many are open", () => {
