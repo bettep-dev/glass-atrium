@@ -20,9 +20,6 @@ const RESUME = {
   LOCK_KEY_PREFIX: "atrium-queue-worktree:",
 } as const;
 
-/** A session marker counts this long after the resumed session's last sign: three sweep intervals (scheduler.ts); a test binds the two. */
-export const MARKER_LAPSE_MS = 90_000;
-
 /** One spawn's worth of claimed items; `markedAt` guards every later marker clear to this claim's own marker. */
 export interface ResumeClaim {
   sessionId: string;
@@ -97,7 +94,7 @@ export async function putWorktreeRoots(scopeWhere: { sessionId?: { in: string[] 
 }
 
 /**
- * Clears each session marker whose resumed session gave no sign for MARKER_LAPSE_MS → it blocks neither its worktree nor its own session.
+ * Clears each session marker whose resumed session gave no sign for RESUME.ACK_WINDOW_MS → it blocks neither its worktree nor its own session.
  * A sign is the claim that set the marker, a claim still in flight or an ack; a register clears the marker itself.
  * The row's last-seen time is none: nothing refreshes it between the session's end and its next register.
  */
@@ -194,10 +191,10 @@ async function clearLapsedMarker(sessionId: string, now: Date): Promise<boolean>
   });
 }
 
+// ponytail: silence past the window stands for the process's end → read the host's listing (host-state.ts) first if an unregistered session ever works longer
 function buildLapsedMarkerWhere(now: Date) {
-  const cutoff = new Date(now.getTime() - MARKER_LAPSE_MS);
+  const cutoff = new Date(now.getTime() - RESUME.ACK_WINDOW_MS);
   return {
-    state: "exited",
     resumeAwaitingRegisterAt: { lte: cutoff },
     items: { none: { OR: [{ status: "delivering" }, { deliveredAt: { gt: cutoff } }] } },
   } satisfies Prisma.QueueSessionWhereInput;
