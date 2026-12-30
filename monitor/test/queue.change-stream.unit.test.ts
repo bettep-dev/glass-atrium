@@ -391,6 +391,18 @@ describe("what one leaves behind", () => {
     assert.deepEqual(logLines, []);
   });
 
+  test("a caller refused as not the monitor's page leaves its warning in the log on the Mac, and no other line", async (t) => {
+    const { app, page, logLines } = await buildLocalApp(t);
+    const { host = "", cookie = "" } = page;
+    assert.deepEqual(await getRefusal(await openStream(app, { host, cookie })), { status: 403, error: "not_page_origin" });
+    const logged = logLines.map((line) => JSON.parse(line) as { level: number; route?: string; msg: string });
+    // 40 → pino's number of the level warn
+    assert.deepEqual(
+      logged.map(({ level, route, msg }) => ({ level, route, msg })),
+      [{ level: 40, route: STREAM_URL, msg: "owner read refused: not from the monitor page" }],
+    );
+  });
+
   test("its opening, its heartbeats, its end and the next one write no audit row on the remote listener", async (t) => {
     const { app, events, issueDevice } = await buildRemoteApp(t);
     t.mock.timers.enable({ apis: ["setInterval"] });
