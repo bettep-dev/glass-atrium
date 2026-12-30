@@ -34,8 +34,6 @@ const LOCAL_HOST = `127.0.0.1:${PORT}`;
 const REMOTE_HOST = "owner-mac.local:16146";
 const PAGE_FETCH = { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
 const { OPEN_MAX, HEARTBEAT_MS, LIFE_MS, BUFFER_BYTES } = CHANGE_STREAM;
-// shutdown.ts → one close step's bound
-const CLOSE_STEP_MS = 5_000;
 // a stream that stays silent or open fails its own case here → the listeners are closed and the run goes on
 const WAIT_MS = 2_000;
 
@@ -320,24 +318,13 @@ describe("how long one lives", () => {
   });
 
   test("an ended stream listens no more", (t) => {
-    const changes = new QueueChanges();
-    let listeners = 0;
-    const streams = new ChangeStreamService({
-      subscribe: (listener) => {
-        listeners += 1;
-        const end = changes.subscribe(listener);
-        return () => {
-          listeners -= 1;
-          end();
-        };
-      },
-    });
+    const streams = new ChangeStreamService(queueChanges);
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     streams.createStreamOrThrow(null);
     streams.createStreamOrThrow(null);
-    assert.equal(listeners, 2);
+    assert.equal(listeningCount, 2);
     t.mock.timers.tick(LIFE_MS);
-    assert.equal(listeners, 0);
+    assert.equal(listeningCount, 0);
   });
 
   test("a caller that reads nothing makes the monitor hold a fixed amount, a change mark in it", (t) => {
@@ -365,7 +352,7 @@ describe("a stopping monitor", () => {
   test("the Mac's listener ends its open streams itself and closes inside its step", async (t) => {
     const { app, page } = await buildLocalApp(t);
     const streams = await openMany(app, page, 2);
-    await getWithin(app.close(), { waitTimeoutMs: CLOSE_STEP_MS });
+    await getWithin(app.close(), { waitTimeoutMs: WAIT_MS });
     assert.deepEqual(await Promise.all(streams.map((stream) => stream.waitForEnd())), [true, true]);
   });
 

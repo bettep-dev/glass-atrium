@@ -20,7 +20,7 @@ export const CHANGE_STREAM = {
 export const STREAM_MARK = { CHANGE: "data: changed\n\n", HEARTBEAT: ": heartbeat\n\n" } as const;
 
 interface OpenStream {
-  readonly holder: string;
+  readonly deviceId: bigint | null;
   readonly release: () => void;
 }
 
@@ -35,8 +35,7 @@ export class ChangeStreamService {
    * @throws QueueRequestError 429 too_many_streams past a bound, the open ones untouched · 503 monitor_stopping
    */
   createStreamOrThrow(deviceId: bigint | null): Readable {
-    const holder = deviceId === null ? "page" : `device:${deviceId}`;
-    this.#assertRoom(holder, deviceId === null ? CHANGE_STREAM.OPEN_MAX.page : CHANGE_STREAM.OPEN_MAX.device);
+    this.#assertRoom(deviceId);
     const stream = new Readable({ highWaterMark: CHANGE_STREAM.BUFFER_BYTES, read: () => undefined });
     const endListening = this.changes.subscribe(() => putMark(stream, STREAM_MARK.CHANGE));
     const heartbeat = setInterval(() => putMark(stream, STREAM_MARK.HEARTBEAT), CHANGE_STREAM.HEARTBEAT_MS);
@@ -46,7 +45,7 @@ export class ChangeStreamService {
       clearInterval(heartbeat);
       clearTimeout(life);
     };
-    this.#open.set(stream, { holder, release });
+    this.#open.set(stream, { deviceId, release });
     // the reply destroys the stream when its caller leaves
     stream.once("close", () => this.#release(stream));
     // the headers leave with the first bytes → the page knows at once that the stream is open
@@ -60,10 +59,11 @@ export class ChangeStreamService {
     for (const stream of this.#open.keys()) this.#end(stream);
   }
 
-  #assertRoom(holder: string, holderMax: number): void {
+  #assertRoom(deviceId: bigint | null): void {
     if (this.#isStopped) throw new QueueRequestError(503, "monitor_stopping", "the monitor is stopping");
-    const heldCount = [...this.#open.values()].filter((open) => open.holder === holder).length;
-    if (heldCount >= holderMax || this.#open.size >= CHANGE_STREAM.OPEN_MAX.listener) {
+    const heldCount = [...this.#open.values()].filter((open) => open.deviceId === deviceId).length;
+    const heldMax = deviceId === null ? CHANGE_STREAM.OPEN_MAX.page : CHANGE_STREAM.OPEN_MAX.device;
+    if (heldCount >= heldMax || this.#open.size >= CHANGE_STREAM.OPEN_MAX.listener) {
       throw new QueueRequestError(429, "too_many_streams", "as many change streams are open as this listener keeps");
     }
   }
