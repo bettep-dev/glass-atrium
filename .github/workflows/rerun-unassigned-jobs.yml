@@ -1,6 +1,6 @@
-# Re-runs the jobs of a failed CI run that GitHub cancelled because no hosted runner ever took
-# them. Every other failure, and every case it cannot tell apart, is left alone. GitHub starts a
-# workflow_run workflow only from the file on the default branch.
+# Re-runs the jobs of a failed ci or macos-suites run that GitHub cancelled because no hosted
+# runner ever took them. Every other failure, and every case it cannot tell apart, is left alone.
+# GitHub starts a workflow_run workflow only from the file on the default branch.
 
 name: rerun-unassigned-jobs
 
@@ -9,7 +9,7 @@ name: rerun-unassigned-jobs
 # (branch, title, job names) is only compared inside jq, never printed or put into a command.
 "on":
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, macos-suites]
     types: [completed]
 
 permissions: {}
@@ -39,7 +39,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -Eeuo pipefail
-          # attempts of one CI run in all: the first and three re-runs (one started by hand counts)
+          # attempts of one run in all: the first and three re-runs (one started by hand counts)
           readonly max_attempts=4
           readonly never_acquired="The job was not acquired by Runner of type hosted"
           readonly api="repos/${GITHUB_REPOSITORY}/actions"
@@ -55,16 +55,19 @@ jobs:
 
           run="$(gh api "${api}/runs/${RUN_ID}")" || leave_unsure "the run is unreadable"
           refusal="$(jq -r --argjson attempt "${RUN_ATTEMPT}" --argjson max "${max_attempts}" '
-            if .path != ".github/workflows/ci.yml" then "not a run of ci.yml"
+            if .path != ".github/workflows/ci.yml" and .path != ".github/workflows/macos-suites.yml"
+              then "not a run of ci.yml or macos-suites.yml"
             elif .run_attempt != $attempt or .status != "completed" then "a later attempt exists"
             elif .conclusion != "failure" then "the run did not fail"
             elif .run_attempt >= $max then "the last allowed attempt is used"
             else "" end' <<<"${run}")" || leave_unsure "the run is not the expected JSON"
           [[ -z "${refusal}" ]] || leave_alone "${refusal}"
 
-          # ci.yml cancels the run in progress on the same ref → re-running this one would cancel
-          # the run of a newer push
-          runs="$(gh api "${api}/workflows/ci.yml/runs?per_page=100")" \
+          # each workflow cancels its own run in progress on the same ref → re-running this one
+          # would cancel the run of a newer push
+          # the path check leaves only two values here: ci.yml and macos-suites.yml
+          workflow="$(jq -r '.path | ltrimstr(".github/workflows/")' <<<"${run}")"
+          runs="$(gh api "${api}/workflows/${workflow}/runs?per_page=100")" \
             || leave_unsure "the newer runs are unreadable"
           newer="$(jq -r --argjson run "${run}" '
             [.workflow_runs[] | select(.run_number > $run.run_number and .event == $run.event
