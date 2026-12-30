@@ -1809,7 +1809,7 @@
     "autoagent/test/test_pg_seal.py": "d5c1b7655ddcb057d4cc8eac398240296eab2201931ddf003d9d5a73b762349b",
     "autoagent/test/test_poisoned_window_exclusion.py": "8d53c8bb12de63424918b65759e536fe9cbdfc9d9899e0ffccc5251e8e7ff1f5",
     "autoagent/test/test_post_apply_regression.py": "0dd4aec1fc95cd67402b3e64203abdac3465f78eb9e49bdcb4e4ddfdcf580608",
-    "autoagent/test/test_power_check_intake.py": "aee34fe78aba0fc14ca86d252d4efe24a00c6bc3076c64e2015c9d84a85718d3",
+    "autoagent/test/test_power_check_intake.py": "3f1164c344a320df1b027604dabe15f1694da949a7f8d9beb306ce76ad62e0c6",
     "autoagent/test/test_pre_verify_avoid_memory.py": "844fa4054856e449527e13fcbbbead90a35500148607e83c966241b61761ff5d",
     "autoagent/test/test_pre_verify_budget_injection.py": "5d6beb274911ac786d301558da2aecd413114137cd44056d547b2dfecebd043e",
     "autoagent/test/test_pre_verify_diff_excerpt.py": "b3ee5ba0669e2ede694d72f8715ffecd6dafba13f61ce49b4b8fdc4a16af6388",
