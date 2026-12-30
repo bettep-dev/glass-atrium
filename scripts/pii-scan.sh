@@ -36,7 +36,7 @@
 #   1 = worktree hit (worktree PII or a credential shape — gate FAIL, fix immediately)
 #   2 = the scan did not finish: a precondition is unmet (no git / not a git repo / bad arguments / a name
 #       that is not ASCII and a missing or failing python3), or a file, a folder or the history could not be read —
-#       what the rest of the scan finds is named all the same, and no check passes
+#       what the rest of the scan finds is named all the same, and no check passes from the failed step on
 #   4 = history hit (history PII — a non-approved identifier persists in commit history, reported separately)
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
 # shellcheck disable=SC2310  # a function called in a condition reports every failure by its status
@@ -60,7 +60,7 @@ fail() {
 }
 
 # The first step that could not read or search everything, empty while none failed. The scan goes on past it, so that
-#   what the rest finds is named; then no check passes and main ends with exit 2.
+#   what the rest finds is named; no check passes from that step on, and main ends with exit 2.
 UNREAD_STEP=""
 set_unread_step() { UNREAD_STEP="${UNREAD_STEP:-$1}"; }
 
