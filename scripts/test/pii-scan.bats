@@ -296,11 +296,13 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   [[ "$(id -u)" -ne 0 ]] || skip "root reads every file"
   local repo="${WORK}/locked-repo" row target locked
   create_repo "${repo}"
-  mkdir -p "${repo}/src/inner"
+  mkdir -p "${repo}/src/inner" "${repo}/src/links/deep"
   printf 'port = 16145\n' | tee "${repo}/src/open.conf" "${repo}/src/locked.conf" >"${repo}/src/inner/app.conf"
+  ln -s ../../open.conf "${repo}/src/links/deep/entry"
   git -C "${repo}" add src
   # row = scan argument | path without permission
-  for row in "--worktree-only|src/locked.conf" "--worktree-only|src/inner" "${repo}/src|src/locked.conf" "${repo}/src|src/inner"; do
+  for row in "--worktree-only|src/locked.conf" "--worktree-only|src/inner" "--worktree-only|src/links" \
+    "${repo}/src|src/locked.conf" "${repo}/src|src/inner"; do
     IFS='|' read -r target locked <<<"${row}"
     chmod 000 "${repo}/${locked}"
     run bash "${repo}/scripts/pii-scan.sh" "${target}"
@@ -310,9 +312,35 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   done
 }
 
-@test "unread input: a tool that fails at any step of the scan ends it with exit 2 and no result" {
+@test "unread input: what the rest of the scan finds is named beside the error, each error once, in both modes" {
   command -v git >/dev/null 2>&1 || skip "git not found"
-  local repo="${WORK}/failing-repo" row step tool word code level target real
+  [[ "$(id -u)" -ne 0 ]] || skip "root reads every file"
+  local repo="${WORK}/locked-finding-repo" commit row target locked commits denied
+  create_repo "${repo}"
+  mkdir -p "${repo}/src/inner"
+  printf 'port = 16145\n' | tee "${repo}/src/locked.conf" >"${repo}/src/inner/app.conf"
+  printf 'log_root = "%s/logs"\nk=%s\n' "${HOME}" "$(fake_sk_token)" >"${repo}/src/open.conf"
+  git -C "${repo}" add src
+  git -C "${repo}" commit -qm "add files"
+  commit="$(git -C "${repo}" rev-parse --short HEAD)"
+  # row = scan argument, none = the full tracked scan | path without permission | commit lines
+  for row in "|src/locked.conf|1" "|src/inner|1" "${repo}/src|src/locked.conf|0" "${repo}/src|src/inner|0"; do
+    IFS='|' read -r target locked commits <<<"${row}"
+    chmod 000 "${repo}/${locked}"
+    run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
+    chmod 755 "${repo}/${locked}"
+    denied="$(grep 'Permission denied' <<<"${output}")"
+    [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"PASS"* && "${output}" != *"GATE RESULT"* \
+      && "${output}" == *"src/open.conf:1"$'\n'* && "${output}" == *"src/open.conf:2"$'\n'* \
+      && "$(grep -c -x "${commit}" <<<"${output}")" -eq "${commits}" \
+      && "${denied}" == *"${locked}"* && "${denied}" == "$(LC_ALL=C sort -u <<<"${denied}")" ]] \
+      || { echo "${row}: status ${status}"; echo "${output}"; return 1; }
+  done
+}
+
+@test "unread input: a tool that fails at any step ends the scan with exit 2 and no clean result, and what the other steps found is named" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/failing-repo" row step tool word code level target named real
   # The forms of a name are read only for one that is not ASCII
   HOME="/Users/ga-fixture-$(printf 'cafe\314\201')"
   export HOME
@@ -320,38 +348,46 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   mkdir -p "${repo}/src"
   printf 'owner: %s\n' "${USER}" >"${repo}/src/owner.md"
   : >"${repo}/src/empty.txt"
+  ln -s owner.md "${repo}/src/entry"
   git -C "${repo}" add src
   git -C "${repo}" commit -qm "add owner"
   # row = step | tool | word of the failing call | its exit status | first word of its message | scan argument, none =
-  #   the full tracked scan
-  for row in "caller's variables|git|--local-env-vars|128|fatal|" "forms of a name|python3|-I|1|fatal|" \
-    "file list|git|ls-files|128|fatal|" "text guess|grep|-I|2|fatal|" "NUL byte count|tr|-dc|1|fatal|" \
-    "tracked search, failing status|git|grep|128|fatal|" \
-    "tracked search, error line with the no-match status|git|grep|1|error|" \
-    "directory search|grep|-n|2|fatal|${repo}/src" "public name filter|grep|-q|2|fatal|" \
-    "allow marker filter|grep|-v|2|fatal|" "history search|git|log|128|fatal|"; do
-    IFS='|' read -r step tool word code level target <<<"${row}"
+  #   the full tracked scan | text of a finding of the other steps, none where no other step searches
+  for row in "caller's variables|git|--local-env-vars|128|fatal||" "forms of a name|python3|-I|1|fatal||" \
+    "file list|git|ls-files|128|fatal||HISTORY HIT" "text guess|grep|-I|2|fatal||src/owner.md:1" \
+    "NUL byte count|tr|-dc|1|fatal||src/owner.md:1" \
+    "tracked search, failing status|git|grep|128|fatal||HISTORY HIT" \
+    "tracked search, error line with the no-match status|git|grep|1|error||HISTORY HIT" \
+    "list of links|git|-s|128|fatal||src/owner.md:1" "text of a link|readlink|--|1|fatal||src/owner.md:1" \
+    "link search|grep|-H|2|fatal||src/owner.md:1" \
+    "directory search|grep|-n|2|fatal|${repo}/src|" "public name filter|grep|-q|2|fatal||HISTORY HIT" \
+    "allow marker filter|grep|-v|2|fatal||src/owner.md:1" "history search|git|log|128|fatal||src/owner.md:1"; do
+    IFS='|' read -r step tool word code level target named <<<"${row}"
     real="$(command -v "${tool}")"
     set_failing_tool "${tool}" "${real}" "${word}" "${code}" "${level}: made-up read failure"
     run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
     rm -- "${BATS_TEST_TMPDIR}/bin/${tool}"
     [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"GATE RESULT"* \
-      && "${output}" != *"ALL CLEAN"* && "${output}" != *"${USER}"* ]] \
+      && "${output}" != *"ALL CLEAN"* && "${output}" != *"PASS"* && "${output}" != *"${USER}"* && "${output}" == *"${named}"* ]] \
       || { echo "${step}: status ${status}"; echo "${output}"; return 1; }
   done
 }
 
-@test "tracked mode: a deleted file, a dangling link and a submodule folder hold nothing to read, the scan stays clean" {
+@test "tracked mode: a deleted entry, a dangling link and a submodule folder are no read error, the scan stays clean" {
   command -v git >/dev/null 2>&1 || skip "git not found"
   local repo="${WORK}/nothing-to-read-repo"
   create_repo "${repo}"
   printf 'port = 16145\n' | tee "${repo}/kept.conf" >"${repo}/deleted.conf"
   ln -s nowhere "${repo}/dangling"
-  git -C "${repo}" add kept.conf deleted.conf dangling
+  mkdir "${repo}/gone" "${repo}/taken"
+  ln -s nowhere "${repo}/gone/entry"
+  ln -s nowhere "${repo}/taken/entry"
+  git -C "${repo}" add kept.conf deleted.conf dangling gone taken
   git -C "${repo}" commit -qm "add files"
   mkdir "${repo}/module"
   git -C "${repo}" update-index --add --cacheinfo "160000,$(git -C "${repo}" rev-parse HEAD),module"
-  mv "${repo}/deleted.conf" "${WORK}/deleted.conf"
+  mv "${repo}/deleted.conf" "${repo}/gone" "${repo}/taken" "${WORK}"
+  : >"${repo}/taken" # a file where the folder was
   run bash "${repo}/scripts/pii-scan.sh"
   [[ "${status}" -eq 0 && "${output}" == *"ALL CLEAN"* ]] || { echo "status ${status}"; echo "${output}"; return 1; }
 }
@@ -455,6 +491,32 @@ require_ga_repo() {
   for line in "check 1/2: worktree-clean" "worktree-clean: PASS" "check 2/2: history-clean" "history-clean: PASS" "ALL CLEAN"; do
     [[ "${output}" == *"${line}"* ]] || { echo "missing: ${line}"; echo "${output}"; return 1; }
   done
+}
+
+@test "tracked mode: every kind of tracked entry is searched, in the files and in the history, and a hit prints path and line only" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/kinds-repo" text found
+  create_repo "${repo}"
+  ln -s "${HOME}/logs" "${repo}/home"
+  ln -s "../${USER}/docs" "${repo}/owner"
+  ln -s "/srv/$(fake_sk_token)" "${repo}/token"
+  ln -s /srv/docs "${repo}/neutral"
+  ln -s /srv/docs "${repo}/plain"
+  ln -s /srv/docs "${repo}/moved"
+  printf 'port = 16145\n' >"${repo}/replaced"
+  git -C "${repo}" add home owner token neutral plain moved replaced
+  git -C "${repo}" commit -qm "add entries"
+  mv "${repo}/plain" "${repo}/moved" "${repo}/replaced" "${WORK}"
+  printf '%s/logs' "${HOME}" >"${repo}/plain" # what a checkout without links writes
+  ln -s "${HOME}/logs" "${repo}/moved"
+  ln -s "${HOME}/logs" "${repo}/replaced"
+  run bash "${repo}/scripts/pii-scan.sh"
+  for text in "${HOME}" "${USER}" "$(fake_body 32 Q)"; do
+    [[ "${output}" != *"${text}"* ]] || { echo "text of a hit was printed"; return 1; }
+  done
+  found="$(grep -x -E '[a-z]+:[0-9]+' <<<"${output}" | sort)"
+  [[ "${status}" -eq 5 && "${found}" == $'home:1\nmoved:1\nowner:1\nplain:1\nreplaced:1\ntoken:1' ]] \
+    || { echo "status ${status}"; echo "${output}"; return 1; }
 }
 
 @test "tracked mode: a UTF-8 locale hides no hit on a line with an invalid byte or an attached non-ASCII letter" {
