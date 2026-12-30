@@ -336,7 +336,7 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
 
 @test "unread input: a tool that fails at any step ends the scan with exit 2 and no clean result, and what the other steps found is named" {
   command -v git >/dev/null 2>&1 || skip "git not found"
-  local repo="${WORK}/failing-repo" row step tool word code level target named real
+  local repo="${WORK}/failing-repo" row step tool word code level target named passed real
   # The forms of a name are read only for one that is not ASCII
   HOME="/Users/ga-fixture-$(printf 'cafe\314\201')"
   export HOME
@@ -349,6 +349,7 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
   git -C "${repo}" commit -qm "add owner"
   # row = step | tool | word of the failing call | its exit status | first word of its message | scan argument, none =
   #   the full tracked scan | text of a finding of the other steps, none where no other step searches
+  #   | the one PASS line, of a check that ends before the failing step
   for row in "caller's variables|git|--local-env-vars|128|fatal||" "forms of a name|python3|-I|1|fatal||" \
     "file list|git|ls-files|128|fatal||HISTORY HIT" "text guess|grep|-I|2|fatal||src/owner.md:1" \
     "NUL byte count|tr|-dc|1|fatal||src/owner.md:1" \
@@ -357,14 +358,17 @@ fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
     "list of links|git|-s|128|fatal||src/owner.md:1" "text of a link|readlink|--|1|fatal||src/owner.md:1" \
     "link search|grep|-H|2|fatal||src/owner.md:1" \
     "directory search|grep|-n|2|fatal|${repo}/src|" "public name filter|grep|-q|2|fatal||HISTORY HIT" \
-    "allow marker filter|grep|-v|2|fatal||src/owner.md:1" "history search|git|log|128|fatal||src/owner.md:1"; do
-    IFS='|' read -r step tool word code level target named <<<"${row}"
+    "allow marker filter|grep|-v|2|fatal||src/owner.md:1" "history search|git|log|128|fatal||src/owner.md:1" \
+    "history search, clean tree|git|log|128|fatal||history-clean: UNDECIDED|[pii-scan] worktree-clean: PASS"; do
+    IFS='|' read -r step tool word code level target named passed <<<"${row}"
+    [[ "${step}" != *"clean tree" ]] || printf 'port = 16145\n' >"${repo}/src/owner.md"
     real="$(command -v "${tool}")"
     set_failing_tool "${tool}" "${real}" "${word}" "${code}" "${level}: made-up read failure"
     run bash "${repo}/scripts/pii-scan.sh" ${target:+"${target}"}
     rm -- "${BATS_TEST_TMPDIR}/bin/${tool}"
     [[ "${status}" -eq 2 && "${output}" == *"nothing counts as clean"* && "${output}" != *"GATE RESULT"* \
-      && "${output}" != *"ALL CLEAN"* && "${output}" != *"PASS"* && "${output}" != *"${USER}"* && "${output}" == *"${named}"* ]] \
+      && "${output}" != *"ALL CLEAN"* && "$(grep -o '.*PASS' <<<"${output}")" == "${passed}" \
+      && "${output}" != *"${USER}"* && "${output}" == *"${named}"* ]] \
       || { echo "${step}: status ${status}"; echo "${output}"; return 1; }
   done
 }
@@ -489,7 +493,7 @@ require_ga_repo() {
   done
 }
 
-@test "tracked mode: every kind of tracked entry is searched, in the files and in the history, and a hit prints path and line only" {
+@test "tracked mode: a hit in a tracked entry is found in the files and in the history, and prints path and line only" {
   command -v git >/dev/null 2>&1 || skip "git not found"
   local repo="${WORK}/kinds-repo" text found
   create_repo "${repo}"
