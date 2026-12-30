@@ -4,9 +4,10 @@
 #
 # Pins the detection itself plus the five exemptions that keep it off compliant work: the
 # code-task_type restriction of the files: leg (a review row lists paths it READ), the shared
-# tool-artifact shape, the companion test file, the disclosure-gated standing-rule carve-out
-# (closed vocabulary AND the path named — a blanket sentence exempts nothing), and the closed
-# hand-off location set. A declaration with no path list is skipped, never compared word by word.
+# tool-artifact shape (a claimed path only, never the agent's own write), the companion test file,
+# the disclosure-gated standing-rule carve-out (closed vocabulary AND the path named — a blanket
+# sentence exempts nothing), and the closed hand-off location set. A declaration with no path list
+# is skipped, never compared word by word.
 #
 # Isolation: the sibling recorder harness verbatim — HOME sandboxed, dual-write stubbed by a PATH
 # python3 shim, spooled envelope as the assertion surface. No live-install path is referenced.
@@ -45,7 +46,10 @@ setup() {
     printf '%s\n' "exec \"${REAL_PY3}\" \"\$@\""
   } >"${SHIM_DIR}/python3"
   chmod +x "${SHIM_DIR}/python3"
+  write_payload
+}
 
+write_payload() {
   jq -nc --arg aid "${AGENT_ID}" --arg agent "${AGENT_TYPE}" --arg sess "${SESSION_ID}" '{
     hook_event_name: "SubagentStop",
     agent_type: $agent,
@@ -149,11 +153,12 @@ spooled_field() {
   refute_scope_excess || { echo "fired without a declaration" >&2; return 1; }
 }
 
-@test "companion test file + regenerated manifest → silent (artifact and test-sibling exemptions)" {
+@test "companion test file, and a manifest and an install-root file a tool made → silent (artifact and test-sibling exemptions)" {
   write_transcript '[SCOPE] files=hooks/a.sh · deliverable=fix · out=none' \
     "$(completion_block 'result: done' 'task_type: feature' 'metric_pass: true' 'confidence: high' \
-      'files: hooks/a.sh, hooks/test/a.bats, manifest.json' 'style_ref: hooks/a.sh' \
-      'summary: implementation with its test')"
+      "files: hooks/a.sh, hooks/test/a.bats, manifest.json, ${SANDBOX_HOME}/.glass-atrium/hooks/a.sh.map" \
+      'style_ref: hooks/a.sh' 'summary: implementation with its test')" \
+    '' $'hooks/a.sh\nhooks/test/a.bats'
   run_hook
   refute_scope_excess || { echo "false fire on compliant co-deliverables" >&2; return 1; }
 }
@@ -253,11 +258,16 @@ ${SANDBOX_HOME}/.claude/projects/proj/memory/progress-fix-a.md"
   refute_scope_excess || { echo "a hand-off file read as scope excess" >&2; return 1; }
 }
 
-@test "write outside the declaration to a settings file, a hook file or another working tree → scope-excess" {
-  local other="${SE_TMP}/other-tree" target
+@test "own write outside the declaration to a settings file, a hook file, a manifest, the install root or another working tree → scope-excess" {
+  local other="${SE_TMP}/other-tree" target n=0
   mkdir -p "${other}/.git" "${other}/src"
   for target in "${SANDBOX_HOME}/.claude/settings.json" "${SANDBOX_HOME}/.claude/hooks/guard.sh" \
-    "${SANDBOX_HOME}/.claude/projects/proj/memory/MEMORY.md" "${other}/src/a.ts"; do
+    "${SANDBOX_HOME}/.claude/projects/proj/memory/MEMORY.md" "${other}/src/a.ts" \
+    "${other}/manifest.json" "${SANDBOX_HOME}/.glass-atrium/hooks/guard.sh"; do
+    # An agent of its own per row: the write history of one transcript is read incrementally, never anew.
+    n=$((n + 1))
+    AGENT_ID="seaid${$}n${n}"
+    write_payload
     if ga_guard_path "${SPOOL_DIR}"; then rm -rf -- "${SPOOL_DIR:?}"; fi
     write_transcript '[SCOPE] files=hooks/a.sh · deliverable=fix · out=none' \
       "$(completion_block 'result: done' 'task_type: bug-fix' 'metric_pass: true' 'confidence: high' \

@@ -73,6 +73,9 @@
 # loader to every root and drop each root's own (hooks/test's database isolation among them).
 # The fifteenth and sixteenth pin the open-file preflight: stage 1 inherits a raised soft
 # limit, and a refused raise warns without becoming a stage verdict.
+#
+# The sandbox holds no scripts/ga-wait.sh, so the runner starts its stages directly there; the
+# scenarios of the heavy slot (18 to 21) write a stand-in for it (write_wait_stand_in).
 
 bats_require_minimum_version 1.5.0
 
@@ -115,13 +118,36 @@ write_stub() {
 # in the caller's scope, so a scenario goes on asserting against them after this returns.
 # Call it as `run_runner_expecting N || return 1` — the explicit `|| return 1` is what
 # gates the test, matching every other assertion here rather than leaning on set -e.
+# $1 = wanted status · $2.. = a command that starts the runner, none for a direct start
 run_runner_expecting() {
   local want="${1}"
-  run --separate-stderr env "PATH=${STUB_PATH}" "${RUNNER}"
+  shift
+  run --separate-stderr env "PATH=${STUB_PATH}" "$@" "${RUNNER}"
   [[ "${status}" -eq "${want}" ]] || {
     printf 'runner rc=%s (want %s) stderr:\n%s\n' "${status}" "${want}" "${stderr}" >&2
     return 1
   }
+}
+
+# Writes a stand-in for scripts/ga-wait.sh into the sandbox. It records each call, one line `slot` or `inside` and
+# the call's own words, and starts the command as the helper does: at once for a caller that stands in a slot, else
+# with the job count of a slot. STUB_WAIT_RC set = it ends with that status and starts nothing. STUB_WAIT_PASSES
+# set = it ends with that status after the command, whatever the command's own was.
+write_wait_stand_in() {
+  cat >"${SANDBOX}/scripts/ga-wait.sh" <<'STUB'
+#!/usr/bin/env bash
+place=slot
+[[ -z "${STUB_IN_SLOT:-}" ]] || place=inside
+printf '%s %s\n' "${place}" "$*" >>"${STUB_LOG_DIR}/wait.log"
+[[ -z "${STUB_WAIT_RC:-}" ]] || exit "${STUB_WAIT_RC}"
+while [[ "$1" != -- ]]; do shift; done
+shift
+[[ "${place}" == inside ]] || export STUB_IN_SLOT=1 GA_HEAVY_JOBS=2
+[[ -n "${STUB_WAIT_PASSES:-}" ]] || exec "$@"
+"$@"
+exit "${STUB_WAIT_PASSES}"
+STUB
+  chmod +x "${SANDBOX}/scripts/ga-wait.sh"
 }
 
 # Prints one TAB-separated field of the row a stage recorded, identifying the stage by a
@@ -259,6 +285,8 @@ fi
 if [[ -n "${STUB_BATS_FAIL_ROOT:-}" && "${*: -1}" == "${STUB_BATS_FAIL_ROOT}" ]]; then
   exit 3
 fi
+# Ends the runner itself, whose shell starts each call, in the middle of stage 1.
+[[ -z "${STUB_BATS_ENDS_RUNNER:-}" ]] || kill -TERM "${PPID}"
 exit "${STUB_BATS_RC:-0}"
 STUB
 
@@ -305,6 +333,8 @@ STUB
   # A suppression value inherited from the ambient shell would make the export
   # assertions pass without the runner exporting anything.
   unset PYTHONDONTWRITEBYTECODE
+  # a run in a heavy slot hands its job count to this suite as well
+  unset GA_HEAVY_JOBS
 }
 
 teardown() {
@@ -649,6 +679,7 @@ STUB
 }
 
 @test "(11b) a python3 below the tests' floor exits the reserved toolchain rc before stage 1, and names the version" {
+  write_wait_stand_in
   STUB_PYTHON_VERSION=3.9 STUB_PYTHON_FLOOR_RC=1 run_runner_expecting 17 || return 1
   [[ "${stderr}" == *"toolchain precondition FAILED (rc 17)"*"need Python 3.11 or newer and python3 ("*") is 3.9"* ]] || {
     printf 'no named version clause on stderr:\n%s\n' "${stderr}" >&2
@@ -656,6 +687,10 @@ STUB
   }
   [[ ! -e "${STUB_LOG_DIR}/bats-args.log" && ! -e "${STUB_LOG_DIR}/python3-args.log" ]] || {
     printf 'a stage ran before the version probe refused\n' >&2
+    return 1
+  }
+  [[ ! -e "${STUB_LOG_DIR}/wait.log" ]] || {
+    printf 'the runner asked for a heavy slot before the version probe refused\n' >&2
     return 1
   }
 }
@@ -789,6 +824,131 @@ STUB
   grep -qx 256 "${STUB_LOG_DIR}/bats-nofile.log" || {
     printf 'stage 1 did not run at the inherited 256; recorded:\n' >&2
     cat -- "${STUB_LOG_DIR}/bats-nofile.log" >&2 || true
+    return 1
+  }
+}
+
+@test "(17) stage 1 runs with the job count handed over in GA_HEAVY_JOBS, and with the host's core count when none or a broken one is" {
+  write_stub sysctl <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *hw.ncpu* ]] || exit 1
+echo 7
+STUB
+  local row name handed want warns seen
+  local rows=("fewer than the cores|3|3|0" "more than the cores|12|12|0" "none|-|7|0" "empty||7|0"
+    "zero|0|7|1" "negative|-2|7|1" "a word|all|7|1" "a fraction|2.5|7|1" "a second argument|3 --version|7|1")
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name handed want warns <<<"${row}"
+    unset GA_HEAVY_JOBS
+    [[ "${handed}" == - ]] || export GA_HEAVY_JOBS="${handed}"
+    : >"${STUB_LOG_DIR}/bats-args.log"
+    run_runner_expecting 0 || {
+      echo "${name}"
+      return 1
+    }
+    # one distinct value over the calls of all four roots
+    seen="$(sed -n 's/^--jobs \(.*\) --no-parallelize-within-files .*/\1/p' "${STUB_LOG_DIR}/bats-args.log" | sort | uniq -c | tr -s ' ')"
+    [[ "${seen}" == " 4 ${want}" ]] || {
+      echo "${name}: calls and job count${seen} (want 4 ${want})"
+      return 1
+    }
+    seen="$(grep -c 'WARN.*GA_HEAVY_JOBS' <<<"${stderr}" || true)"
+    [[ "${seen}" == "${warns}" ]] || {
+      echo "${name}: ${seen} WARN lines (want ${warns}): ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "(18) a run waits for one heavy slot, and a run that stands in one takes no second" {
+  write_wait_stand_in
+  local want seen
+  # the helper's calls, in order: a start from outside, then one from inside a slot
+  for want in slot slot,inside; do
+    : >"${STUB_LOG_DIR}/wait.log"
+    : >"${STUB_LOG_DIR}/bats-args.log"
+    if [[ "${want}" == slot ]]; then
+      run_runner_expecting 0 || return 1
+    else
+      run_runner_expecting 0 "${SANDBOX}/scripts/ga-wait.sh" run heavy -- || return 1
+    fi
+    seen="$(cut -d' ' -f1 "${STUB_LOG_DIR}/wait.log" | paste -sd, -)"
+    [[ "${seen}" == "${want}" ]] || {
+      echo "calls of the helper: ${seen} (want ${want})"
+      return 1
+    }
+    # the runner's own call: for heavy, with a longest wait of its own
+    grep -qE '^(slot|inside) run --max-wait [0-9]+ heavy -- ' "${STUB_LOG_DIR}/wait.log" || {
+      echo "${want}: $(cat "${STUB_LOG_DIR}/wait.log")"
+      return 1
+    }
+    # each of the four roots once, with the job count of the one slot
+    [[ "$(grep -c '^--jobs 2 ' "${STUB_LOG_DIR}/bats-args.log" || true)" -eq 4 ]] || {
+      echo "${want}: stage 1 calls: $(cat "${STUB_LOG_DIR}/bats-args.log")"
+      return 1
+    }
+  done
+}
+
+@test "(19) a helper that starts nothing ends the run on the reserved rc, whatever its own status, and no stage runs" {
+  write_wait_stand_in
+  local rc
+  # a status of its own, one that a red suite has too, and that of a green one
+  for rc in 75 1 0; do
+    STUB_WAIT_RC="${rc}" run_runner_expecting 17 || {
+      echo "helper status ${rc}"
+      return 1
+    }
+    [[ "${stderr}" == *"no heavy slot (ga-wait.sh exit ${rc}, rc 17)"*"NOT a red suite"* ]] || {
+      echo "helper status ${rc}: no line that names it: ${stderr}"
+      return 1
+    }
+    [[ ! -e "${STUB_LOG_DIR}/bats-args.log" && ! -e "${STUB_LOG_DIR}/python3-args.log" ]] || {
+      echo "helper status ${rc}: a stage ran"
+      return 1
+    }
+  done
+}
+
+@test "(20) the rc of a run in the slot is the stages' own, one that equals a status of the helper included" {
+  write_wait_stand_in
+  local rc
+  for rc in 75 1 0; do
+    STUB_BATS_RC="${rc}" run_runner_expecting "${rc}" || return 1
+    [[ "${stderr}" != *"no heavy slot"* ]] || {
+      echo "stage rc ${rc} read as a missing slot: ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "(20b) a run in the slot whose own final rc is missing or not the one passed on ends on the reserved rc" {
+  write_wait_stand_in
+  local row name stage_rc is_cut passed left
+  # name | rc of stage 1 | 1 = ended in stage 1 | status the helper passes on | rc the run left
+  local rows=("a red run passed on as green|1||0|1" "a green run passed on as red|0||1|0" "a run cut short|0|1|0|none")
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name stage_rc is_cut passed left <<<"${row}"
+    STUB_BATS_RC="${stage_rc}" STUB_BATS_ENDS_RUNNER="${is_cut}" STUB_WAIT_PASSES="${passed}" \
+      run_runner_expecting 17 || {
+      echo "${name}"
+      return 1
+    }
+    [[ "${stderr}" == *"left rc ${left}, ga-wait.sh passed on ${passed} (rc 17)"*"no verdict"* ]] || {
+      echo "${name}: no line that names both: ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "(21) without the helper the stages start directly and one line says so" {
+  run_runner_expecting 0 || return 1
+  [[ "$(grep -c 'WARN.*ga-wait.sh.*without a heavy slot' <<<"${stderr}" || true)" -eq 1 ]] || {
+    echo "want one line on the missing helper: ${stderr}"
+    return 1
+  }
+  [[ "$(wc -l <"${STUB_LOG_DIR}/bats-args.log" | tr -d ' ')" -eq 4 ]] || {
+    echo "stage 1 did not run on all four roots"
     return 1
   }
 }

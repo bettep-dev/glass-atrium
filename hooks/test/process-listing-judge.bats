@@ -558,6 +558,13 @@ assert_judged() {
   assert_judged "" "deep, no such program@@${open}${close}"
 }
 
+@test "a chain of starters longer than the judge can follow is refused, whatever stands at its end or behind it" {
+  local chain="" i
+  for ((i = 0; i < 600; i++)); do chain+='sudo '; done
+  assert_judged unreadable-listing "a dump at its end@@${chain}echo \$DEPLOY_TOKEN" \
+    "a dump behind it@@${chain}ls && echo \$DEPLOY_TOKEN" "no such program@@${chain}ls"
+}
+
 # Spellings the judge does not read. A row that starts to be refused moves to the table of its row above.
 @test "known open spellings pass" {
   local rows=(

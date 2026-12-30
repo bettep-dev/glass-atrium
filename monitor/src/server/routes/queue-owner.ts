@@ -3,6 +3,7 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
+import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
 import { QueueRequestError } from "../queue/errors.js";
@@ -18,6 +19,7 @@ import {
   heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
+  lineRaiseBodySchema,
   messageBodySchema,
   ownerListQuerySchema,
   ownerOrdersQuerySchema,
@@ -26,6 +28,7 @@ import {
   replyBodySchema,
   sendOnBodySchema,
 } from "../queue/schemas.js";
+import { WaitingLineProvider, getWaitScriptPath } from "../queue/waiting-line.js";
 import { getAdmittedDevice } from "../remote/gate.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
@@ -41,7 +44,7 @@ const IMAGE_SERVE_HEADERS = {
   "content-security-policy": "default-src 'none'; sandbox",
   "cache-control": "private, max-age=31536000, immutable",
 } as const;
-// a captured line or a waiting call may hold a real secret → no cache on the Mac, the phone or between them keeps a copy
+// a captured line or a held call may hold a real secret, the machine's waiting line a client's folder name → no cache on the Mac, the phone or between them keeps a copy
 const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
@@ -54,6 +57,10 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
+  // one for both routes → a raise drops the answer the read keeps
+  const line = new WaitingLineProvider(getWaitScriptPath(resolveAtriumRoot()));
+  registerLineRoute(app, line);
+  registerLineRaiseRoute(app, line);
   registerRelayRoutes(app);
   registerAnswerRoutes(app);
   registerSessionRoutes(app);
@@ -154,6 +161,39 @@ function registerOrderHistoryRoute(app: FastifyInstance): void {
       work: (query) => getOwnerOrders(query),
     }),
   );
+}
+
+function registerLineRoute(app: FastifyInstance, provider: WaitingLineProvider): void {
+  app.get("/api/queue/owner/line", async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/line",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: () => provider.getLineOrThrow(),
+    });
+  });
+}
+
+// The page origin and the refusal of agent commands (hooks/block-owner-impersonation.sh) keep out a session that keeps to the rules, not a local program that forges the page
+function registerLineRaiseRoute(app: FastifyInstance, provider: WaitingLineProvider): void {
+  app.post("/api/queue/owner/line/raise", OWNER_ROUTE_OPTIONS, async (request, reply) => {
+    // set before the body check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/line/raise",
+      schema: lineRaiseBodySchema,
+      input: request.body,
+      work: async (target) => {
+        const signal = getPageOriginSignalOrThrow(request);
+        // a refused or failed raise leaves a row too, which names the signal alone
+        setAuditTarget(request, { signal });
+        setAuditTarget(request, { ...(await provider.putRaise(target)), signal });
+        return { ok: true };
+      },
+    });
+  });
 }
 
 function registerRelayRoutes(app: FastifyInstance): void {

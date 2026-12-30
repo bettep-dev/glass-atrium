@@ -46,11 +46,12 @@ seed_transcript() {
   done
 }
 
-# Fire the hook for one edit target. $2 (optional) = PLAN_FILE path.
+# Fire the hook for one edit target. $2 (optional) = PLAN_FILE path, $3 (optional) = the parent's transcript path.
 run_hook() {
   local fp="${1}" plan="${2:-}" input
-  input="$(jq -n --arg sid "${SID}" --arg aid "${AID}" --arg fp "${fp}" \
-    '{session_id: $sid, agent_id: $aid, tool_input: {file_path: $fp}}')"
+  input="$(jq -n --arg sid "${SID}" --arg aid "${AID}" --arg fp "${fp}" --arg t "${3:-}" \
+    '{session_id: $sid, agent_id: $aid, tool_input: {file_path: $fp}}
+     + (if $t == "" then {} else {transcript_path: $t} end)')"
   run env -u PLAN_FILE \
     HOME="${WORK}" GA_DATA_ROOT="${WORK}/.glass-atrium" \
     ATRIUM_MONITOR_PORT=16145 \
@@ -95,6 +96,28 @@ run_hook() {
   run_hook "/repo/hooks/other.sh"
   [[ "${output}" == *SCOPE-070* ]] \
     || { echo "self-nullified by child declaration: ${output}" >&2; return 1; }
+}
+
+# Each row: name | the profile folder that holds the session | whether the payload names the parent's transcript
+@test "the declaration is found in whichever profile folder holds the session" {
+  local row name profile parent project i=0
+  local rows=(
+    "a profile folder beside ~/.claude|.claude-second|no"
+    "a folder of any name, by the parent's transcript|profiles/second|yes"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name profile parent <<<"${row}"
+    i=$((i + 1))
+    AID="agent-profile-${i}"
+    project="${WORK}/${profile}/projects/p1"
+    TPATH="${project}/${SID}/subagents/agent-${AID}.jsonl"
+    mkdir -p "${TPATH%/*}"
+    seed_transcript '[SCOPE] files=hooks/a.sh'
+    [[ "${parent}" == yes ]] && parent="${project}/${SID}.jsonl" || parent=""
+    run_hook "/repo/hooks/other.sh" "" "${parent}"
+    [[ "${status}" -eq 0 && "${output}" == *scope-decl* ]] \
+      || { echo "${name}: status ${status}, no scope-decl advisory: ${output}"; return 1; }
+  done
 }
 
 @test "declaration is cached per agent_id; bypass env forces a re-resolve" {

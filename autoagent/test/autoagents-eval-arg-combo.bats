@@ -4,9 +4,9 @@
 # Write-less, so the /tmp settings-injection vector is absent. These rows run the script against a
 # claude that records what it was started with, so a change of the call or of its cwd fails here.
 #
-# Hermetic: a per-test fake HOME supplies the agents dir, the path guard and the preflight and
-# config stubs; the recording claude answers PASS. No real CLI, auth or spend: the probe against
-# a real CLI stays a manual procedure. The script's own daily log stays in /tmp.
+# Hermetic: a per-test fake HOME supplies the agents dir, the shared libraries, a preflight stub
+# and the data root the run log lands below; the recording claude answers PASS. No real CLI, auth
+# or spend: the probe against a real CLI stays a manual procedure.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` is exempt under macOS bash 3.2.57 and DOES gate from bash
@@ -28,11 +28,9 @@ setup() {
   FAKE_HOME="${BATS_TEST_TMPDIR}/home"
   AGENTS="${FAKE_HOME}/.claude/agents"
   mkdir -p "${AGENTS}" "${FAKE_HOME}/.glass-atrium/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/path-guard.sh" "${GA}/scripts/lib/atrium-config.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/"
   printf '%s\n' 'llm_preflight() { echo "stub preflight ok"; }' \
     >"${FAKE_HOME}/.glass-atrium/scripts/llm-preflight.sh"
-  printf '%s\n' 'atrium_resolve_worker_model() { printf "stub-model"; }' \
-    >"${FAKE_HOME}/.glass-atrium/scripts/lib/atrium-config.sh"
   ARGV_LOG="${BATS_TEST_TMPDIR}/claude-argv"
   CWD_LOG="${BATS_TEST_TMPDIR}/claude-cwd"
   # the recording claude: each argument ended by U+001E (the prompt holds line breaks), then the

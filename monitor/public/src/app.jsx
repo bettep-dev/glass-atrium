@@ -1,8 +1,8 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
-  Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
-  getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
-  setShellBridge,
+  Badge, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK,
+  TONE_GLYPH, getBadgeCount, getDisplayTimezone, getPhoneViewport, installOwnerFetch, installRemoteFetch,
+  isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
 import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
@@ -317,8 +317,6 @@ function setViewport() {
 	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
-// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included · leaving drops unsaved input
-const DESTRUCTIVE_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
 const REMOTE_ACT_COPY = {
 	logout: { label: "Sign out", busy: "Signing out…", failed: "Sign out failed — try again" },
 	off: { label: "Turn off remote access", busy: "Turning off…", failed: "Turn off failed — try again" },
@@ -383,7 +381,7 @@ function RemoteBanner() {
 			)}
 			<span className="flex-1" />
 			{["logout", "off"].map((name) => (
-				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_STYLE : undefined}
+				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_OUTLINE_STYLE : undefined}
 					aria-busy={act.pending === name || undefined} onClick={() => onAct(name)}>
 					{act.pending === name ? REMOTE_ACT_COPY[name].busy : REMOTE_ACT_COPY[name].label}
 				</button>
@@ -451,7 +449,7 @@ function useCloseWarning(isHeld) {
  * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
  * answer or for a clean save, and closing the tab asks through the browser.
  * @param onMove - carries out a move that needs no answer, or got one
- * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · `requestMove`
+ * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `hasUnsaved` · `isAsking` · `requestMove`
  * · the two answers, `stay` also being how a screen calls the move off itself
  */
 function useLeaveGuard(active, onMove) {
@@ -481,20 +479,14 @@ function useLeaveGuard(active, onMove) {
 
 	useCloseWarning(hasUnsaved);
 
-	return { setUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
+	return { setUnsaved, hasUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
 }
 
 function LeaveQuestion({ screenLabel, onStay, onLeave }) {
-	const footer = (
-		<>
-			<button type="button" className="btn ghost sm" onClick={onStay}>Keep editing</button>
-			<button type="button" className="btn sm" style={DESTRUCTIVE_STYLE} onClick={onLeave}>Leave without saving</button>
-		</>
-	);
 	return (
-		<DetailSurface open variant="confirm" suppressOutsideClose onClose={onStay} title="Leave without saving?" footer={footer}>
+		<ConfirmDialog title="Leave without saving?" cancelLabel="Keep editing" commit={{ label: "Leave without saving" }} isDestructive onCommit={onLeave} onCancel={onStay}>
 			<p className="text-dim">{`${screenLabel} holds changes that are not saved. Leaving the screen drops them.`}</p>
-		</DetailSurface>
+		</ConfirmDialog>
 	);
 }
 
@@ -509,8 +501,8 @@ function App() {
 	const [kpiState, setKpiState] = useS(HARNESS_STORE_INITIAL);
 	const [liveState, setLiveState] = useS(HARNESS_STORE_INITIAL);
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
-	// Effective display tz; the page keys on it. Key change → remount → memoized time strings re-render in the
-	// arrived zone; unchanged zone → no remount. An absent or invalid zone on the health read keeps the default.
+	// The page's key. A zone that arrives → new key → remount → memoized time strings re-render in it; unchanged zone → no
+	// remount. A remount drops unsaved input → a screen that holds some keeps its key, so the key may lag the effective zone.
 	const [displayTimezone, setShellTimezone] = useS(() => getDisplayTimezone());
 	const [hookState, setHookState] = useS(HARNESS_STORE_INITIAL);
 	const [hookFailState, setHookFailState] = useS(HARNESS_STORE_INITIAL);
@@ -529,6 +521,11 @@ function App() {
 		if (curScreen !== id) window.history.replaceState(null, "", `#${id}`);
 	};
 	const leaveGuard = useLeaveGuard(active, moveTo);
+	// for the poll, whose answer lands outside any render
+	const hasUnsavedRef = useR(false);
+	useE(() => {
+		hasUnsavedRef.current = leaveGuard.hasUnsaved;
+	}, [leaveGuard.hasUnsaved]);
 
 	// hash → state (back/forward, manual edits, deep links); re-bound each render → it reads the guard of the screen on view
 	useE(() => {
@@ -563,8 +560,10 @@ function App() {
 				// the zone is set in the batch that stores its read → the page re-keys in the commit that first shows
 				// that read, never one commit later, over a page that had already drawn
 				if (settled.healthState.status === "fulfilled") {
+					const heldZone = getDisplayTimezone();
 					setDisplayTimezone(settled.healthState.value?.timezone);
-					setShellTimezone(getDisplayTimezone());
+					// only the read that brings the zone → a screen that kept its key is not remounted by a later read either
+					if (getDisplayTimezone() !== heldZone && !hasUnsavedRef.current) setShellTimezone(getDisplayTimezone());
 				}
 				setKpiState((prev) => toStoreState(settled.kpiState, prev));
 				setHealthState((prev) => toStoreState(settled.healthState, prev));

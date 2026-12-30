@@ -20,6 +20,7 @@ import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
+const LINE_SRC = resolve(__dirname, "../public/src/screens/queue-line.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
 const realUiModule = (await loadScreenModule(UI_SRC)) as { UI: Record<string, unknown>; React: { createElement: (t: unknown, p: unknown) => unknown } };
 const realUi = realUiModule.UI;
@@ -56,7 +57,7 @@ type Busy = Map<number, { isBusy: boolean; error: string | null }>;
 const screen = (await loadScreenModule(QUEUE_SRC, {
   URLSearchParams,
   window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
-})) as ScreenModule;
+}, [LINE_SRC])) as ScreenModule;
 // vm-realm values → this realm's prototypes, so deepEqual compares content
 const getPlain = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 // the page's busy state (queue.busy) with one item's act refused
@@ -626,7 +627,7 @@ describe("automatic resume record", () => {
 });
 
 describe("the page's tick", () => {
-  test("reads the list, the sessions, the count, the thread and both Done reads", async () => {
+  test("reads the list, the sessions, the count, the thread, both Done reads and the waiting line", async () => {
     const reads: string[] = [];
     const read = (name: string, answer: unknown = undefined) => async () => { reads.push(name); return answer; };
     const isGood = await (screen.getPageReadQ as (deps: unknown) => Promise<boolean>)({
@@ -635,10 +636,11 @@ describe("the page's tick", () => {
       orders: { reread: read("thread") },
       done: { reread: read("done items") },
       relays: { reread: read("done relays") },
+      line: { read: read("waiting line") },
       onReadQueueCount: read("count"),
       setStatus: () => undefined,
     });
-    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread"]]);
+    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread", "waiting line"]]);
   });
 });
 

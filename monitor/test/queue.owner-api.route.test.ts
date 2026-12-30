@@ -1,10 +1,10 @@
-// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove, send to another session.
+// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove, send to another session, raise of a waiting call.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.owner-api.route.test.ts
 
 import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -59,7 +59,7 @@ after(async () => {
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await prisma.queueImage.deleteMany({ where: { id: { in: trackedImageIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
-  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send", "queue-item.remove", "queue-item.send-on"] }, eventTs: { gte: suiteStart } } });
+  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send", "queue-item.remove", "queue-item.send-on", "queue-line.raise"] }, eventTs: { gte: suiteStart } } });
   await unlockQueueRows();
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
@@ -273,6 +273,7 @@ describe("request validation", () => {
       { route: `GET /api/queue/owner/resumes?${key}=1`, body: undefined },
       { route: `GET /api/queue/owner/orders?kind=item&${key}=1`, body: undefined },
       { route: `GET /api/queue/owner/sessions?${key}=1`, body: undefined },
+      { route: `GET /api/queue/owner/line?${key}=1`, body: undefined },
       { route: `POST /api/queue/owner/items/${itemId}/redact`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/answer`, body: { code: "R1" } },
       { route: `POST /api/queue/owner/items/${itemId}/reply`, body: { text: "Hold it." } },
@@ -281,6 +282,7 @@ describe("request validation", () => {
       { route: `POST /api/queue/owner/items/${itemId}/resend`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/remove`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/send-on`, body: { sessionId: randomUUID() } },
+      { route: "POST /api/queue/owner/line/raise", body: { lock: "heavy", project: "harbor", since: "2026-12-29T05:10:00Z" } },
       { route: "POST /api/queue/owner/messages/send", body: { sessionIds: [randomUUID()], text: "Rebase onto main." } },
       { route: `POST /api/queue/owner/images?name=shot.png&${key}=1`, body: {} },
       { route: `GET /api/queue/owner/images/${randomUUID()}?${key}=1`, body: undefined },
@@ -1467,6 +1469,51 @@ describe("send to another session", () => {
         kind,
       );
     }
+  });
+});
+
+describe("raise of a waiting call", () => {
+  const SINCE = "2026-12-29T05:10:00Z";
+  const former = { ATRIUM_ROOT: process.env.ATRIUM_ROOT, HOME: process.env.HOME };
+  let audited: FastifyInstance;
+
+  // an install whose script lists one waiting call, and a home folder with an empty line → the machine's own line is neither read nor written
+  before(async () => {
+    const root = path.join(fixtureRoot, "raise-install");
+    const home = path.join(fixtureRoot, "raise-home");
+    const scriptPath = path.join(root, "scripts", "ga-wait.sh");
+    mkdirSync(path.dirname(scriptPath), { recursive: true });
+    mkdirSync(path.join(home, ".glass-atrium", "data", "ga-waiting-line", "entries"), { recursive: true });
+    const record = `state=waiting\nlock=heavy\nplace=1\nraised=0\nentry=0000000007-811\nproject=harbor\nsince=${SINCE}\nprocess=811\nstart=Tue_Dec_29_14:10:00_2026`;
+    writeFileSync(scriptPath, `#!/bin/sh\ncat <<'LISTING'\n${record}\n\nLISTING\n`);
+    chmodSync(scriptPath, 0o755);
+    Object.assign(process.env, { ATRIUM_ROOT: root, HOME: home });
+    audited = await buildApp(true);
+  });
+  after(async () => {
+    await audited.close();
+    for (const [name, value] of Object.entries(former)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  test("leaves one audit row with its lock, its entry and the page signal; a refused one leaves a row with the signal alone", async () => {
+    const url = "/api/queue/owner/line/raise";
+    const statuses: number[] = [];
+    for (const since of [SINCE, "2026-12-29T05:11:00Z"]) {
+      const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN }, payload: { lock: "heavy", project: "harbor", since } });
+      statuses.push(response.statusCode);
+    }
+    assert.deepEqual(statuses, [200, 409]);
+
+    const where = { actionKind: "queue-line.raise", eventTs: { gte: suiteStart } };
+    await getLandedAuditRows({ ...where, resultCode: { in: ["success", "blocked"] } }, 2);
+    const rows = await getPrisma().auditLog.findMany({ where, orderBy: { id: "asc" } });
+    assert.deepEqual(rows.map(({ actor, targetTable, resultCode, payload }) => [actor, targetTable, resultCode, payload]), [
+      ["monitor-web", "queue-line", "success", { method: "POST", route: url, status_code: 200, change: { lock: "heavy", entry: "0000000007-811", signal: "fetch_metadata" } }],
+      ["monitor-web", "queue-line", "blocked", { method: "POST", route: url, status_code: 409, change: { signal: "fetch_metadata" } }],
+    ]);
   });
 });
 

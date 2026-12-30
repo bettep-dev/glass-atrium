@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { PROMPT_LIMIT } from "./permission-prompts.js";
 import { SECRET_REQUEST_LIMIT } from "./scan-approvals.js";
+import { LINE_NAME_MAX } from "./waiting-line.js";
 
 const MAX_PID = 2_147_483_647;
 const MAX_PATH_LENGTH = 4096;
@@ -213,6 +214,12 @@ export const replyBodySchema = z.strictObject({ text: requiredText(MAX_TEXT), at
 
 // The one receiving session and nothing else → no request supplies a text, a reason, an answer or a second receiver
 export const sendOnBodySchema = z.strictObject({ sessionId });
+
+// A lock's or a project's name as the page shows it
+const lineName = z.string().min(1).max(LINE_NAME_MAX);
+
+/** The waiting call the owner moves to the front, by what the page shows of it: compared with the script's listing, never part of a path or a command. */
+export const lineRaiseBodySchema = z.strictObject({ lock: lineName, project: lineName.nullable(), since: z.iso.datetime() });
 
 // Query strings arrive as text → numbers coerced, then bounded
 export const ownerListQuerySchema = z.strictObject({
