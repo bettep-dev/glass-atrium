@@ -193,22 +193,17 @@ stop_driver() {
   kill -KILL "$1" 2>/dev/null || true
 }
 
-delete_dir() {
-  local dir="$1"
-  # shellcheck disable=SC2310  # a refused path is a skip, not an error
-  if ga_guard_path "${dir}"; then rm -rf -- "${dir:?}"; fi
-}
-
 cleanup() {
-  local code=$? pid
+  local code=$? target="${RUN_DIR}" pid
   # a second signal never cuts the clean-up short
   trap '' HUP INT TERM
   for pid in $(jobs -p); do
     stop_driver "${pid}"
   done
-  if [[ -n "${RUN_DIR}" ]]; then
-    if ((code == 0)); then delete_dir "${RUN_DIR}/work"; else delete_dir "${RUN_DIR}"; fi
-  fi
+  # a saved picture stays, with the folder it lies in
+  if ((code == 0)); then target="${RUN_DIR:?}/work"; fi
+  # shellcheck disable=SC2310  # a refused path is a skip, not an error
+  if ga_guard_path "${target}"; then rm -rf -- "${target:?}"; fi
   exit "${code}"
 }
 
@@ -225,8 +220,29 @@ run_driver() {
   wait "$!"
 }
 
+# Args: $1=page, $2=width, $3=browser window
+take_picture() {
+  local picture code=0
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  RUN_DIR="$(ga_mktemp_dir_resolved "${TMPDIR:-/tmp}/ga-page-look.XXXXXX")"
+  picture="${RUN_DIR}/$1-$2.png"
+  # shellcheck disable=SC2310  # every failing step in it returns its own status
+  run_driver "$1" "$3" "${picture}" || code=$?
+  case "${code}" in
+    0) printf '%s\n' "${picture}" ;;
+    3) fail 3 "No browser found that this command can use; no picture was taken" ;;
+    4) fail 4 "$1: Stopped: the page tried to change something while loading; no picture was taken" ;;
+    5) fail 5 "$1: The monitor did not answer with this page; no picture was taken" ;;
+    *) fail 1 "$1: The run ended without a picture" ;;
+  esac
+}
+
 main() {
-  local page="${1:-}" width="${2:-desktop}" view picture code=0
+  # an empty width is a width outside the list, not a missing one
+  local page="${1:-}" width="${2-desktop}" view
   if (($# == 1)) && [[ "${page}" == "--help" || "${page}" == "-h" ]]; then
     print_help
     return 0
@@ -237,26 +253,10 @@ main() {
   fi
   # shellcheck disable=SC2310  # a predicate
   is_page "${page}" || refuse "${page}"
-  (($# < 2)) || width="$2"
   # shellcheck disable=SC2310  # no window means a width outside the list
   view="$(get_view "${width}")" || refuse "${width}"
   (($# < 3)) || refuse "$3"
-
-  trap cleanup EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  RUN_DIR="$(ga_mktemp_dir_resolved "${TMPDIR:-/tmp}/ga-page-look.XXXXXX")"
-  picture="${RUN_DIR}/${page}-${width}.png"
-  # shellcheck disable=SC2310  # every failing step in it returns its own status
-  run_driver "${page}" "${view}" "${picture}" || code=$?
-  case "${code}" in
-    0) printf '%s\n' "${picture}" ;;
-    3) fail 3 "No browser found that this command can use; no picture was taken" ;;
-    4) fail 4 "${page}: Stopped: the page tried to change something while loading; no picture was taken" ;;
-    5) fail 5 "${page}: The monitor did not answer with this page; no picture was taken" ;;
-    *) fail 1 "${page}: The run ended without a picture" ;;
-  esac
+  take_picture "${page}" "${width}" "${view}"
 }
 
 main "$@"

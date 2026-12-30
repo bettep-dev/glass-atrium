@@ -16,8 +16,6 @@ setup() {
   # every run's own folders land here → what a run leaves behind is what this folder holds
   LOOKS="${BATS_TEST_TMPDIR}/looks"
   mkdir -p "${SITE}" "${LOOKS}"
-  : >"${SITE}/changes.log"
-  : >"${SITE}/reads.log"
   SERVER_PIDS=()
   export ATRIUM_MONITOR_PORT="${GA_DOCTOR_DEAD_PORT}"
 }
@@ -86,6 +84,13 @@ get_left_behind() {
   find "${LOOKS}" -mindepth 1
 }
 
+# Fails unless the last run ended with one line on stderr and nothing else. Args: $1=row name, $2=status, $3=that line
+check_no_picture() {
+  [[ "${status}" -eq "$2" && -z "${output}" && "${stderr}" == "ga-page-look: $3" ]] \
+    || { echo "$1: ${status} ${output} ${stderr}"; return 1; }
+  [[ -z "$(get_left_behind)" ]] || { echo "$1: left $(get_left_behind)"; return 1; }
+}
+
 @test "an argument outside the two lists is refused by name and nothing is opened" {
   local -a rows=(
     "an address|http://127.0.0.1:1/"
@@ -139,10 +144,7 @@ get_left_behind() {
     IFS='|' read -r name line <<<"${row}"
     [[ -z "${line}" ]] || printf '%s\n' "${line}" >"${install}/monitor/node_modules/playwright/index.js"
     run_look queue
-    [[ "${status}" -eq 3 && -z "${output}" ]] || { echo "${name}: ${status} ${output} ${stderr}"; return 1; }
-    [[ "${stderr}" == "ga-page-look: No browser found that this command can use; no picture was taken" ]] \
-      || { echo "${name}: ${stderr}"; return 1; }
-    [[ -z "$(get_left_behind)" ]] || { echo "${name}: left $(get_left_behind)"; return 1; }
+    check_no_picture "${name}" 3 "No browser found that this command can use; no picture was taken" || return 1
   done
 }
 
@@ -189,15 +191,11 @@ get_left_behind() {
   local row name script
   start_server "${SITE}"
   for row in "${rows[@]}"; do
-    name="${row%%|*}"
-    script="${row#*|}"
+    IFS='|' read -r name script <<<"${row}"
     write_page "${script}"
     ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look outcomes
     [[ ! -s "${SITE}/changes.log" ]] || { echo "${name} reached the server: $(cat "${SITE}/changes.log")"; return 1; }
-    [[ "${status}" -eq 4 && -z "${output}" ]] || { echo "${name}: ${status} ${output} ${stderr}"; return 1; }
-    [[ "${stderr}" == "ga-page-look: outcomes: Stopped: the page tried to change something while loading; no picture was taken" ]] \
-      || { echo "${name}: ${stderr}"; return 1; }
-    [[ -z "$(get_left_behind)" ]] || { echo "${name}: left $(get_left_behind)"; return 1; }
+    check_no_picture "${name}" 4 "outcomes: Stopped: the page tried to change something while loading; no picture was taken" || return 1
   done
 }
 
@@ -205,7 +203,6 @@ get_left_behind() {
   require_browser
   local other="${BATS_TEST_TMPDIR}/other" other_port
   mkdir -p "${other}"
-  : >"${other}/page.html"
   start_server "${other}"
   other_port="${SERVER_PORT}"
   write_page "new Image().src = \"http://127.0.0.1:${other_port}/told\";"
@@ -218,9 +215,7 @@ get_left_behind() {
 @test "a monitor that does not answer is named and nothing stays behind" {
   require_browser
   run_look cost phone
-  [[ "${status}" -eq 5 && -z "${output}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
-  [[ "${stderr}" == "ga-page-look: cost: The monitor did not answer with this page; no picture was taken" ]] || { echo "${stderr}"; return 1; }
-  [[ -z "$(get_left_behind)" ]]
+  check_no_picture "a dead port" 5 "cost: The monitor did not answer with this page; no picture was taken"
 }
 
 @test "a run stopped in the middle leaves no browser, no profile and no picture" {
