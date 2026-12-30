@@ -44,7 +44,8 @@
 # Non-zero exits indicate a tooling failure (python3 missing, bad args, etc.).
 # Individual stage failures do NOT propagate — each is logged, the pipeline
 # continues, and the day's run row reads partial. Final exit is always 0
-# unless argparse/setup fails.
+# unless argparse/setup fails or a signal ends the run: 130 on INT, 143 on
+# TERM, once the running stage has returned — no later stage and no run row.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -282,12 +283,18 @@ run_deadlinks_stage() {
 # work, not a slow acquire worth queueing behind.
 
 if [[ -x "${LOCK_SCRIPT}" ]]; then
+    # Armed before the acquire: release frees only a lock this shell holds, so a signal during the
+    # acquire leaves none behind and a contended run leaves the other holder's alone.
+    trap '"${LOCK_SCRIPT}" release wiki-compile 2>/dev/null || true' EXIT
+    # A signal ends the run through that EXIT trap: a handler that only returned would start the next
+    # stage with the lock given back.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if ! "${LOCK_SCRIPT}" acquire wiki-compile 5; then
         printf '[wiki-daemon-cycle] another run holds wiki-compile lock — skipping cycle pid=%s\n' \
             "$$" >&2
         exit 0
     fi
-    trap '"${LOCK_SCRIPT}" release wiki-compile 2>/dev/null || true' EXIT INT TERM
     # wiki-compile is non-reentrant: the dedup + deadlinks sub-stages each `with
     # wiki-compile` self-lock, so re-acquiring this ancestor-held lock would block
     # to timeout and skip the stage silently. This flag tells children the ancestor

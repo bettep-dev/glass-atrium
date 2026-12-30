@@ -275,7 +275,7 @@ class TestDetectUnprocessedSourceRaw(unittest.TestCase):
         # listed raw with no note leaves the backlog, an unlisted one stays.
         self._write_raw("declined-2026")
         self._write_raw("fresh-2026")
-        record = self._root / wdc.SKIP_RECORD_RELPATH
+        record = self._root / wdc.RECORD_RELPATH.SKIP
         record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text("declined-2026.md\t2026-02-01\n", encoding="utf-8")
         unprocessed = self._unprocessed_slugs()
@@ -287,7 +287,7 @@ class TestDetectUnprocessedSourceRaw(unittest.TestCase):
         match = re.search(r'^SKIP_RECORD="\$WIKI_ROOT/(.+)"$', script, re.MULTILINE)
         self.assertIsNotNone(match, "no SKIP_RECORD assignment in wiki-daily-compile.sh")
         assert match is not None  # narrowed for the type checker; asserted above
-        self.assertEqual(wdc.SKIP_RECORD_RELPATH, match.group(1))
+        self.assertEqual(wdc.RECORD_RELPATH.SKIP, match.group(1))
 
     def test_basename_fallback_still_marks_processed(self) -> None:
         # A note whose basename equals the raw slug marks it processed even without

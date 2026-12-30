@@ -298,6 +298,10 @@ def _fail_index_sync(scripts: Path) -> None:
     _write_script(scripts / "wiki-sync.sh", "#!/bin/sh\nexit 7\n")
 
 
+def _skip_database_mirror(scripts: Path) -> None:
+    _write_script(scripts / "wiki-sync.sh", "#!/bin/sh\nexit 5\n")
+
+
 def _disable_index_sync(scripts: Path) -> None:
     (scripts / "wiki-sync.sh").chmod(0o644)
 
@@ -321,6 +325,7 @@ def _disable_deadlinks(scripts: Path) -> None:
         pytest.param(_crash_cycle, "--cycle-only", "partial", id="only stage failed, no report"),
         pytest.param(_crash_cycle, "--dedup-only", "ok", id="broken stage was not asked for"),
         pytest.param(_fail_index_sync, "--full-cycle", "partial", id="index sync failed"),
+        pytest.param(_skip_database_mirror, "--full-cycle", "partial", id="nothing mirrored"),
         pytest.param(_disable_index_sync, "--full-cycle", "partial", id="index sync skipped"),
         pytest.param(_fail_index_sync, "--skip-sync", "ok", id="index sync switched off"),
     ],
