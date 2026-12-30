@@ -253,8 +253,8 @@ noprogress_disarmed=0
 # tool's 10-minute foreground cap, so a single long tool call never reads as a stall.
 readonly STALL_IDLE_MIN=20
 
-# A stored machine reading older than this says nothing about the machine now; its writer stores one every ten
-# seconds.
+# A stored machine reading older than this says nothing about the machine now. It spans several LOG_STEP_SECONDS,
+# the pace at which scripts/machine-state.sh stores one.
 readonly MACHINE_READING_MAX_SEC=60
 
 # get_machine_note — one sentence with the machine's state, its reason and the load, so that a slow machine can
@@ -542,7 +542,6 @@ if [[ -n "${signature}" ]]; then
 
   repeat=1
   if [[ "${signature}" == "${POLL_SIGNATURE}" ]]; then
-    # Stored like any signature: the word holds no hex digit, so it reads back empty and no later call matches it.
     repeat=0
   elif [[ -n "${prior_signature}" && "${signature}" == "${prior_signature}" ]]; then
     repeat=$((10#${prior_repeat} + 1))

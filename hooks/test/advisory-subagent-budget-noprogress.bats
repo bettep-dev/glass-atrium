@@ -64,13 +64,9 @@ run_hook() {
 
 # <agent id> <tool>:<its input> → the call's envelope
 get_call() {
-  local tool="${2%%:*}" key=file_path
-  case "${tool}" in
-    Bash) key="command" ;;
-    Grep | Glob) key=pattern ;;
-    *) ;;
-  esac
-  jq -nc --arg a "$1" --arg t "${tool}" --arg k "${key}" --arg v "${2#*:}" '{agent_id: $a, tool_name: $t, tool_input: {($k): $v}}'
+  jq -nc --arg a "$1" --arg t "${2%%:*}" --arg v "${2#*:}" \
+    '{Bash: "command", Grep: "pattern", Glob: "pattern"} as $keys
+     | {agent_id: $a, tool_name: $t, tool_input: {($keys[$t] // "file_path"): $v}}'
 }
 
 @test "identical calls below the advisory limit neither block nor advise" {
@@ -228,19 +224,9 @@ get_call() {
   [[ "${output}" == *"NO-PROGRESS"* ]] || { echo "expected a NO-PROGRESS advisory, got: ${output}" >&2; return 1; }
 }
 
-# <minutes> → the record scripts/machine-state.sh --log stores for a machine at 75 % processor share, stored that
-# many minutes ago; nothing for none
-get_machine_record() {
-  local record stored
-  [[ "$1" != none ]] || return 0
-  record="$(cat "${BATS_TEST_TMPDIR}/producer/logs/machine-state.log")"
-  stored="${record#time=}"
-  stored="${stored%% *}"
-  printf 'time=%s %s\n' "$((stored - $1 * 60))" "${record#* }"
-}
-
 @test "the stall and the open-stop note name the machine's state where a stored reading of the last minute is there" {
   local row name minutes want shims="${BATS_TEST_TMPDIR}/shims" tag line context
+  # name | minutes since the reading was stored, or none | end of both notes
   local rows=(
     "a reading of this moment|0| Machine state * s ago: busy (processor 75 % in use, over 60 %; load 9.57 on 10 cores). Non-blocking."
     "a reading from two minutes ago|2| stop it. Non-blocking."
@@ -251,14 +237,12 @@ get_machine_record() {
   stand_in_macos
   stand_in_iostat 10 75 75 75 75 75 75 75 75 75 75
   stand_in_tree
-  # A clock a day ahead from its third reading on ends the producer's run after its first record.
+  # A clock that moves on a day at every reading ends the producer's run after its first record.
   mkdir -p "${shims}"
   cat >"${shims}/date" <<SHIM
 #!/usr/bin/env bash
 printf x >>"${shims}/calls"
-now="\$($(command -v date) +%s)"
-((\$(wc -c <"${shims}/calls") <= 2)) || now=\$((now + 86400))
-printf '%s\n' "\${now}"
+printf '%s\n' "\$((\$(wc -c <"${shims}/calls") * 86400))"
 SHIM
   chmod +x "${shims}/date"
   GA_DATA_ROOT="${BATS_TEST_TMPDIR}/producer" PATH="${shims}:${PATH}" run bash "${STAND_IN_TREE}/scripts/machine-state.sh" --log
@@ -267,7 +251,9 @@ SHIM
     IFS='|' read -r name minutes want <<<"${row}"
     open_stop_sandbox "${name// /-}"
     mkdir -p "${OS_DATA}/logs"
-    get_machine_record "${minutes}" >"${OS_DATA}/logs/machine-state.log"
+    [[ "${minutes}" == none ]] \
+      || sed "s/^time=[0-9]*/time=$(($(date +%s) - minutes * 60))/" "${BATS_TEST_TMPDIR}/producer/logs/machine-state.log" \
+        >"${OS_DATA}/logs/machine-state.log"
     write_agent astalled-1f2e3d4c none S1 work
     track_agent SubagentStart astalled-1f2e3d4c
     age "${OS_LIVE}/astalled-1f2e3d4c" 30
