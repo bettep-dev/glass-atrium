@@ -96,6 +96,26 @@ _q_db() {
   psql -h "${EPH_SOCKDIR}" -p "${EPH_PORT}" -d "${1}" -tAqc "${2}"
 }
 
+# $1 database, $2 proposal id, $3.. functions of daemon-apply.sh → runs the last of them against $1.
+# The script names glass_atrium; the database is a sibling on the same cluster.
+_run_apply_function() {
+  local db="${1}" proposal_id="${2}" functions="${BATS_TEST_TMPDIR}/functions.sh" wrap="${BATS_TEST_TMPDIR}/bin" name
+  shift 2
+  {
+    printf 'source %q\n' "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
+    for name in "$@"; do
+      awk -v head="${name}() {" 'index($0, head) == 1 {f = 1} f {print} f && /^}/ {exit}' \
+        "${BATS_TEST_DIRNAME}/../daemon-apply.sh"
+    done
+  } >"${functions}"
+  mkdir -p "${wrap}"
+  # shellcheck disable=SC2016  # $@ expands inside the written wrapper, not here
+  printf '#!/usr/bin/env bash\nexec %q "${@/#glass_atrium/%s}"\n' "$(command -v psql)" "${db}" >"${wrap}/psql"
+  chmod +x "${wrap}/psql"
+  # shellcheck disable=SC2016  # $1 and $2 expand in the child shell
+  env PATH="${wrap}:${PATH}" PROPOSAL_ID="${proposal_id}" bash -c 'source "$1" && "$2"' _ "${functions}" "${name}"
+}
+
 # $1 database → id of one seeded core.learning_log row.
 _seed_pattern() {
   _q_db "${1}" "INSERT INTO core.learning_log (discovered_date, pattern_signature, frequency, agent,
@@ -143,7 +163,7 @@ helper.write_autoagent_proposal(
 PY
 }
 
-@test "a proposal push stores its pattern link and input version on the migrated schema" {
+@test "a proposal push stores its pattern link and input version on the migrated schema, and the apply's lookup reads the version" {
   local id
   id="$(_seed_pattern proposal_link_full)"
   [[ "${id}" =~ ^[0-9]+$ ]] || { echo "seed returned: ${id}"; return 1; }
@@ -154,9 +174,17 @@ PY
   run _q_db proposal_link_full "SELECT learning_pattern_id || '|' || generator_input_version
     FROM core.autoagent_proposals WHERE pattern_label = 'pattern-link'"
   [[ "${output}" == "${id}|gen-inputs-1" ]] || { echo "${output}"; return 1; }
+
+  local proposal_id
+  proposal_id="$(_q_db proposal_link_full "SELECT id FROM core.autoagent_proposals WHERE pattern_label = 'pattern-link'")"
+  run _run_apply_function proposal_link_full "${proposal_id}" delete_scratch_files extract_single_proposal
+  (( status == 0 )) && [[ "${output}" == "${proposal_id}|"*"|pending|auto|ok|gen-inputs-1" ]] || {
+    echo "the apply's lookup: exit ${status}, read '${output}'"
+    return 1
+  }
 }
 
-@test "a proposal push on a schema without the link columns still writes the row and names the migration" {
+@test "a proposal push on a schema without the link columns still writes the row and names the migration, and the apply's lookup reads it as a row without an input version" {
   local id
   run _q_db proposal_link_absent "SELECT count(*) FROM information_schema.columns
     WHERE table_schema = 'core' AND table_name = 'autoagent_proposals'
@@ -175,6 +203,14 @@ PY
   run _q_db proposal_link_absent \
     "SELECT count(*) FROM core.autoagent_proposals WHERE pattern_label = 'pattern-link'"
   [[ "${output}" == "1" ]] || { echo "${output}"; return 1; }
+
+  local proposal_id
+  proposal_id="$(_q_db proposal_link_absent "SELECT id FROM core.autoagent_proposals WHERE pattern_label = 'pattern-link'")"
+  run _run_apply_function proposal_link_absent "${proposal_id}" delete_scratch_files extract_single_proposal
+  (( status == 0 )) && [[ "${output}" == "${proposal_id}|"*"|pending|auto|ok|" ]] || {
+    echo "the apply's lookup: exit ${status}, read '${output}'"
+    return 1
+  }
 }
 
 @test "the backlog-gate allowlist live class runs against the migrated cluster, none skipped" {
@@ -568,21 +604,10 @@ PY
   while IFS= read -r row; do rows+=("${row}"); done <<<"${output}"
   (( ${#rows[@]} == 4 )) || { echo "seeded ${#rows[@]} rows: ${output}"; return 1; }
 
-  local statement="${BATS_TEST_TMPDIR}/statement.sh" wrap="${BATS_TEST_TMPDIR}/bin"
-  awk 'index($0, "get_trial_decision_state() {") == 1 {f = 1} f {print} f && /^}/ {exit}' \
-    "${BATS_TEST_DIRNAME}/../daemon-apply.sh" >"${statement}"
-  # The script names glass_atrium; this table's database is a sibling on the same cluster.
-  mkdir -p "${wrap}"
-  # shellcheck disable=SC2016  # $@ expands inside the written wrapper, not here
-  printf '#!/usr/bin/env bash\nexec %q "${@/#glass_atrium/%s}"\n' "$(command -v psql)" "${db}" >"${wrap}/psql"
-  chmod +x "${wrap}/psql"
-
   local name proposal_id expected
   for row in "${rows[@]}"; do
     IFS='|' read -r name proposal_id expected <<<"${row}"
-    # shellcheck disable=SC2016  # $1 expands in the child shell
-    run env PATH="${wrap}:${PATH}" PROPOSAL_ID="${proposal_id}" \
-      bash -c 'source "$1" && get_trial_decision_state' _ "${statement}"
+    run _run_apply_function "${db}" "${proposal_id}" get_trial_decision_state
     (( status == 0 )) && [[ "${output}" == "${expected}" ]] || {
       echo "${name}: exit ${status}, read '${output}', expected '${expected}'"
       return 1
