@@ -477,7 +477,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   document leaves it alone.
 - An agent-file improvement can add a rule as the first or the last line of an
   editable region, a region of one line included; nothing outside the region
-  may change.
+  may change. A proposal stored before this version that adds a line there
+  stays refused.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
