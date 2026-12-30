@@ -266,10 +266,15 @@ async function getListingText(claudePath: string, configDir: string | null, time
 export async function getListingTextOrThrow({ program, args, env, cwd, timeoutMs, stopSignal }: ListingCall): Promise<string> {
   const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
   const child = spawn(program, [...args], { cwd, env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+  let isEnded = false;
+  child.once("close", () => {
+    isEnded = true;
+  });
   try {
     return await Promise.race([getOutputOrThrow(child), rejectAtLimit(limit, timeoutMs)]);
   } catch (error) {
-    if (!child.stdout.closed) killChildGroup(child, "listing already gone at its end");
+    // never told by the pipe: a program can close its output and run on
+    if (!isEnded) killChildGroup(child, "listing already gone at its end");
     // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
     child.stdout.destroy();
     throw error;
