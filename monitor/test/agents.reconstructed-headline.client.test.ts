@@ -170,3 +170,23 @@ test("buildAgentStackO: results outside resultOrder are excluded from total (bar
   assert.strictEqual(row.total, 10, "needs_context excluded from total");
   assert.strictEqual(row.byResult.needs_context, undefined, "off-order result not stacked");
 });
+
+test("buildAgentStackO: agents with the same total come by name, whatever order their rows arrive in", () => {
+  const byAgentResult = [
+    { agent: "glass-atrium-qa-debugger", result: "done", count: 12 },
+    { agent: "glass-atrium-dev-react", result: "fail", count: 12 },
+    { agent: "glass-atrium-dev-node", result: "done", count: 9 },
+    { agent: "glass-atrium-dev-node", result: "fail", count: 3 },
+    { agent: "glass-atrium-wiki-curator", result: "done", count: 40 },
+  ];
+  const getAgents = (rows: unknown[]) =>
+    Array.from(outcomes.buildAgentStackO(rows, ["done", "fail"], 10), (row) => row.agent);
+  const byTotalThenName = [
+    "glass-atrium-wiki-curator",
+    "glass-atrium-dev-node",
+    "glass-atrium-dev-react",
+    "glass-atrium-qa-debugger",
+  ];
+  assert.deepStrictEqual(getAgents(byAgentResult), byTotalThenName, "rows as listed");
+  assert.deepStrictEqual(getAgents([...byAgentResult].reverse()), byTotalThenName, "rows reversed");
+});

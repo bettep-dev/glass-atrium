@@ -692,6 +692,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nor the records of one filter under another. While a new choice loads, its
   cards and the record list read as loading, and a read that fails says so
   instead of leaving the old figures or records in place.
+- On Task results, Record attribution and Recording channels count whole UTC days:
+  a 7-day window is today and the six full days before it.
+- "Failures by agent" on Task results lists agents with equal figures by name.
 - The "Needs you" heading on Task results no longer gives the count of one page
   as the count of the window: until the window's own count is read it says "on
   this page", and changing the order keeps the count it has.
