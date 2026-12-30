@@ -1,7 +1,9 @@
 // Owner routes of the queue (/api/queue/owner/*): no sign-in; every request, read or state change (message send included), must come from the monitor's own page.
 // A child of the queue plugin → the Host allowlist runs before the page-origin hook, which a DNS-rebound page would pass.
 
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Readable } from "node:stream";
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
@@ -107,15 +109,17 @@ function registerChangeStreamRoute(app: FastifyInstance): void {
       route: "/api/queue/owner/changes",
       schema: emptyBodySchema,
       input: request.query,
-      work: async () => {
-        // the reply to a HEAD has no body → no stream is opened for it
-        const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
-        // the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
-        reply.headers({ "content-type": "text/event-stream; charset=utf-8", connection: "close" });
-        return stream;
-      },
+      work: async () => createStreamReplyOrThrow(streams, request, reply),
     });
   });
+}
+
+function createStreamReplyOrThrow(streams: ChangeStreamService, request: FastifyRequest, reply: FastifyReply): Readable | "" {
+  // the reply to a HEAD has no body → no stream is opened for it
+  const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
+  // the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
+  reply.headers({ "content-type": "text/event-stream; charset=utf-8", connection: "close" });
+  return stream;
 }
 
 function registerScanApprovalReadRoute(app: FastifyInstance): void {
