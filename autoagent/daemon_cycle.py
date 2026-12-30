@@ -124,7 +124,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _split_fragment_lines,
     _diff_is_replace_shape,
     _editable_spans as _editable_spans,
-    _build_difflib_append_diff,
+    _build_unplaced_diff,
     _diff_header_target_basename as _diff_header_target_basename,
     _get_foreign_header_basename,
     _diff_deletes_file,
@@ -2123,7 +2123,8 @@ def _run_haiku_with_retry(
 
 
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
-GENERATOR_INPUT_VERSION = "gen-inputs-2"
+# The apply reads the number too: lib/landing_zone_guard.py → has_placed_edges.
+GENERATOR_INPUT_VERSION = "gen-inputs-3"
 
 
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
@@ -2267,9 +2268,9 @@ def _gate_validated_diff(
       1. `git apply --check` passes (rc != 128) → return diff unchanged.
       2. rc=128 → recompute @@ counts via `_recount_hunk_header`, re-check.
          Repair succeeded → return repaired diff (logs what was repaired).
-      3. Repair still rc=128 AND target on disk → rebuild from scratch against
-         the CURRENT file via the difflib append builder (always-parseable),
-         re-check. Success → return rebuilt diff.
+      3. Repair still rc=128 AND target on disk → keep the added lines alone, as a
+         parseable diff without a place, re-check. Success → return it: the
+         landing-zone guard refuses it, and the row still shows the text.
       4. All paths exhausted → log the final stderr excerpt + return "" so the
          caller stores an EMPTY diff (caught downstream as nothing-to-apply)
          rather than a known-broken one that funnels to rc=128 on every drain.
@@ -2340,7 +2341,8 @@ def _gate_validated_diff(
             return repaired
         stderr_excerpt = re_stderr
 
-    # Step 3 — full rebuild against the current file (added-only lines).
+    # Step 3 — the added lines without a place: a hunk git cannot read says nothing
+    # reliable about where they belong.
     if target_file.exists():
         try:
             target_lines = target_file.read_text(encoding="utf-8").splitlines(
@@ -2361,16 +2363,17 @@ def _gate_validated_diff(
             )
             return ""
         if added_lines:
-            rebuilt = _build_difflib_append_diff(
+            rebuilt = _build_unplaced_diff(
                 rel_name=target_file.name,
-                target_lines=target_lines,
+                line_count=len(target_lines),
                 added_lines=added_lines,
             )
             rb_parseable, rb_stderr = _validate_unified_diff(rebuilt, agents_dir)
             if rb_parseable:
                 sys.stderr.write(
-                    f"[daemon-cycle] DIFF GATE: rebuilt diff from current file "
-                    f"for {target_file.name} (counts unrecoverable in-place)\n"
+                    f"[daemon-cycle] DIFF GATE: kept only the added lines of the diff "
+                    f"for {target_file.name} (counts unrecoverable in-place) — it names "
+                    f"no place, so the landing-zone guard refuses it\n"
                 )
                 return rebuilt
             stderr_excerpt = rb_stderr
@@ -2440,8 +2443,8 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     storage, which:
       - Strips ```diff / ``` markdown fences the LLM keeps emitting,
       - Detects whether the LLM-emitted body is already a valid unified diff,
-      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching
-        or difflib append-to-EOF.
+      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching,
+        or for an addition without a place, which the landing-zone guard refuses.
     This eliminates the rc=128 "No valid patches in input" funnel that routes
     a malformed patch into the pending-resolver target_drift bucket.
 
@@ -3422,8 +3425,8 @@ def alert_post_apply_regression() -> None:
 # referencing the agent file as it was when authored. Later file drift shifts
 # line numbers, so the stored diff applies at the wrong location — or fails —
 # even after count-fixups, because the start offset is now stale. Re-derive the
-# diff against the current file via difflib so the drain applies it mid-file,
-# not at EOF.
+# diff against the current file from the line its context names; a context that
+# names no line gives no new diff.
 
 
 def regenerate_stale_proposals(
@@ -3435,7 +3438,7 @@ def regenerate_stale_proposals(
 
     For each `core.autoagent_proposals` row with status='pending' whose stored
     diff context no longer 100%-exact-matches its target agent file:
-      1. re-derive a correct diff via `_rederive_diff_against_file` (difflib),
+      1. re-derive a diff at the line its context names (`_rederive_diff_against_file`),
       2. validate it through the diff gate (`_gate_validated_diff`),
       3. UPDATE only `proposed_diff` (id / pattern_label / cycle_date untouched).
 
@@ -3883,7 +3886,7 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
 #   already_applied — change already present in the current file (pre-committed)
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
-#   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
+#   unrecoverable   — re-derivation made no landable diff / file missing / no rows
 
 
 def _classify_single_regen(
@@ -3904,7 +3907,7 @@ def _classify_single_regen(
       1. file missing → unrecoverable
       2. an unfinished apply holds the file → unfinished
       3. stored diff's added content already in file → already_applied
-      4. re-derive (difflib) + diff gate → empty → unrecoverable
+      4. re-derive at the line its context names + diff gate → empty → unrecoverable
       5. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
@@ -3935,7 +3938,7 @@ def _classify_single_regen(
             action="unrecoverable",
             preverify_passed=None,
             preverify_axes=None,
-            reason="no landable diff after difflib re-derivation + diff gate",
+            reason="no landable diff after re-derivation + diff gate",
         )
 
     # Validity check on the re-derived diff (4-axis C1-C4 gate).

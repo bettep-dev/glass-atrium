@@ -4,9 +4,10 @@
 // binding → no injection). No request parsing and no HTTP status here —
 // routes/outcomes.ts owns both.
 
-import type { PrismaClient } from "../../generated/prisma/client.js";
+import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { bigintToNumber } from "../db-values.js";
 import type { ChannelLivenessChannel, ChannelLivenessWindowDays } from "../types/outcomes.js";
+import { buildUtcDayWindowFilter } from "./attribution-daily.js";
 
 // /channel-liveness: recording-channel watchdog thresholds — the SINGLE definition,
 // echoed to every consumer in the response so the dashboard card and doctor §16 read
@@ -111,7 +112,7 @@ export async function loadChannelLiveness(
         MAX(record_ts)                  AS last_ts
       FROM core.outcomes
       WHERE attribution_source IS NOT NULL
-        AND record_ts > NOW() - (${days}::int * INTERVAL '1 day')
+        AND ${buildUtcDayWindowFilter(Prisma.sql`record_ts`, days)}
       GROUP BY 1, 2
     )
     SELECT

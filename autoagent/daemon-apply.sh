@@ -1671,7 +1671,9 @@ PSQL
 
 # extract_single_proposal — single-proposal lookup. Print the psql row for id=PROPOSAL_ID on stdout
 # (nothing when the id is absent); return 1 when the query fails. Row grammar: the backlog's 6 fields,
-# then status, approval_tier and haiku_status (NULL → ''), which select_single_proposal branches on.
+# then status, approval_tier and haiku_status (NULL → ''), which select_single_proposal branches on,
+# then generator_input_version, which the landing-zone guard reads ('' when NULL, or when the column
+# is absent: read through to_jsonb, so a missing migration keeps its own exit instead of failing here).
 #
 # Selection contract (DELIBERATELY different from the batch backlog):
 #   id = :'pid' ONLY          → no status / approval_tier / haiku_status predicate: a not-found, a
@@ -1682,8 +1684,9 @@ PSQL
 #                               gate; graduation and the machine default reach this path too.
 #   NO pre_verify_passed filter → user judgment takes priority over the 4-axis pre-verify gate.
 # The generation outcome is NOT bypassed — assert_generation_outcome enforces it. Every field before
-# haiku_status is a psql scalar, base64 or an enum, so none can hold a '|'; haiku_status is last, so a
-# '|' inside it can only widen its own field. Unix socket auth via -d glass_atrium.
+# haiku_status is a psql scalar, base64 or an enum, so none can hold a '|'; one inside haiku_status can
+# only widen the last field, and the guard reads an input version it cannot parse as none.
+# Unix socket auth via -d glass_atrium.
 extract_single_proposal() {
     local psql_out psql_err psql_rc
     psql_err="$(mktemp -t autoagent-single.XXXXXX)"
@@ -1702,8 +1705,9 @@ SELECT id,
        translate(encode(convert_to(coalesce(proposed_diff, ''), 'UTF8'), 'base64'), E'\n', ''),
        status,
        approval_tier,
-       coalesce(haiku_status, '')
-FROM core.autoagent_proposals
+       coalesce(haiku_status, ''),
+       coalesce(to_jsonb(proposal) ->> 'generator_input_version', '')
+FROM core.autoagent_proposals AS proposal
 WHERE id::text = :'pid';
 PSQL
     )"; then
@@ -1722,8 +1726,9 @@ PSQL
     printf '%s' "${psql_out}"
 }
 
-# select_single_proposal — set PATCH_ROWS to proposal PROPOSAL_ID and SINGLE_HAIKU_STATUS to its
-# generation outcome, or exit: 21 lookup failed · 19 not found · 23 row unreadable · 8 already
+# select_single_proposal — set PATCH_ROWS to proposal PROPOSAL_ID, SINGLE_HAIKU_STATUS to its
+# generation outcome and SINGLE_INPUT_VERSION to its generator input version, or exit:
+# 21 lookup failed · 19 not found · 23 row unreadable · 8 already
 # terminal · 25 record table unconfirmed (not on a dry run) · 27 refused on its live trial's decision
 # state · 28 refused on its approval tier — both ahead of the parked guard and the outcome refusal,
 # whose remedy (Reject) is wrong for a row a trial or the tier gate holds.
@@ -1732,7 +1737,7 @@ PSQL
 # return code. The row is reassembled before its status is trusted: a row that does not decode, or
 # answers for another id, has no status worth branching on.
 select_single_proposal() {
-    local lookup_out patch_row row_id cycle_date label agent target diff_b64 status approval_tier haiku_status
+    local lookup_out patch_row row_id cycle_date label agent target diff_b64 status approval_tier haiku_status input_version
     if ! lookup_out="$(extract_single_proposal)"; then
         printf '[daemon-apply] FATAL: proposal id=%s lookup failed — nothing applied (DB query error, not a no-op)\n' \
             "${PROPOSAL_ID}" >&2
@@ -1742,7 +1747,7 @@ select_single_proposal() {
         printf '[daemon-apply] proposal id=%s not found — no-op\n' "${PROPOSAL_ID}" >&2
         exit 19
     fi
-    IFS='|' read -r row_id cycle_date label agent target diff_b64 status approval_tier haiku_status <<<"${lookup_out}"
+    IFS='|' read -r row_id cycle_date label agent target diff_b64 status approval_tier haiku_status input_version <<<"${lookup_out}"
     if [[ "${row_id}" != "${PROPOSAL_ID}" ]] \
         || ! patch_row="$(reassemble_proposal_rows "${row_id}|${cycle_date}|${label}|${agent}|${target}|${diff_b64}")"; then
         printf '[daemon-apply] FATAL: proposal id=%s row is unreadable — nothing applied (stored row data, not a DB outage)\n' \
@@ -1767,6 +1772,7 @@ select_single_proposal() {
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
+    SINGLE_INPUT_VERSION="${input_version}"
 }
 
 # assert_trial_decision_state TIER — exit 27 unless the live trial that pre-registered PROPOSAL_ID lets
@@ -1988,7 +1994,9 @@ verify_target_in_agents() {
 #   ok            — every hunk positively anchors inside some editable region.
 #   no_marker     — the target file has NO editable region at all → fail-closed.
 #   out_of_region — a hunk anchor lands outside every region, OR a hunk has no
-#                   in-region anchor at all (pure-add into a protected zone).
+#                   in-region anchor at all (pure-add into a protected zone), OR an
+#                   addition at a region's first or last line that git does not apply,
+#                   or that a row of an earlier generator input set, or of none, holds.
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
 #                   between two GFM table rows (splits a table) → fail-closed (the
 #                   apply-side catch: an in-region insert that corrupts a table).
@@ -2023,7 +2031,7 @@ assert_diff_in_editable_region() {
     # the verdict check below. A missing guard file is such an exit; the diff is
     # fed on stdin.
     local verdict
-    verdict="$(printf '%s' "${diff}" | python3 "${LANDING_ZONE_GUARD_PY}" "${target}")"
+    verdict="$(printf '%s' "${diff}" | python3 "${LANDING_ZONE_GUARD_PY}" "${target}" "${SINGLE_INPUT_VERSION:-}")"
 
     if [[ "${verdict}" == "ok" ]]; then
         return 0
@@ -3177,6 +3185,9 @@ if [[ -n "${PROPOSAL_ID}" ]]; then PATCH_SOURCE="single"; fi
 BATCH_PATCH_LINES=""
 # Generation outcome (haiku_status) of the single proposal, set by select_single_proposal.
 SINGLE_HAIKU_STATUS=""
+# Generator input version of the single proposal, set by select_single_proposal, read by
+# assert_diff_in_editable_region; '' = none, which backlog and report rows keep.
+SINGLE_INPUT_VERSION=""
 # A won trial's pre-registered text hash, set by assert_trial_decision_state, read by verify_patched.
 TRIAL_TEXT_SHA256=""
 # A won trial's sealed target file name and agent, set by assert_won_trial_seal, read by assert_sealed_row.
@@ -3538,10 +3549,10 @@ PY
         # COUNTER CLASSIFICATION (EXPLICIT, DOCUMENTED decision — NOT a silent change):
         # this landing-zone reject keeps incrementing ERRORS, whereas the functionally
         # similar apply_rc==3 stale path below increments NEEDS_REGEN. The divergence is
-        # DELIBERATE and retained: a landing-zone reject is a HARD editable-region
-        # violation (the diff anchors outside every region — a diff that should never
-        # have been generatable), reported as an error; apply_rc==3 is the SOFTER
-        # "stored diff no longer applies cleanly" needs-regen condition. Only the
+        # DELIBERATE and retained: a landing-zone reject is a HARD refusal, reported as
+        # an error — the diff is not proven to land inside an editable region, an honest
+        # addition at a region's edge that the file has outgrown included; apply_rc==3 is
+        # the SOFTER "stored diff no longer applies cleanly" needs-regen condition. Only the
         # bounded-retry stale-drain WIRING is mirrored here, NOT the counter bucket.
         ERRORS=$((ERRORS + 1))
 

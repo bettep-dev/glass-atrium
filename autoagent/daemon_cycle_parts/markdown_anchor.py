@@ -14,6 +14,7 @@ import re
 from daemon_cycle_parts.diff_text import (
     _anchor_in_editable_region,
     _find_anchor_line,
+    _get_diff_line_kinds,
     _gfm_table_line_set,
     _safe_reanchor_candidate,
     _splits_gfm_table,
@@ -23,6 +24,12 @@ from daemon_cycle_parts.diff_text import (
 # hashes and later with a space; every reader ran after both, so the space form is the one that
 # was ever in force and the one kept here.
 _MD_HEADING_RE = re.compile(r"^#{1,6} ")
+
+_BEGIN_MARKER = "<!-- EDITABLE:BEGIN -->"
+
+# A fragment's lines as `@` hunk header, `+` added, space context: one hunk at most, one run of
+# additions directly before or after the first context line.
+_BESIDE_FIRST_LINE_RE = re.compile(r"@?(?:\++ | \++) *")
 
 
 def _heading_level(line: str) -> int:
@@ -92,26 +99,21 @@ def _reanchor_index(
     """Pick a 1-indexed in-region content line safe for synthetic-diff anchoring.
 
     The synthetic builder (`_build_synthetic_diff_at_anchor`) emits the anchor
-    line as leading context AND the FOLLOWING file line as trailing context. The
-    apply-time landing-zone guard rejects a hunk (`out_of_region`) when ANY
-    context line the file contains sits outside every editable region — so a
-    naive re-anchor onto a region's LAST content line fails: its trailing
-    context is the `<!-- EDITABLE:END -->` marker (on-disk, out-of-region).
-    This is the exact reason the difflib-append fallback was empirically refused
-    in review (its n=3 trailing context dragged in the END marker). A "safe"
-    anchor is therefore a non-blank content line whose trailing context is also
+    line as leading context AND the FOLLOWING file line as trailing context. A
+    "safe" anchor is a non-blank content line whose trailing context is also
     in-region (or blank, which the guard skips, or absent at EOF) AND whose
-    insertion point does not split a GFM table block.
+    insertion point does not split a GFM table block. A region's LAST content
+    line is never one: the guard admits an addition there, and the proposal did
+    not name that line.
 
     Resolution order:
       1. PREFER the editable region of the section that owns `intended_anchor` so
          the regenerated diff re-targets its INTENDED section (Absolute-Rules-like)
          rather than being flattened into the file's last editable region.
-      2. Fall back to the LAST region, latest content line first (mirrors
-         `_build_difflib_append_diff`'s append-near-the-end placement) — TABLE-AWARE:
+      2. Fall back to the LAST region, latest content line first — TABLE-AWARE:
          a table-interior line is skipped, NEVER selected.
-      3. No safe non-table in-region anchor → None: the caller falls through to a
-         guard-rejected landing rather than silently splitting a table.
+      3. No safe non-table in-region anchor → None: the caller leaves the addition
+         without a place rather than silently splitting a table.
     """
     if table_lines is None:
         table_lines = _gfm_table_line_set(target_lines)
@@ -128,10 +130,34 @@ def _reanchor_index(
     return None
 
 
+def _stands_beside_anchor(
+    diff_text: str, context_lines: list[str], target_lines: list[str], anchor: int
+) -> bool:
+    """Whether the fragment's own lines put every addition beside the line at `anchor`.
+
+    - its additions are one run directly before or after its first context line, in one hunk;
+    - its context is the file's text from `anchor` on;
+    - never before a BEGIN line or a heading: the builder writes after the line, which is the
+      section below it.
+    """
+    signs = {"hunk": "@", "added": "+"}
+    kinds = [kind for kind, _line in _get_diff_line_kinds(diff_text) if kind != "header"]
+    shape = "".join(signs.get(kind, " ") for kind in kinds)
+    line = target_lines[anchor - 1]
+    is_opener = line.strip() == _BEGIN_MARKER or _heading_level(line) > 0
+    if is_opener and shape.lstrip("@").startswith("+"):
+        return False
+    found = target_lines[anchor - 1 : anchor - 1 + len(context_lines)]
+    return _BESIDE_FIRST_LINE_RE.fullmatch(shape) is not None and [
+        line[1:] for line in context_lines
+    ] == [line.rstrip("\n") for line in found]
+
+
 def _resolve_in_region_anchor(
     target_lines: list[str],
     context_lines: list[str],
     spans: list[tuple[int, int]],
+    diff_text: str,
 ) -> int | None:
     """Resolve a 1-indexed synthetic anchor constrained to an editable region.
 
@@ -139,9 +165,12 @@ def _resolve_in_region_anchor(
     locate the context anchor, keep it when it already sits inside an editable
     region (and does not split a GFM table), otherwise re-anchor onto a safe
     in-region, non-table content line — preferring the intended section. Returns
-    None when no anchor resolves or the file exposes no editable region — the
-    caller then falls through to the difflib-append fallback. The `added_lines` /
-    `removed_lines` admission guards stay at the call site (they differ per site).
+    None when no anchor resolves, the file exposes no editable region, or a marker
+    stands beside the insertion point and an addition was not written there: the guard
+    admits an addition beside a marker and cannot tell which section it was meant for.
+    None = the addition has no place; the caller never appends it to another section.
+    The `added_lines` / `removed_lines` admission guards stay at the call site (they
+    differ per site).
     """
     anchor = _find_anchor_line(target_lines, context_lines) if context_lines else None
     if anchor is None or not spans:
@@ -151,11 +180,20 @@ def _resolve_in_region_anchor(
     # regenerated diff never lands between two table rows.
     table_lines = _gfm_table_line_set(target_lines)
     splits_table = _splits_gfm_table(anchor, table_lines)
-    if _anchor_in_editable_region(anchor, spans) and not splits_table:
-        return anchor
-    return _reanchor_index(
-        target_lines, spans, intended_anchor=anchor, table_lines=table_lines
+    if not _anchor_in_editable_region(anchor, spans) or splits_table:
+        anchor = _reanchor_index(
+            target_lines, spans, intended_anchor=anchor, table_lines=table_lines
+        )
+    if anchor is None:
+        return None
+    # The builder's two context lines are the anchor and the line after it. A span opened by a
+    # marker quoted in a sentence holds the real BEGIN line, so the anchor can be that line.
+    is_edge = target_lines[anchor - 1].strip() == _BEGIN_MARKER or (
+        not _anchor_in_editable_region(anchor + 1, spans)
     )
+    if is_edge and not _stands_beside_anchor(diff_text, context_lines, target_lines, anchor):
+        return None
+    return anchor
 
 
 def _split_heading_blocks(text: str) -> list[str]:

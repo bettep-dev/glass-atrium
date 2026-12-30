@@ -6,7 +6,8 @@ new raw sources reach the search index on a night with nothing to compile. Two t
 * the default script path is the ``wiki-sync.sh`` that ships beside the module, which
   ``manifest.json`` lists as an executable file;
 * a sync that could not start, timed out or exited non-zero fails the cycle stage: the report is
-  still written, and the command line returns a non-zero status the stage runner logs.
+  still written, and the command line returns a non-zero status the stage runner logs. A sync that
+  only left out the database mirror is called partial, not failed.
 
 Runs under either runner:
     python3 -m pytest scripts/test/test_wiki_force_index_sync.py -v
@@ -20,6 +21,7 @@ import functools
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -97,7 +99,21 @@ class SyncOutcomeTest(unittest.TestCase):
         status, result, stderr = self._run_cycle_cli("--sync-script", str(script))
         self.assertEqual(status, wdc.EXIT_SYNC_FAILED)
         self.assertEqual((result["mode"], result["exit_code"]), ("real", 7))
-        self.assertIn("sync broke", stderr)
+        self.assertIn("forced index sync failed: mode=real exit_code=7: sync broke", stderr)
+
+    def test_sync_that_only_skipped_the_mirror_is_called_partial(self) -> None:
+        owner = wdc.DEFAULT_SYNC_SCRIPT.read_text(encoding="utf-8")
+        code = re.findall(r"^EXIT_MIRROR_SKIPPED = (\d+)$", owner, re.MULTILINE)
+        self.assertEqual(len(code), 1, "wiki-sync.sh names its mirror-skipped exit status once")
+        script = self._write_sync_script(f"echo 'nothing was mirrored' >&2\nexit {code[0]}\n")
+
+        status, _, stderr = self._run_cycle_cli("--sync-script", str(script))
+
+        self.assertEqual(status, wdc.EXIT_SYNC_FAILED)
+        self.assertIn(
+            f"forced index sync partial: mode=real exit_code={code[0]}: nothing was mirrored", stderr
+        )
+        self.assertNotIn("failed", stderr)
 
     def test_sync_that_outlasts_its_time_limit_fails_the_stage(self) -> None:
         script = self._write_sync_script("exec sleep 30\n")

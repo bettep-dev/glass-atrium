@@ -13,7 +13,7 @@
 //   (a) per-row sum invariant: healthy+attribution_loss+literal_omission+
 //       synthesized === total for EVERY returned day point (universal property —
 //       holds across all rows, not only seeded ones)
-//   (b) NULL attribution_source rows excluded from totals (seed delta = 10, not 11)
+//   (b) NULL attribution_source rows excluded from totals (seed delta = 11, not 12)
 //   (c) days allowlist gate {7,30,90} accept · out-of-set (45/abc/-7/7.5/91/0)
 //       → 400 param='days' · empty → default-accept (200)
 //   (d) categorize/pivot mapping: each canonical attribution_source value lands in
@@ -23,6 +23,8 @@
 //       (no real core.agent_events SubagentStop near record_ts) is reclassified to
 //       'synthesized' (phantom noise), while a BACKED one (real non-sentinel
 //       SubagentStop agent_event within ±5min) counts as genuine 'attribution_loss'.
+//   (k) window edges: both /attribution-daily and /channel-liveness count whole UTC days —
+//       the first day from 00:00, and nothing of the day before it.
 //
 // Test infrastructure:
 //   - DB: real Postgres (DATABASE_URL from .env) — SUITE_MARKER-based cleanup
@@ -31,7 +33,7 @@
 //     agent_events rows carry SUITE_MARKER in agent_id and are scrubbed the same way.
 //   - Determinism: verified via pre/post-seed DELTA of the window summary → concurrent session rows cancel out as constants
 
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,8 +53,10 @@ import {
   pivotAttributionDaily,
 } from "../src/server/outcomes/attribution-daily.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
+import { computeBucketTzToday, shiftIsoDay } from "../src/server/timezone.js";
 import type {
   AttributionDailyResponse,
+  ChannelLivenessResponse,
   OutcomesErrorBody,
 } from "../src/server/types/outcomes.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
@@ -64,8 +68,7 @@ const SUITE_MARKER = `attr-daily-test-${randomUUID()}`;
 let app: FastifyInstance;
 
 // CHECK-canonical attribution_source → expected category (mirror of the route's truth mapping,
-// 1:1 with the route's categorizeAttributionSource()). Only budget-truncation is excluded —
-// verified at the pure-fn level ((f)/(g) tests below; see the comment there for why the live CHECK doesn't admit it).
+// 1:1 with the route's categorizeAttributionSource()).
 // The expected category of subagent-stop-missing depends on whether backing agent_events exist:
 // this table is based on the default seed without backing → 'synthesized' (phantom noise)
 // The genuine attribution_loss path is verified with a separate backing-event seed — test (e) below
@@ -77,6 +80,7 @@ const CANONICAL_SOURCE_CATEGORY: ReadonlyArray<readonly [string, Category]> = [
   ["subagent-stop-missing", "synthesized"],
   ["truncated_completion", "literal_omission"],
   ["completion-missing", "literal_omission"],
+  ["budget-truncation", "literal_omission"],
   ["completion-synthesized", "synthesized"],
   ["conversation-only", "synthesized"],
   ["cron-derived", "synthesized"],
@@ -88,17 +92,17 @@ const CANONICAL_SOURCE_CATEGORY: ReadonlyArray<readonly [string, Category]> = [
   ["structuredoutput-completion", "healthy"],
 ];
 
-// Expected per-category contribution of the 11-row seed (10 non-null one-each +
+// Expected per-category contribution of the 12-row seed (11 non-null one-each +
 // 1 NULL excluded), with NO agent_events backing: healthy 2 (hook-input +
 // structuredoutput-completion) · attribution_loss 0 (subagent-stop-missing has no
-// backing → reclassified phantom/synthesized) · literal_omission 2 · synthesized 6 ·
-// total_attributed delta 10 (NULL never counted).
+// backing → reclassified phantom/synthesized) · literal_omission 3 · synthesized 6 ·
+// total_attributed delta 11 (NULL never counted).
 const EXPECTED_SEED_DELTA: Readonly<Record<Category, number>> & { total: number } = {
   healthy: 2,
   attribution_loss: 0,
-  literal_omission: 2,
+  literal_omission: 3,
   synthesized: 6,
-  total: 10,
+  total: 11,
 };
 
 // Registry-membership scope was added to the route's outer query — this suite's
@@ -106,8 +110,8 @@ const EXPECTED_SEED_DELTA: Readonly<Record<Category, number>> & { total: number 
 // hermetic AGENT_REGISTRY_PATH fixture registers every literal this file seeds
 // as a canonical member; otherwise the real registry would exclude them all and
 // collapse every delta in this suite to 0. Closed, enumerable set: the two
-// index-templated batches (0..CANONICAL_SOURCE_CATEGORY.length-1) plus the 5
-// fixed literals used by the NULL-row and genuine/phantom/sentinel-backing tests.
+// index-templated batches (0..CANONICAL_SOURCE_CATEGORY.length-1) plus the
+// fixed literals the other tests seed.
 const TEMPLATED_AGENT_NAMES = Array.from(
   { length: CANONICAL_SOURCE_CATEGORY.length },
   (_, i) => `attr-daily-agent-${i}`,
@@ -121,9 +125,14 @@ const FIXTURE_AGENT_NAMES = [
   "attr-daily-genuine-agent",
   "attr-daily-phantom-agent",
   "attr-daily-sentinel-agent",
-  // literal_omission_breakdown route test (h/i) seed agents.
+  // literal_omission_breakdown route test (h) seed agents.
   "attr-daily-brk-agent-a",
   "attr-daily-brk-agent-b",
+  // budget_truncation_by_agent route test (i) seed agents.
+  "attr-daily-cut-agent-a",
+  "attr-daily-cut-agent-b",
+  // window-edge route test seed agent.
+  "attr-daily-edge-agent",
   // dev_scope route test (j) — a DEV-prefixed agent (in the subset) + a non-DEV
   // agent (registered so it counts in the all-agent total, excluded from dev_scope).
   "glass-atrium-dev-attrtest",
@@ -196,17 +205,17 @@ async function fetchWindowSummary(): Promise<AttributionDailyResponse> {
 
 // Loads the first seed batch. record_ts is inside the 7-day window + not in the future (just before NOW) + distinct per row
 // (avoids outcomes_dedup UNIQUE(record_ts, agent, task_type) collisions — agent differs per row too).
-// 10 canonical (for category checks) + 1 NULL (for exclusion checks). cid = SUITE_MARKER mark.
+// 11 canonical (for category checks) + 1 NULL (for exclusion checks). cid = SUITE_MARKER mark.
 async function seedFirstBatch(): Promise<void> {
   const prisma = getPrisma();
-  // 10 canonical rows — record_ts staggered (NOW - (idx+2) hours) to place them
+  // One row per canonical source — record_ts staggered (NOW - (idx+2) hours) to place them
   // stably inside the window (7 days) + avoid dedup collisions.
   for (let i = 0; i < CANONICAL_SOURCE_CATEGORY.length; i++) {
     const entry = CANONICAL_SOURCE_CATEGORY[i];
     if (entry === undefined) continue;
     const [source] = entry;
     const cid = `${SUITE_MARKER}-canon-${i}`;
-    const hoursAgo = i + 2; // 2..9 hours ago — all inside the 7-day window.
+    const hoursAgo = i + 2; // 2..12 hours ago — all inside the 7-day window.
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary, attribution_source, cid)
@@ -288,10 +297,10 @@ test("every day point satisfies healthy+attribution_loss+literal_omission+synthe
 });
 
 // (d) categorize/pivot mapping + (b) NULL exclusion — via pre/post-seed delta
-test("seed delta: each canonical source → correct category · NULL excluded · total delta = 10", async () => {
+test("seed delta: each canonical source → correct category · NULL excluded · total delta = 11", async () => {
   // pre-seed snapshot. Concurrent session rows exist identically in pre/post → cancel out in the delta.
   // (seedFirstBatch was already called by an earlier test — for idempotent measurement, instead of cleanup and re-measure,
-  //  load 11 more rows and measure the increment · record_ts/agent/cid are distinct, so no dedup collision)
+  //  load 12 more rows and measure the increment · record_ts/agent/cid are distinct, so no dedup collision)
   const before = sumCategories(await fetchWindowSummary());
 
   // Second seed batch (another cid suffix round) — keeps the existing SUITE_MARKER but distinct rows.
@@ -320,15 +329,15 @@ test("seed delta: each canonical source → correct category · NULL excluded ·
   assert.strictEqual(
     delta.literal_omission,
     EXPECTED_SEED_DELTA.literal_omission,
-    "literal_omission delta (truncated_completion + completion-missing)",
+    "literal_omission delta (truncated_completion + completion-missing + budget-truncation)",
   );
   assert.strictEqual(
     delta.synthesized,
     EXPECTED_SEED_DELTA.synthesized,
     "synthesized delta (completion-synthesized + conversation-only + cron-derived + agent-id-missing + structuredoutput-derived)",
   );
-  // NULL rows aren't reflected in total_attributed → 11 rows loaded but the delta is 10.
-  assert.strictEqual(totalDelta, EXPECTED_SEED_DELTA.total, "total_attributed delta = 10 (NULL excluded)");
+  // NULL rows aren't reflected in total_attributed → 12 rows loaded but the delta is 11.
+  assert.strictEqual(totalDelta, EXPECTED_SEED_DELTA.total, "total_attributed delta = 11 (NULL excluded)");
 });
 
 // Helper extracting the window summary's 4 categories + total.
@@ -367,8 +376,8 @@ function sumCategories(body: AttributionDailyResponse): {
 // sentinels) is a conservative superset of the non-sentinel-only qualification.
 async function findUnbackedMinutesOffset(fromMinutes: number): Promise<number> {
   const prisma = getPrisma();
-  // step 17 — adjacent probe bands (±6 min) don't overlap + stay inside the 7-day fetch window.
-  for (let offset = fromMinutes; offset + 6 < 7 * 24 * 60; offset += 17) {
+  // step 17 — adjacent probe bands (±6 min) don't overlap. Six days back is inside the 7-day window at any time of day.
+  for (let offset = fromMinutes; offset + 6 < 6 * 24 * 60; offset += 17) {
     const lowerMinutes = offset + 6;
     const upperMinutes = offset - 6;
     const rows = await prisma.$queryRaw<Array<{ n: bigint }>>`
@@ -382,10 +391,10 @@ async function findUnbackedMinutesOffset(fromMinutes: number): Promise<number> {
       return offset;
     }
   }
-  throw new Error("no SubagentStop-free band inside the 7-day window");
+  throw new Error("no SubagentStop-free band in the last six days");
 }
 
-// Second seed batch — same composition as the first (10 canonical + 1 NULL) but record_ts/agent/cid
+// Second seed batch — same composition as the first (11 canonical + 1 NULL) but record_ts/agent/cid
 // all distinct, so no dedup collision. The delta measurement target.
 async function seedSecondBatch(): Promise<void> {
   const prisma = getPrisma();
@@ -529,18 +538,11 @@ async function seedGenuineAndPhantomLoss(): Promise<void> {
   `;
 }
 
-// (f) budget-truncation categorization (T4 consumer contract) — a subagent
-// hard-killed at its tool_use budget ceiling emits attribution_source
-// 'budget-truncation'; it MUST bucket into 'literal_omission' (a named cause of a
-// truncated completion), NOT the generic 'synthesized' catch-all, so budget-kills
-// stay distinguishable + countable rather than indistinguishable from ordinary
+// (f) budget-truncation categorization — a subagent hard-killed at its tool_use budget
+// ceiling is recorded as 'budget-truncation'; it MUST bucket into 'literal_omission'
+// (a named cause of a truncated completion), NOT the generic 'synthesized'
+// catch-all, so budget-kills stay distinguishable from ordinary
 // completion-synthesized rows.
-//
-// Verified at the pure-fn level (not a route seed) by necessity: the
-// outcomes_attribution_source_check CHECK (NOT VALID, 8 canonical values) does not
-// yet admit 'budget-truncation', so an INSERT would violate the constraint. The
-// constraint expansion is a sibling DB task; this pins the consumer-side
-// categorization regardless of the constraint's current state.
 test("budget-truncation → literal_omission (not the synthesized catch-all)", () => {
   assert.strictEqual(
     categorizeAttributionSource("budget-truncation"),
@@ -569,10 +571,6 @@ test("existing named sources keep categories; unknown still → synthesized", ()
 // (g) literal_omission_breakdown split — pure-fn (pivot) level. A budget-truncation
 // row increments ONLY the budget_truncation sub-count (never truncated_completion /
 // completion_missing), and the three sub-counts SUM to the literal_omission total.
-// Pure-fn by necessity: outcomes_attribution_source_check rejects a
-// 'budget-truncation' INSERT (constraint expansion is a sibling DB task), so a
-// route seed of that value is impossible — this pins the consumer-side split
-// regardless of the live constraint state (same rationale as test (f)).
 test("pivot breakdown: budget-truncation increments budget_truncation only; sub-counts sum to literal_omission", () => {
   const { totals, breakdown } = pivotAttributionDaily([
     { day: "2026-07-01", attribution_source: "budget-truncation", cnt: 3n },
@@ -597,14 +595,15 @@ test("pivot breakdown: budget-truncation increments budget_truncation only; sub-
 });
 
 // literal_omission_breakdown route seed — 2 truncated_completion + 1
-// completion-missing, all admitted by outcomes_attribution_source_check. distinct
-// record_ts/agent/cid → no dedup collision; 30..32min ago → inside the 7-day window.
+// completion-missing + 1 budget-truncation. distinct record_ts/agent/cid → no dedup
+// collision; 30..33min ago → inside the 7-day window.
 async function seedBreakdownRows(): Promise<void> {
   const prisma = getPrisma();
   const rows: ReadonlyArray<readonly [string, string]> = [
     ["attr-daily-brk-agent-a", "truncated_completion"],
     ["attr-daily-brk-agent-a", "truncated_completion"],
     ["attr-daily-brk-agent-b", "completion-missing"],
+    ["attr-daily-brk-agent-b", "budget-truncation"],
   ];
   for (let i = 0; i < rows.length; i++) {
     const entry = rows[i];
@@ -628,8 +627,7 @@ async function seedBreakdownRows(): Promise<void> {
 // (h) route literal_omission_breakdown — window_summary carries the raw-literal
 // split of the literal_omission category. Regression lock: the sub-count deltas
 // SUM to the literal_omission category delta, so literal_omission_rate is
-// unperturbed by the additive breakdown field. budget_truncation stays 0 (no
-// admitted row exists). Delta-measured (concurrent rows cancel).
+// unperturbed by the additive breakdown field. Delta-measured (concurrent rows cancel).
 test("route literal_omission_breakdown sub-counts sum to the literal_omission delta (regression lock)", async () => {
   const before = await fetchWindowSummary();
   await seedBreakdownRows();
@@ -645,33 +643,57 @@ test("route literal_omission_breakdown sub-counts sum to the literal_omission de
 
   assert.strictEqual(tcDelta, 2, "2 truncated_completion rows increment truncated_completion");
   assert.strictEqual(cmDelta, 1, "1 completion-missing row increments completion_missing");
-  assert.strictEqual(btDelta, 0, "no budget-truncation row admitted → budget_truncation unchanged");
+  assert.strictEqual(btDelta, 1, "1 budget-truncation row increments budget_truncation");
   // Regression lock: the breakdown is a pure decomposition — the sub-count deltas
   // sum to the literal_omission category delta, so the existing total/rate is intact.
   assert.strictEqual(tcDelta + cmDelta + btDelta, loDelta, "breakdown deltas sum to the literal_omission delta");
-  assert.strictEqual(loDelta, 3, "literal_omission increased by exactly the 3 seeded rows");
+  assert.strictEqual(loDelta, 4, "literal_omission increased by exactly the 4 seeded rows");
 });
 
-// (i) budget_truncation_by_agent — array contract. Live grouping data is
-// unreachable until outcomes_attribution_source_check admits 'budget-truncation'
-// (sibling DB task); with no such row in the window the group is [] and MUST NOT
-// surface any seeded literal_omission agent (they are not budget-truncation).
-test("budget_truncation_by_agent is an array, empty of non-budget-truncation agents", async () => {
-  const body = await fetchWindowSummary();
-  const byAgent = body.window_summary.budget_truncation_by_agent;
-  assert.ok(Array.isArray(byAgent), "budget_truncation_by_agent is an array");
-  for (const seededAgent of ["attr-daily-brk-agent-a", "attr-daily-brk-agent-b"]) {
-    assert.ok(
-      !byAgent.some((r) => r.agent === seededAgent),
-      `${seededAgent} (a literal_omission agent) must not appear in budget_truncation_by_agent`,
-    );
+// (i) budget_truncation_by_agent — per-agent counts of the budget-truncation rows
+// alone, busiest agent first. Agent a also carries a truncated_completion row: counting
+// it would tie the two agents and put a first.
+test("budget_truncation_by_agent counts each agent's budget-truncation rows only, busiest first", async () => {
+  await seedBudgetTruncationRows();
+
+  const { window_summary } = await fetchWindowSummary();
+
+  const seeded = window_summary.budget_truncation_by_agent.filter((r) => r.agent.startsWith("attr-daily-cut-agent-"));
+  assert.deepStrictEqual(seeded, [
+    { agent: "attr-daily-cut-agent-b", count: 2 },
+    { agent: "attr-daily-cut-agent-a", count: 1 },
+  ]);
+});
+
+// budget_truncation_by_agent route seed — distinct record_ts/cid → no dedup collision;
+// 50..53min ago → inside the window.
+async function seedBudgetTruncationRows(): Promise<void> {
+  const prisma = getPrisma();
+  const rows: ReadonlyArray<readonly [string, string]> = [
+    ["attr-daily-cut-agent-a", "budget-truncation"],
+    ["attr-daily-cut-agent-a", "truncated_completion"],
+    ["attr-daily-cut-agent-b", "budget-truncation"],
+    ["attr-daily-cut-agent-b", "budget-truncation"],
+  ];
+  for (const [i, [agent, source]] of rows.entries()) {
+    await prisma.$executeRaw`
+      INSERT INTO core.outcomes
+        (record_ts, agent, task_type, result, summary, attribution_source, cid)
+      VALUES
+        (NOW() - (${i + 50}::int * INTERVAL '1 minute'),
+         ${agent},
+         'feature'::core."TaskType",
+         'done'::core."OutcomeResult",
+         'attribution-daily by-agent seed',
+         ${source},
+         ${`${SUITE_MARKER}-cut-${i}`})
+    `;
   }
-});
+}
 
-// (j-pure) buildDevScopeSummary — the budget_truncation_rate path the route seed
-// cannot reach (outcomes_attribution_source_check rejects 'budget-truncation'),
-// plus the empty-window null-rate contract. Fed off the exported pivot so the
-// denominator matches the parent aggregation exactly.
+// (j-pure) buildDevScopeSummary — exact rates over a known total, plus the
+// empty-window null-rate contract. Fed off the exported pivot so the denominator
+// matches the parent aggregation exactly.
 test("buildDevScopeSummary: rates over the sum-complete total; budget-truncation feeds the truncation rate", () => {
   const { totals, breakdown } = pivotAttributionDaily([
     { day: "2026-07-01", attribution_source: "budget-truncation", cnt: 2n },
@@ -697,20 +719,22 @@ test("buildDevScopeSummary: empty DEV window → zero count + null rates (never 
   assert.strictEqual(dev.literal_omission_rate, null, "0 denominator → null rate");
 });
 
-// dev_scope route seed — 2 completion-synthesized rows for a DEV-prefixed agent +
-// 1 for a non-DEV (but registered) agent. All admitted by the CHECK constraint;
-// distinct record_ts/cid → no dedup collision; 44..46min ago → inside the window.
+// dev_scope route seed — 2 completion-synthesized + 1 budget-truncation row for a
+// DEV-prefixed agent, and one of each for a non-DEV (but registered) agent.
+// distinct record_ts/cid → no dedup collision; 44..48min ago → inside the window.
 async function seedDevScopeRows(): Promise<void> {
   const prisma = getPrisma();
-  const rows: ReadonlyArray<readonly [string, number]> = [
-    ["glass-atrium-dev-attrtest", 44],
-    ["glass-atrium-dev-attrtest", 45],
-    ["attr-daily-devscope-nondev", 46],
+  const rows: ReadonlyArray<readonly [string, number, string]> = [
+    ["glass-atrium-dev-attrtest", 44, "completion-synthesized"],
+    ["glass-atrium-dev-attrtest", 45, "completion-synthesized"],
+    ["attr-daily-devscope-nondev", 46, "completion-synthesized"],
+    ["glass-atrium-dev-attrtest", 47, "budget-truncation"],
+    ["attr-daily-devscope-nondev", 48, "budget-truncation"],
   ];
   for (let i = 0; i < rows.length; i++) {
     const entry = rows[i];
     if (entry === undefined) continue;
-    const [agent, minutesAgo] = entry;
+    const [agent, minutesAgo, source] = entry;
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary, attribution_source, cid)
@@ -720,7 +744,7 @@ async function seedDevScopeRows(): Promise<void> {
          'feature'::core."TaskType",
          'done'::core."OutcomeResult",
          'attribution-daily dev_scope seed',
-         'completion-synthesized',
+         ${source},
          ${`${SUITE_MARKER}-dev-${i}`})
     `;
   }
@@ -729,8 +753,9 @@ async function seedDevScopeRows(): Promise<void> {
 // (j-route) dev_scope filter — the DEV-scoped subset counts ONLY registry DEV
 // agents (glass-atrium-dev-* prefix). A non-DEV agent's row lands in the all-agent
 // total but is EXCLUDED from dev_scope, so the two total deltas differ by exactly
-// the non-DEV row. Delta-measured (concurrent rows cancel). Also asserts the
-// dev_scope object shape is present + well-typed.
+// the non-DEV rows, and the cut-run count takes the DEV agent's alone.
+// Delta-measured (concurrent rows cancel). Also asserts the dev_scope object shape is
+// present + well-typed.
 test("dev_scope excludes non-DEV agents: all-total delta - dev-total delta === non-DEV rows", async () => {
   const before = await fetchWindowSummary();
   const beforeAll = Number(before.window_summary.total_attributed);
@@ -742,12 +767,18 @@ test("dev_scope excludes non-DEV agents: all-total delta - dev-total delta === n
   const afterAll = Number(after.window_summary.total_attributed);
   const afterDev = Number(after.window_summary.dev_scope.total_attributed);
 
-  assert.strictEqual(afterAll - beforeAll, 3, "all-agent total counts all 3 seeded rows");
-  assert.strictEqual(afterDev - beforeDev, 2, "dev_scope total counts only the 2 DEV-agent rows");
+  assert.strictEqual(afterAll - beforeAll, 5, "all-agent total counts all 5 seeded rows");
+  assert.strictEqual(afterDev - beforeDev, 3, "dev_scope total counts only the 3 DEV-agent rows");
   assert.strictEqual(
     afterAll - beforeAll - (afterDev - beforeDev),
+    2,
+    "the 2 non-DEV rows are excluded from dev_scope",
+  );
+  assert.strictEqual(
+    after.window_summary.dev_scope.budget_truncation_count -
+      before.window_summary.dev_scope.budget_truncation_count,
     1,
-    "the 1 non-DEV row is excluded from dev_scope",
+    "dev_scope counts the DEV agent's cut run and not the non-DEV one",
   );
 
   // Shape lock — the 5 dev_scope fields are present + correctly typed.
@@ -759,3 +790,83 @@ test("dev_scope excludes non-DEV agents: all-total delta - dev-total delta === n
     assert.ok(value === null || typeof value === "number", `${rateField} is number | null`);
   }
 });
+
+// (k) window edges — both reads bucket by UTC calendar day, so a cut at the current time of
+// day would leave the oldest bucket holding only part of its day.
+describe("a 7-day window is seven whole UTC days, today included", () => {
+  const FIRST_DAY_OFFSET = -6;
+
+  test("attribution-daily counts the first day from 00:05 and nothing of the day before", async () => {
+    const firstDay = shiftIsoDay(computeBucketTzToday(new Date(), "UTC"), FIRST_DAY_OFFSET);
+    const before = await fetchWindowSummary();
+    await seedUtcRows({ day: firstDay, time: "00:05", agent: "attr-daily-edge-agent", source: "budget-truncation", count: 1 });
+    await seedUtcRows({ day: shiftIsoDay(firstDay, -1), time: "23:58", agent: "attr-daily-edge-agent", source: "budget-truncation", count: 1 });
+
+    const after = await fetchWindowSummary();
+
+    assert.strictEqual(getDayTotal(after, firstDay) - getDayTotal(before, firstDay), 1, "the 00:05 row counts on the first day");
+    assert.deepStrictEqual(
+      after.days_series.filter((point) => point.day < firstDay),
+      [],
+      "no day before the first is in the series",
+    );
+    assert.deepStrictEqual(
+      after.window_summary.budget_truncation_by_agent.find((row) => row.agent === "attr-daily-edge-agent"),
+      { agent: "attr-daily-edge-agent", count: 1 },
+      "the by-agent list covers the same days as the series",
+    );
+  });
+
+  test("channel-liveness takes its peak from the first day, not from the busier day before", async () => {
+    const source = "budget-truncation";
+    const firstDay = shiftIsoDay(computeBucketTzToday(new Date(), "UTC"), FIRST_DAY_OFFSET);
+    // Above whatever the channel already holds → the seeded first day is the window's peak.
+    const firstDayRows = (await fetchPeakDailyCount(source)) + 20;
+    // Not in the registry fixture → no other test of this suite counts these rows.
+    const agent = "attr-daily-unregistered-edge-agent";
+    await seedUtcRows({ day: firstDay, time: "00:05", agent, source, count: firstDayRows });
+    await seedUtcRows({ day: shiftIsoDay(firstDay, -1), time: "23:58", agent, source, count: firstDayRows + 20 });
+
+    const peak = await fetchPeakDailyCount(source);
+
+    // The first day also holds the row of the test above, when that one ran.
+    assert.ok(peak >= firstDayRows, "every row of the first day counts");
+    assert.ok(peak < firstDayRows + 20, "the day before the first is outside the window");
+  });
+});
+
+interface UtcSeed {
+  day: string;
+  time: string;
+  agent: string;
+  source: string;
+  count: number;
+}
+
+// `count` rows of one source from `time` UTC on `day`, a millisecond apart → distinct under the dedup index, same minute.
+async function seedUtcRows({ day, time, agent, source, count }: UtcSeed): Promise<void> {
+  await getPrisma().$executeRaw`
+    INSERT INTO core.outcomes
+      (record_ts, agent, task_type, result, summary, attribution_source, cid)
+    SELECT
+      ((${day}::date + ${time}::time) AT TIME ZONE 'UTC') + (g * INTERVAL '1 millisecond'),
+      ${agent},
+      'feature'::core."TaskType",
+      'done'::core."OutcomeResult",
+      'attribution-daily window edge seed',
+      ${source},
+      ${`${SUITE_MARKER}-edge`}
+    FROM generate_series(1, ${count}::int) AS g
+  `;
+}
+
+function getDayTotal(body: AttributionDailyResponse, day: string): number {
+  return body.days_series.find((point) => point.day === day)?.total ?? 0;
+}
+
+async function fetchPeakDailyCount(source: string): Promise<number> {
+  const res = await app.inject({ method: "GET", url: "/api/outcomes/channel-liveness?days=7" });
+  assert.strictEqual(res.statusCode, 200, "channel-liveness?days=7 must be 200");
+  const { channels } = res.json() as ChannelLivenessResponse;
+  return channels.find((channel) => channel.attribution_source === source)?.peak_daily_count ?? 0;
+}
