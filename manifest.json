@@ -1757,7 +1757,7 @@
     "autoagent/test/git-txn-gitfree.bats": "bbeee954a273bc79979b02922792c53b25b50af44a2d3abe4fb8c06ebfaeaad4",
     "autoagent/test/git-txn-restore-outcome.bats": "741f07405caf78a9369620a004534ee9c7bb8a9ff444f020c1b83500c6051cb4",
     "autoagent/test/graduation-expectation.bash": "e7a7009f734496e023c7fae0b2a8914091fddc6112bbdfafb007cac0ff630069",
-    "autoagent/test/live-pg-ephemeral.bats": "5e196704a997e4e74525fd033616b29b2ad4064f282f2e7a06cbb8425c244c3b",
+    "autoagent/test/live-pg-ephemeral.bats": "b840f22b145ef456b348b4708ae27d16e5d9173394a4a7915d04d796af27281a",
     "autoagent/test/reviewer-catch-rate.bats": "87d95aef4b738f57a64646a3c4904d070287e4c4b83256ad203ce796b39d9903",
     "autoagent/test/setup_suite.bash": "1b60bce1b36e8e413b63bf07a427ba6a6e1270e70d0164ee19cbb50b60762366",
     "autoagent/test/suite-hermeticity.bats": "0d3f7633b688503193e605dca80bff4ff8ee9bce5105d905199e77c1612dd5db",
