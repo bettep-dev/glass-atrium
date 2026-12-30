@@ -105,6 +105,8 @@ has_lines() {
 }
 
 @test "a look and a join end with the changed files, the tests among them and the suites the setting names, none run" {
+  # either suite, run from any folder, leaves this file
+  local mark="${BATS_TEST_TMPDIR}/ran"
   mkdir "${REPO}"/{lib,test}
   put_commit test/gone.sh '1' test/run.sh '1' code.txt 'old'
   add_branch a main latest-ß.txt 'a' lib/FooTest.kt 'a' code.txt 'a'
@@ -118,15 +120,16 @@ has_lines() {
   has_lines 'changed files' code.txt latest-ß.txt lib/FooTest.kt test/gone.sh test/run.sh
   has_lines 'tests among them' lib/FooTest.kt test/run.sh
   has_lines 'suites to run' 'none is named in .ga-bundle'
-  put_commit .ga-bundle 'suite test/all.sh\nsuite echo ran' code.txt 'target'
+  put_commit .ga-bundle "suite test/all.sh\nsuite touch ${mark}" test/all.sh "touch ${mark}" code.txt 'target'
   run_bundle 0 look main late
   has_lines 'changed files' none
   has_lines 'tests among them' none
-  has_lines 'suites to run' test/all.sh 'echo ran'
+  has_lines 'suites to run' test/all.sh "touch ${mark}"
   run_bundle 0 join "${NEW}" bundle main refused b
   has_lines 'changed files' test/gone.sh test/run.sh
   has_lines 'tests among them' test/run.sh
-  has_lines 'suites to run' test/all.sh 'echo ran'
+  has_lines 'suites to run' test/all.sh "touch ${mark}"
+  [[ ! -e "${mark}" ]]
 }
 
 @test "a look gives the same answer from every folder of a repository and from its bare clone" {
