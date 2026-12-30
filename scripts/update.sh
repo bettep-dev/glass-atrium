@@ -2581,8 +2581,7 @@ update_dispatch_roster_merge() {
       update_log "roster merge: DECLINED ${rel} (rc ${plan_rc}) — left at its local version; the release content for this row is NOT installed until the refusal above is resolved"
       continue
     fi
-    # The plan writes an entry where it found none: that entry gets no copy, so a restore
-    # removes it.
+    # entry written by the plan itself → no copy, a restore removes it
     mode=merge
     [[ "$(update_plan_field bootstrap "${plan_line}")" != 1 ]] || mode=first-merge
     printf '%s\t%s\t%s\n' "${rel}" "${mode}" "${candidate}" >>"${records}"
@@ -2802,7 +2801,7 @@ update_capture_base_content() {
     if mkdir -p -- "${roster_target%/*}" && update_copy_image "${roster_src}" "${roster_target}"; then
       roster_count=$((roster_count + 1))
     else
-      update_log "WARN: roster base-content capture failed for ${rel} (the next update merges it from the base recorded before this one)"
+      update_log "WARN: roster base-content capture failed for ${rel} (the next update merges it from the entry it had, or from the installed file)"
     fi
   done < <(spine_get_roster_paths)
   update_log "roster base-content store updated: ${roster_count} advanced, ${roster_kept} kept at prior base → ${roster_store}"
@@ -4238,7 +4237,8 @@ update_restore_before_images() {
 # merge falls back to the deterministic gated 2-way present-both path (strictly
 # safer than a poisoned diff3 base). A roster path's snapshot is taken in
 # update_dispatch_roster_merge, which merges no path it could not snapshot: its
-# absence there means the run found no entry.
+# absence there means the run found no entry, or an earlier updater, which took no
+# roster snapshot, ran the cycle — nothing in the cycle tells the two apart.
 # Args: $1 = a capture key — an agent `<name>.md` or a declared roster path · $2 =
 # restore cycle dir · $3 = FLAT base-content store dir. rc 1 on a revert/delete
 # failure — LOUD, never silent (the caller marks the whole restore failed).
