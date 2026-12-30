@@ -80,13 +80,14 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
 }
 
 @test "violating: credential content raises the alert under every spelling of the written file's path" {
-  local row name file command proj="${SANDBOX}/proj" other="${SANDBOX}/other"
+  local row name file command operator gap proj="${SANDBOX}/proj" other="${SANDBOX}/other"
   # name # written file, below the sandbox # command that writes it
   local rows=(
     "redirect glued to the path#proj/leak.env#echo x >${proj}/leak.env"
     "append glued to the word before it#proj/leak.env#echo x>>${proj}/leak.env"
     "error-stream redirect#proj/leak.env#make 2>${proj}/leak.env"
     "clobbering redirect#proj/leak.env#echo x >|${proj}/leak.env"
+    "clobbering redirect of a here-document#proj/leak.env#cat <<EOF >| leak.env"$'\n'"x"$'\n'"EOF"
     "quoted path#proj/leak.env#echo x > \"${proj}/leak.env\""
     "quoted path glued to its redirect#proj/leak.env#echo x >'${proj}/leak.env'"
     "first of two writes with no space between them#proj/leak.env#:>${proj}/leak.env;:>${proj}/none.env"
@@ -105,12 +106,22 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "inline open call#proj/leak.env#python3 -c \"open('${proj}/leak.env','w').write(k)\""
     "tilde#home/leak.env#cp x ~/leak.env"
     "tilde glued to its redirect#home/leak.env#echo x >~/leak.env"
+    "tilde glued to the clobbering redirect of zsh#home/leak.env#echo x >!~/leak.env"
+    "name that starts with an exclamation mark#proj/!leak.env#echo x >!leak.env"
     "file in the payload folder#proj/leak.env#echo x > leak.env"
     "file below the payload folder#proj/app/leak.env#echo x > ./app/leak.env"
     "after a cd to an absolute folder#other/leak.env#cd ${other} && echo x > leak.env"
     "after a cd to a relative folder#proj/app/leak.env#cd app && echo x > leak.env"
     "after a cd to a sibling folder#other/leak.env#cd ../other; echo x > leak.env"
     "after a cd to the home folder#home/leak.env#cd ~ && echo x > leak.env"
+    "after a cd with no folder#home/leak.env#cd && echo x > leak.env"
+    "after a cd with no folder that a semicolon ends#home/leak.env#cd; echo x > leak.env"
+    "after a cd with a flag and no folder#home/leak.env#cd -P && echo x > leak.env"
+    "after a cd with a comment and no folder#home/leak.env#cd # home"$'\n'"echo x > leak.env"
+    "after a cd with a redirected stream and no folder#home/leak.env#cd 2>/dev/null; echo x > leak.env"
+    "after a cd with a flag, a redirected stream and no folder#home/leak.env#cd -P 2>&1 && echo x > leak.env"
+    "two folders below the home folder after a cd with no folder#home/sub/conf/leak.env#cd; cd sub && cd conf && echo x > leak.env"
+    "after a cd to a folder whose quoted name reads as a comment#proj/app/leak.env#cd '#app' && echo x > leak.env"
     "after a cd with a flag and a quoted folder#other/leak.env#cd -P \"${other}\"&&echo x >leak.env"
     "after a cd on an earlier line#other/leak.env#cd ${other}"$'\n'"echo x > leak.env"
     "after two cd steps#proj/app/conf/leak.env#cd app && cd conf && echo x > leak.env"
@@ -120,11 +131,19 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
     "after a cd to the last of forty folders#proj/pkg/40/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})echo x > leak.env"
     "after a cd to a name that the last of forty folders shares with the rest#proj/pkg/40/src/leak.env#cd pkg; cd 1; $(printf 'cd ../%d; ' {2..40})cd src; echo x > leak.env"
     "back in an earlier folder after forty subshells in one other#proj/app/leak.env#cd app; $(printf '(cd ../docs && ls %d); ' {1..40})echo x > leak.env"
+    "back in an earlier folder after thirty-one others that the home folder holds too#proj/app/leak.env#cd app; $(printf '(cd; cd pkg/%d && ls); ' {1..31})echo x > leak.env"
     "back in the payload folder after forty subshells#proj/leak.env#$(printf '(cd pkg/%d && ls); ' {1..40})echo x > leak.env"
     "after a cd in a nested shell#other/leak.env#bash -c \"cd ${other} && echo x > leak.env\""
     "copy destination at the end of a subshell#proj/app/leak.env#(cd app && cp x leak.env)"
     "copy destination at the end of a nested shell#proj/app/leak.env#bash -c \"cd app && cp x leak.env\""
   )
+  for operator in '>|' '1>|' '>&' '1>&' '&>>' '>!' '>>!' '>&!'; do
+    for gap in '' ' ' $'\t ' $' \\\n  '; do
+      rows+=("${operator}${gap}, then the path#proj/leak.env#echo x ${operator}${gap}leak.env")
+    done
+  done
+  mkdir -p "${SANDBOX}/home/sub/conf" "${SANDBOX}/home/pkg/"{1..31}
+  ln -s app "${proj}/#app"
   for row in "${rows[@]}"; do
     IFS='#' read -r -d '' name file command <<<"${row}" || true
     printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/${file}"
@@ -197,14 +216,24 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
   }
 }
 
-@test "benign content: a folder the command enters only after its write is not searched for the written name" {
-  local gap
+@test "benign content: a file named cd is not read as a secrets file for a cd with no folder" {
   printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
-  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/other/leak.env"
-  for gap in ' ' " \\"$'\n'"  "; do
-    run_hook_in_proj "echo x > leak.env &&${gap}cd ${SANDBOX}/other"
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/cd"
+  run_hook_in_proj "cd; echo x > leak.env"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+}
+
+@test "benign content: a folder the command enters only after its write is not searched for the written name" {
+  local step
+  printf 'FOO=bar\n' >"${SANDBOX}/proj/leak.env"
+  printf '%s\n' "${AWS_FIXTURE}" | tee "${SANDBOX}/other/leak.env" >"${SANDBOX}/home/leak.env"
+  for step in " cd ${SANDBOX}/other" " \\"$'\n'"  cd ${SANDBOX}/other" " cd"; do
+    run_hook_in_proj "echo x > leak.env &&${step}"
     [[ "${status}" -eq 0 && -z "${output}" ]] || {
-      echo "gap '${gap}': status ${status}, output: ${output}"
+      echo "step '${step}': status ${status}, output: ${output}"
       return 1
     }
   done
@@ -233,6 +262,15 @@ print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1], "tool_input": {"comma
       return 1
     }
   done
+}
+
+@test "scope gate: streams sent into each other beside a read of a credential-bearing .env → silent, exit 0" {
+  printf '%s\n' "${AWS_FIXTURE}" >"${SANDBOX}/proj/leak.env"
+  run_hook_in_proj "make >&2; cat leak.env 2>&1 | wc -l; ls leak.env 2>&-"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
 }
 
 @test "trigger gate: non-Bash tool envelope → silent, exit 0" {
