@@ -198,6 +198,14 @@ async function press(name: string | RegExp): Promise<void> {
   await settle();
 }
 
+// on the open sheet of a relay
+async function redact(): Promise<void> {
+  await press("Redact text");
+  // the dialog's own button stands after the one that opened it
+  await React.act(async () => getControls(/^Redact text$/).at(-1)!.click());
+  await settle();
+}
+
 const isDrawn = (node: Element) => node.closest("[hidden]") === null;
 const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
 
@@ -1080,20 +1088,16 @@ describe("an act the server took, pressed again before the page has read the ite
 
   // what the relay's sheet offers and says once the owner opened it again
   async function redactAndReopen(): Promise<{ isOffered: boolean; isSaid: boolean }> {
-    const getRedacts = () => getControls(/^Redact text$/);
     page.fixture = getRelayRowFixture();
     await openPage(`#queue?item=${RELAY_ROW_IDS.one}`);
-    await press("Redact text");
-    // the dialog's own button stands after the one that opened it
-    await React.act(async () => getRedacts().at(-1)!.click());
-    await settle();
+    await redact();
     if (document.querySelector("[role=dialog]") !== null) await press("Cancel");
     await press(report.title);
 
     await press(/Relay from .* to meadow/);
 
     assert.match(document.body.textContent!, /Message from quartz to meadow/);
-    return { isOffered: getRedacts().length > 0, isSaid: document.body.textContent!.includes("Text redacted.") };
+    return { isOffered: getControls(/^Redact text$/).length > 0, isSaid: document.body.textContent!.includes("Text redacted.") };
   }
 
   for (const { name, read } of reads) {
@@ -1575,13 +1579,6 @@ describe("how the page hears of a change", () => {
 
     assert.equal(isListed(2), true);
   });
-
-  async function redact(): Promise<void> {
-    await press("Redact text");
-    // the dialog's own button stands after the one that opened it
-    await React.act(async () => getControls(/^Redact text$/).at(-1)!.click());
-    await settle();
-  }
 
   // the relay read of a check started between the ask and its answer; each hands back what brings the relays as they stand
   const relayReads = [

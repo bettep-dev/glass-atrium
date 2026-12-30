@@ -514,7 +514,7 @@ function getOpenItemsQ(items, { relays, listEnd }) {
 	return [...items, ...added];
 }
 
-// the last queue position the loaded list covers: none loaded → no position, a whole list → every one
+// the last queue position the loaded list, or one read of it, covers: none loaded → no position, a whole list → every one
 function getListEndQ(data) {
 	return data === null ? -Infinity : (data.nextCursor ?? Infinity);
 }
@@ -1704,7 +1704,7 @@ function getListAnswersQ(loaded) {
  */
 function getMergedDataQ(prev, answer, behind = null) {
 	if (prev === null) return { data: answer, arrived: [], turned: [] };
-	const isPast = (item) => answer.nextCursor !== null && item.queuePosition > answer.nextCursor;
+	const isPast = (item) => item.queuePosition > getListEndQ(answer);
 	const merged = { ...answer, ...getKeptBeyondQ(prev, answer, isPast) };
 	const data = behind === null ? merged : { ...merged, items: putLastQ(merged.items, behind.items), nextCursor: behind.nextCursor };
 	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
