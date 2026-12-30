@@ -2811,7 +2811,7 @@
     "scripts/naming-ratchet-baseline.txt": "55fa59f7f793be3a76670c17d67ec99286a4429d7cd828ef32f511314bbe8f96",
     "scripts/naming-ratchet.sh": "27679dea477b8f92cba9195d0bce8854b7b225751b97513ad977415ff4a73d79",
     "scripts/pg-backup.sh": "fe115d9f61246afcbaccedd7e10f655762b6bc5d65e8027785ab793e45f973c1",
-    "scripts/pii-scan.sh": "63c766215e702084ed90cdaa12a398f08d0ceb4f2067cb38a00ad3cb18ff98cf",
+    "scripts/pii-scan.sh": "5d47f7671481a7e0c7dcc36a53dd432f7ab35c18787a25ecd8e2fd9dfb8cf95a",
     "scripts/progress-tracker.sh": "d9f11c29e9f92d3281f7b2757f9f7b37dbf16595043c2aa21184f539410d4a11",
     "scripts/prune-job-scratch.sh": "a80c5dd0aa6edf3e5cd1b2306a5cea004992a11f41ceb4854fa4017803b4108a",
     "scripts/prune-worktrees.sh": "9fd0b26ab0f584bb716e8da264e63884aa2a95af24163bbfd82ce850945f126d",
