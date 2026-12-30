@@ -277,8 +277,8 @@ await_file() {
   [[ -e "$1" ]]
 }
 
-@test "a signal ends the run with its own status, starts no later stage and frees the lock" {
-  local row signal expected cycle_status lock_dir="${GA_DATA_ROOT}/run/locks/wiki-lock-wiki-compile.lock"
+@test "a signal ends the run with its own status once the running stage has returned, starts no later stage and frees the lock" {
+  local row signal expected cycle_status tries lock_dir="${GA_DATA_ROOT}/run/locks/wiki-lock-wiki-compile.lock"
   cp "${GA}/scripts/wiki-lock.sh" "${SCRIPTS}/"
   cp "${GA}/scripts/lib/path-guard.sh" "${SCRIPTS}/lib/"
   export WIKI_LOCK_LEGACY_ROOT="${WORK}/legacy-locks"
@@ -306,6 +306,13 @@ SH
     [[ "$(cat "${lock_dir}/pid")" == "${CYCLE_PID}" ]] || { echo "${row}: the run does not hold the lock"; return 1; }
 
     kill -s "${signal}" "${CYCLE_PID}"
+    # the stage waits at its gate → a run that ends on the signal at once frees the lock within 2 seconds
+    tries=0
+    while [[ -e "${lock_dir}" ]] && ((tries < 20)); do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    [[ -e "${lock_dir}" ]] || { echo "${row}: the lock was freed under the running stage"; return 1; }
     : >"${STAGE_GATE}.go"
     cycle_status=0
     wait "${CYCLE_PID}" || cycle_status=$?
