@@ -177,8 +177,18 @@ def _get_floor_failing_history() -> list[SpawnFacts]:
     return [s for s in history if s not in confirmation[:2]]
 
 
+def _use_shipped_registry(case: unittest.TestCase) -> None:
+    """k reads the registry under the base root → the shipped one, never an install's."""
+    root = mock.patch.dict(os.environ, {"GA_DATA_ROOT": str(_REPO_ROOT)})
+    root.start()
+    case.addCleanup(root.stop)
+
+
 class GetPowerCheckTest(unittest.TestCase):
     """The verdict is the power bound over the last 28 provenance-covered days."""
+
+    def setUp(self) -> None:
+        _use_shipped_registry(self)
 
     def test_the_verdict_follows_the_bound_and_the_covered_history(self) -> None:
         provenance_covering = _DAY - timedelta(days=60)
@@ -445,6 +455,7 @@ class _LedgerConnection:
 
 class _StageFixture(unittest.TestCase):
     def setUp(self) -> None:
+        _use_shipped_registry(self)
         self.pg_reach = seal_pg_reach(self)
         self.reads = SimpleNamespace(history=[], design_effect=[])
         self.statements = SimpleNamespace(

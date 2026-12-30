@@ -215,6 +215,7 @@ export async function loadCrossAnalysis(
       // canonical registry is a small bounded set, so every agent's ALL results
       // fit without a LIMIT and client-side per-agent totals reconcile exactly
       // (no #11+ cutoff loss from the former per-result 4-list stitch).
+      // ORDER BY: a bare GROUP BY returns its rows in the order of whichever plan ran.
       prisma.$queryRaw<ByAgentResultDbRow[]>`
         SELECT
           agent,
@@ -227,6 +228,7 @@ export async function loadCrossAnalysis(
         ${analyticsWhere}
         ${byAgentMembership}
         GROUP BY agent, result
+        ORDER BY agent ASC, result ASC
       `,
       // Artifact-vs-quality: count per grader_verdict bucket. NULL (legacy
       // un-graded) arrives as its own group and is folded into `not_measured`

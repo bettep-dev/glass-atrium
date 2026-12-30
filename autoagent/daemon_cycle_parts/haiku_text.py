@@ -72,6 +72,9 @@ Rules for the DIFF block (it is applied with `git apply`, which reads these line
 - New lines MUST start with '+' and NOT be wrapped in quotes.
 - Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
   section when one exists for the topic — never edit outside editable regions.
+- Every hunk needs at least one non-blank context line from inside that section; at the
+  section's first or last line, its marker line and the file's lines past that marker may
+  serve as context too.
 """
 
 
@@ -134,6 +137,9 @@ Rules for the DIFF block (it is applied with `git apply`, which reads these line
   hunk needs its own `@@ -L,N +L,N @@` header with context from THAT location.
 - Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
   section when one exists for the topic — never edit outside editable regions.
+- Every hunk needs at least one non-blank context line from inside that section; at the
+  section's first or last line, its marker line and the file's lines past that marker may
+  serve as context too.
 """
 
 

@@ -152,7 +152,7 @@ export async function loadAttributionDaily(
   //
   // Value-set-agnostic aggregate: COUNT(*) per (day, effective_source).
   // WHERE attribution_source IS NOT NULL excludes legacy NULL rows from every
-  // total/ratio. record_ts predicate uses outcomes_ts_idx; the
+  // total/ratio. The day-window predicate uses outcomes_ts_idx; the
   // attribution_source seq-scan is sub-1ms at current scale (partial index
   // deferred to a >50K-row future migration). `days` is parameter-bound (clean int).
   //
@@ -163,6 +163,7 @@ export async function loadAttributionDaily(
   // agent-dimensioned display field, so it is out of scope for this gate.
   const canonicalKeys = await loadCanonicalAgentKeys();
   const agentMembership = buildAgentMembershipFilter(canonicalKeys, Prisma.sql`o.agent`);
+  const dayWindow = buildUtcDayWindowFilter(Prisma.sql`o.record_ts`, days);
   // The raw `subagent-stop-missing` sentinel is NOT genuine loss — its
   // population is mostly harness phantom + mislabeled main-session Stops, with
   // near-zero real subagent failures. A GENUINE attribution loss requires a
@@ -200,7 +201,7 @@ export async function loadAttributionDaily(
       COUNT(*)::bigint                                      AS cnt
     FROM core.outcomes o
     WHERE o.attribution_source IS NOT NULL
-      AND o.record_ts > NOW() - (${days}::int * INTERVAL '1 day')
+      AND ${dayWindow}
       ${membership}
     GROUP BY date_trunc('day', o.record_ts), 2
     ORDER BY date_trunc('day', o.record_ts) ASC
@@ -216,7 +217,7 @@ export async function loadAttributionDaily(
     SELECT o.agent AS agent, COUNT(*)::bigint AS count
     FROM core.outcomes o
     WHERE o.attribution_source = ${BUDGET_TRUNCATION_SOURCE}
-      AND o.record_ts > NOW() - (${days}::int * INTERVAL '1 day')
+      AND ${dayWindow}
       ${agentMembership}
     GROUP BY o.agent
     ORDER BY COUNT(*) DESC, o.agent ASC
@@ -259,6 +260,14 @@ export async function loadAttributionDaily(
   };
 }
 
+/**
+ * Last `days` UTC calendar days, today included.
+ * Cut on the day edges date_trunc('day', …) buckets on in the UTC-pinned session → the first bucket is whole.
+ */
+export function buildUtcDayWindowFilter(column: Prisma.Sql, days: number): Prisma.Sql {
+  return Prisma.sql`${column} >= date_trunc('day', NOW()) - (${days - 1}::int * INTERVAL '1 day')`;
+}
+
 // Per-category running totals over the window.
 interface AttributionCategoryTotals {
   healthy: number;
@@ -271,10 +280,6 @@ interface AttributionCategoryTotals {
 // window totals. Sum-complete by construction: every source maps to exactly one
 // of the 4 categories (unknown → synthesized), so the per-day `total` always
 // equals healthy+attribution_loss+literal_omission+synthesized.
-//
-// Exported for the literal_omission_breakdown unit test — the budget-truncation
-// split cannot be route-seeded (outcomes_attribution_source_check rejects the
-// value on INSERT), so its breakdown increment is verified at the pure-fn level.
 export function pivotAttributionDaily(rows: AttributionDailyDbRow[]): {
   series: AttributionDailyPoint[];
   totals: AttributionCategoryTotals;
@@ -358,10 +363,6 @@ export function categorizeAttributionSource(
 // literal_omission + synthesized); budget_truncation_count is the DEV-agent
 // no-[COMPLETION]/budget-kill failure count (breakdown sub-count), and its rate is
 // the rolling baseline the dashboard tracks. All rates null on an empty DEV window.
-//
-// Exported for the pure-fn test: budget-truncation cannot be route-seeded
-// (outcomes_attribution_source_check rejects it on INSERT), so its rate path is
-// verified at this level, mirroring the pivotAttributionDaily breakdown test.
 export function buildDevScopeSummary(
   totals: AttributionCategoryTotals,
   breakdown: LiteralOmissionBreakdown,

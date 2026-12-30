@@ -732,11 +732,21 @@ describe("monitor.queue_items owner withdrawal", () => {
   });
 });
 
-describe("the permission-prompt migration on a queue in use", () => {
-  const PROMPT_MIGRATION = "20261226000000_add_queue_item_prompt";
-  const EMPTY_PROMPT = { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null };
+describe("a migration adding columns to a queue in use", () => {
+  const rows: readonly { name: string; migration: string; added: Record<string, null> }[] = [
+    {
+      name: "accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty",
+      migration: "20261226000000_add_queue_item_prompt",
+      added: { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null },
+    },
+    {
+      name: "leaves every stored item as it stands with its act columns empty",
+      migration: "20261230000000_add_queue_act_records",
+      added: { act_outcome: null, act_reason: null, act_ended_at: null, act_condition: null, act_condition_at: null },
+    },
+  ];
 
-  /** One withdrawn item per reason stored before the migration, the item an answer was sent on as, and one still open. */
+  /** One withdrawn item per reason stored before every row's migration, the item an answer was sent on as, and one still open. */
   const seedItems = async (prisma: PrismaClient): Promise<void> => {
     const { sessionId } = await prisma.queueSession.create({ data: buildSession(41066), select: { sessionId: true } });
     const byOwner = { status: "withdrawn", ownerWithdrawnAt: ACK_DEADLINE_AT } as const;
@@ -750,17 +760,91 @@ describe("the permission-prompt migration on a queue in use", () => {
   const findItems = async (sql: Client): Promise<object[]> =>
     (await sql.query<{ item: object }>(`SELECT to_jsonb(i) AS "item" FROM "monitor"."queue_items" i ORDER BY i."id"`)).rows.map((row) => row.item);
 
-  test("accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty", async (t) => {
-    const { sql, prisma } = await openOwnDatabase(t);
-    await applyMigrations(sql, getMigrationNames().filter((name) => name < PROMPT_MIGRATION));
-    await seedItems(prisma);
-    const before = await findItems(sql);
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const { sql, prisma } = await openOwnDatabase(t);
+      await applyMigrations(sql, getMigrationNames().filter((name) => name < row.migration));
+      await seedItems(prisma);
+      const before = await findItems(sql);
 
-    await applyMigrations(sql, [PROMPT_MIGRATION]);
+      await applyMigrations(sql, [row.migration]);
 
-    assert.equal(before.length, 5);
-    assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...EMPTY_PROMPT })));
+      assert.equal(before.length, 5);
+      assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...row.added })));
+    });
+  }
+});
+
+describe("monitor.queue_items act record", () => {
+  type Item = Prisma.QueueItemUncheckedCreateInput;
+  /** Two options that each authorize an act and one that authorizes none; the owner chose R1. */
+  const buildApproved = (sessionId: string): Item => ({
+    ...buildDecision(sessionId),
+    ...DECISION_ANSWER,
+    status: "delivered",
+    options: [
+      { code: "R1", label: "Merge it now", pros: "ships today", cons: "no second read", hasAct: true },
+      { code: "R2", label: "Merge it after the review", pros: "second read", cons: "a day later", hasAct: true },
+      { code: "R3", label: "Leave it open", pros: "no risk", cons: "stays unmerged" },
+    ],
   });
+  const buildApprovalClass = (sessionId: string): Item => ({ ...buildApproved(sessionId), isApprovalClass: true });
+  const CARRIED_OUT = Prisma.sql`"act_outcome" = 'carried_out', "act_ended_at" = ${ACK_DEADLINE_AT}`;
+  const GIVEN_UP = Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}, "act_reason" = 'The branch was closed.'`;
+  const WAITING = Prisma.sql`"act_condition" = 'no deploy running', "act_condition_at" = ${ACK_DEADLINE_AT}`;
+  const RECORDS = [
+    { record: "carried out", change: CARRIED_OUT },
+    { record: "given up with a reason", change: GIVEN_UP },
+    { record: "waiting for a named condition", change: WAITING },
+  ] as const;
+  const ACCEPTING_ITEMS: readonly { on: string; item: (sessionId: string) => Item }[] = [
+    { on: "an ordinary decision", item: buildApproved },
+    { on: "an approval decision", item: buildApprovalClass },
+    { on: "a decision withdrawn after its receipt", item: (id) => ({ ...buildApproved(id), status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: ACK_DEADLINE_AT }) },
+  ];
+  const REFUSING_ITEMS: readonly { on: string; item: (sessionId: string) => Item }[] = [
+    { on: "a decision answered with an unmarked option", item: (id) => ({ ...buildApproved(id), answerCode: "R3" }) },
+    { on: "an approval decision answered with an unmarked option", item: (id) => ({ ...buildApprovalClass(id), answerCode: "R3" }) },
+    { on: "a decision whose chosen option denies the mark", item: (id) => ({ ...buildApproved(id), options: [{ code: "R1", label: "Wait", pros: "calm", cons: "slow", hasAct: false }, ...buildOptions(2).slice(1)] }) },
+    { on: "a decision whose chosen option lists the mark", item: (id) => ({ ...buildApproved(id), options: [{ code: "R1", label: "Wait", pros: "calm", cons: "slow", hasAct: [true] }, ...buildOptions(2).slice(1)] }) },
+    { on: "a decision answered in free text alone", item: (id) => ({ ...buildApproved(id), answerCode: null, answerText: "Ask me again tomorrow." }) },
+    { on: "an unanswered decision", item: (id) => ({ ...buildDecision(id), options: buildApproved(id).options }) },
+    { on: "a report", item: buildReport },
+    { on: "an order", item: buildMessage },
+  ];
+  const MALFORMED: readonly { record: string; change: Prisma.Sql; error: RegExp }[] = [
+    { record: "given up without a reason", change: Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_outcome_check/ },
+    { record: "given up with a blank reason", change: Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}, "act_reason" = ${" \n\t"}`, error: /queue_items_act_outcome_check/ },
+    { record: "a reason beside carried out", change: Prisma.sql`${CARRIED_OUT}, "act_reason" = 'Merged.'`, error: /queue_items_act_outcome_check/ },
+    { record: "a reason with no outcome", change: Prisma.sql`"act_reason" = 'The branch was closed.'`, error: /queue_items_act_outcome_check/ },
+    { record: "an outcome with no time", change: Prisma.sql`"act_outcome" = 'carried_out'`, error: /queue_items_act_outcome_check/ },
+    { record: "a time with no outcome", change: Prisma.sql`"act_ended_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_outcome_check/ },
+    { record: "a condition with no time", change: Prisma.sql`"act_condition" = 'no deploy running'`, error: /queue_items_act_condition_check/ },
+    { record: "a time with no condition", change: Prisma.sql`"act_condition_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_condition_check/ },
+    { record: "a blank condition", change: Prisma.sql`"act_condition" = ${" \n\t"}, "act_condition_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_condition_check/ },
+    { record: "an outcome outside carried out and given up", change: Prisma.sql`"act_outcome" = 'forgotten', "act_ended_at" = ${ACK_DEADLINE_AT}`, error: /invalid input value for enum/ },
+  ];
+  // Raw SQL write → the record reaches the CHECKs in Postgres, not the typed client's own checks.
+  const rows: readonly { name: string; item: (sessionId: string) => Item; change: Prisma.Sql; error?: RegExp }[] = [
+    ...ACCEPTING_ITEMS.flatMap(({ on, item }) => RECORDS.map(({ record, change }) => ({ name: `accepts ${record} on ${on}`, item, change }))),
+    ...REFUSING_ITEMS.flatMap(({ on, item }) =>
+      RECORDS.map(({ record, change }) => ({ name: `rejects ${record} on ${on}`, item, change, error: /queue_items_act_option_check/ })),
+    ),
+    { name: "keeps the condition an act waited for beside its outcome", item: buildApproved, change: Prisma.sql`${WAITING}, ${CARRIED_OUT}` },
+    ...MALFORMED.map(({ record, change, error }) => ({ name: `rejects ${record}`, item: buildApproved, change, error })),
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41073), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: row.item(sessionId), select: { id: true } });
+        await tx.$executeRaw`UPDATE "monitor"."queue_items" SET ${row.change} WHERE "id" = ${id}`;
+      });
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
 });
 
 describe("monitor.queue_items sent-on link", () => {
