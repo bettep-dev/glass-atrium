@@ -102,8 +102,8 @@ describe("monitor.document_streams reference and look", () => {
     { name: "rejects a state with no time of the look", stream: { reference: PULL_REQUEST, referenceState: "merged" }, error: /document_streams_look_check/ },
     { name: "rejects a state with no reference", stream: { referenceState: "merged", lookedAt: LOOKED_AT }, error: /document_streams_look_check/ },
     { name: "rejects a look with no reference", stream: { lookedAt: LOOKED_AT }, error: /document_streams_look_check/ },
-    { name: "rejects a blank reference", stream: { reference: "  " }, error: /document_streams_text_check/ },
-    { name: "rejects a blank name", stream: { name: "  " }, error: /document_streams_text_check/ },
+    { name: "rejects a blank reference", stream: { reference: " \n\t" }, error: /document_streams_text_check/ },
+    { name: "rejects a blank name", stream: { name: " \n\t" }, error: /document_streams_text_check/ },
   ];
 
   for (const row of rows) {

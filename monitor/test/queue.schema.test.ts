@@ -806,6 +806,7 @@ describe("monitor.queue_items act record", () => {
     { on: "a decision answered with an unmarked option", item: (id) => ({ ...buildApproved(id), answerCode: "R3" }) },
     { on: "an approval decision answered with an unmarked option", item: (id) => ({ ...buildApprovalClass(id), answerCode: "R3" }) },
     { on: "a decision whose chosen option denies the mark", item: (id) => ({ ...buildApproved(id), options: [{ code: "R1", label: "Wait", pros: "calm", cons: "slow", hasAct: false }, ...buildOptions(2).slice(1)] }) },
+    { on: "a decision whose chosen option lists the mark", item: (id) => ({ ...buildApproved(id), options: [{ code: "R1", label: "Wait", pros: "calm", cons: "slow", hasAct: [true] }, ...buildOptions(2).slice(1)] }) },
     { on: "a decision answered in free text alone", item: (id) => ({ ...buildApproved(id), answerCode: null, answerText: "Ask me again tomorrow." }) },
     { on: "an unanswered decision", item: (id) => ({ ...buildDecision(id), options: buildApproved(id).options }) },
     { on: "a report", item: buildReport },
@@ -813,14 +814,14 @@ describe("monitor.queue_items act record", () => {
   ];
   const MALFORMED: readonly { record: string; change: Prisma.Sql; error: RegExp }[] = [
     { record: "given up without a reason", change: Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_outcome_check/ },
-    { record: "given up with a blank reason", change: Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}, "act_reason" = '  '`, error: /queue_items_act_outcome_check/ },
+    { record: "given up with a blank reason", change: Prisma.sql`"act_outcome" = 'given_up', "act_ended_at" = ${ACK_DEADLINE_AT}, "act_reason" = ${" \n\t"}`, error: /queue_items_act_outcome_check/ },
     { record: "a reason beside carried out", change: Prisma.sql`${CARRIED_OUT}, "act_reason" = 'Merged.'`, error: /queue_items_act_outcome_check/ },
     { record: "a reason with no outcome", change: Prisma.sql`"act_reason" = 'The branch was closed.'`, error: /queue_items_act_outcome_check/ },
     { record: "an outcome with no time", change: Prisma.sql`"act_outcome" = 'carried_out'`, error: /queue_items_act_outcome_check/ },
     { record: "a time with no outcome", change: Prisma.sql`"act_ended_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_outcome_check/ },
     { record: "a condition with no time", change: Prisma.sql`"act_condition" = 'no deploy running'`, error: /queue_items_act_condition_check/ },
     { record: "a time with no condition", change: Prisma.sql`"act_condition_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_condition_check/ },
-    { record: "a blank condition", change: Prisma.sql`"act_condition" = '  ', "act_condition_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_condition_check/ },
+    { record: "a blank condition", change: Prisma.sql`"act_condition" = ${" \n\t"}, "act_condition_at" = ${ACK_DEADLINE_AT}`, error: /queue_items_act_condition_check/ },
     { record: "an outcome outside carried out and given up", change: Prisma.sql`"act_outcome" = 'forgotten', "act_ended_at" = ${ACK_DEADLINE_AT}`, error: /invalid input value for enum/ },
   ];
   // Raw SQL write → the record reaches the CHECKs in Postgres, not the typed client's own checks.

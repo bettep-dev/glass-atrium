@@ -32,19 +32,19 @@ ALTER TABLE "monitor"."queue_items"
     ADD CONSTRAINT "queue_items_act_outcome_check" CHECK (
         ("act_outcome" IS NOT NULL) = ("act_ended_at" IS NOT NULL)
         AND ("act_reason" IS NOT NULL) = COALESCE("act_outcome" = 'given_up', false)
-        AND ("act_reason" IS NULL OR btrim("act_reason") <> '')
+        AND ("act_reason" IS NULL OR "act_reason" ~ '[^[:space:]]')
     ),
     -- condition ⇔ its time; it may stay beside an outcome
     ADD CONSTRAINT "queue_items_act_condition_check" CHECK (
         ("act_condition" IS NOT NULL) = ("act_condition_at" IS NOT NULL)
-        AND ("act_condition" IS NULL OR btrim("act_condition") <> '')
+        AND ("act_condition" IS NULL OR "act_condition" ~ '[^[:space:]]')
     ),
-    -- outcome or condition → a decision whose chosen option carries the mark
+    -- outcome or condition → a decision whose chosen option carries the mark; strict → a mark inside a list is none
     ADD CONSTRAINT "queue_items_act_option_check" CHECK (
         CASE
             WHEN "act_outcome" IS NULL AND "act_condition" IS NULL THEN true
             WHEN "kind" = 'decision' AND "answer_code" IS NOT NULL AND jsonb_typeof("options") = 'array' THEN
-                jsonb_path_exists("options", '$[*] ? (@.code == $code && @.hasAct == true)', jsonb_build_object('code', "answer_code"))
+                jsonb_path_exists("options", 'strict $[*] ? (@.code == $code && @.hasAct == true)', jsonb_build_object('code', "answer_code"))
             ELSE false
         END
     );

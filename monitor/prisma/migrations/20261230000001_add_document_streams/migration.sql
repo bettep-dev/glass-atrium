@@ -29,7 +29,7 @@ CREATE TABLE "monitor"."document_streams" (
     CONSTRAINT "document_streams_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "document_streams_document_id_fkey" FOREIGN KEY ("document_id")
         REFERENCES "monitor"."documents"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-    CONSTRAINT "document_streams_text_check" CHECK (btrim("name") <> '' AND ("reference" IS NULL OR btrim("reference") <> '')),
+    CONSTRAINT "document_streams_text_check" CHECK ("name" ~ '[^[:space:]]' AND ("reference" IS NULL OR "reference" ~ '[^[:space:]]')),
     -- a look needs something to look at, a state needs its look; a look with no state learned nothing
     CONSTRAINT "document_streams_look_check" CHECK (
         ("reference_state" IS NULL OR "looked_at" IS NOT NULL) AND ("looked_at" IS NULL OR "reference" IS NOT NULL)
