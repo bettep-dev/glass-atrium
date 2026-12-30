@@ -475,6 +475,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
+- An agent-file improvement can add a rule as the first or the last line of an
+  editable region, a region of one line included; nothing outside the region
+  may change.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
