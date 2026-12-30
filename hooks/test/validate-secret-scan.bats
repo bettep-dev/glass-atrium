@@ -115,6 +115,44 @@ get_write_envelope() {
   [[ "${output}" == *"SEC-016"* ]] || return 1
 }
 
+# A Bash envelope carrying $1 as the command, JSON-escaped.
+get_bash_envelope() {
+  jq -cn --arg c "${1}" '{tool_name:"Bash",tool_input:{command:$c}}'
+}
+
+@test "Bash channel: a credential value is refused behind every redirect into .env, glued, spaced or on the next line" {
+  local operator gap command
+  local commands=(
+    "cat <<EOF >| .env"$'\n'"${CRED_FIXTURE}"$'\n'"EOF"
+    "cat <<EOF > \\"$'\n'".env"$'\n'"${CRED_FIXTURE}"$'\n'"EOF"
+    "# a comment that ends in a backslash\\"$'\n'"tee .env <<<${CRED_FIXTURE}"
+  )
+  for operator in '>' '>|' '1>|' '>&' '1>&' '&>>' '>!'; do
+    for gap in '' ' ' $'\t ' $' \\\n'; do
+      commands+=("echo ${CRED_FIXTURE} ${operator}${gap}.env")
+    done
+  done
+  for command in "${commands[@]}"; do
+    run_hook "$(get_bash_envelope "${command}")"
+    [[ "${status}" -eq 2 && "${output}" == *'"SEC-016"'* ]] \
+      || { echo "${command}: status ${status}, output: ${output}"; return 1; }
+  done
+}
+
+@test "Bash channel: a command continued over two lines is judged as typed when awk fails" {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "${bin}"
+  printf '#!/bin/sh\nexit 2\n' >"${bin}/awk"
+  chmod +x "${bin}/awk"
+  PATH="${bin}:${PATH}" run_hook "$(get_bash_envelope "echo ${CRED_FIXTURE} > .env && \\"$'\n'"  ls")"
+  [[ "${status}" -eq 2 && "${output}" == *'"SEC-016"'* ]] || { echo "status ${status}, output: ${output}"; return 1; }
+}
+
+@test "Bash benign: a credential value and streams sent into each other beside a read of .env → pass" {
+  run_hook "$(get_bash_envelope "echo ${CRED_FIXTURE} >&2; cat .env 2>&1 | wc -l; ls .env 2>&-")"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "status ${status}, output: ${output}"; return 1; }
+}
+
 @test "Bash benign: dual-condition gate — write target without credential value → pass" {
   run_hook '{"tool_name":"Bash","tool_input":{"command":"echo PLACEHOLDER= > .env"}}'
   [[ "${status}" -eq 0 ]] || return 1

@@ -12,8 +12,10 @@ import { ITEM_TITLE_MAX, SESSION_NAME_MAX } from "../../src/server/queue/schemas
 import type { ImageView } from "../../src/server/queue/images.js";
 import type { OwnerItemView, OwnerRelaySender, OwnerSessionView, RecentResume, RelayFacts, RelayRefusalView, RelaySender, ScanApprovalFacts, ScanApprovalLines } from "../../src/server/queue/owner-views.js";
 import { getSenderKey, getSessionIdPrefix, getSessionKey } from "../../src/server/queue/owner-views.js";
+import { TERMINAL } from "../../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineDisplay, getLineHash } from "../../src/server/queue/scan-approvals.js";
 import type { OwnerSessionRow } from "../../src/server/queue/owner-sessions.js";
+import type { WaitingLine } from "../../src/server/queue/waiting-line.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSET_ROOT = resolve(HERE, "..", "..", "..", "docs", "assets");
@@ -40,7 +42,21 @@ export interface QueueFixture {
   done?: OwnerItemView[];
   /** The owner read of a waiting secret approval's captured lines, by item id; unset or absent → the request is gone. */
   scanReads?: Record<number, ScanApprovalLines>;
+  /** The machine's waiting line; unset → nobody holds and nobody waits, null → the listing cannot be read. */
+  line?: WaitingLine | null;
 }
+
+export const EMPTY_LINE: WaitingLine = { holders: [], waiting: [] };
+
+/** One holder and three waiting calls, in the server's order. */
+export const BUSY_LINE: WaitingLine = {
+  holders: [{ state: "held", lock: "heavy", project: "atrium", since: getAt(58) }],
+  waiting: [
+    { lock: "heavy", place: 1, project: "harbor", since: getAt(4) },
+    { lock: "heavy", place: 2, project: "atrium", since: getAt(75) },
+    { lock: "heavy", place: 3, project: "meadow", since: getAt(0) },
+  ],
+};
 
 const SESSION_IDS = {
   harbor: "25a65a54-3c1e-4f0a-9b2d-6e7f8a9b0c11",
@@ -780,8 +796,14 @@ export function getRelayThreadFixture(): RelayThreadFixture {
 
 export const RELAY_ROW_IDS = { one: 421, several: 424 } as const;
 
-/** The rest state plus two relays on their way under In delivery: quartz to meadow, and harbor to three sessions with one copy received. */
-export function getRelayRowFixture(): QueueFixture {
+const RELAY_ENDS = { received: { deliveredAt: getAt(5) }, lapsed: { lapsedAt: getAt(5) } } as const;
+
+/**
+ * The rest state plus two relays on their way under In delivery, quartz to meadow and harbor to three sessions, as the server sends them:
+ * the open list holds the copies still on their way, the relay read both sends whole.
+ * @param ends - how harbor's copies ended, from its first one on; a copy past them is still on its way
+ */
+export function getRelayRowFixture(ends: Array<keyof typeof RELAY_ENDS> = ["received"]): QueueFixture {
   const one = buildRelayCopies({
     firstId: RELAY_ROW_IDS.one, sendId: "3a1b2c3d-0004-4e5f-8a9b-0c1d2e3f4a04", from: "quartz", minutesAgo: 2,
     text: "파트너 연동 안내의 응답 예시에서 필드 이름이 바뀌었습니다.\n초원 쪽 API 문서도 같은 이름으로 맞춰 주세요.",
@@ -790,11 +812,16 @@ export function getRelayRowFixture(): QueueFixture {
   const several = buildRelayCopies({
     firstId: RELAY_ROW_IDS.several, sendId: "3a1b2c3d-0005-4e5f-8a9b-0c1d2e3f4a05", from: "harbor", minutesAgo: 9,
     text: "배포 65 점검 결과를 공유합니다.\n모니터 화면 다섯 개를 점검했고 모두 통과했습니다.",
-    to: [["meadow", { deliveredAt: getAt(5) }], ["atrium", {}], ["quartz", {}]],
+    to: (["meadow", "atrium", "quartz"] as const).map((name, index) => {
+      const end = ends[index];
+      return [name, end === undefined ? {} : RELAY_ENDS[end]];
+    }),
     facts: { hop: 1, parent: { id: 398, sender: buildRelaySender("atrium"), sentAt: getAt(12) } },
   });
   const rest = getRestFixture();
-  return { ...rest, items: [...rest.items, ...one, ...several] };
+  const sends = [...one, ...several];
+  const onWay = sends.filter((copy) => TERMINAL.every((status) => status !== copy.status));
+  return { ...rest, items: [...rest.items, ...onWay], relays: { items: sends, refusals: [] } };
 }
 
 const LONG_FENCE = ["```ts", ...Array.from({ length: 30 }, (_, index) => `const step${index + 1} = await runStep("migrate-${index + 1}", { dryRun: false });`), "```"];
@@ -817,13 +844,14 @@ const PROSE_RELAY_BODY = [
 
 /** Spec §5's text surfaces: report 101 in Markdown with a 30-line fence, decision 103 an approval with one, relay 421 holding every block form. */
 export function getProseFixture(): QueueFixture {
-  const relays = getRelayRowFixture();
+  const rows = getRelayRowFixture();
   const bodies = new Map<number, Partial<OwnerItemView>>([
     [101, { body: PROSE_REPORT_BODY }],
     [103, { body: PROSE_DECISION_BODY, isApprovalClass: true }],
     [RELAY_ROW_IDS.one, { body: PROSE_RELAY_BODY, title: PROSE_RELAY_BODY.split("\n")[0], linkedDocIds: [44099] }],
   ]);
-  return { ...relays, items: relays.items.map((item) => ({ ...item, ...bodies.get(item.id) })) };
+  const withBody = (item: OwnerItemView): OwnerItemView => ({ ...item, ...bodies.get(item.id) });
+  return { ...rows, items: rows.items.map(withBody), relays: { ...rows.relays, items: rows.relays.items.map(withBody) } };
 }
 
 /**
@@ -857,7 +885,8 @@ export function getDoneRelaysFixture(): QueueFixture {
  * @param isRefusalListCut - the relay read answers that its refusals were cut → the cut line at the list's end
  */
 export function getRelayListFixture(isRefusalListCut = false): QueueFixture {
-  return { ...getRelayRowFixture(), done: getManyDoneFixture().done, relays: { ...getRelayThreadFixture(), isRefusalListCut } };
+  const [rows, thread] = [getRelayRowFixture(), getRelayThreadFixture()];
+  return { ...rows, done: getManyDoneFixture().done, relays: { ...thread, items: [...rows.relays.items, ...thread.items], isRefusalListCut } };
 }
 
 /** The rest state with the relay thread fixture's sends and refusal in the relay read. */

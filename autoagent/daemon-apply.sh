@@ -137,7 +137,9 @@
 #         stale-reclaim helper is absent — writers cannot be serialized), or
 #         lib/git-txn.sh failed to load (its shared path guard is absent)
 #     6 — DB status transition failed on a backlog/single-sourced patch
-#         (loud-fail: prevents silent re-application next cycle)
+#         (loud-fail: an apply counts only once its status is updated). One abort row
+#         lands (reason status_update_failed); the next run undoes the apply (see 31),
+#         but text that was already in the file (--auto-regen, already_applied) stays
 #     7 — backlog anomaly: eligible-pending count exceeds ANOMALY_THRESHOLD
 #         (loud-fail tripwire — a proposal-generation bug must NOT trigger a
 #         runaway mass-apply; nothing is applied, operator must investigate)
@@ -179,9 +181,9 @@
 #          install carries no executable tests); (b) a suite prerequisite
 #          (bats / GNU parallel) is absent; (c) the suite ran and exited
 #          non-zero (a RED suite, distinct from absence); (d) the runner
-#          refused to start on an unusable toolchain (it exited the
-#          reserved BATS_RUNNER_TOOLCHAIN_RC, so the suite never ran at all;
-#          distinct from the RED suite of (c)). Bypassed by
+#          gave no verdict (it exited the reserved BATS_RUNNER_TOOLCHAIN_RC:
+#          an unusable toolchain, no heavy slot in time, or a run whose own
+#          status was lost; distinct from the RED suite of (c)). Bypassed by
 #          AUTOAGENT_ALLOW_UNVERIFIED=1 (operator override, logged), exempted
 #          under --dry-run, and skipped when AUTOAGENT_PREFLIGHT_ACTIVE=1 (the
 #          re-entry sentinel the green-suite run exports so nested daemon-apply
@@ -305,6 +307,16 @@
 #          record under the data root for that value, a record older than its window, one that names
 #          another proposal, or one already taken. Checked BEFORE the lock and before any statement.
 #          Nothing applied, row left as it was. Does NOT collide with 0/2-29.
+#
+# Unfinished-apply exit code (repair_or_exit — at the start of every run but a dry run, the closed batch
+# run included, and once more when a failed write left the target changed):
+#     31 — an apply that was cut off could not be settled: its journal does not read, the status of
+#          its proposal cannot be read, the target was changed after it, its before-image is missing
+#          or changed, putting the before-image back failed (now, or in the run that wrote it), the
+#          row of an apply that had landed could not be added to the applied log, or the journal could
+#          not be removed. Nothing is applied; stderr names the cause and what to do, and one abort row
+#          lands (reason apply_unfinished). An apply that can be undone is, with one stderr line, and the
+#          run goes on. Does NOT collide with 0/2-30.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -352,9 +364,9 @@ SCRIPT_DIR="$(dirname -- "$(ga_realpath "${BASH_SOURCE[0]}")")"
 # The before-image -> apply -> verify -> (leave | atomic restore) scaffold is
 # factored into lib/git-txn.sh so the update skill's agent EDITABLE-region merge
 # path can reuse the SAME hardened machinery instead of a parallel
-# merge engine. apply_patch_rows below is its first caller; it injects apply_diff
-# + verify_patched as the apply/verify callbacks and maps the structured
-# GIT_TXN_RC outcome back to its own counter buckets + emit_log.
+# merge engine. apply_patch_rows below is its first caller; it injects
+# apply_journaled_diff + verify_patched as the apply/verify callbacks and maps the
+# structured GIT_TXN_RC outcome back to its own counter buckets + emit_log.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib/git-txn.sh
 source "${SCRIPT_DIR}/lib/git-txn.sh" || {
@@ -875,9 +887,10 @@ GA_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 # The bats parallel runner (env-overridable so a test can point it at a stub and
 # never shell the real suite recursively).
 BATS_RUNNER="${AUTOAGENT_BATS_RUNNER:-${GA_ROOT}/scripts/run-bats-parallel.sh}"
-# The rc scripts/run-bats-parallel.sh RESERVES for a toolchain precondition failure —
-# a tool present but unusable (an unaccepted Xcode licence leaving every `git init`
-# broken), which reds the whole suite while nothing is wrong with the harness itself.
+# The rc scripts/run-bats-parallel.sh RESERVES for a run that gives no verdict — a tool
+# present but unusable (an unaccepted Xcode licence leaving every `git init` broken), no
+# heavy slot in time, or a run whose own status was lost — which says nothing about the
+# harness itself.
 # MIRRORED rather than read from the runner, which is env-overridable to a stub;
 # autoagent/test/daemon-apply-preflight.bats pins the two copies equal.
 readonly BATS_RUNNER_TOOLCHAIN_RC=17
@@ -1010,9 +1023,9 @@ verify_test_harness() {
 # then a fatal clause picked by the runner's exit VALUE.
 verify_green_suite() {
     # bats and GNU parallel are probed HERE rather than read off the runner's rc, so
-    # their ABSENCE aborts on its own stderr line. The runner separately probes what
-    # only it can see — a tool present but unusable — and reports that through the
-    # reserved BATS_RUNNER_TOOLCHAIN_RC, so a non-zero runner exit is disambiguated
+    # their ABSENCE aborts on its own stderr line. The runner separately reports what
+    # only it can see — an unusable tool, no heavy slot in time, a lost status — through
+    # the reserved BATS_RUNNER_TOOLCHAIN_RC, so a non-zero runner exit is disambiguated
     # BY VALUE below rather than assumed to mean a RED suite.
     local tool
     for tool in bats parallel; do
@@ -1033,18 +1046,18 @@ verify_green_suite() {
     # (not scoped): no target→suite mapping exists and a scoped run would weaken
     # the harness-green invariant.
     # The rc is CAPTURED rather than tested, because the clause below is chosen by its
-    # VALUE: a boolean test collapses a toolchain refusal into the red-suite clause,
-    # which is the mislabel this branch exists to prevent. The retry still fires on any
-    # non-zero: a toolchain refusal fails before stage 1, so its second run is as cheap.
+    # VALUE: a boolean test collapses a run without a verdict into the red-suite clause.
+    # That VALUE is judged before the retry, which is for a suite that ran red: a run
+    # without a verdict ends the gate, and behind a red first run the red one is the reason.
     local suite_rc=0
     AUTOAGENT_PREFLIGHT_ACTIVE=1 "${BATS_RUNNER}" >&2 || suite_rc=$?
+    if [[ "${suite_rc}" -eq "${BATS_RUNNER_TOOLCHAIN_RC}" ]]; then
+        preflight_fatal "test-suite toolchain precondition FAILED, no heavy slot came free in time or the run's status was lost (runner exit ${suite_rc}) — there is no verdict; the runner's stderr line names the cause; refusing to apply onto an unverified harness."
+    fi
     if [[ "${suite_rc}" -ne 0 ]]; then
         printf '[daemon-apply] WARN: green_gate_flaky_retry — test suite failed once; re-running the full suite once to rule out a flake\n' >&2
         suite_rc=0
         AUTOAGENT_PREFLIGHT_ACTIVE=1 "${BATS_RUNNER}" >&2 || suite_rc=$?
-    fi
-    if [[ "${suite_rc}" -eq "${BATS_RUNNER_TOOLCHAIN_RC}" ]]; then
-        preflight_fatal "test-suite toolchain precondition FAILED (runner exit ${suite_rc}) — a required tool is present but unusable, so the suite never ran; refusing to apply onto an unverified harness."
     fi
     if [[ "${suite_rc}" -ne 0 ]]; then
         preflight_fatal "test suite FAILED — refusing to apply onto an unverified harness (green-suite gate)."
@@ -1053,6 +1066,259 @@ verify_green_suite() {
 }
 
 verify_test_harness
+
+# -- Unfinished-apply journal ----------------------------------------------
+# One file beside the before-image, in place from before the first byte is written until the proposal's
+# status is updated. A run cut off in between leaves it there, and the next run puts the before-image
+# back before it does anything else, so a half-done apply is never read as a finished one.
+# Six lines: proposal id · target (real path) · before-image · sha256 of the target before the write ·
+# sha256 after it, empty until the write is known to be complete · the applied-log row, empty until the
+# status update is next.
+# ponytail: holds against a stopped process, not a power cut → fsync the journal and the target when that matters
+APPLY_JOURNAL_NAME='apply.journal'
+# In the after-write line once a restore failed: a person recovers it (Apply-Side Rollback Contract), no later run.
+JOURNAL_BY_HAND='by-hand'
+readonly APPLY_JOURNAL_NAME JOURNAL_BY_HAND
+# The journal of the apply in flight, and its target's digest before it; empty when none is in flight.
+APPLY_JOURNAL=""
+APPLY_BEFORE_SHA=""
+
+# get_file_digest FILE — sha256 of FILE, or nothing when it cannot be read. By python3, which this script
+# cannot run without: a repair decides on this value, where get_body_hash is a record-only sample.
+get_file_digest() {
+    python3 -I -S -c '
+import hashlib, sys
+try:
+    with open(sys.argv[1], "rb") as fh:
+        sys.stdout.write(hashlib.sha256(fh.read()).hexdigest())
+except OSError as exc:
+    sys.stderr.write(f"[daemon-apply] WARN apply journal: no digest: {exc}\n")
+' "$1"
+}
+
+# put_apply_journal JOURNAL LINE... — write JOURNAL whole (temp + rename); 1 = not written.
+put_apply_journal() {
+    local journal="$1"
+    shift
+    (printf '%s\n' "$@") >"${journal}.tmp.$$" && mv -f -- "${journal}.tmp.$$" "${journal}"
+}
+
+# update_apply_journal AFTER_SHA [APPLIED_ROW] — the journal of the apply in flight; 1 = not written.
+update_apply_journal() {
+    # shellcheck disable=SC2310  # the rc IS the branch
+    put_apply_journal "${APPLY_JOURNAL}" "${patch_id}" "${GIT_TARGET}" "${GIT_TXN_BEFORE_IMAGE}" \
+        "${APPLY_BEFORE_SHA}" "$1" "${2:-}" && return 0
+    printf '[daemon-apply] WARN: the apply journal %s could not be written\n' "${APPLY_JOURNAL}" >&2
+    return 1
+}
+
+# delete_apply_journal — the apply in flight is settled.
+delete_apply_journal() {
+    delete_scratch_files "${APPLY_JOURNAL}"
+    APPLY_JOURNAL=""
+}
+
+# apply_journaled_diff — git_txn_apply's apply callback: apply_diff, with its journal in place first.
+# No journal → nothing is applied (rc 1, no bytes written).
+# shellcheck disable=SC2329
+#   Invoked INDIRECTLY as the apply callback injected into git_txn_apply.
+apply_journaled_diff() {
+    local apply_rc=0 after_sha
+    APPLY_JOURNAL="${GIT_TXN_BEFORE_IMAGE%/*}/${APPLY_JOURNAL_NAME}"
+    APPLY_BEFORE_SHA="$(get_file_digest "${GIT_TARGET}")"
+    # The path guard first: a journal delete_apply_journal could not remove would undo a later landing.
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! ga_guard_path "${APPLY_JOURNAL}" || [[ -z "${APPLY_BEFORE_SHA}" ]] || ! update_apply_journal ''; then
+        printf '[daemon-apply] ERROR: no apply journal for %s — NOT applied\n' "${GIT_TARGET}" >&2
+        return 1
+    fi
+    # shellcheck disable=SC2310  # the rc is captured, git_txn_apply's own calling form
+    apply_diff "$@" || apply_rc=$?
+    if [[ "${apply_rc}" -eq 0 ]]; then
+        after_sha="$(get_file_digest "${GIT_TARGET}")"
+        # shellcheck disable=SC2310  # reported by the helper; without the digest a repair keeps a copy of what it replaces
+        update_apply_journal "${after_sha}" || true # GA-ABSORB[handled@update_apply_journal]: named WARN there; the bytes are in place either way
+    fi
+    return "${apply_rc}"
+}
+
+# settle_apply_journal — after the transaction: a landing keeps its journal until its status is updated,
+# and a failed restore is left to a person. Every other outcome means an untouched target, which is
+# checked: a write that failed part-way is repaired here (exit 31 when it cannot be).
+settle_apply_journal() {
+    local current
+    if [[ -z "${APPLY_JOURNAL}" || "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]]; then
+        return 0
+    fi
+    if [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_RESTORE_FAIL}" ]]; then
+        # shellcheck disable=SC2310  # reported by the helper
+        update_apply_journal "${JOURNAL_BY_HAND}" || true # GA-ABSORB[handled@update_apply_journal]: named WARN there; the restore_failed row follows
+        APPLY_JOURNAL=""
+        return 0
+    fi
+    current="$(get_file_digest "${GIT_TARGET}")"
+    if [[ "${current}" != "${APPLY_BEFORE_SHA}" ]]; then
+        repair_or_exit "${APPLY_JOURNAL}"
+    fi
+    delete_apply_journal
+}
+
+# get_proposal_status ID — the proposal's status, empty when no row has that id; non-zero when it cannot
+# be read. FOR SHARE waits for a status update still running for a client that is gone, so its commit
+# is never missed. Bounded: the signal handler waits for it.
+get_proposal_status() {
+    PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=5000' \
+        psql -d glass_atrium -v ON_ERROR_STOP=1 -tAq -v "pid=$1" <<'PSQL'
+SELECT status FROM core.autoagent_proposals WHERE id::text = :'pid' FOR SHARE;
+PSQL
+}
+
+# report_unrepaired JOURNAL CAUSE [REMEDY] — the refusal line; the verdict is the caller's return code, so
+# an interrupted write must not decide it. REMEDY goes on from the journal's name; the default suits a
+# target still to be settled, never one that is, or whose status could not be read: putting the
+# before-image back would undo a landing.
+report_unrepaired() {
+    local remedy="${3:-names the target (line 2) and the before-image (line 3): put the before-image back or, to keep the target as it is, move the journal to the Trash}"
+    (printf '[daemon-apply] ERROR: an unfinished apply was NOT repaired: %s. Nothing is applied until it is settled. Its journal %s %s.\n' \
+        "$2" "$1" "${remedy}") >&2 || true # GA-ABSORB[handled@repair_unfinished_apply-return-1]: see the header
+}
+
+# read_apply_journal — fill id, target, before_image, before_sha, after_sha and applied_row, the caller's
+# locals, from ${journal}; 1 = it does not read, or names no agent file.
+read_apply_journal() {
+    { IFS= read -r id && IFS= read -r target && IFS= read -r before_image && IFS= read -r before_sha \
+        && IFS= read -r after_sha && IFS= read -r applied_row; } <"${journal}" || return 1
+    [[ "${id}" =~ ^[0-9]*$ && "${before_sha}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    # Confined to the journal's own directory, however the backup root was spelled when it was written.
+    before_image="${journal%/*}/${before_image##*/}"
+    verify_target_in_agents "${target}"
+}
+
+# assert_restorable — 0 = the before-image may go back over the target, both the caller's locals as
+# read_apply_journal fills them; 1 = it may not, reported. Only a check that passed gives leave: a digest
+# that could not be taken refuses. The target is read here and last: the wait for the status is time for
+# an edit.
+assert_restorable() {
+    local refusal image_sha target_sha
+    image_sha="$(get_file_digest "${before_image}")"
+    target_sha="$(get_file_digest "${target}")"
+    if [[ "${after_sha}" == "${JOURNAL_BY_HAND}" ]]; then
+        refusal='an earlier try to put its before-image back failed'
+    elif [[ -n "${after_sha}" && "${target_sha}" != "${after_sha}" ]]; then
+        refusal='the target was changed after it'
+    elif [[ "${image_sha}" != "${before_sha}" ]]; then
+        refusal='its before-image is missing or is not the text the target held'
+    else
+        return 0
+    fi
+    report_unrepaired "${journal}" "${refusal}"
+    return 1
+}
+
+# restore_unfinished_target — put the before-image back over the target, both the caller's locals as
+# read_apply_journal fills them, and set outcome; 1 = reported, target and journal kept.
+restore_unfinished_target() {
+    local kept
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! assert_restorable; then
+        return 1
+    fi
+    outcome='repaired, the before-image is back in place'
+    # Without the after-write digest the bytes may be a later edit → a copy is kept.
+    if [[ -z "${after_sha}" && -e "${target}" ]]; then
+        kept="${before_image}.interrupted.$$"
+        outcome="${outcome}; the text it replaced is kept at ${kept}"
+        if ! cp -p -- "${target}" "${kept}"; then
+            report_unrepaired "${journal}" 'no copy of the target could be kept'
+            return 1
+        fi
+    fi
+    # shellcheck disable=SC2310  # the rc IS the branch; both helpers report their own failure
+    if ! git_txn_restore "${target}" "${before_image}" "${GIT_ROOT}"; then
+        put_apply_journal "${journal}" "${id}" "${target}" "${before_image}" "${before_sha}" "${JOURNAL_BY_HAND}" '' || true # GA-ABSORB[handled@report_unrepaired]: the journal then still stands as it was, and the ERROR line follows
+        report_unrepaired "${journal}" 'putting its before-image back failed'
+        return 1
+    fi
+}
+
+# repair_unfinished_apply JOURNAL — settle the apply JOURNAL names, say how in one line, drop the journal.
+# 0 = settled: the target was untouched, or the landing has its status and its log row, or the before-image is
+# back · 1 = not settled, the journal kept. The status is read before the bytes are judged: past its
+# update the file is no longer this apply's to undo.
+repair_unfinished_apply() {
+    local journal="$1" id target before_image before_sha after_sha applied_row current status="" outcome
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! read_apply_journal; then
+        report_unrepaired "${journal}" 'the journal cannot be read, or names no agent file'
+        return 1
+    fi
+    current="$(get_file_digest "${target}")"
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if [[ "${current}" == "${before_sha}" ]]; then
+        outcome='the target was not changed, nothing to repair'
+    elif [[ -n "${id}" ]] && ! status="$(get_proposal_status "${id}")"; then
+        report_unrepaired "${journal}" 'the status of its proposal cannot be read' \
+            'is still needed: leave it and the target as they are, and the next run settles the apply once the status can be read'
+        return 1
+    elif [[ "${status}" == applied || "${status}" == reverted ]]; then
+        outcome="it had landed and its status is ${status}, nothing to repair"
+        put_applied_row || return 1
+    elif ! restore_unfinished_target; then
+        return 1
+    fi
+    # Left behind, it would undo a later landing.
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! delete_scratch_files "${journal}"; then
+        report_unrepaired "${journal}" 'its journal could not be removed' \
+            'is all that is left of it: leave the target as it is and move the journal to the Trash'
+        return 1
+    fi
+    printf '[daemon-apply] unfinished apply of proposal id=%s on %s: %s\n' "${id}" "${target}" "${outcome}" >&2
+}
+
+# put_applied_row — append applied_row, the caller's local, unless a log holds it: a run can be cut off
+# between its row and the removal of its journal. 1 = reported: the journal then holds the only copy.
+put_applied_row() {
+    local last_char
+    if [[ -z "${applied_row}" ]] || grep -qsxF -e "${applied_row}" -- "${REPORTS_DIR}"/autoagent-applied-*.jsonl; then
+        return 0
+    fi
+    # A row a full disk cut short has no line end → end it, so this one is a line of its own.
+    if [[ -s "${APPLIED_LOG}" ]]; then
+        last_char="$(tail -c 1 -- "${APPLIED_LOG}")"
+        [[ -z "${last_char}" ]] || emit_log ''
+    fi
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! emit_log "${applied_row}"; then
+        report_unrepaired "${journal}" "it had landed, but its applied row could not be added to ${APPLIED_LOG}" \
+            'holds that row (line 6), and the next run adds it once the log can be written'
+        return 1
+    fi
+}
+
+# repair_or_exit JOURNAL — settle JOURNAL, or end the run: nothing may be applied beside a half-done apply.
+repair_or_exit() {
+    # shellcheck disable=SC2310  # the rc IS the branch
+    if ! repair_unfinished_apply "$1"; then
+        emit_abort_row 'unfinished apply' source_read_abort_row apply_unfinished 31
+        exit 31
+    fi
+}
+
+# stop_on_signal CODE — the INT/TERM handler: undo the apply in flight, release the lock and end the run
+# with CODE (128 + signal). It has to end it: bash resumes the script when a handler returns, which would
+# write agent files with no lock. Further signals are ignored, so none cuts the repair short; the EXIT
+# trap is cleared so the lock is released once. An apply that cannot be undone here keeps its journal.
+stop_on_signal() {
+    trap '' INT TERM
+    if [[ -e "${APPLY_JOURNAL}" ]]; then
+        # shellcheck disable=SC2310  # the helper reports; the next run settles what is left
+        repair_unfinished_apply "${APPLY_JOURNAL}" || true # GA-ABSORB[handled@report_unrepaired]: named ERROR there, and the journal stays for the next run
+    fi
+    apply_lock_release "${LOCK_DIR}"
+    trap - EXIT
+    exit "$1"
+}
 
 # -- Shared apply-lock helper (stale-reclaim guard) ------------------------
 # The .apply-lock stale-reclaim logic is SHARED with the updater (update.sh) via
@@ -1097,16 +1363,8 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
     # holder pid file.
     # shellcheck disable=SC2064
     trap "apply_lock_release '${LOCK_DIR}'" EXIT
-    # INT/TERM MUST TERMINATE (release → exit 128+signal). A shared
-    # EXIT/INT/TERM handler released the lock but bash then RESUMED execution
-    # after the handler returned — the daemon kept mutating agent files with NO
-    # mutual exclusion until natural completion. Release exactly once: clear the
-    # EXIT trap BEFORE exiting so the handler chain cannot double-release
-    # (release is ownership-gated/idempotent, but single-release is cleaner).
-    # shellcheck disable=SC2064
-    trap "apply_lock_release '${LOCK_DIR}'; trap - EXIT; exit 130" INT
-    # shellcheck disable=SC2064
-    trap "apply_lock_release '${LOCK_DIR}'; trap - EXIT; exit 143" TERM
+    trap 'stop_on_signal 130' INT
+    trap 'stop_on_signal 143' TERM
 fi
 
 # -- Helpers ---------------------------------------------------------------
@@ -1905,7 +2163,7 @@ assert_removal_evidence() {
 # or a violation with no reason, is a check that did not run: the row is refused
 # on it too, the gate never passes by failing to answer.
 #
-# shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
+# shellcheck disable=SC2329  # called only from apply_diff, itself reached only through a callback
 diff_shape_violation() {
     local target_base="$1"
     local diff_file="$2"
@@ -1954,10 +2212,7 @@ diff_shape_violation() {
 # re-appended unboundedly). Not appending keeps the target clean for a correct
 # re-apply once regen produces a landable diff.
 #
-# shellcheck disable=SC2329
-#   Invoked INDIRECTLY as the apply callback injected into git_txn_apply
-#   (lib/git-txn.sh) — never called by `()` syntax in this file, so ShellCheck's
-#   reachability pass cannot see the call site.
+# shellcheck disable=SC2329  # called only from apply_journaled_diff (an indirect callback)
 apply_diff() {
     local target="$1"
     local diff="$2"
@@ -2377,10 +2632,10 @@ get_model_id() {
 #         for no-DB hosts and the today-only fallback.
 #   enforce=1 (backlog path): loud-fail (Precondition Loud-Fail,
 #       shared-self-improve-hygiene.md). A backlog-sourced patch whose status UPDATE
-#       fails (psql error OR 0 rows affected) would be silently re-applied next
-#       cycle → exit 6 with a named stderr message instead of swallowing. The
-#       file commit already landed; surfacing the gap loudly lets the operator
-#       reconcile rather than letting the daemon re-apply the same patch nightly.
+#       fails (psql error OR 0 rows affected) is not counted as applied → exit 6
+#       with a named stderr message and an abort row instead of swallowing. An
+#       apply in flight keeps its journal then, so the next run undoes it; text that
+#       was already in the file has no journal and stays.
 #
 # Safety:
 #   - Korean label binding via psql `\set` heredoc preprocessor (-v "k=value" +
@@ -2409,6 +2664,11 @@ update_db_status() {
         return 0
     fi
 
+    # What becomes of the text whose status did not change, as both exit-6 lines say it.
+    local aftermath='the change was already in the file and stays there, only its status update is missing'
+    if [[ -n "${APPLY_JOURNAL}" ]]; then
+        aftermath='the apply is not counted, and the next run undoes it unless its row says applied or reverted by then'
+    fi
     local psql_out psql_err psql_rc
     # Capture stderr separately so warnings can surface in the daemon log.
     psql_err="$(mktemp -t autoagent-dbsync.XXXXXX)"
@@ -2477,10 +2737,11 @@ PSQL
         printf '[daemon-apply] ERROR db_status_update failed rc=%d target=%s pattern=%s err=%s\n' \
             "${psql_rc}" "${target}" "${label}" "${err_msg}" >&2
         if [[ "${enforce}" == "1" ]]; then
-            # Backlog-sourced patch already committed to the agent file; a failed
-            # status flip would let it re-apply next cycle → loud-fail exit 6.
-            printf '[daemon-apply] FATAL backlog patch committed but status UPDATE failed (would re-apply next cycle) target=%s pattern=%s\n' \
-                "${target}" "${label}" >&2
+            # The patch is in the agent file and its row still pending → loud-fail exit 6,
+            # the journal of an apply in flight kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE failed: %s target=%s pattern=%s\n' \
+                "${aftermath}" "${target}" "${label}" >&2
+            emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi
         return 0 # best-effort: SQL failure ≠ apply failure (fallback path)
@@ -2492,11 +2753,12 @@ PSQL
 
     if [[ "${rows}" -eq 0 ]]; then
         if [[ "${enforce}" == "1" ]]; then
-            # Backlog row MUST exist as pending (we just selected it). 0 rows =
-            # a concurrent mutation or schema drift broke the idempotency gate
-            # → loud-fail rather than silently risk re-application next cycle.
-            printf '[daemon-apply] FATAL backlog status UPDATE affected 0 rows (idempotency gate broken) target=%s pattern=%s cycle=%s\n' \
-                "${target}" "${label}" "${cycle}" >&2
+            # The row MUST exist as pending (we just selected it). 0 rows = a concurrent
+            # mutation or schema drift broke the idempotency gate → loud-fail exit 6, the
+            # journal of an apply in flight kept for the next run.
+            printf '[daemon-apply] FATAL status UPDATE affected 0 rows (idempotency gate broken): %s target=%s pattern=%s cycle=%s\n' \
+                "${aftermath}" "${target}" "${label}" "${cycle}" >&2
+            emit_abort_row 'status update' source_read_abort_row status_update_failed 6
             exit 6
         fi
         # Fallback path benign: idempotent re-run, or row already
@@ -2844,8 +3106,9 @@ emit_abort_row() {
 }
 
 # source_read_abort_row REASON EXIT_CODE — the ONE row a batch source that could not be read lands, and
-# the row the apply-record refusals (exit 25/26) land. `abort` for the reasons at the backlog_anomaly_row
-# header; `reason` names the failure. Every field is a closed producer literal, so no escaping.
+# the row a failed status update (6), the apply-record refusals (25/26) and an unfinished apply (31)
+# land. `abort` for the reasons at the backlog_anomaly_row header; `reason` names the failure. Every
+# field is a closed producer literal, so no escaping.
 # shellcheck disable=SC2329
 #   Invoked INDIRECTLY as the builder emit_abort_row runs.
 source_read_abort_row() {
@@ -2910,6 +3173,7 @@ emit_zero_eligible_row() {
 # failed read into "0 patches" plus a heartbeat that supersedes a live abort.
 PATCH_ROWS=()
 PATCH_SOURCE="report"
+if [[ -n "${PROPOSAL_ID}" ]]; then PATCH_SOURCE="single"; fi
 BATCH_PATCH_LINES=""
 # Generation outcome (haiku_status) of the single proposal, set by select_single_proposal.
 SINGLE_HAIKU_STATUS=""
@@ -2918,6 +3182,16 @@ TRIAL_TEXT_SHA256=""
 # A won trial's sealed target file name and agent, set by assert_won_trial_seal, read by assert_sealed_row.
 TRIAL_SEALED_TARGET=""
 TRIAL_SEALED_AGENT=""
+
+# An apply an earlier run left unfinished is settled ahead of everything else, on a closed batch run
+# too: that is the nightly one. A dry run holds no lock, so a journal it sees may be a live run's.
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+    for unfinished_journal in "${BACKUP_DIR}"/*/"${APPLY_JOURNAL_NAME}"; do
+        if [[ -e "${unfinished_journal}" ]]; then
+            repair_or_exit "${unfinished_journal}"
+        fi
+    done
+fi
 
 # Batch mode is closed until live trials: no flag, env or data-root input reopens it, so every install
 # selects nothing here — no backlog SELECT, no report read. The batch sources below stay for the
@@ -2936,7 +3210,6 @@ if [[ -n "${PROPOSAL_ID}" ]]; then
         printf '[daemon-apply] FATAL: --proposal-id requires psql (proposal lives in PG)\n' >&2
         exit 3
     fi
-    PATCH_SOURCE="single"
     select_single_proposal
 elif backlog_source_available; then
     PATCH_SOURCE="backlog"
@@ -3315,9 +3588,9 @@ PY
     # -- Transaction: capture before-image -> apply -> verify -> (keep | restore) ---
     # git_txn_apply (lib/git-txn.sh) owns the before-image capture, the apply +
     # verify steps, and the atomic restore-from-before-image on verify failure; it
-    # reports the structured outcome in GIT_TXN_RC. apply_diff + verify_patched are
-    # injected as the apply/verify callbacks — SAME calls, SAME rc contract
-    # (0 / 3 / other) as the former inline version. The counter buckets
+    # reports the structured outcome in GIT_TXN_RC. apply_journaled_diff (apply_diff
+    # behind the unfinished-apply journal) + verify_patched are injected as the
+    # apply/verify callbacks, rc contract 0 / 3 / other. The counter buckets
     # (ERRORS/NEEDS_REGEN/APPLIED), emit_log reasons, emit_stale_drain, and
     # update_db_status STAY HERE: the lib is the shared mechanism, this block is the
     # daemon policy that maps each outcome to its bucket. apply_msg is built BEFORE
@@ -3343,7 +3616,8 @@ PY
     git_txn_apply \
         "${GIT_ROOT}" "${PATCH_TARGET}" "${GIT_TARGET}" "${PATCH_DIFF}" \
         "${backup_subdir}" \
-        apply_diff verify_patched "${PATCH_LABEL}" "${PATCH_TARGET}"
+        apply_journaled_diff verify_patched "${PATCH_LABEL}" "${PATCH_TARGET}"
+    settle_apply_journal
 
     # The verify callback has run inside the transaction, so the declared-removal
     # set has served its purpose — drop it here, on the ONE path every outcome
@@ -3459,8 +3733,11 @@ PY
     # It also carries the full landed record (the durable copy). Every field stays a
     # masked substitution: an assignment that could trip errexit here would stop the
     # run between the landing and the flip.
+    # It is appended only once the status is updated: a row that says applied for an
+    # apply the next run undoes would skip its re-attempt (already_applied) and let the
+    # status backfill flip it. Until then the journal holds it.
     # shellcheck disable=SC2312  # masking is the point — see the comment above
-    emit_log "$(printf '{"ts":%s,"status":"applied","pattern_label":%s,"pattern_agent":%s,"target_file":%s,"cycle_date":%s,"proposal_id":%s,"commit_message":%s,"strategy":%s,"before_sha256":%s,"after_sha256":%s,"landed_diff":%s,"model_id":%s}' \
+    applied_row="$(printf '{"ts":%s,"status":"applied","pattern_label":%s,"pattern_agent":%s,"target_file":%s,"cycle_date":%s,"proposal_id":%s,"commit_message":%s,"strategy":%s,"before_sha256":%s,"after_sha256":%s,"landed_diff":%s,"model_id":%s}' \
         "$(printf '%s' "${timestamp}" | json_escape)" \
         "$(printf '%s' "${PATCH_LABEL}" | json_escape)" \
         "$(printf '%s' "${PATCH_AGENT}" | json_escape)" \
@@ -3473,23 +3750,26 @@ PY
         "$(printf '%s' "${record_after_sha}" | json_escape)" \
         "$(printf '%s' "${record_diff}" | json_escape)" \
         "$(printf '%s' "${record_model_id}" | json_escape)")"
+    # shellcheck disable=SC2310  # reported by the helper
+    update_apply_journal "$(get_file_digest "${GIT_TARGET}")" "${applied_row}" || true # GA-ABSORB[handled@update_apply_journal]: named WARN there; a landing never stops short of its flip
 
     # -- DB status sync (idempotency gate) --------------------------------
     # Transition core.autoagent_proposals.status: pending/snoozed → 'applied'.
-    # Runs AFTER the file apply + JSONL write (both canonical) so SQL failure
-    # cannot orphan the file-side success. This flip is what removes the row
-    # from the next cycle's pending-backlog selection (cross-cycle idempotency).
+    # This flip is what removes the row from the next cycle's pending-backlog
+    # selection (cross-cycle idempotency), and what ends the apply: the journal goes
+    # only after it, so a flip that failed is an unfinished apply for the next run.
     # Backlog AND single sources → enforce=1 (loud-fail exit 6 if the flip
-    # fails, so the committed patch can never be silently re-applied). Report
+    # fails, so an apply without its status is never read as a landing). Report
     # source → enforce=0 (legacy best-effort for no-DB / today-only fallback).
     # The table copy of the landed record follows the flip with the same enforce split.
+    status_enforce=0
     if [[ "${PATCH_SOURCE}" == "backlog" ]] || [[ "${PATCH_SOURCE}" == "single" ]]; then
-        update_db_status "${PATCH_LABEL}" "${PATCH_TARGET}" "${patch_cycle}" 1 "${patch_id}"
-        create_apply_record 1
-    else
-        update_db_status "${PATCH_LABEL}" "${PATCH_TARGET}" "${patch_cycle}" 0 "${patch_id}"
-        create_apply_record 0
+        status_enforce=1
     fi
+    update_db_status "${PATCH_LABEL}" "${PATCH_TARGET}" "${patch_cycle}" "${status_enforce}" "${patch_id}"
+    emit_log "${applied_row}"
+    delete_apply_journal
+    create_apply_record "${status_enforce}"
 done
 }
 

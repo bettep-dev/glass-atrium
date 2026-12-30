@@ -158,10 +158,17 @@ dispatch = false
 scope_rules = "reference"
 
 [load_limit]
-# When this machine counts as free, busy, full or under strain. `machine-state.sh` in scripts/ shows the state,
-# its reason and the readings; nothing is held or refused by it. Read at every call: a change acts at once.
-# A value that is missing or out of range is the default shown here (hooks/lib/machine-state.sh →
-# machine_get_settings). Percents are whole numbers up to 100.
+# How much heavy work this machine takes, and who goes first. Read at every call: a change acts at once.
+# The percents and `signs` set when the machine counts as free, busy, full or under strain; one that is missing or out
+# of range is the default shown here (hooks/lib/machine-state.sh → machine_get_settings). Percents are whole numbers up
+# to 100. `machine-state.sh` in scripts/ shows the state, its reason and the readings; a heavy command of `ga-wait.sh`
+# there waits while the machine is full or under strain.
+# On a full machine, or one under strain, hooks/enforce-machine-load.sh refuses a new agent that builds and a workflow
+# submission. The processor does not count for that hook, and swap counts neither for it nor for `ga-wait.sh` so far.
+# On the same machines hooks/enforce-heavy-command.sh refuses a heavy command started outside `ga-wait.sh run heavy`.
+# `project_order` and `heavy_slots` set which waiting call of `ga-wait.sh` goes next and how many heavy ones run at once
+# (hooks/lib/line-store.sh → line_settings_load).
+# `extra_heavy_slots`, read there as well, sets how many more heavy ones may run while this machine has room for them.
 #
 # Memory is full from this share on: what programs hold, plus the system's fixed and its compressed part.
 # ga:optional
@@ -176,3 +183,24 @@ cpu_free_percent = 60
 # shows the running count), heat. "none" → no sign counts.
 # ga:optional
 signs = "pressure,swap,heat"
+#
+# Which projects go first when commands wait for a heavy place or for a named lock: words separated by commas, the
+# first goes first. A command belongs to the first word found in the path of its project's folder. A project not named
+# comes after those named; within one project the first to come goes first. Missing: the first to come goes first. This
+# is an order among sessions, not a protection.
+# project_order = "<word>,<word>"
+#
+# How many heavy commands may run at the same time. Missing: one for every five processor cores, at least one.
+# heavy_slots = <number>
+#
+# How many more heavy commands than that may run while this machine is free: a whole number, or "room" for as many as it
+# has room for. The first also needs 40 % of the memory free, every further one 50 %. They start one at a time. Missing
+# or 0: none.
+# extra_heavy_slots = <number or "room">
+#
+# Which commands count as heavy: a list separated by commas, each entry a program with the words it is called with.
+# Options may stand between those words: "npm run build" counts for `npm --prefix web run build` too. When an agent
+# starts one directly, hooks/enforce-heavy-command.sh names the `ga-wait.sh run heavy` call to use, or refuses the
+# command as said above. Missing, empty or an array: the list shown here. "none" → no command counts.
+# ga:optional
+heavy_commands = "bats, pytest, python -m pytest, python3 -m pytest, python -m unittest, python3 -m unittest, node --test, tsx --test, npx tsx --test, npm test, npm run test, npm run build, npm run typecheck, pnpm test, pnpm build, yarn test, yarn build, npx vitest, npx jest, npx playwright test, npx tsc, tsc, cargo build, cargo test, go build, go test, swift build, swift test, xcodebuild, gradlew, docker build"

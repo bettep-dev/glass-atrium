@@ -7,6 +7,7 @@ import path from "node:path";
 import { type Prisma, type QueueItemStatus, QueueItemWithdrawReason, type QueuePermissionHint, type QueueSessionExitReason, type QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
+import { queueChanges } from "./changes.js";
 import { hasEnvelopeToken } from "./envelope.js";
 import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
 import { isRefusedName } from "./name-rule.js";
@@ -185,7 +186,7 @@ export interface RegisterResult extends WaitingCount {
 export async function registerSession(body: RegisterBody, homeDir: string): Promise<RegisterResult> {
   const facts = await getSessionFactsOrThrow(body, homeDir);
   const identity: ProcessIdentity = { pid: body.pid, startTime: facts.processStartTime };
-  return getPrisma().$transaction(async (tx) => {
+  const result = await getPrisma().$transaction(async (tx) => {
     const replacedIds = await findReplacedSessionIds(tx, body.sessionId, identity);
     await lockSessions(tx, [body.sessionId, ...replacedIds]);
     const now = new Date();
@@ -195,6 +196,8 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
     return { ...(await getWaitingCount(tx, body.sessionId, now, "plain")), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
+  queueChanges.publish();
+  return result;
 }
 
 /** The stored row has exited or names another process; false for a register its own live process repeats → that adds no delivery. */
@@ -204,17 +207,24 @@ async function isReturn(tx: Prisma.TransactionClient, sessionId: string, identit
   return row.state === "exited" || row.pid !== identity.pid || row.processStartTime !== identity.startTime;
 }
 
-/** Moves one session's items by the settle rule, for a sweep pass and a session's return alike; the caller holds the session's row lock. */
-export async function putSettledItems(tx: Prisma.TransactionClient, sessionId: string, isExited: boolean, now: Date): Promise<void> {
+/**
+ * Moves one session's items by the settle rule, for a sweep pass and a session's return alike; the caller holds the session's row lock.
+ * @returns how many items it moved
+ */
+export async function putSettledItems(tx: Prisma.TransactionClient, sessionId: string, isExited: boolean, now: Date): Promise<number> {
   const items = await tx.queueItem.findMany({
     where: { sessionId, status: { in: SETTLEABLE } },
     select: { id: true, kind: true, ...DELIVERY_RULE_SELECT },
   });
+  let movedCount = 0;
   for (const item of items) {
     // a relay never moves toward a resume → settled as on a live row
     const status = getSettledStatus(item, isExited && item.kind !== "relay", now);
-    if (status !== null) await tx.queueItem.updateMany({ where: { id: item.id, status: item.status }, data: { status } });
+    if (status === null) continue;
+    const moved = await tx.queueItem.updateMany({ where: { id: item.id, status: item.status }, data: { status } });
+    movedCount += moved.count;
   }
+  return movedCount;
 }
 
 /**
@@ -310,7 +320,7 @@ export function isNoticeDelivery({ attempt, item }: { attempt: number; item: { n
  */
 export async function putSessionName(body: NameUpdateBody): Promise<void> {
   const startTime = await getProcessStartTime(body.pid);
-  await getPrisma().$transaction(async (tx) => {
+  const isSaved = await getPrisma().$transaction(async (tx) => {
     const rows = await tx.$queryRaw<Array<LockedSession & { processStartTime: string }>>`
       SELECT "pid", "state"::text AS "state", "process_start_time" AS "processStartTime"
       FROM "monitor"."queue_sessions" WHERE "session_id" = ${body.sessionId}::uuid FOR UPDATE`;
@@ -320,8 +330,11 @@ export async function putSessionName(body: NameUpdateBody): Promise<void> {
       throw new QueueRequestError(409, "not_session_process", "only the session's own live process may update its name");
     }
     const nameUpdate = await getNameUpdate(tx, body);
-    if (nameUpdate.name !== undefined) await tx.queueSession.update({ where: { sessionId: body.sessionId }, data: nameUpdate });
+    if (nameUpdate.name === undefined) return false;
+    await tx.queueSession.update({ where: { sessionId: body.sessionId }, data: nameUpdate });
+    return true;
   });
+  if (isSaved) queueChanges.publish();
 }
 
 export interface DeregisterResult {
@@ -335,14 +348,17 @@ export interface DeregisterResult {
  */
 export async function deregisterSession(body: DeregisterBody): Promise<DeregisterResult> {
   const callerPid = getDeregisterPid(body);
-  return getPrisma().$transaction(async (tx) => {
+  const { isSaved, ...result } = await getPrisma().$transaction(async (tx) => {
     const session = await lockSession(tx, body.sessionId);
     if (session === null) throw new QueueRequestError(404, "unknown_session", "session not registered");
     const isOtherProcess = callerPid !== null && callerPid !== session.pid;
     const data = buildDeregisterUpdate(session, isOtherProcess);
-    if (Object.keys(data).length > 0) await tx.queueSession.update({ where: { sessionId: body.sessionId }, data });
-    return { isEnded: !isOtherProcess };
+    const isSaved = Object.keys(data).length > 0;
+    if (isSaved) await tx.queueSession.update({ where: { sessionId: body.sessionId }, data });
+    return { isEnded: !isOtherProcess, isSaved };
   });
+  if (isSaved) queueChanges.publish();
+  return result;
 }
 
 /**

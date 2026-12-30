@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prune-worktrees.sh — worktree close-out: removes a finished delegation's linked worktree once the
-# four-part safe test and this script's own live-agent guard pass. It signals no process: one running
-# inside, whoever started it, keeps the worktree.
+# four-part safe test and this script's own live-agent guard pass. It signals no process: one seen running
+# inside keeps the worktree. What it cannot see, and which of that keeps the worktree too: processes, below.
 # Usage: prune-worktrees.sh [--apply] [--deployed <sha>] <worktree>...
 #        prune-worktrees.sh --list-all     (every linked worktree of the cwd's repository; listing only)
 #
@@ -30,6 +30,12 @@
 #   processes  — no process has its cwd inside; each one found is named with its pid, program and cwd.
 #                One with no claude ancestor counts like any other: no record says which session started
 #                a process, so a finished agent's leftover looks the same as the owner's own program.
+#                Without root the cwd of another account's process cannot be read. One that a process of this
+#                account started, directly or through others, therefore keeps the worktree wherever it runs,
+#                named with its pid and account. Account = the real user: a setuid program counts as its caller's.
+#                Not seen, and so no reason to keep: another account's service that no process of this account
+#                started or that detached from it, and a program of this account the system shields from it (a
+#                setuid one such as login or top).
 # Dry run by default. Under --apply, all five passing, `git worktree remove` without --force —
 # ignored build output does not make git refuse, it goes with the directory. A git refusal is
 # reported and final. No branch is deleted.
@@ -37,7 +43,8 @@
 # Scope boundary: --list-all refuses --apply, since the exception covers only this session's own
 # worktrees and only the caller can name those. Processes are found by cwd (hooks/lib/worktree-lock.sh →
 # worktree_get_processes, the same listing agent-tracker.sh's SubagentStop advisory reads): a scratch
-# cluster's postmaster runs with its cwd in its data dir, so one inside the worktree keeps it too.
+# cluster's postmaster runs with its cwd in its data dir, so one this account runs inside the worktree
+# keeps it too.
 #
 # Exit codes:
 #   0 = run complete (a kept worktree is a reported outcome, not an error)
@@ -330,9 +337,9 @@ check_live_agents() {
     return 1
   fi
   if ((live == 0)); then
-    PART_FACT='no live agent recorded; no process inside runs under another Claude session'
+    PART_FACT='no live agent recorded; no process seen inside runs under another Claude session'
   else
-    PART_FACT="${live} live agent(s) recorded; no process inside runs under a Claude session"
+    PART_FACT="${live} live agent(s) recorded; no process seen inside runs under a Claude session"
   fi
 }
 
@@ -392,8 +399,8 @@ check_processes() {
     return 1
   fi
   if ((${#worktree_processes_out[@]} == 0)); then
-    PART_FACT='none inside'
-    return 0
+    check_foreign_processes
+    return
   fi
   PART_FACT="${#worktree_processes_out[@]} inside:"
   for entry in "${worktree_processes_out[@]}"; do
@@ -401,6 +408,54 @@ check_processes() {
     PART_FACT+=" pid=${pid} cmd=${cmd} cwd=${cwd}"
   done
   return 1
+}
+
+# Verdict on what the listing leaves out: a process of another account whose cwd stays unread is unknown, not absent.
+check_foreign_processes() {
+  local pid account count=0 named=""
+  # shellcheck disable=SC2310  # the listing verdict is branched on
+  if ! get_foreign_descendants; then
+    PART_FACT='cannot list the processes of other accounts (ps failed or does not show them)'
+    return 1
+  fi
+  while IFS="${SEP}" read -r pid account; do
+    [[ -n "${pid}" ]] || continue
+    # shellcheck disable=SC2310  # the readability verdict is branched on
+    ! is_cwd_readable "${pid}" || continue
+    count=$((count + 1))
+    named+=" pid=${pid} account=${account}"
+  done <<<"${FOREIGN_DESCENDANTS}"
+  if ((count > 0)); then
+    PART_FACT="cannot read the folder of ${count} process(es) this account started under another account:${named}"
+    return 1
+  fi
+  PART_FACT="none of this account's seen inside; another account's service, a program that detached under another account, or a setuid program would not be seen"
+}
+
+# Sets FOREIGN_DESCENDANTS to a "pid<US>account" line per process of another account with one of this account
+# among its ancestors; rc 1 = no listing, or one without process 1, which hides other accounts (Linux hidepid).
+# Real user, not effective: on macOS every terminal's login, and ps itself, run as root under this account.
+get_foreign_descendants() {
+  local listing
+  listing="$(LC_ALL=C ps -A -o pid= -o ppid= -o ruid= -o ruser= 2>/dev/null)" || return 1
+  [[ $'\n'"${listing}" =~ $'\n'[[:blank:]]*1[[:blank:]] ]] || return 1
+  # Hops capped at the line count: a listing is no atomic snapshot, so its parent links may loop.
+  FOREIGN_DESCENDANTS="$(awk -v own="${UID}" -v OFS="${SEP}" '
+    { listed[NR] = $1; parent[$1] = $2; uid[$1] = $3; account[$1] = $4 }
+    END {
+      for (n = 1; n <= NR; n++) {
+        up = parent[listed[n]]
+        for (hops = 0; hops < NR && (up in uid) && uid[up] != own; hops++) up = parent[up]
+        if (uid[listed[n]] != own && (up in uid) && uid[up] == own) print listed[n], account[listed[n]]
+      }
+    }' <<<"${listing}")" || return 1
+}
+
+# Unread = no answer, or a path under /proc: the link Linux lsof names in place of a cwd it may not read.
+is_cwd_readable() {
+  local answer
+  answer="$(lsof -b -w -a -p "${1}" -d cwd -Fn 2>/dev/null || true)"
+  [[ "${answer}" == *$'\nn/'* && "${answer}" != *$'\nn/proc/'* ]]
 }
 
 remove_worktree() {

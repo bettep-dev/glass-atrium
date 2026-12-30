@@ -289,6 +289,216 @@ run_install_with_pin() {
   done
 }
 
+# run_shown_step MODE STEP — one run_step around STEP with the real step-log classifier and only the
+# painters stubbed. MODE: install = the live row, empty = scrolling. SCREEN gets the text, STEP_RC the status.
+run_shown_step() {
+  local mode="$1" step="$2"
+  STEP_RC=0
+  SCREEN="$(
+    exec 3>&1 >/dev/null
+    for fn in run_step classify_step_log _is_warning_line _classify_reprint_live _dump_step_log; do extract_launcher_fn "${fn}"; done
+    c() { printf '%s' "$2"; }
+    start_step_spinner() { :; }
+    stop_step_spinner() { :; }
+    build_install_progress_body() { :; }
+    redraw_install_progress() { :; }
+    delete_temp_file() { :; }
+    TTY=/dev/fd/3 TMPDIR="${SANDBOX}" RENDER_MODE="${mode}" GA_VERBOSE="" G_OK=ok G_FAIL=x G_DOT=.
+    run_step "a step" "${step}"
+  )" || STEP_RC=$?
+}
+
+# The installer steps that warn, over stub tools; each ends with the status STUB_NPM_RC holds.
+# WARNING_ROWS: name | step | what the warning says
+warning_steps() {
+  installer_stubs
+  export STUB_NPM_RC
+  install_claude_without_sha256_tool() {
+    command() { [[ "$2" != sha* ]] && builtin command "$@"; }
+    ga_claude_install
+  }
+  # psql's \warn: the rest of the line on stderr, the variable filled in
+  psql() {
+    sed -n 's/^\\warn \(.*\):rolename /\1tester /p' >&2
+    return "${STUB_NPM_RC}"
+  }
+  WARNING_ROWS=(
+    'another content under the address|ga_claude_install|claude CLI installer not run: the download from '
+    'no sha256 tool on the machine|install_claude_without_sha256_tool|claude CLI installer not run: no shasum or sha256sum'
+    'a grant PostgreSQL refuses|ga_pg_ensure_role|PostgreSQL role tester still may not create databases'
+  )
+}
+
+@test "installer step: the live row and the scrolling output show a refused download and a refused right as warnings, whatever the step's status" {
+  warning_steps
+  local row name step said mode
+  for row in "${WARNING_ROWS[@]}"; do
+    IFS='|' read -r name step said <<<"${row}"
+    for mode in install ''; do
+      for STUB_NPM_RC in 0 1; do
+        run_shown_step "${mode}" "${step}"
+        [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"! WARN: ${said}"* ]] || {
+          printf '%s, mode "%s", status %s of %s: %s\n' "${name}" "${mode}" "${STEP_RC}" "${STUB_NPM_RC}" "${SCREEN}" >&2
+          return 1
+        }
+      done
+    done
+  done
+}
+
+@test "installer step: the indented lines below a warning are shown with it, and every other routine line is counted" {
+  ga_detect_pg_exposure() { printf 'exposed:socket-trust\n'; }
+  warn_between_routine_lines() {
+    printf '  reading package lists\n' >&2
+    ga_pg_harden_guide "GA_PG_HARDEN=0 is set"
+    printf 'changed 3 packages\n      audited 4 packages\n' >&2
+  }
+  local shown said
+  run_shown_step install warn_between_routine_lines
+  shown="$(sed -n 's/^.*      ! //p' <<<"${SCREEN}")"
+  said="$(ga_pg_harden_guide "GA_PG_HARDEN=0 is set" 2>&1)"
+  [[ "${said}" == "WARN: "* && "${shown}" == "${said}" && "${SCREEN}" == *". 3 items"* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
+@test "installer step: every line a step prints as a warning is shown and counted as one, and a healthy machine's line is not" {
+  # the lines as their scripts word them
+  local line warnings=(
+    '  warn : dangling GA symlink: /opt/target/agents/gone.md'
+    'COLLISION: a different user file already exists at /opt/target/agents/mine.md (not our symlink)'
+    'skip (foreign symlink): /opt/target/agents/theirs.md -> /opt/theirs.md'
+    'WARNING: retired launchd residue left in place — doctor and the next autoagent-cycle retry the retirement'
+    'uninstall: warn: could not fully remove /opt/ga/monitor/node_modules (continuing)'
+    '[oss-db-setup] WARN: backup-dir resolver unavailable (/opt/ga/lib.sh) — using the default location'
+    'atrium-config: WARNING: explicit [meta].timezone=Asia/Seoul differs from detected host tz UTC — schedules/timestamps follow the explicit value'
+  ) healthy=(
+    '  ok   : no dangling GA symlinks'
+    '  skip (already wired): PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit)'
+    "WARNING: The script normalizer is installed in '/opt/python/bin' which is not on PATH."
+  )
+  every_line() { printf '%s\n' "${healthy[@]}" "${warnings[@]}" >&2; }
+  run_shown_step install every_line
+  for line in "${warnings[@]}"; do
+    [[ "${SCREEN}" == *"      ! ${line}"* ]] || {
+      printf 'not shown as a warning: %s\n%s\n' "${line}" "${SCREEN}" >&2
+      return 1
+    }
+  done
+  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq "${#warnings[@]}" && "${SCREEN}" == *". ${#healthy[@]} items"* ]] || {
+    printf 'a healthy line shown as a warning: %s\n' "${SCREEN}" >&2
+    return 1
+  }
+  run_panel_steps every_line
+  [[ "${SCREEN}" == *"  ${#warnings[@]} warning(s) in this step."* ]] || {
+    printf 'panel: %s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
+@test "installer step: an indented error right below a warning is shown as an error, with what follows it" {
+  warn_then_fail() { printf 'WARN: first\n  its detail\n  FATAL: second\n    after it\n' >&2; }
+  run_shown_step '' warn_then_fail
+  [[ "$(grep -c '      ! ' <<<"${SCREEN}")" -eq 2 && "${SCREEN}" == *"      ! WARN: first"* \
+    && "${SCREEN}" == *"      !   its detail"* && "${SCREEN}" == *"      x   FATAL: second"* ]] || {
+    printf '%s\n' "${SCREEN}" >&2
+    return 1
+  }
+}
+
+@test "installer step: an unreachable backup folder resolver is shown as a warning" {
+  extract_launcher_fn ga_resolve_backup_dir
+  log() { printf '%s\n' "$*" >&2; }
+  export ATRIUM_CONFIG_LIB="${SANDBOX}/no-such-lib.sh"
+  run_shown_step install ga_resolve_backup_dir
+  [[ "${STEP_RC}" -eq 0 && "${SCREEN}" == *"! WARN: backup-dir resolver unavailable (${ATRIUM_CONFIG_LIB})"* ]] || {
+    printf 'status %s: %s\n' "${STEP_RC}" "${SCREEN}" >&2
+    return 1
+  }
+}
+
+# run_panel_steps STEP… — each STEP as a menu install runs it, then two returns to the menu: the real panel step,
+# runner, classifier and cooked prompt; only the painters and the terminal modes are stubbed. SCREEN gets what is
+# written to the terminal, STEP_RC the last failing status; LOGS is this call's own folder for the step logs.
+run_panel_steps() {
+  LOGS="$(mktemp -d "${SANDBOX}/logs.XXXXXX")"
+  STEP_RC=0
+  printf 'k' >"${SANDBOX}/tty"
+  (
+    for fn in preflight_panel_step preflight_run_cmd run_step classify_step_log _is_warning_line _keep_warned_log \
+      delete_temp_file enter_nav_state _run_cooked _tui_ask; do extract_launcher_fn "${fn}"; done
+    for fn in draw_workbox build_run_bar build_counter_str build_install_progress_body paint_workbox_body_inner redraw_frame_inplace \
+      paint_workbox_body_row2_inner start_step_spinner stop_step_spinner tp stty reset_plate_geometry \
+      apply_plate_geometry; do eval "${fn}() { :; }"; done
+    c() { printf '%s' "$2"; }
+    TTY="${SANDBOX}/tty" TMPDIR="${LOGS}" TTY_SAVED="" GA_VERBOSE="" G_OK=ok G_FAIL=x G_DOT=. C_ACCENT="" STEP_LAST_FAIL_LOG=""
+    rc=0
+    for step in "$@"; do preflight_panel_step "step ${step}" "" "${step}" || rc=$?; done
+    enter_nav_state
+    enter_nav_state
+    exit "${rc}"
+  ) || STEP_RC=$?
+  SCREEN="$(cat "${SANDBOX}/tty")"
+}
+
+@test "installer panel: a refused download and a refused right leave their count and the log to read, mode 0600, whatever the step's status" {
+  warning_steps
+  local row name step text copy
+  for row in "${WARNING_ROWS[@]}"; do
+    IFS='|' read -r name step text <<<"${row}"
+    for STUB_NPM_RC in 0 1; do
+      run_panel_steps "${step}"
+      copy="$(sed -n 's/^  1 warning(s) in this step\. Read them in \(.*\)\.$/\1/p' <<<"${SCREEN}")"
+      [[ "${STEP_RC}" -eq "${STUB_NPM_RC}" && "${SCREEN}" == *"step ${step}"* && "${SCREEN}" != *"${text}"* ]] \
+        && [[ -f "${copy}" && "$(find "${LOGS}" -type f -perm 600)" == "${copy}" && "$(find "${LOGS}" -type f)" == "${copy}" ]] \
+        && grep -qF "WARN: ${text}" "${copy}" || {
+        printf '%s, status %s of %s, copy "%s": %s\n' "${name}" "${STEP_RC}" "${STUB_NPM_RC}" "${copy}" "${SCREEN}" >&2
+        return 1
+      }
+    done
+  done
+}
+
+@test "installer panel: each step that warns gets its own count, a step that does not leaves neither a sentence nor a log" {
+  quiet_step() { printf '  ok   : no dangling GA symlinks\nchanged 3 packages\nnpm error noise\n' >&2; }
+  twice() { printf "  warn: dropdb 'glass_atrium' failed (server unreachable?) — skipped (advisory)\nWARN: first\n  its detail\n" >&2; }
+  # the uninstall's own step, with a folder where the token file belongs: the delete fails, the step's status is 0
+  extract_launcher_fn remove_headless_token
+  log() { printf '%s\n' "$*" >&2; }
+  claude_auth_secrets_file() { printf '%s\n' "${SANDBOX}/claude-auth.env"; }
+  local DRY_RUN=false
+  mkdir -p "${SANDBOX}/claude-auth.env"
+  run_panel_steps quiet_step
+  [[ "${SCREEN}" == k && -z "$(find "${LOGS}" -type f)" ]] || {
+    printf 'without a warning: %s\n' "${SCREEN}" >&2
+    return 1
+  }
+  run_panel_steps twice quiet_step remove_headless_token
+  [[ "${STEP_RC}" -eq 0 && "$(grep -c 'warning(s)' <<<"${SCREEN}")" -eq 2 && "$(find "${LOGS}" -type f | wc -l)" -eq 2 \
+    && "${SCREEN}" == *"step twice"$'\n'"  2 warning(s) in this step. Read them in "*"step remove_headless_token"$'\n'"  1 warning(s) in this step. Read them in "* ]] || {
+    printf 'status %s: %s\n' "${STEP_RC}" "${SCREEN}" >&2
+    return 1
+  }
+}
+
+@test "installer panel: warnings whose log cannot be kept are still counted on the screen, and no part of the log stays" {
+  extract_launcher_fn _keep_warned_log
+  extract_launcher_fn delete_temp_file
+  local copies="${SANDBOX}/copies" row name folder log
+  mkdir -p "${copies}"
+  # name | folder of the copy | the step's log
+  for row in "no folder for the copy|${copies}/none|${DEPS_SH}" "a log that cannot be read|${copies}|${copies}/none"; do
+    IFS='|' read -r name folder log <<<"${row}"
+    STEP_LABEL_ACTIVE_CUR="a step" STEP_WARNING_NOTES=""
+    TMPDIR="${folder}" _keep_warned_log "${log}" 1
+    [[ "${STEP_WARNING_NOTES}" == $'a step\n  1 warning(s) in this step. Their log could not be kept.\n' && -z "$(ls -A "${copies}")" ]] || {
+      printf '%s: %s; left: %s\n' "${name}" "${STEP_WARNING_NOTES}" "$(ls -A "${copies}")" >&2
+      return 1
+    }
+  done
+}
+
 @test "consent summary labels name each installer's source and the pinned claude CLI version" {
   run ga_label_homebrew_install
   [[ "${output}" == *"${GA_HOMEBREW_INSTALL_URL}"* ]] || return 1
@@ -801,10 +1011,10 @@ PYTHON_PENDING_ROWS=(
 
 # === Up-front count pass: shared STEP_TOTAL + per-group runnable counts ===========
 
-# extract_launcher_fn — eval a single named launcher function into the test shell so it can be
+# extract_launcher_fn — eval a single named launcher or lib function into the test shell so it can be
 # DRIVEN dynamically (its detect/render deps are stubbed by each caller) without booting the TUI.
 extract_launcher_fn() {
-  eval "$(awk -v fn="$1" 'index($0, fn "() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh)"
+  eval "$(awk -v fn="$1" 'index($0, fn "() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${LAUNCHER}" "${GA}"/lib/ga-*.sh)"
 }
 
 @test "count(cold): cold Mac (postgresql@18 in brew missing-set) counts BOTH pg steps → 7 total" {

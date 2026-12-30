@@ -300,8 +300,9 @@ preflight_panel_step() {
   STEP_BAR_CUR=""
   STEP_BAR_ACCENT_CUR=""
   STEP_SUPPRESS_SPINNER=""
-  # The boxed path surfaces NO per-step log (clean UI), so sweep the panel FAIL temp in STEP_LAST_FAIL_LOG
-  # rather than leaking it (the passthrough path retains full inline logs for diagnosis). rc stays the sole signal.
+  # The boxed path surfaces no failing step's log, so sweep the panel FAIL temp in STEP_LAST_FAIL_LOG
+  # rather than leaking it (the passthrough path retains full inline logs for diagnosis). A step that
+  # warned has its own kept copy (_keep_warned_log); rc stays the sole signal of the failure.
   if [[ "${rc}" -ne 0 && -n "${STEP_LAST_FAIL_LOG}" && -f "${STEP_LAST_FAIL_LOG}" ]]; then
     delete_temp_file "${STEP_LAST_FAIL_LOG}"
     STEP_LAST_FAIL_LOG=""

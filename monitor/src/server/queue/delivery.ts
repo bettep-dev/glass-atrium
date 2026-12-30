@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import { QueueRequestError } from "./errors.js";
 import { type LockedSession, UNACKED_NOTICE_WHERE, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
@@ -69,6 +70,7 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
     return claims;
   });
   if (wait !== undefined) putWaitPoll(sessionId, Date.now());
+  if (claims.length > 0) queueChanges.publish();
   return claims;
 }
 
@@ -105,7 +107,7 @@ export function isSessionWaiting(sessionId: string, now: Date = new Date()): boo
  * @returns "first" for the ack that moves the item to delivered; "already_handled" for every later one
  */
 export async function ackItem(itemId: number, sessionId: string, msgId: string): Promise<AckResult> {
-  return getPrisma().$transaction(async (tx) => {
+  const result = await getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
     await assertOwnItem(tx, itemId, sessionId);
     const delivery = await tx.queueDelivery.findFirst({
@@ -125,6 +127,8 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
     }
     return "first";
   });
+  if (result === "first") queueChanges.publish();
+  return result;
 }
 
 /** A withdrawn secret-approval item's scan-approval request, pending or approved, is removed once the withdraw commits. */
@@ -144,6 +148,7 @@ export async function withdrawItem(itemId: number, sessionId: string): Promise<v
   if (requestId !== null && secretRequests.delete(requestId)) {
     logger.info({ itemId, requestId }, "scan approval request withdrawn by its session — removed from the store");
   }
+  queueChanges.publish();
 }
 
 /** What the session received and never asked for, so it has nothing to withdraw; null for its own decision or report. */

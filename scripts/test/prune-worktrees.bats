@@ -19,6 +19,7 @@ setup() {
   export GA_DATA_ROOT="${PW_TMP}/ga"
   LIVE_DIR="${GA_DATA_ROOT}/data/live-children"
   unset WORKTREE_LOCK_TTL_SECS
+  leave_out_foreign_processes
   STARTED_PIDS=()
   # A shell that waits for input for good, with no child of its own.
   mkfifo "${PW_TMP}/silent"
@@ -141,6 +142,41 @@ mark_live_agent() {
   mkdir -p "${LIVE_DIR}"
   : >"${LIVE_DIR}/${1}"
   printf '%s\n' "${LIVE_DIR}/${1}"
+}
+
+# Puts a ps in front of the real one for every test: the process list leaves out what other accounts run on the
+# machine under test, process 1 aside. A root program below this account's own, as a check runner has, would keep
+# every worktree here; a test that wants such a row names it in foreign.ps.
+leave_out_foreign_processes() {
+  mkdir -p "${PW_TMP}/host"
+  cat >"${PW_TMP}/host/ps" <<SHIM
+#!/usr/bin/env bash
+[[ "\$*" == *ruid=* ]] || exec "$(command -v ps)" "\$@"
+set -o pipefail
+# The real user is asked for again as the last column: the choice holds whatever columns the caller named.
+"$(command -v ps)" "\$@" -o ruid= | awk -v own="\${UID}" '\$NF == own || \$1 == 1 { \$NF = ""; print }'
+SHIM
+  chmod +x "${PW_TMP}/host/ps"
+  export PATH="${PW_TMP}/host:${PATH}"
+}
+
+# Puts a ps and an lsof in front of the real ones: the process list also holds the rows of foreign.ps (number,
+# parent, real user number, account), and foreign.lsof answers a cwd question about FOREIGN_PID; empty = the
+# silence and status 1 lsof gives for a cwd it may not read.
+stand_in_foreign_processes() {
+  FOREIGN_PID=99999999
+  mkdir -p "${PW_TMP}/shim"
+  cat >"${PW_TMP}/shim/ps" <<SHIM
+#!/usr/bin/env bash
+"$(command -v ps)" "\$@" || exit
+[[ "\$*" != *ruid=* ]] || cat -- "${PW_TMP}/foreign.ps"
+SHIM
+  cat >"${PW_TMP}/shim/lsof" <<SHIM
+#!/usr/bin/env bash
+[[ "\$*" == *"-p ${FOREIGN_PID} "* ]] || exec "$(command -v lsof)" "\$@"
+grep . "${PW_TMP}/foreign.lsof"
+SHIM
+  chmod +x "${PW_TMP}/shim/ps" "${PW_TMP}/shim/lsof"
 }
 
 is_registered() {
@@ -297,6 +333,78 @@ is_registered() {
   done
 }
 
+@test "--apply keeps a worktree while a program this account started runs under another account in a folder it cannot read" {
+  local row name rows cwd count named wt n=0
+  stand_in_foreign_processes
+  local -a table=(
+    "started by this account|${FOREIGN_PID} $$ 4242421 dbowner||1|pid=${FOREIGN_PID} account=dbowner"
+    "started by one that was|${FOREIGN_PID} $$ 4242421 dbowner\n99999998 ${FOREIGN_PID} 4242422 worker||2|pid=${FOREIGN_PID} account=dbowner pid=99999998 account=worker"
+    "lsof names the refusal in place of the folder|${FOREIGN_PID} $$ 4242421 dbowner|p${FOREIGN_PID}\nfcwd\nn/proc/${FOREIGN_PID}/cwd (readlink: Permission denied)|1|pid=${FOREIGN_PID} account=dbowner"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name rows cwd count named <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '%b\n' "${rows}" >"${PW_TMP}/foreign.ps"
+    printf '%b\n' "${cwd}" >"${PW_TMP}/foreign.lsof"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot read the folder of ${count} process(es) this account started under another account: ${named})"* ]] \
+      || { echo "${name}: number or account not named: ${output}"; return 1; }
+    [[ $'\n'"${output}" != *$'\n'ERROR* ]] || { echo "${name}: ERROR line for a handled answer: ${output}"; return 1; }
+  done
+}
+
+@test "--apply removes a worktree beside a program of another account it can place elsewhere or did not start, and says what it cannot see" {
+  local row name rows cwd wt n=0
+  stand_in_foreign_processes
+  local -a table=(
+    "a service with no parent of this account|${FOREIGN_PID} 1 4242421 dbowner|"
+    "its folder reads as another one|${FOREIGN_PID} $$ 4242421 dbowner|p${FOREIGN_PID}\nfcwd\nn/var/empty"
+  )
+  for row in "${table[@]}"; do
+    IFS='|' read -r name rows cwd <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '%b\n' "${rows}" >"${PW_TMP}/foreign.ps"
+    printf '%b\n' "${cwd}" >"${PW_TMP}/foreign.lsof"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [[ "${output}" == *"removed: ${wt}"* ]] || { echo "${name}: kept: ${output}"; return 1; }
+    [[ "${output}" == *"processes: pass (none of this account's seen inside; another account's service, a program that detached under another account, or a setuid program would not be seen)"* ]] \
+      || { echo "${name}: limit not named: ${output}"; return 1; }
+  done
+}
+
+@test "--apply keeps a worktree when the process list fails or leaves out the processes of other accounts" {
+  local row name answer wt n=0
+  local -a table=(
+    'the list fails|exit 1'
+    'only this account is listed|printf "%s 1 %s owner\n" "$$" "${UID}"'
+  )
+  mkdir -p "${PW_TMP}/shim"
+  for row in "${table[@]}"; do
+    IFS='|' read -r name answer <<<"${row}"
+    n=$((n + 1))
+    wt="$(add_worktree "row${n}")"
+    printf '#!/usr/bin/env bash\n[[ "$*" == *ruid=* ]] || exec "%s" "$@"\n%s\n' "$(command -v ps)" "${answer}" \
+      >"${PW_TMP}/shim/ps"
+    chmod +x "${PW_TMP}/shim/ps"
+
+    PATH="${PW_TMP}/shim:${PATH}" run bash "${PRUNE_SH}" --apply "${wt}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot list the processes of other accounts"* ]] \
+      || { echo "${name}: reason missing: ${output}"; return 1; }
+  done
+}
+
 @test "--apply keeps a worktree when a process starts inside it after the agents check" {
   local wt
   wt="$(add_worktree feat)"
@@ -338,9 +446,9 @@ SHIM
 
 @test "an agent marker counts as live only when it is newer than the last boot" {
   local -a rows=(
-    'last boot before the marker|3|1 live agent(s) recorded'
-    'last boot after the marker|1|no live agent recorded'
-    'last boot unreadable|unread|1 live agent(s) recorded'
+    'last boot before the marker|3|1 live agent(s) recorded; no process seen inside runs under a Claude session'
+    'last boot after the marker|1|no live agent recorded; no process seen inside runs under another Claude session'
+    'last boot unreadable|unread|1 live agent(s) recorded; no process seen inside runs under a Claude session'
   )
   local row name hours fact wt marker
   wt="$(add_worktree feat)"
@@ -358,7 +466,7 @@ SHIM
     run bash "${STAND_IN_TREE}/scripts/prune-worktrees.sh" "${wt}"
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
-    [[ "${output}" == *"agents: pass (${fact}"* ]] || { echo "${name}: count wrong: ${output}"; return 1; }
+    [[ "${output}" == *"agents: pass (${fact})"* ]] || { echo "${name}: fact wrong: ${output}"; return 1; }
   done
 }
 
