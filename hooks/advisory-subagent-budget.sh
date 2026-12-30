@@ -4,8 +4,7 @@
 # the per-agent counter below is rewritten on every subagent call, so its mtime is the last-tool-call stamp;
 # the last activity is the newer of that and the agent's live-child marker (set_agent_activity).
 # The same call lists this session's teammates that went idle with no completion block ever delivered
-# (list_open_stops, from the marks of lib/open-stop.sh). Both name the machine's state where a stored
-# reading of it is at hand (get_machine_note).
+# (list_open_stops, from the marks of lib/open-stop.sh). Both name this machine's load (get_machine_note).
 #
 # Per-agent_id TOOL_USE counter; fires a STDERR advisory at ~70%/~80% of a TOOL_USE budget.
 # The hook blocks (exit 2) in one case, the no-progress brake: a subagent's identical call (same tool and
@@ -131,10 +130,11 @@ print(json.dumps({
 # is sort_keys+compact so key-order jitter never perturbs the hash. Echoes the hex digest, or EMPTY on ANY
 # failure (absent python3 / malformed input / non-object root) → the caller then skips the brake (fail-open).
 # A read-only poll echoes POLL_SIGNATURE instead: what it reads may have changed since the last look. A poll is
-#   · a Grep or Glob call
+#   · a Grep, Glob, WebFetch or WebSearch call
 #   · a Read of a file that is there — a missing one answers nothing, so asking again is the stuck loop
-#   · a shell command whose every part reads (READS, CURL) or only waits or goes with it (WAITS), one reading at
-#     least; a part with an option of ACTS, a redirection to a file, a substitution or a tool not listed is none
+#   · a shell command whose every part reads (READS, FORMS) or only waits or goes with it (WAITS), one reading at
+#     least; a part with an option of ACTS, a redirection to a file, a substitution or a tool not listed is none.
+#     A tool goes by its bare name or by its path in a system folder: a path anywhere else is a program of the project
 # Args: $1=json_input.
 compute_signature() {
   printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" 2>/dev/null || true
@@ -144,13 +144,20 @@ readonly POLL_SIGNATURE="poll"
 readonly SIGNATURE_PY='
 import sys, json, hashlib, os, re, shlex
 
-READS = re.compile(r"(\S*/)?(cat|head|tail|cut|ls|wc|stat|test|\[\[?|[ef]?grep|find|jq|ps|pgrep|top|uptime|df|du|date|kill -0"
-                   r"|git( -C \S+)? (status|log|diff|show)|gh (pr (checks|view|list)|run (view|list|watch))"
-                   r"|ga-wait\.sh (pid|ask|wait|list))( |$)")
-CURL = re.compile(r"curl( -[sSfLIk]+| (-m|--max-time) \d+| -o /dev/null| -w \S+| https?://\S+)+$")
+# READS: a tool by its name, the options by which it writes ruled out behind it.
+# FORMS: a whole call, for a tool that an operand or a script makes write.
+READS = re.compile(r"(cat|head|tail|cut|tr|nl|od|strings|ls|wc|stat|readlink|realpath|diff|cmp|md5(sum)?|sha(sum|256sum)"
+                   r"|test|\[\[?|[ef]?grep|find|jq|ps|pgrep|top|uptime|df|du|date|kill -0"
+                   r"|rg(?!.* --(pre|hostname-bin)\b)|sort(?!.* -(\w*o|-o|-co))|file(?!.* -(\w*C|-co))"
+                   r"|git( --no-pager| -C \S+)* (status|log|diff|show)|gh (pr (checks|view|list)|run (view|list|watch))"
+                   r"|gh api(?!.* -(\w*[XfF]|-(method|field|raw-field|input)))"
+                   r"|(bash )?(\S*/)?ga-wait\.sh (pid|ask|wait|list))( |$)", re.S)
+ADDRESS = r"(\d+|\$|/(\\.|[^\\/])*/)"
+FORMS = re.compile(r"curl( -[sSfLIk]+| (-m|--max-time) \d+| -o /dev/null| -w \S+| https?://\S+)+|uniq( -\S+)*( \S+)?"
+                   r"|sed( -[nEr]+)+( -e)? (" + ADDRESS + "(," + ADDRESS + r")?!?[pq=];?)+( [^-\s]\S*)*")
 WAITS = re.compile(r"(sleep|cd|pwd|echo|printf|true|for|done|fi)( |$)")
 ACTS = re.compile(r" (-(delete|exec|ok|fprint|fls)|--output)")
-LEADS = re.compile(r"^((until|while|do|if|then|elif|else|!|\w+=\S*)( |$))+")
+LEADS = re.compile(r"^((until|while|do|if|then|elif|else|!|\w+=\S*)( |$))*((/usr)?/bin/)?")
 NO_FILE = re.compile(r"[\d&]?>\s*(/dev/null|&\d)(?=[\s;|&)]|$)")
 OPERATORS = set(";|&()<>\n")
 
@@ -169,14 +176,14 @@ def is_reading(command):
         else:
             parts.append([])
     texts = [text for text in (LEADS.sub("", " ".join(part)) for part in parts) if text]
-    reads = [bool(READS.match(text) or CURL.match(text)) and not ACTS.search(text) for text in texts]
+    reads = [bool(READS.match(text) or FORMS.fullmatch(text)) and not ACTS.search(text) for text in texts]
     return any(reads) and all(read or WAITS.match(text) for read, text in zip(reads, texts))
 
 
 def is_poll(tool, ti):
     if tool == "Read":
         return os.path.exists(ti["file_path"])
-    return tool in ("Grep", "Glob") or (tool == "Bash" and is_reading(ti["command"]))
+    return tool in ("Grep", "Glob", "WebFetch", "WebSearch") or (tool == "Bash" and is_reading(ti["command"]))
 
 
 try:
@@ -253,32 +260,21 @@ noprogress_disarmed=0
 # tool's 10-minute foreground cap, so a single long tool call never reads as a stall.
 readonly STALL_IDLE_MIN=20
 
-# A stored machine reading older than this says nothing about the machine now. It spans several LOG_STEP_SECONDS,
-# the pace at which scripts/machine-state.sh stores one.
-readonly MACHINE_READING_MAX_SEC=60
-
-# get_machine_note — one sentence with the machine's state, its reason and the load, so that a slow machine can
-# be told from a stuck agent: the last record `scripts/machine-state.sh --log` stored, judged by
-# lib/machine-state.sh. The machine itself is never read here: that takes up to ten seconds, in front of a tool
-# call. Prints nothing without a record of the last MACHINE_READING_MAX_SEC.
-# shellcheck disable=SC2312  # a command that fails here is a note without the state
+# get_machine_note — one sentence with this machine's load, and what makes it full where it is full (the rule of the
+# gates, lib/machine-state.sh), so that a slow machine can be told from a stuck agent. The processor share stays out:
+# its reading takes up to ten seconds, in front of a tool call. Prints nothing where the load cannot be read.
+# shellcheck disable=SC2312  # a command that fails here is a note without this sentence
 get_machine_note() {
-  local log="${HOOK_LOG_DIR}/machine-state.log" lib="${BASH_SOURCE[0]%/*}/lib/machine-state.sh"
-  local record stored age state reason load cores
-  [[ -s "${log}" && -r "${lib}" ]] || return 0
+  local lib="${BASH_SOURCE[0]%/*}/lib/machine-state.sh" signs load cores full
+  [[ -r "${lib}" ]] || return 0
   # shellcheck source-path=SCRIPTDIR source=lib/machine-state.sh
   source "${lib}"
-  record="$(tail -n 1 -- "${log}")"
-  stored="$(machine_get_word "${record}" time)"
-  [[ "${stored}" =~ ^[0-9]{1,12}$ ]] || return 0
-  age=$(($(date +%s) - 10#${stored}))
-  ((age >= 0 && age <= MACHINE_READING_MAX_SEC)) || return 0
-  IFS=' ' read -r state reason <<<"$(machine_get_state "$(machine_get_settings)" <<<"${record}")"
-  [[ -n "${reason}" && "${state}" != unknown ]] || return 0
-  load="$(machine_get_word "${record}" load)"
-  cores="$(machine_get_word "${record}" cores)"
-  [[ ! "${load} ${cores}" =~ ^[0-9.]+\ [0-9]+$ ]] || reason+="; load ${load} on ${cores} cores"
-  printf ' Machine state %s s ago: %s (%s).' "${age}" "${state}" "${reason}"
+  signs="$(machine_get_signs)"
+  load="$(machine_get_word "${signs}" load)"
+  cores="$(machine_get_word "${signs}" cores)"
+  [[ "${load} ${cores}" =~ ^[0-9.]+\ [0-9]+$ ]] || return 0
+  full="$(machine_get_full_reason)"
+  printf ' This machine%s: %sload %s on %s cores.' "${full:+ is full}" "${full:+${full}; }" "${load}" "${cores}"
 }
 
 # set_machine_note — sets machine_note to that sentence, asked for once per call and only where a note is written.
@@ -311,7 +307,7 @@ list_stalled_agents() {
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
     : 2>/dev/null >"${stall}" || true
     set_machine_note
-    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it.${machine_note} Non-blocking."
+    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event.${machine_note} Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
     hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
   done
@@ -392,7 +388,7 @@ list_open_stops() {
     what="and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it"
     [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] \
       || what="while a background command it started has not reported its end — it is idle, and the end of that command will not wake it"
-    note="${who} ended its turn ${what} (reason: ${open_stop_reason}). Check its output, message it, or stop it.${machine_note} Non-blocking."
+    note="${who} ended its turn ${what} (reason: ${open_stop_reason}).${machine_note} Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
     hook_add_advisory "[subagent-open-stop-advisory] ${note}"
   done

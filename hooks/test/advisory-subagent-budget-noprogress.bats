@@ -7,7 +7,7 @@
 # SUBAGENT_NOPROGRESS_LIMIT and an exit-2 block at the higher SUBAGENT_NOPROGRESS_BLOCK_LIMIT
 # (default-armed; SUBAGENT_NOPROGRESS_DISARM=1 downgrades to advisory-only). A varied loop resets
 # the streak. This suite carries the coverage unique to it: which calls are a read-only poll and so never
-# count, the kill switch and non-integer overrides — and the machine's state in the main session's notes.
+# count, the kill switch and non-integer overrides — and this machine's load in the main session's notes.
 #
 # Run via: bats hooks/test/advisory-subagent-budget-noprogress.bats
 # Requires: bats 1.5+ (run --separate-stderr), bash 3.2+, python3, jq
@@ -65,7 +65,7 @@ run_hook() {
 # <agent id> <tool>:<its input> → the call's envelope
 get_call() {
   jq -nc --arg a "$1" --arg t "${2%%:*}" --arg v "${2#*:}" \
-    '{Bash: "command", Grep: "pattern", Glob: "pattern"} as $keys
+    '{Bash: "command", Grep: "pattern", Glob: "pattern", WebFetch: "url", WebSearch: "query"} as $keys
      | {agent_id: $a, tool_name: $t, tool_input: {($keys[$t] // "file_path"): $v}}'
 }
 
@@ -151,6 +151,8 @@ get_call() {
     "Read:${BATS_TEST_FILENAME}"
     "Grep:BUILD SUCCESSFUL"
     "Glob:build/*.log"
+    "WebFetch:https://status.example.com/build/12"
+    "WebSearch:status of build 12"
     "Bash:cd /srv/app && git -C /srv/app status --short | wc -l"
     "Bash:sleep 30; grep -c 'a;b > c' /tmp/run.log 2>/dev/null"
     "Bash:/usr/bin/top -l 2 -n 0 -s 2 | grep \"CPU usage\" | tail -1"
@@ -162,6 +164,14 @@ get_call() {
     "Bash:gh pr checks 12"
     "Bash:curl -sS -m 5 -o /dev/null -w '%{http_code}' http://localhost:8080/health"
     "Bash:wc -l < out.txt"
+    "Bash:sleep 60 && rg -c OK build.log"
+    "Bash:sleep 60; tail -5 build.log | tr -d '\r'"
+    "Bash:tail -40 build.log | sort -k 2 | uniq -c"
+    "Bash:sed -n '1,20p' build.log; /usr/bin/sed -n '/^FAIL a b/,\$p' build.log"
+    "Bash:nl a; od -c a; strings a; file a; readlink a; realpath a; diff a b; cmp a b; shasum a; sha256sum a; md5 a; md5sum a"
+    "Bash:git --no-pager log --pretty=oneline -1"
+    "Bash:gh api repos/o/r/actions/runs/1/jobs --jq '.jobs[] | .status'"
+    "Bash:bash scripts/ga-wait.sh pid 4242"
   )
   local others=(
     "Read:${BATS_TEST_TMPDIR}/no-such-file"
@@ -180,6 +190,15 @@ get_call() {
     "Bash:gh pr merge 12"
     "Bash:curl -s -X POST http://localhost:8080/run"
     "Bash:tail 'build.log"
+    "Bash:bin/test"
+    "Bash:rg --pre ./convert OK build.log"
+    "Bash:sort -uo build.log build.log"
+    "Bash:uniq build.log copy.log"
+    "Bash:sed -n 'w copy.log' build.log"
+    "Bash:sed -n -i 5p build.log"
+    "Bash:file -C -m magic"
+    "Bash:gh api -XDELETE repos/o/r/actions/runs/1"
+    "Bash:gh api repos/o/r/issues -f title=late"
   )
   LIMIT=2
   for call in "${polls[@]}" "${others[@]}"; do
@@ -224,36 +243,22 @@ get_call() {
   [[ "${output}" == *"NO-PROGRESS"* ]] || { echo "expected a NO-PROGRESS advisory, got: ${output}" >&2; return 1; }
 }
 
-@test "the stall and the open-stop note name the machine's state where a stored reading of the last minute is there" {
-  local row name minutes want shims="${BATS_TEST_TMPDIR}/shims" tag line context
-  # name | minutes since the reading was stored, or none | end of both notes
+@test "the stall and the open-stop note name this machine's load, and what makes it full where it is full" {
+  local row name machine want tag line said context advice="Check its output, message it, or stop it. Non-blocking."
+  # name | state of the machine (set_machine) | the sentence ahead of the advice in both notes
   local rows=(
-    "a reading of this moment|0| Machine state * s ago: busy (processor 75 % in use, over 60 %; load 9.57 on 10 cores). Non-blocking."
-    "a reading from two minutes ago|2| stop it. Non-blocking."
-    "no reading|none| stop it. Non-blocking."
+    "a calm machine|free|This machine: load 9.57 on 10 cores. "
+    "a full machine|strained|This machine is full: moderate heat; load 9.57 on 10 cores. "
+    "no reading|unknown|"
   )
   rmdir -- "${BUDGET_DIR}" "${SANDBOX}"
   export ATRIUM_CONFIG_TOML="${BATS_TEST_TMPDIR}/no-config.toml"
-  stand_in_macos
-  stand_in_iostat 10 75 75 75 75 75 75 75 75 75 75
   stand_in_tree
-  # A clock that moves on a day at every reading ends the producer's run after its first record.
-  mkdir -p "${shims}"
-  cat >"${shims}/date" <<SHIM
-#!/usr/bin/env bash
-printf x >>"${shims}/calls"
-printf '%s\n' "\$((\$(wc -c <"${shims}/calls") * 86400))"
-SHIM
-  chmod +x "${shims}/date"
-  GA_DATA_ROOT="${BATS_TEST_TMPDIR}/producer" PATH="${shims}:${PATH}" run bash "${STAND_IN_TREE}/scripts/machine-state.sh" --log
-  [[ "${status}" -eq 0 ]] || { echo "producer: ${status}: ${output}" >&2; return 1; }
+  OPEN_STOP_HOOKS="${STAND_IN_TREE}/hooks"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name minutes want <<<"${row}"
+    IFS='|' read -r name machine want <<<"${row}"
     open_stop_sandbox "${name// /-}"
-    mkdir -p "${OS_DATA}/logs"
-    [[ "${minutes}" == none ]] \
-      || sed "s/^time=[0-9]*/time=$(($(date +%s) - minutes * 60))/" "${BATS_TEST_TMPDIR}/producer/logs/machine-state.log" \
-        >"${OS_DATA}/logs/machine-state.log"
+    set_machine "${machine}"
     write_agent astalled-1f2e3d4c none S1 work
     track_agent SubagentStart astalled-1f2e3d4c
     age "${OS_LIVE}/astalled-1f2e3d4c" 30
@@ -266,8 +271,8 @@ SHIM
     context="$(get_context)"
     for tag in "[subagent-stall-advisory]" "${OPEN_STOP_TAG}"; do
       line="$(grep -F -- "${tag}" <<<"${context}" || true)"
-      # shellcheck disable=SC2053  # the wanted text is a pattern: the age of the reading is not fixed
-      [[ "${line}" == *${want} ]] || { echo "${name}: ${tag}: wanted [${want}], got [${line}]; stderr: ${stderr}" >&2; return 1; }
+      said="$(grep -oE 'This machine.* cores\. ' <<<"${line}" || true)"
+      [[ "${line}" == *"${want}${advice}" && "${said}" == "${want}" ]] || { echo "${name}: ${tag}: wanted [${want}], got [${line}]; stderr: ${stderr}" >&2; return 1; }
     done
   done
 }
