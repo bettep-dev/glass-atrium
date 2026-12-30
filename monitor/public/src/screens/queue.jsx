@@ -500,18 +500,30 @@ function getListGroupsQ(items, reads, filter, ids) {
 /**
  * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
  * A send the list holds no copy of is added while the relay read shows a copy on its way that is redacted, or that the loaded list would hold:
- * that one has ended or was redacted since the relay read → its row stays as it was until the relay read says which.
+ * that one has ended or was redacted since the relay read → its row stays until the relay read says which, without its words: a redacted text
+ * leaves the page with this list read.
  */
 function getOpenItemsQ(items, { relays, listEnd }) {
 	const ids = new Set(items.map((item) => item.id));
 	const listedSends = new Set(items.map(getFoldKeyQ));
-	const isLeftOut = (copy) => copy.relay.redaction !== null || (copy.queuePosition <= listEnd && !copy.isBeyondRead);
-	const isKept = (row) => row.copies.some((copy) => getRelayOutcomeQ(copy) === null && isLeftOut(copy));
-	const added = getFoldedRowsQ(relays.items)
-		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isKept(row))
-		.flatMap((row) => row.copies)
-		.filter((copy) => !ids.has(copy.id));
+	const isMissing = (copy) => copy.relay.redaction === null && copy.queuePosition <= listEnd && !copy.isBeyondRead;
+	const getAdded = ({ item, copies }) => {
+		if (listedSends.has(getFoldKeyQ(item))) return copies;
+		const onWay = copies.filter((copy) => getRelayOutcomeQ(copy) === null);
+		if (onWay.some(isMissing)) return copies.map(getWordlessCopyQ);
+		return onWay.some((copy) => copy.relay.redaction !== null) ? copies : [];
+	};
+	const added = getFoldedRowsQ(relays.items).flatMap(getAdded).filter((copy) => !ids.has(copy.id));
 	return [...items, ...added];
+}
+
+// one per copy read → the item an open sheet holds is the same at every render (useSheetQ)
+const wordlessCopiesQ = new WeakMap();
+
+// a relay's copy with a null title and body: the page may no longer show them, and does not know yet what became of them
+function getWordlessCopyQ(copy) {
+	if (!wordlessCopiesQ.has(copy)) wordlessCopiesQ.set(copy, { ...copy, title: null, body: null });
+	return wordlessCopiesQ.get(copy);
 }
 
 // the last queue position the loaded list, or one read of it, covers: none loaded → no position, a whole list → every one
@@ -623,7 +635,7 @@ function getSheetStateQ(groups, hashItemId, held, ids = []) {
 	const row = id === null ? undefined : getRowQ(groups, id);
 	if (held !== null && isAddressedQ(held, hashItemId) && isHeldGoneQ(held.item, row)) {
 		const isInScope = ids.length === 0 || held.copies.some((copy) => isTickedQ(copy, ids));
-		return isInScope ? { kind: "left", id: held.item.id, item: held.item, copies: held.copies } : { kind: "none", id: null };
+		return isInScope ? { kind: "left", id: held.item.id, ...getLeftItemQ(held) } : { kind: "none", id: null };
 	}
 	return row === undefined ? { kind: "none", id: null } : { kind: "item", id, item: row.item };
 }
@@ -631,6 +643,12 @@ function getSheetStateQ(groups, hashItemId, held, ids = []) {
 // a relay is never open → gone once its row is; any other held item once it is no longer open
 function isHeldGoneQ(item, row) {
 	return item.kind === "relay" ? row === undefined : row?.item.status !== "open";
+}
+
+// a relay last seen on its way may have been redacted since → the list read that no longer has it takes its words off the sheet too (getOpenItemsQ)
+function getLeftItemQ({ item, copies }) {
+	const isWordless = item.kind === "relay" && copies.some((copy) => getRelayOutcomeQ(copy) === null);
+	return isWordless ? { item: getWordlessCopyQ(item), copies: copies.map(getWordlessCopyQ) } : { item, copies };
 }
 
 // what the sheet keeps once the read drops it: an open item, or a relay with the copies its row last had (spec §9.9 Part 3); a refusal keeps nothing
@@ -2297,6 +2315,7 @@ function getArrowTitleQ({ from, idPrefix, to, text, isQuiet, tip }) {
 	);
 }
 
+// null → a copy without its words (getWordlessCopyQ)
 function getRelayTitleQ(item) {
 	return item.relay.redaction === null ? item.title : RELAY_REDACTED_Q;
 }
@@ -2506,8 +2525,9 @@ function getRowLabelQ(row, cells, isNameShown, names) {
 	const tags = cells.tags.map((tag) => tag.word ?? tag.text);
 	const age = `${getAgeVerbQ(row)} ${getTimeAgoQ(getRowAtQ(row))}`;
 	const title = item.kind === "relay" ? getRelayTitleQ(item) : item.title;
+	const lead = `${kind}${getLabelEndsQ(row, isNameShown, names)}`;
 	const cellWords = [...tags, cells.fact].filter((word) => word !== kind);
-	const parts = [getItemNumberQ(item), `${kind}${getLabelEndsQ(row, isNameShown, names)}: ${title}`, ...cellWords, ...cells.extras, age].filter(Boolean);
+	const parts = [getItemNumberQ(item), title === null ? lead : `${lead}: ${title}`, ...cellWords, ...cells.extras, age].filter(Boolean);
 	return parts.join(", ");
 }
 
@@ -2614,7 +2634,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
 			<div className="card-bar"><NamesNoteQ /></div>
 			<div className="card-body" tabIndex={-1}>
-				<SheetBodyQ item={item} copies={copies} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
+				<SheetBodyQ item={item} copies={copies} busy={queue.busy} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>
 			{foot !== null && <div className="card-foot">{foot}</div>}
 		</div>
@@ -2649,15 +2669,15 @@ function getEndTimeQ(iso) {
 /**
  * A relay's foot (layout §2): §4.5's note line — never a field, an ink button or a send; its one act, a quiet `Redact text`
  * at the line's end while a copy holds its text, confirmed over the sheet.
- * @param busy - the page's acts (getItemBusyQ) → a relay opened again before the page has read its redaction reads as redacted
+ * @param busy - the page's acts → a relay opened again before the page has read its redaction reads as redacted (isRedactedQ)
  * @param onRedact - redacts the copies, each one's answer returned
  * @param onReread - both list parts read again once a redaction settles → the row and the sheet show the redaction line
  * @param isDone - every copy ended → how and when in place of the read-only note
  */
 function RelayFootQ({ copies, busy, onRedact, onReread, hasLeft = false, isDone = false }) {
 	const redaction = useRelayRedactionQ(onRedact, onReread, () => SHEET_TITLE_ID_Q);
-	const kept = copies.filter((copy) => copy.relay.redaction === null);
-	const isRedacted = redaction.isRedacted || (kept.length > 0 && kept.every((copy) => getItemBusyQ(busy, copy).isBusy));
+	const kept = copies.filter((copy) => !isRedactedQ(copy, busy));
+	const isRedacted = redaction.isRedacted || (kept.length === 0 && copies.some((copy) => copy.relay.redaction === null));
 	return (
 		<div className="queue-composer">
 			<div className="queue-note">
@@ -2816,7 +2836,7 @@ function getDateTimeQ(iso) {
 // a done item's delivery lines (receipt, pull, not received) belong to In delivery → its sheet keeps the answer record alone
 // a secret approval draws its card in the text's place: the item body's facts are the card's rows, so the body stays in the answered fold
 // a permission prompt draws its card in the text's place too: its body is the server's fixed words, and the card has its own
-function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath, hasLeft = false, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
+function SheetBodyQ({ item, copies = [item], busy, rails = [], draft, onDraft, cliPath, hasLeft = false, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
 	const isAnsweredDecision = item.kind === "decision" && Boolean(item.answeredAt);
 	return (
 		<div className="queue-sheet-body">
@@ -2824,7 +2844,7 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 				<span className="queue-date-facts">{isDone ? item.kind === "relay" && <RelayEndFactQ item={item} copies={copies} /> : <LetterheadFactsQ item={item} copies={copies} />}</span>
 				<LetterheadTimeQ item={item} />
 			</p>
-			{item.kind === "relay" ? <RelayBlockQ item={item} copies={copies} rails={rails} isDone={isDone} /> : (
+			{item.kind === "relay" ? <RelayBlockQ item={item} copies={copies} busy={busy} rails={rails} isDone={isDone} /> : (
 				<>
 					<h3 className="queue-sheet-title">{item.title}</h3>
 					<SentOnFromLineQ item={item} />
@@ -3116,18 +3136,22 @@ function getScanEndLineQ(state, at) {
  * A relay's kind block (spec §9.9): a title in the page's own words — the sender cannot write the sheet's largest line —
  * who wrote to whom, the text as sent and whole (a peer's syntax never becomes the page's elements), its hop,
  * and that it carries none of the owner's authority. Redacted only once every copy is → until then a kept copy's text.
+ * No copy's text may show, and the read has yet to say it is redacted → neither text nor line, the foot says what is known.
+ * @param busy - the page's acts (isRedactedQ)
  */
-function RelayBlockQ({ item, copies, rails = [], isDone = false }) {
+function RelayBlockQ({ item, copies, busy, rails = [], isDone = false }) {
 	const { sender } = item.relay;
 	const from = getSenderLabelQ(sender);
 	const { name } = getSenderWhoQ(sender);
-	const kept = copies.find((copy) => copy.relay.redaction === null);
+	const kept = copies.find((copy) => copy.body !== null && !isRedactedQ(copy, busy));
+	const isReadRedacted = copies.every((copy) => copy.relay.redaction !== null);
 	return (
 		<>
 			<h3 id={SHEET_TITLE_ID_Q} tabIndex={-1} className="queue-sheet-title">{"Message from "}<NoWrap>{name}</NoWrap>{" to "}<NoWrap>{getCopiesNameQ(copies)}</NoWrap></h3>
 			<RelayWhoQ sender={sender} copies={copies} rails={rails} isDone={isDone} />
-			<p className="fs-meta font-semibold text-dim">{"What "}<NoWrap>{name}</NoWrap>{" wrote"}{kept !== undefined && <span className="font-normal text-faint">{" · shown as sent"}</span>}</p>
-			{kept === undefined ? <p className="fs-meta text-dim">{getRedactionLineQ(item.relay.redaction)}</p> : <ItemProseQ item={kept} />}
+			{(kept !== undefined || isReadRedacted) && <p className="fs-meta font-semibold text-dim">{"What "}<NoWrap>{name}</NoWrap>{" wrote"}{kept !== undefined && <span className="font-normal text-faint">{" · shown as sent"}</span>}</p>}
+			{kept !== undefined && <ItemProseQ item={kept} />}
+			{isReadRedacted && <p className="fs-meta text-dim">{getRedactionLineQ(item.relay.redaction)}</p>}
 			<DocumentsLineQ item={item} />
 			<RelayHopLineQ relay={item.relay} at={item.askedAt} />
 			{copies.map((copy) => <MissedLineQ key={copy.id} item={copy} />)}
@@ -3137,6 +3161,11 @@ function RelayBlockQ({ item, copies, rails = [], isDone = false }) {
 			<p className="fs-meta text-dim">{RELAY_NO_LOGIN_Q}</p>
 		</>
 	);
+}
+
+// by the read, or by an act of this page the read has yet to show: a relay's one act, and for good → a later read past the copy takes nothing back
+function isRedactedQ(copy, busy) {
+	return copy.relay.redaction !== null || busy?.get(copy.id)?.takenAt !== undefined;
 }
 
 // the page's own line from the stored time and length, never the stored marker
@@ -4986,7 +5015,7 @@ function useRelayRedactionQ(onRedact, onDone, getFocusId) {
 	return { target, ...state, ask, cancel, confirm };
 }
 
-// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (getItemBusyQ)
+// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (isRedactedQ)
 async function putRelayRedactionQ(copies, setBusy) {
 	const answers = [];
 	for (const copy of copies.filter((one) => one.relay.redaction === null)) {
