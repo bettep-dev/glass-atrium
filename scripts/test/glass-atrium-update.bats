@@ -4114,6 +4114,36 @@ restore_only_cycle() {
   done < <(roster_quartet_manifest_rows)
 }
 
+@test "taking an update back refuses a roster file whose base snapshot is a link and restores the others" {
+  local rel="agent-registry.json" row name target snapshot entry landed others
+  local rows=(
+    "a link to a file|held"
+    "a link to nothing|absent"
+  )
+  entry="${STATE}/update-state/base-roster/${rel}"
+  seed_edited_roster_install
+  write_roster_manifest
+  others="$(get_roster_digest | grep -vF "${rel}")"
+  run_roster_update
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  landed="$(get_roster_digest | grep -F "${rel}")"
+  snapshot="$(printf '%s\n' "${INSTALL}/agents-bak/"*"/${rel}.base.bak")"
+  mv -- "${snapshot}" "${WORK}/held"
+
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name target <<<"${row}"
+    ln -sfn -- "${WORK}/${target}" "${snapshot}"
+    if restore_only_cycle; then echo "${name}: not refused: ${output}"; return 1; fi
+    [[ "${status}" -eq 10 && "${output}" == *"${rel} REFUSED (reason=image-symlink)"* ]] \
+      || { echo "${name}: status ${status}: ${output}"; return 1; }
+    # Neither half moves: a restored file over the release's base entry would hide what the release changed.
+    [[ ! -L "${entry}" && "$(get_roster_digest | grep -F "${rel}")" == "${landed}" ]] \
+      || { echo "${name}: the refused file or its entry changed"; get_roster_digest; return 1; }
+    [[ "$(get_roster_digest | grep -vF "${rel}")" == "${others}" ]] \
+      || { echo "${name}: another roster file was not restored"; get_roster_digest; return 1; }
+  done
+}
+
 @test "a roster file whose base entry cannot be copied aside is not merged" {
   # A cp that fails on the entry's copy alone: every other copy of the run is the real one.
   mkdir -p "${WORK}/bin"

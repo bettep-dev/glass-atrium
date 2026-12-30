@@ -4324,6 +4324,12 @@ update_restore_agents() {
         ;;
       *) ;;
     esac
+    # a link snapshot would itself land as the base entry; refused before the live write → file and entry stay a pair
+    if [[ -L "${restore_dir}/${rel##*/}.base.bak" ]]; then
+      update_log "WARN: agents-bak restore: ${rel} REFUSED (reason=image-symlink) — a restore image under ${restore_dir} is a symlink, not the captured copy"
+      fail=1
+      continue
+    fi
     bak="${restore_dir}/${bak_name}"
     if [[ ! -f "${bak}" ]]; then
       update_log "WARN: restore index names a missing before-image: ${bak_name}"
