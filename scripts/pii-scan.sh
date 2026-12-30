@@ -18,9 +18,9 @@
 # Every candidate file is read as text (grep -a). A file is skipped as binary only
 #   when it holds a NUL byte, so neither its extension, a .gitattributes binary
 #   mark nor grep's own guess can hide a text file from the scan.
-# tracked mode reports two separate checks: worktree-clean (git grep) ·
-#   history-clean (git log -S pickaxe). A clean worktree can still leave PII in
-#   history, so the two checks report via independent exit bits.
+# tracked mode reports two separate checks: worktree-clean (git grep, and the text
+#   of each tracked link) · history-clean (git log -S pickaxe). A clean worktree can
+#   still leave PII in history, so the two checks report via independent exit bits.
 #
 # Usage:
 #   pii-scan.sh                  scan the git TRACKED set (worktree + history, release-gate)
@@ -35,9 +35,11 @@
 #   0 = all clean
 #   1 = worktree hit (worktree PII or a credential shape — gate FAIL, fix immediately)
 #   2 = the scan did not finish: a precondition is unmet (no git / not a git repo / bad arguments / a name
-#       that is not ASCII and a missing or failing python3), or a file, a folder or the history could not be read
+#       that is not ASCII and a missing or failing python3), or a file, a folder or the history could not be read —
+#       what the rest of the scan finds is named all the same, and no check passes from the failed step on
 #   4 = history hit (history PII — a non-approved identifier persists in commit history, reported separately)
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
+# shellcheck disable=SC2310  # a function called in a condition reports every failure by its status
 set -Eeuo pipefail
 IFS=$'\n\t'
 # Paths and hit lines are bytes: in a UTF-8 locale grep drops a hit beside an invalid byte or a non-ASCII
@@ -52,8 +54,22 @@ source "${GA_ROOT}/scripts/lib/path-guard.sh"
 
 log() { printf '[pii-scan] %s\n' "$*"; }
 fail() {
+  print_read_errors
   printf '[pii-scan] ERROR: %s\n' "$*" >&2
   exit 2
+}
+
+# The first step that could not read or search everything, empty while none failed. The scan goes on past it, so that
+#   what the rest finds is named; no check passes from that step on, and main ends with exit 2.
+UNREAD_STEP=""
+set_unread_step() { UNREAD_STEP="${UNREAD_STEP:-$1}"; }
+
+# Messages of the tools that read, kept to the end: every search meets the same unreadable file again
+READ_ERRORS=""
+print_read_errors() {
+  if [[ -s "${READ_ERRORS}" ]]; then
+    sort -u -- "${READ_ERRORS}" >&2 || true # GA-ABSORB[handled@main]: UNREAD_STEP and fail set the exit status
+  fi
 }
 
 # The one end of every failure no condition judged: what was not read never counts as clean.
@@ -189,7 +205,7 @@ filter_public_org() {
     match_status=0
     printf '%s\n' "${stripped}" | grep -q -w -F -e "${pat}" || match_status=$?
     [[ "${match_status}" -le 1 ]] || return "${match_status}"
-    if [[ "${match_status}" -eq 0 ]]; then printf '%s\n' "${line}"; fi
+    if [[ "${match_status}" -eq 0 ]]; then printf '%s\n' "${line}" || return; fi
   done
 }
 
@@ -222,32 +238,76 @@ readonly CRED_ALLOW_MARKER="pii-scan: allow"
 #   first, purely to narrow which files get that byte check: every file it does
 #   not report as text (its binary guess, or an empty file) is re-checked here, so
 #   a text file grep mis-guesses is still scanned.
-# A tracked link, submodule folder or deleted file stays in the list: git grep raises no error for any of them,
-#   while it reports a file it may not reach.
+# A tracked link, submodule folder or deleted file stays in the list: git grep reads none of them and raises no
+#   error, while it reports a file it may not reach. set_link_texts reads the links.
 WORK_DIR=""
 TEXT_LIST=""
 BINARY_SKIPPED=0
-# Runs one search under xargs, which folds every failing status into one: a match (0) and no match (1) pass,
-#   any other status fails.
-# shellcheck disable=SC2016  # expanded by the sh that xargs starts
+# Runs one search in a sh of its own, because xargs folds every failing status into one: a match (0) and no match (1)
+#   pass, any other status fails.
+# shellcheck disable=SC2016  # expanded by that sh
 readonly SEARCH_CHECK='command "$@" || [ "$?" -eq 1 ]'
 
 # shellcheck disable=SC2329  # invoked through the EXIT trap set in main
 cleanup_work_dir() {
-  # shellcheck disable=SC2310  # guard verdict branched on — empty before build_text_list runs
   if ga_guard_path "${WORK_DIR}"; then rm -rf -- "${WORK_DIR:?}"; fi
 }
 
 list_candidates() {
-  local mode="$1" dir
+  local mode="$1" dir list_status=0
   shift
   if [[ "${mode}" == "tracked" ]]; then
-    git -C "${GA_ROOT}" ls-files -z -- ':(exclude)node_modules' ':(exclude,glob)**/node_modules/**'
+    list_tracked || list_status=$?
   else
     for dir in "$@"; do
-      find "${dir}" \( -name .git -o -name node_modules \) -prune -o -type f -print0
+      find "${dir}" \( -name .git -o -name node_modules \) -prune -o -type f -print0 || list_status=$?
     done
   fi
+  return "${list_status}"
+}
+
+# $@ = more ls-files options
+list_tracked() {
+  git -C "${GA_ROOT}" ls-files -z "$@" -- ':(exclude)node_modules' ':(exclude,glob)**/node_modules/**'
+}
+
+# LINK_TEXTS[i] = the text of the tracked link LINK_PATHS[i] as the worktree holds it: where a link points, or the
+#   content of the plain file that a checkout without links writes in its place.
+LINK_PATHS=()
+LINK_TEXTS=()
+set_link_texts() {
+  local entries="${WORK_DIR}/entries" entry path reader text
+  list_tracked -s >"${entries}" 2>>"${READ_ERRORS}" || set_unread_step "listing the tracked links"
+  while IFS= read -r -d '' entry; do
+    path="${entry#*$'\t'}"
+    if [[ -L "${path}" ]]; then
+      reader="readlink"
+    elif [[ "${entry}" != "120000 "* ]]; then
+      continue
+    elif [[ -f "${path}" ]]; then
+      reader="cat"
+    else
+      check_link_missing "${path}"
+      continue
+    fi
+    # "./": cat takes the bare name "-" for its input, which is this loop's list of entries
+    text="$("${reader}" -- "./${path}" 2>>"${READ_ERRORS}")" || set_unread_step "reading a tracked link"
+    LINK_PATHS+=("${path}")
+    LINK_TEXTS+=("${text}")
+  done <"${entries}"
+}
+
+# A tracked link that is not there holds nothing; one behind a folder without permission was not read
+check_link_missing() {
+  local message
+  message="$(ls -d -- "$1" 2>&1)" && return 0
+  case "${message}" in
+    *": No such file or directory" | *": Not a directory") ;;
+    *)
+      printf '%s\n' "${message}" >>"${READ_ERRORS}"
+      set_unread_step "reading a tracked link"
+      ;;
+  esac
 }
 
 build_text_list() {
@@ -256,14 +316,17 @@ build_text_list() {
   WORK_DIR="$(mktemp -d -t pii-scan.XXXXXX)"
   local all="${WORK_DIR}/candidates" regular="${WORK_DIR}/regular" guess="${WORK_DIR}/text-guess" suspects="${WORK_DIR}/suspects"
   TEXT_LIST="${WORK_DIR}/text"
-  list_candidates "${mode}" "$@" >"${all}"
+  READ_ERRORS="${WORK_DIR}/read-errors"
+  list_candidates "${mode}" "$@" >"${all}" 2>>"${READ_ERRORS}" || set_unread_step "listing the files"
+  if [[ "${mode}" == "tracked" ]]; then set_link_texts; fi
   # Plain grep fails on a dangling link, a folder or a deleted file → it gets regular files only
   while IFS= read -r -d '' path; do
     if [[ -f "${path}" && ! -L "${path}" ]]; then printf '%s\0' "${path}"; fi
   done <"${all}" >"${regular}"
   : >"${guess}"
   if [[ -s "${regular}" ]]; then
-    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -I -l -e '' -- <"${regular}" >"${guess}"
+    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -I -l -e '' -- <"${regular}" >"${guess}" 2>>"${READ_ERRORS}" \
+      || set_unread_step "reading the files"
   fi
   # Suspects = candidates grep did not report as text. Newline-separated: a path
   #   holding a newline splits into fragments that name no file, so it is never
@@ -273,7 +336,11 @@ build_text_list() {
   LC_ALL=C comm -23 "${WORK_DIR}/all-sorted" "${WORK_DIR}/guess-sorted" >"${suspects}"
   while IFS= read -r path; do
     [[ -L "${path}" || ! -f "${path}" ]] && continue
-    nul_count="$(LC_ALL=C tr -dc '\000' <"${path}" | wc -c)" # tr keeps only the NUL bytes
+    # tr keeps only the NUL bytes; an unreadable file stays in the list, so the searches report it too
+    nul_count="$({ LC_ALL=C tr -dc '\000' <"${path}" | wc -c; } 2>>"${READ_ERRORS}")" || {
+      set_unread_step "reading the files"
+      continue
+    }
     if [[ "${nul_count// /}" -gt 0 ]]; then
       binaries+="${path}"$'\n'
       BINARY_SKIPPED=$((BINARY_SKIPPED + 1))
@@ -288,24 +355,26 @@ build_text_list() {
 # Scans (per mode)
 # Output = hit lines for print_hit_locations: path TAB number, then ":" from grep or
 #   TAB from git grep, then the matched text → the caller gates on hit presence.
-# No match is a result, any other failure ends the scan (SEARCH_CHECK). Machine patterns are -F
-#   fixed-string, credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
+# No match is a result, any other failure is the status of the search (SEARCH_CHECK), beside the hits it did find.
+#   Machine patterns are -F fixed-string, credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
 # $1 = mode · remaining args = grep matching options (e.g. -w -F -e <pat>).
 scan_text_list() {
-  local mode="$1"
+  local mode="$1" search_status=0
   shift
   [[ -s "${TEXT_LIST}" ]] || return 0 # GA-ABSORB[benign]: no text file to read is zero hits, not a failure
   if [[ "${mode}" == "tracked" ]]; then
-    scan_tracked_files "$@"
+    scan_tracked_files "$@" || search_status=$?
+    scan_link_texts "$@" || search_status=$?
+    [[ "${search_status}" -eq 0 ]]
   else
-    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -a -H -n --null "$@" -- <"${TEXT_LIST}"
+    xargs -0 sh -c "${SEARCH_CHECK}" sh grep -a -H -n --null "$@" -- <"${TEXT_LIST}" 2>>"${READ_ERRORS}"
   fi | LC_ALL=C tr '\000' '\t'
 }
 
 # git grep over TEXT_LIST, $@ = its matching options. It names a file it could not read on stderr and exits 0 or
-#   1 all the same, so its status alone is no proof: an "error:" line fails the search too.
+#   1 all the same, so its status alone is no proof: an "error:" line in READ_ERRORS fails the search too.
 scan_tracked_files() {
-  local errors="${WORK_DIR}/git-grep-errors" messages search_status=0
+  local messages search_status=0
   # --literal-pathspecs: a path holding glob characters names exactly that file
   # core.precomposeUnicode=false: git takes each path and pattern byte for byte, as the files hold them
   # --no-recurse-submodules: a submodule is another repository, so submodule.recurse adds none of its files
@@ -313,10 +382,21 @@ scan_tracked_files() {
   xargs -0 sh -c "${SEARCH_CHECK}" sh \
     git -C "${GA_ROOT}" -c core.precomposeUnicode=false --literal-pathspecs \
     grep --no-recurse-submodules --no-color -a -n --null "$@" -- \
-    <"${TEXT_LIST}" 2>"${errors}" || search_status=$?
-  messages="$(<"${errors}")"
-  if [[ -n "${messages}" ]]; then printf '%s\n' "${messages}" >&2; fi
+    <"${TEXT_LIST}" 2>>"${READ_ERRORS}" || search_status=$?
+  messages="$(<"${READ_ERRORS}")" || return
   [[ "${search_status}" -eq 0 && $'\n'"${messages}" != *$'\n'"error: "* ]]
+}
+
+# grep over LINK_TEXTS, $@ = its matching options; the path of the link stands where grep names a file.
+# SEARCH_CHECK keeps grep's no match apart from a here-string that could not be made: both end with 1.
+# ponytail: one grep per link and pattern → one file of all texts once a tree tracks links by the hundred
+scan_link_texts() {
+  local i search_status=0
+  for i in ${LINK_PATHS[@]+"${!LINK_PATHS[@]}"}; do
+    sh -c "${SEARCH_CHECK}" sh grep -a -H -n --null --label="${LINK_PATHS[${i}]}" "$@" \
+      <<<"${LINK_TEXTS[${i}]}" 2>>"${READ_ERRORS}" || search_status=$?
+  done
+  return "${search_status}"
 }
 
 # stdin hit lines minus those carrying CRED_ALLOW_MARKER.
@@ -330,7 +410,7 @@ print_hit_locations() {
   while IFS= read -r line; do
     path="${line%%$'\t'*}"
     rest="${line#*$'\t'}"
-    printf '%s:%s\n' "${path}" "${rest%%[!0-9]*}"
+    printf '%s:%s\n' "${path}" "${rest%%[!0-9]*}" || return
   done
 }
 
@@ -366,9 +446,10 @@ scan_worktree_check() {
     pat="${PATTERNS[${i}]}"
     flag="${WORD_FLAGS[${i}]}"
     if [[ "${flag}" == "w" ]]; then
-      hits="$(scan_text_list "${mode}" -w -F -e "${pat}" | filter_public_org "${pat}" | print_hit_locations)"
+      hits="$(scan_text_list "${mode}" -w -F -e "${pat}" | filter_public_org "${pat}" | print_hit_locations)" \
+        || set_unread_step "searching the files"
     else
-      hits="$(scan_text_list "${mode}" -F -e "${pat}" | print_hit_locations)"
+      hits="$(scan_text_list "${mode}" -F -e "${pat}" | print_hit_locations)" || set_unread_step "searching the files"
     fi
     if [[ -n "${hits}" ]]; then
       # The pattern itself (personal info) is masked in the log — path:line alone locates the finding
@@ -378,7 +459,8 @@ scan_worktree_check() {
     fi
   done
   for i in "${!CRED_PATTERNS[@]}"; do
-    hits="$(scan_text_list "${mode}" -E -e "${CRED_PATTERNS[${i}]}" | drop_allowed_lines | print_hit_locations)"
+    hits="$(scan_text_list "${mode}" -E -e "${CRED_PATTERNS[${i}]}" | drop_allowed_lines | print_hit_locations)" \
+      || set_unread_step "searching the files"
     if [[ -n "${hits}" ]]; then
       log "WORKTREE HIT credential shape: ${CRED_NAMES[${i}]} (line content withheld):"
       printf '%s\n' "${hits}"
@@ -394,7 +476,7 @@ scan_history_check() {
   CHECK_HITS=0
   for i in "${!PATTERNS[@]}"; do
     pat="${PATTERNS[${i}]}"
-    hits="$(scan_history "${pat}")"
+    hits="$(scan_history "${pat}" 2>>"${READ_ERRORS}")" || set_unread_step "searching the history"
     if [[ -n "${hits}" ]]; then
       commit_count="$(printf '%s\n' "${hits}" | grep -c '' || true)" # GA-ABSORB[handled@commit_count-empty-guard]: the empty guard on the next line normalises a countless result; CHECK_HITS is driven by the non-empty hits test, not by this count
       [[ -z "${commit_count}" ]] && commit_count=0
@@ -455,6 +537,8 @@ main() {
   if [[ "${CHECK_HITS}" -gt 0 ]]; then
     log "worktree-clean: FAIL — ${CHECK_HITS}/${total} pattern(s) hit (publication halt — fix the worktree)"
     exit_code=$((exit_code | 1))
+  elif [[ -n "${UNREAD_STEP}" ]]; then
+    log "worktree-clean: UNDECIDED — 0 hits in what was searched"
   else
     log "worktree-clean: PASS — 0 hits across ${total} patterns"
   fi
@@ -467,6 +551,8 @@ main() {
       log "history-clean: FAIL — ${CHECK_HITS}/${#PATTERNS[@]} pattern(s) present in history"
       log "  → worktree is independent of this; a non-approved identifier persists in tracked history"
       exit_code=$((exit_code | 4))
+    elif [[ -n "${UNREAD_STEP}" ]]; then
+      log "history-clean: UNDECIDED — 0 patterns found in what was searched"
     else
       log "history-clean: PASS — 0 patterns present in tracked history"
     fi
@@ -474,6 +560,10 @@ main() {
     log "check 2/2: history-clean SKIPPED (${mode} mode, --worktree-only or no machine-derived patterns)"
   fi
 
+  if [[ -n "${UNREAD_STEP}" ]]; then
+    fail "the scan is incomplete (${UNREAD_STEP} failed), so nothing counts as clean — any finding named above stands"
+  fi
+  print_read_errors
   if [[ "${exit_code}" -eq 0 ]]; then
     log "ALL CLEAN — worktree + history (or scoped to worktree)"
   else
