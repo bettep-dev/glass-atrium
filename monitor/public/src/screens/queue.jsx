@@ -1008,26 +1008,29 @@ function useAutoReadQ(tick, onSettle) {
 	const [isStreamOpen, setStreamOpen] = useStateQ(false);
 	const latestTick = useRefQ(tick);
 	latestTick.current = tick;
-	useEffectQ(() => {
-		const clock = createReadClockQ(() => latestTick.current(), (fails) => {
-			onSettle(fails);
-			if (fails === 0) stream.putRead();
-		});
-		const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen: setStreamOpen });
-		const putShown = () => {
-			const isShown = document.visibilityState === "visible";
-			if (isShown) clock.runIfStale();
-			stream.setShown(isShown);
-		};
-		putShown();
-		document.addEventListener("visibilitychange", putShown);
-		return () => {
-			clock.stop();
-			stream.setShown(false);
-			document.removeEventListener("visibilitychange", putShown);
-		};
-	}, []);
+	useEffectQ(() => startAutoReadQ({ tick: () => latestTick.current(), onSettle, onOpen: setStreamOpen }), []);
 	return isStreamOpen;
+}
+
+// the clock and the stream of one mounted page, joined: a change calls the clock, a good read lets the stream ask again · @returns the call that stops both
+function startAutoReadQ({ tick, onSettle, onOpen }) {
+	const clock = createReadClockQ(tick, (fails) => {
+		onSettle(fails);
+		if (fails === 0) stream.putRead();
+	});
+	const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen });
+	const putShown = () => {
+		const isShown = document.visibilityState === "visible";
+		if (isShown) clock.runIfStale();
+		stream.setShown(isShown);
+	};
+	putShown();
+	document.addEventListener("visibilitychange", putShown);
+	return () => {
+		clock.stop();
+		stream.setShown(false);
+		document.removeEventListener("visibilitychange", putShown);
+	};
 }
 
 /**
@@ -1093,33 +1096,39 @@ function isReadStaleQ(settledAt, now) {
  * @param onOpen - told whether the page hears of changes; a renewal under way keeps the last word
  */
 function createChangeStreamQ({ onChange, onOpen }) {
-	const stream = { ask: null, isShown: false, fails: 0, wait: 0 };
-	const putAsk = async () => {
-		if (!stream.isShown || stream.ask !== null || stream.wait > 0 || streamRefusalQ.isFinal) return;
-		const ask = new AbortController();
-		stream.ask = ask;
-		const end = await getStreamEndQ(ask, { onChange, onOpen });
-		// closed by setShown → its end says nothing about the server
-		if (stream.ask !== ask) return;
-		const fails = end === "steady" ? 0 : stream.fails + 1;
-		Object.assign(stream, { ask: null, fails, wait: fails === 0 ? 0 : Math.min(2 ** (fails - 1), STREAM_Q.WAIT_MAX) });
-		if (end === "refused") streamRefusalQ.isFinal = true;
-		if (fails > 0) onOpen(false);
-		putAsk();
-	};
+	const stream = { onChange, onOpen, ask: null, isShown: false, fails: 0, wait: 0 };
 	return {
 		setShown: (isShown) => {
 			stream.isShown = isShown;
-			if (isShown) return void putAsk();
+			if (isShown) return void putAskQ(stream);
 			const { ask } = stream;
 			stream.ask = null;
 			ask?.abort();
 		},
 		putRead: () => {
 			stream.wait = Math.max(0, stream.wait - 1);
-			putAsk();
+			putAskQ(stream);
 		},
 	};
+}
+
+async function putAskQ(stream) {
+	if (!stream.isShown || stream.ask !== null || stream.wait > 0 || streamRefusalQ.isFinal) return;
+	const ask = new AbortController();
+	stream.ask = ask;
+	const end = await getStreamEndQ(ask, stream);
+	// closed by setShown → its end says nothing about the server
+	if (stream.ask !== ask) return;
+	putStreamEndQ(stream, end);
+	putAskQ(stream);
+}
+
+// what a stream's end leaves for the next ask: none to wait for after one that lasted, no ask at all after a refusal that stands
+function putStreamEndQ(stream, end) {
+	const fails = end === "steady" ? 0 : stream.fails + 1;
+	Object.assign(stream, { ask: null, fails, wait: fails === 0 ? 0 : Math.min(2 ** (fails - 1), STREAM_Q.WAIT_MAX) });
+	if (end === "refused") streamRefusalQ.isFinal = true;
+	if (fails > 0) stream.onOpen(false);
 }
 
 /**
@@ -1128,18 +1137,14 @@ function createChangeStreamQ({ onChange, onOpen }) {
  */
 async function getStreamEndQ(ask, { onChange, onOpen }) {
 	const heard = { firstAt: Date.now(), at: Date.now(), timer: null };
-	const putHeard = (nextWithin) => {
-		clearTimeout(heard.timer);
-		Object.assign(heard, { at: Date.now(), timer: setTimeout(() => ask.abort(), nextWithin) });
-	};
-	putHeard(STREAM_Q.OPEN_MS);
+	putHeardQ(heard, ask, STREAM_Q.OPEN_MS);
 	try {
 		const response = await fetch(`${OWNER_API_Q}${STREAM_Q.PATH}`, { headers: { Accept: STREAM_Q.TYPE }, signal: ask.signal });
 		if (!isStreamQ(response)) return (await isRefusalFinalQ(response)) ? "refused" : "failed";
 		onOpen(true);
 		// a change between the last read and the opening sent no mark to this page
 		onChange();
-		await readMarksQ(response.body, { onHeard: () => putHeard(STREAM_Q.SILENT_MS), onChange });
+		await readMarksQ(response.body, { onHeard: () => putHeardQ(heard, ask, STREAM_Q.SILENT_MS), onChange });
 	} catch {
 		// unreachable, cut or silent → the time it lasted decides alone
 	} finally {
@@ -1147,6 +1152,12 @@ async function getStreamEndQ(ask, { onChange, onOpen }) {
 		ask.abort();
 	}
 	return heard.at - heard.firstAt >= STREAM_Q.STEADY_MS ? "steady" : "failed";
+}
+
+// something was heard now → the next word has `nextWithin` to come, else the ask is given up
+function putHeardQ(heard, ask, nextWithin) {
+	clearTimeout(heard.timer);
+	Object.assign(heard, { at: Date.now(), timer: setTimeout(() => ask.abort(), nextWithin) });
 }
 
 // a browser that hands out no readable body has no stream either
