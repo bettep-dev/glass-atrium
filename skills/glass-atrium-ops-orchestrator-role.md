@@ -582,7 +582,7 @@ The standard plan/report-then-build flow as one lifecycle.
    - Scope: a plan a DEV spawn cites; a document whose work ends at authoring is closed by its author (same detail → **Who closes**).
 6. **Live deploy + empirical verification (PRE-MERGE delivery gate — live-install bundle members only)** — binds any delivered change touching live-install bundle members.
    - The default per-cycle order puts deploy and verification before the PR, never after the merge.
-   - **Live-suite instrument, run from the install root**: `AUTOAGENT_PREFLIGHT_ACTIVE=1 scripts/run-bats-parallel.sh` MUST exit 0 before the PR is opened.
+   - **Live-suite instrument, run from the install root**: `AUTOAGENT_PREFLIGHT_ACTIVE=1 scripts/run-bats-parallel.sh` MUST exit 0 before the PR into main is opened; it is the shell and Python part of the one whole run (`scoped/shared-testing.md` → **Verification scope**).
      - Before running a suite file that executes the postgres orphan-clear guards, clear `scoped/shared-destructive-path-suite-safety.md` — pointer only, the procedure is single-sited there.
    - **Prompt-file tail**: a prompt-file cycle inserts prompt-audit pass → add review → structure verdict on the audit hunks into the per-cycle order, between simplify and the review of the modified files.
      - A prompt-file cycle modifies a prompt, agent body, rule or skill file, or changes code lines that sit in text a model receives — for example injection blocks, hook block and advisory messages, daemon prompt strings.
