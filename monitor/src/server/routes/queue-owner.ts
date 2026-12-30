@@ -6,6 +6,8 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
+import { ChangeStreamService } from "../queue/change-stream.js";
+import { queueChanges } from "../queue/changes.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
 import { type ActRecord, putAnswer, putLater, putPress, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
@@ -46,12 +48,15 @@ const IMAGE_SERVE_HEADERS = {
 } as const;
 // a captured line or a held call may hold a real secret, the machine's waiting line a client's folder name → no cache on the Mac, the phone or between them keeps a copy
 const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
+// the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
+const CHANGE_STREAM_HEADERS = { "content-type": "text/event-stream; charset=utf-8", connection: "close" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 
 export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
   registerReadRoutes(app, options.cliPath);
+  registerChangeStreamRoute(app);
   registerScanApprovalReadRoute(app);
   registerCallViewRoute(app, options.scannerPath);
   registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
@@ -90,6 +95,28 @@ function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
       work: (id) => getOwnerItemOrThrow(id),
     }),
   );
+}
+
+// logLevel: a page opens a new stream every few minutes → no request line for each, while a refusal's warning stays
+function registerChangeStreamRoute(app: FastifyInstance): void {
+  const streams = new ChangeStreamService(queueChanges);
+  // before the server waits for its open connections, which a stream would hold to the end of its life
+  app.addHook("preClose", async () => streams.stop());
+  app.get("/api/queue/owner/changes", { logLevel: "warn" }, async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/changes",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: async () => {
+        // the reply to a HEAD has no body → no stream is opened for it
+        const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
+        reply.headers(CHANGE_STREAM_HEADERS);
+        return stream;
+      },
+    });
+  });
 }
 
 function registerScanApprovalReadRoute(app: FastifyInstance): void {
