@@ -475,6 +475,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
+- A subagent that polls by reading, such as a repeated `tail` of a log or a
+  `gh pr checks`, is not held by the no-progress brake; other identical calls in
+  a row are. The turn-budget notice takes the number of an agent's `maxTurns`
+  line alone, and while `scripts/machine-state.sh --log` runs, the notes about
+  an idle subagent name the machine's state and load.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
