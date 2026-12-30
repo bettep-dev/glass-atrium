@@ -1161,6 +1161,7 @@ model ClaudedDoc {
   //   - separate semantic axes: DocRevisionChain is lifecycle-serial · DocFolderGroup is a parallel bundle of the same work
   folderParent  ClaudedDoc?  @relation("DocFolderGroup", fields: [folderId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   folderMembers ClaudedDoc[] @relation("DocFolderGroup")
+  streams       ClaudedDocStream[]
 
   // One row per content — blocks loading the same SHA256 body twice (idempotency)
   @@unique([contentHash], map: "monitor_documents_hash_uniq")
@@ -1187,6 +1188,42 @@ model ClaudedDoc {
   //   - same partial predicate (folder_id IS NOT NULL) — same convention as the two indexes above
   //   - Prisma DSL doesn't support WHERE-clause partials → no @@index declared · defined only in migration SQL (same as the Note above).
   @@map("documents")
+  @@schema("monitor")
+}
+
+/// What a session's last look at a stream's reference found; the monitor asks no repository itself.
+enum DocStreamState {
+  // still open, or a commit the branch does not hold yet
+  not_merged
+  // ended without a merge
+  closed
+  // merged into another branch than the one the plan's work ends on → landed nothing yet
+  merged_elsewhere
+  merged
+
+  @@schema("monitor")
+}
+
+/// One named stream of a plan and what landed it; goes with its document.
+/// CHECKs (migration 20261230000001_add_document_streams, raw SQL only → a squash MUST carry it):
+///   - name and reference, when present: non-blank · reference_state only beside looked_at, looked_at only beside a reference
+model ClaudedDocStream {
+  id             BigInt          @id @default(autoincrement())
+  documentId     BigInt          @map("document_id")
+  name           String          @db.VarChar(200)
+  // Pull request or commit, its repository included; the accepted form is the route's
+  reference      String?         @db.VarChar(500)
+  // NULL → unknown: no look yet, or the look at looked_at learned nothing
+  referenceState DocStreamState? @map("reference_state")
+  lookedAt       DateTime?       @map("looked_at") @db.Timestamptz(6)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  document ClaudedDoc @relation(fields: [documentId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // One stream per name and document; leading document_id → the FK index
+  @@unique([documentId, name], map: "document_streams_document_id_name_key")
+  @@map("document_streams")
   @@schema("monitor")
 }
 
@@ -1323,6 +1360,14 @@ enum QueueItemWithdrawReason {
   @@schema("monitor")
 }
 
+// How the act an answer authorized ended, in its session's own word; NULL on the item → still owed, or nothing to carry out
+enum QueueActOutcome {
+  carried_out
+  given_up
+
+  @@schema("monitor")
+}
+
 enum QueueAnswerRoute {
   answer
   reply
@@ -1453,6 +1498,8 @@ model QueueSession {
 ///   - sent_on_from_id only on a decision or report carrying an answer record, never open, never naming itself
 ///   - prompt_report_id ⇔ prompt_calls (0..8-entry JSON array, ≤ 20000 chars serialized), on a report only, never answered or
 ///     claimable (status open, seen or withdrawn) · prompt agent id (never empty) and confirm time on such a row only, agent type only beside an agent id
+///   - act_outcome ⇔ act_ended_at · act_reason (non-blank) ⇔ given_up · act_condition (non-blank) ⇔ act_condition_at
+///   - act_outcome and act_condition only on a decision whose chosen option carries hasAct true
 /// Raw SQL only: partial unique index queue_items_open_prompt_agent_key ON (session_id, prompt_agent_id or '', prompt_calls empty) WHERE open and
 /// naming a prompt_report_id → one open prompt item per waiting agent.
 /// Per-entry option shape and unique codes → the post route's Zod schema (a CHECK cannot iterate the array).
@@ -1464,7 +1511,7 @@ model QueueItem {
   body              String
   // clauded-docs ids; existence checked by the post route (an array cannot carry an FK)
   linkedDocIds      BigInt[]        @default([]) @map("linked_doc_ids")
-  // Ordered [{ code: "R1", label, pros, cons }, …]
+  // Ordered [{ code: "R1", label, pros, cons, hasAct? }, …]; hasAct true → choosing the option authorizes one act, whatever the approval class
   options           Json?
   recommendedCode   String?         @map("recommended_code") @db.VarChar(2)
   // Approves a high-impact action → the card carries the Approval tag; the answer is the owner's approval of that one action, resumed like any other
@@ -1517,6 +1564,13 @@ model QueueItem {
   ownerWithdrawnAt  DateTime?       @map("owner_withdrawn_at") @db.Timestamptz(6)
   // The item whose answer this one carries to another session → unique, so an item is sent on once
   sentOnFromId      BigInt?         @unique(map: "queue_items_sent_on_from_id_key") @map("sent_on_from_id")
+  // What became of the act the chosen option authorized, beside the status, which only says whether the answer reached its session
+  actOutcome        QueueActOutcome? @map("act_outcome")
+  actReason         String?         @map("act_reason") @db.VarChar(1000)
+  actEndedAt        DateTime?       @map("act_ended_at") @db.Timestamptz(6)
+  // What the act waits for; ends nothing, and may stay beside the outcome
+  actCondition      String?         @map("act_condition") @db.VarChar(200)
+  actConditionAt    DateTime?       @map("act_condition_at") @db.Timestamptz(6)
   updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   session       QueueSession     @relation("QueueItemRecipient", fields: [sessionId], references: [sessionId], onDelete: Restrict, onUpdate: Restrict)
