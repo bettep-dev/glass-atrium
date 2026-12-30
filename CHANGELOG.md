@@ -609,6 +609,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay to several sessions names every recipient and counts
   how many received it while a copy is still on its way. Its open sheet stays
   open when one of them receives it, and a reload of the page opens it again.
+- The Queue page keeps its place while it reads. A relay that has just ended or
+  was redacted keeps its row and its open sheet until the page has read how it
+  ended, and stays marked as the current row with its sheet closed. An opened
+  waiting line is open again after a read that failed. A time ahead of the
+  device's clock reads `now`.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
