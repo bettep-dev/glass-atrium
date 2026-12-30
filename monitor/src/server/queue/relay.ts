@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import type { AuditTarget } from "../middleware/audit-log.js";
+import { queueChanges } from "./changes.js";
 import { getComparableText, getStrippedText, hasEnvelopeToken } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
 import { assertLinkedDocsExist } from "./items.js";
@@ -141,7 +142,9 @@ export async function createRelay(body: RelayBody, scannerPath: string): Promise
   const scan = await scanText(scannerPath, [body.text, getStrippedText(body.text), getComparableText(body.text)].join("\n"), { route: "relay" });
   if (scan.verdict === "match") return { refusal: { reason: "secret", recipientIds: recipients.ids, pattern: scan.pattern } };
   if (scan.verdict === "unavailable") return refuse("scan_unavailable", recipients.ids);
-  return getPrisma().$transaction((tx) => insertRelay(tx, body, recipients.ids));
+  const outcome = await getPrisma().$transaction((tx) => insertRelay(tx, body, recipients.ids));
+  if ("relay" in outcome) queueChanges.publish();
+  return outcome;
 }
 
 /**

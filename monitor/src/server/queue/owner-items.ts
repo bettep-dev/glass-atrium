@@ -7,6 +7,7 @@ import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { AuditTarget } from "../middleware/audit-log.js";
 import type { PageOriginSignal } from "../request-guards.js";
+import { queueChanges } from "./changes.js";
 import { QueueRequestError } from "./errors.js";
 import { type CallPress, heldCalls } from "./held-calls.js";
 import { putItemImages, putSentOnImages } from "./images.js";
@@ -79,12 +80,14 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
     await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
+  queueChanges.publish();
 }
 
 export async function putSeen(id: number): Promise<void> {
   const { promptReportId } = await getOpenItemOrThrow(id, "report");
   if (promptReportId === null) await putOpenTransition(id, { status: "seen" });
   else if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
+  queueChanges.publish();
 }
 
 /** Later: a fresh position from the shared sequence (distinct under concurrent writers) + one more deferral. */
@@ -96,6 +99,7 @@ export async function putLater(id: number): Promise<void> {
         "updated_at" = now()
     WHERE "id" = ${BigInt(id)} AND "status" = 'open'`;
   if (moved === 0) await throwNotOpen(id);
+  queueChanges.publish();
 }
 
 /**
@@ -118,6 +122,7 @@ export async function putResend(id: number): Promise<void> {
     });
     if (moved.count !== 1) throw new QueueRequestError(409, "not_resendable", "the item moved on");
   });
+  queueChanges.publish();
 }
 
 /**
@@ -139,6 +144,7 @@ export async function putRemoval(id: number, record: ActRecord<RemovalTarget>): 
   if (requestId !== null && secretRequests.delete(requestId)) {
     logger.info({ itemId: id, requestId }, "scan approval request of an item the owner removed — removed from the store");
   }
+  queueChanges.publish();
 }
 
 /**
@@ -160,6 +166,7 @@ export async function putSendOn(id: number, receiverId: string, record: ActRecor
     const newId = await createSentOnItem(tx, original, receiver.sessionId);
     await record(tx, { itemId: id, sessionId, formerStatus: original.status, sentOn: { itemId: Number(newId), sessionId: receiver.sessionId } });
   });
+  queueChanges.publish();
 }
 
 /**
@@ -178,6 +185,7 @@ export async function putRedaction(id: number, record: (tx: Prisma.TransactionCl
     if (moved === 0) await throwNotRedactable(tx, id);
     await record(tx);
   });
+  queueChanges.publish();
 }
 
 /**
@@ -216,6 +224,7 @@ async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSign
     );
     await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
+  queueChanges.publish();
 }
 
 /**

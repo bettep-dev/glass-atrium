@@ -1,11 +1,15 @@
 // Owner routes of the queue (/api/queue/owner/*): no sign-in; every request, read or state change (message send included), must come from the monitor's own page.
 // A child of the queue plugin → the Host allowlist runs before the page-origin hook, which a DNS-rebound page would pass.
 
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Readable } from "node:stream";
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
+import { ChangeStreamService } from "../queue/change-stream.js";
+import { queueChanges } from "../queue/changes.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
 import { type ActRecord, putAnswer, putLater, putPress, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
@@ -52,6 +56,7 @@ type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
   registerReadRoutes(app, options.cliPath);
+  registerChangeStreamRoute(app);
   registerScanApprovalReadRoute(app);
   registerCallViewRoute(app, options.scannerPath);
   registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
@@ -90,6 +95,31 @@ function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
       work: (id) => getOwnerItemOrThrow(id),
     }),
   );
+}
+
+// logLevel: a page opens a new stream every few minutes → no request line for each, while a refusal's warning stays
+function registerChangeStreamRoute(app: FastifyInstance): void {
+  const streams = new ChangeStreamService(queueChanges);
+  // before the server waits for its open connections, which a stream would hold to the end of its life
+  app.addHook("preClose", async () => streams.stop());
+  app.get("/api/queue/owner/changes", { logLevel: "warn" }, async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/changes",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: async () => createStreamReplyOrThrow(streams, request, reply),
+    });
+  });
+}
+
+function createStreamReplyOrThrow(streams: ChangeStreamService, request: FastifyRequest, reply: FastifyReply): Readable | "" {
+  // the reply to a HEAD has no body → no stream is opened for it
+  const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
+  // the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
+  reply.headers({ "content-type": "text/event-stream; charset=utf-8", connection: "close" });
+  return stream;
 }
 
 function registerScanApprovalReadRoute(app: FastifyInstance): void {

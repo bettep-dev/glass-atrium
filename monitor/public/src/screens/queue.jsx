@@ -26,6 +26,12 @@ const LIST_Q = { LIMIT: 100, MAX: 200, SOURCE: "the queue" };
 const EMPTY_LIST_Q = Object.freeze({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
 // the page's own re-read (spec §4.4): 15 s after the last read settles, 60 s once three in a row have failed
 const POLL_Q = { MS: 15_000, SLOW_MS: 60_000, SLOW_AFTER: 3 };
+// the change stream (server: queue/change-stream.ts): it says that something changed, the page reads what
+// GAP_MS = rest between two reads that changes caused · OPEN_MS = wait for an answer · SILENT_MS = two heartbeats missed
+// STEADY_MS = a stream this long is renewed at once · WAIT_MAX = most good reads of the page before a failed one is asked for again
+const STREAM_Q = { PATH: "/changes", TYPE: "text/event-stream", GAP_MS: 2_500, OPEN_MS: 10_000, SILENT_MS: 45_000, STEADY_MS: 60_000, WAIT_MAX: 16 };
+// held outside the screen → leaving it and coming back asks no refused stream again; a page load does
+const streamRefusalQ = { isFinal: false };
 const QUEUE_TITLE_Q = "Queue";
 const SESSION_PREFIX_LENGTH_Q = 8;
 const ROW_ID_PREFIX_Q = "queue-row-";
@@ -483,10 +489,10 @@ function getFoldKeyQ(item) {
 /**
  * The one list's bands (spec §4.6): the open bands as getGroupsQ draws them, then the Done bands. Both parts in the ticks' and the account's scope;
  * an item or a send both parts hold is drawn once, in its open band.
- * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread
+ * @param reads - the Done part's threads: `done` the item thread, `relays` the relay thread · `redactAskedAt` as useRedactAsksQ
  */
 function getListGroupsQ(items, reads, filter, ids) {
-	const visible = getVisibleItemsQ(getOpenItemsQ(items, reads.relays.items), filter, ids);
+	const visible = getVisibleItemsQ(getOpenItemsQ(items, reads), filter, ids);
 	return [...getGroupsQ(visible), ...getDoneGroupsQ(getDoneRowsQ(reads, visible, { filter, ids }))];
 }
 
@@ -494,12 +500,14 @@ function getListGroupsQ(items, reads, filter, ids) {
 /**
  * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
  * A send the list holds no copy of has ended, or stands past the loaded rows → added only while a redacted copy keeps it out of the list.
+ * A copy whose redaction was asked for since the relay read counts as redacted: that read cannot say so yet.
  */
-function getOpenItemsQ(items, relays) {
+function getOpenItemsQ(items, { relays, redactAskedAt }) {
 	const ids = new Set(items.map((item) => item.id));
 	const listedSends = new Set(items.map(getFoldKeyQ));
-	const isRedactedOnWay = (copies) => copies.some((copy) => copy.relay.redaction !== null) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
-	const added = getFoldedRowsQ(relays)
+	const isRedacted = (copy) => copy.relay.redaction !== null || redactAskedAt?.get(copy.id) > copy.readStartedAt;
+	const isRedactedOnWay = (copies) => copies.some(isRedacted) && copies.some((copy) => getRelayOutcomeQ(copy) === null);
+	const added = getFoldedRowsQ(relays.items)
 		.filter((row) => listedSends.has(getFoldKeyQ(row.item)) || isRedactedOnWay(row.copies))
 		.flatMap((row) => row.copies)
 		.filter((copy) => !ids.has(copy.id));
@@ -783,7 +791,7 @@ function getPaneFocusQ(root, currentId) {
 	return root?.querySelector(PANE_Q.SHEET_BODY) ?? root?.getElementById(`${ROW_ID_PREFIX_Q}${currentId}`) ?? root?.querySelector(PANE_Q.TAB_STOP);
 }
 
-// one status line and no button: the page checks on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
+// one status line and no button: the page checks at each change (STREAM_Q), on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
 // the menu button shows on the phone layout alone (base.css → .queue-menu)
 function QueueHeaderQ({ queue, onOpenMenu }) {
 	const menu = (
@@ -791,19 +799,24 @@ function QueueHeaderQ({ queue, onOpenMenu }) {
 			<Icon name="menu" size={16} />
 		</button>
 	);
-	return <PageHeader title={QUEUE_TITLE_Q} back={menu} freshness={<QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} />} />;
+	return <PageHeader title={QUEUE_TITLE_Q} back={menu} freshness={<QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} isStreamOpen={queue.isStreamOpen} />} />;
 }
 
 /**
- * The page's own cadence · a failed read with rows on screen → since when they stand and when the next check runs (spec §4.4);
- * nothing loaded → the list card says it. One status region in both forms, so each turn is said once.
+ * How the page stays current: by its change stream, else on its own cadence · a failed read with rows on screen → since when they stand and
+ * when the next check runs (spec §4.4); nothing loaded → the list card says it. One status region in every form, so each turn is said once.
  * @param failedChecks - the page's checks failed in a row → the interval the line names
+ * @param isStreamOpen - the page hears of changes → the title still names the cadence, which goes on for what no change is sent for
  */
-function QueueFreshnessQ({ list, failedChecks = 0 }) {
-	const title = list.readAt ? `Last read ${formatKstFull(list.readAt)}` : undefined;
-	if (list.data === null || list.error === null) return <span className="fs-meta text-dim queue-cadence" role="status" title={title}>{`Checks every ${POLL_Q.MS / 1000}s`}</span>;
+function QueueFreshnessQ({ list, failedChecks = 0, isStreamOpen = false }) {
+	const readTitle = list.readAt ? `Last read ${formatKstFull(list.readAt)}` : undefined;
+	const cadence = `every ${POLL_Q.MS / 1000}s`;
+	if (list.data === null || list.error === null) {
+		const title = readTitle && isStreamOpen ? `${readTitle} · also checks ${cadence}` : readTitle;
+		return <span className="fs-meta text-dim queue-cadence" role="status" title={title}>{isStreamOpen ? "Shows changes at once" : `Checks ${cadence}`}</span>;
+	}
 	return (
-		<span className="fs-meta" role="status" title={title}>
+		<span className="fs-meta" role="status" title={readTitle}>
 			<span aria-hidden="true" className="text-warn">{`${TONE_GLYPH.warn} `}</span>
 			{`Not updated · last read ${formatKstTime(list.readAt)} · trying again every ${getPollDelayQ(failedChecks) / 1000}s`}
 		</span>
@@ -819,12 +832,13 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const sessions = useSessionsStateQ(filter.profile, setStatus);
 	const done = useThreadQ({ selectedIds: sessions.selectedIds, kind: "item", profile: filter.profile });
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
-	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread }, filter, sessions.selectedIds);
+	const { redactAskedAt, putRedactAsk } = useRedactAsksQ();
+	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread, redactAskedAt }, filter, sessions.selectedIds);
 	const { sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
 	const readList = useListReadQ(list, setList);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
 	const reload = useCallbackQ(() => {
-		readList({ isFresh: true });
+		readList();
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
@@ -835,6 +849,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	// a redaction → both list parts read again, settled before the sheet takes the focus back (layout §2)
 	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
+	const redact = useCallbackQ((copies) => { putRedactAsk(copies); return actions.redact(copies); }, [putRedactAsk, actions.redact]);
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
 	const line = useWaitingLine({ send: sendOwnerRequestQ, getActionError: getActionErrorQ });
 	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount });
@@ -847,8 +862,21 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
 		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
-		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
+		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, redact, ...ticks,
 	};
+}
+
+/**
+ * When the owner asked for each relay copy's redaction, by copy id. The server saves it before it answers → a check meanwhile can find the copy
+ * gone from the open list while the relay read still shows it as it was (getOpenItemsQ).
+ */
+function useRedactAsksQ() {
+	const [redactAskedAt, setRedactAskedAt] = useStateQ(() => new Map());
+	const putRedactAsk = useCallbackQ((copies) => {
+		const asked = copies.map((copy) => [copy.id, Date.now()]);
+		setRedactAskedAt((prev) => new Map([...prev, ...asked]));
+	}, []);
+	return { redactAskedAt, putRedactAsk };
 }
 
 /**
@@ -857,7 +885,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
  */
 function getListsRereadQ(readList, rereadDone, rereadRelays) {
 	const land = getLandingQ(3);
-	return Promise.all([readList({ isFresh: true, land }), rereadDone({ land }), rereadRelays({ land })]);
+	return Promise.all([readList({ land }), rereadDone({ land }), rereadRelays({ land })]);
 }
 
 /**
@@ -924,31 +952,29 @@ function setStoredQ(storage, key, value) {
 	}
 }
 
-// one list read at a time (getJoinedReadQ), merged into the list as it stands when the answer lands
+// one list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands
 function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
 	const flight = useRefQ(null);
-	return useCallbackQ(({ isFresh = false, land } = {}) => {
-		const start = () => getListQ({ setList, getList: () => latestList.current, land });
-		return getJoinedReadQ(flight, start, isFresh);
-	}, [setList]);
+	return useCallbackQ(({ land } = {}) => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, land })), [setList]);
 }
 
-/** The page's own tick (getPageReadQ) on its cadence, and the checks failed in a row the header line words its interval from. */
+/** The page's own tick (getPageReadQ) at each change and on its cadence · what the header line words: the checks failed in a row, the stream open or not. */
 function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
 		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
 		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
-	useAutoReadQ(tick, setFailedChecks);
-	return { failedChecks };
+	const isStreamOpen = useAutoReadQ(tick, setFailedChecks);
+	return { failedChecks, isStreamOpen };
 }
 
 /**
  * One tick (spec §4.4): the items, the sessions, the nav count, the thread (always on screen), both Done reads' loaded pages and the resume
- * record, whose foot button has no other read to keep it current. An arrival is said on the open list's status line.
+ * record, whose foot button has no other read to keep it current. Each lands as it answers → a slow one holds the open list back by nothing.
+ * An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
  * @returns true when the list read landed
  */
@@ -973,52 +999,86 @@ function getNotReceivedNoteQ(turned) {
 }
 
 /**
- * Re-runs `tick` on the page's cadence while the page is mounted; a hidden tab keeps its timer at the browser's own throttle,
- * and a tab shown again ticks at once when its last read is older than the step.
+ * Re-runs `tick` at each change and on the page's cadence while the page is mounted. A hidden tab holds no stream and keeps its timer at the
+ * browser's own throttle; a tab shown again asks for its stream and ticks at once when its last read is older than the step.
  * @param tick - resolves true when the list read landed
+ * @returns true while the page hears of changes
  */
 function useAutoReadQ(tick, onSettle) {
+	const [isStreamOpen, setStreamOpen] = useStateQ(false);
 	const latestTick = useRefQ(tick);
 	latestTick.current = tick;
-	useEffectQ(() => {
-		const clock = createReadClockQ(() => latestTick.current(), onSettle);
-		const onShow = () => { if (document.visibilityState === "visible") clock.runIfStale(); };
-		document.addEventListener("visibilitychange", onShow);
-		return () => {
-			clock.stop();
-			document.removeEventListener("visibilitychange", onShow);
-		};
-	}, []);
+	useEffectQ(() => startAutoReadQ({ tick: () => latestTick.current(), onSettle, onOpen: setStreamOpen }), []);
+	return isStreamOpen;
+}
+
+// the clock and the stream of one mounted page, joined: a change calls the clock, a good read lets the stream ask again · @returns the call that stops both
+function startAutoReadQ({ tick, onSettle, onOpen }) {
+	const clock = createReadClockQ(tick, (fails) => {
+		onSettle(fails);
+		if (fails === 0) stream.putRead();
+	});
+	const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen });
+	const putShown = () => {
+		const isShown = document.visibilityState === "visible";
+		if (isShown) clock.runIfStale();
+		stream.setShown(isShown);
+	};
+	putShown();
+	document.addEventListener("visibilitychange", putShown);
+	return () => {
+		clock.stop();
+		stream.setShown(false);
+		document.removeEventListener("visibilitychange", putShown);
+	};
 }
 
 /**
- * A timer chain → each tick schedules the next once it settles, and never two run at once.
+ * A timer chain → each tick schedules the next once it settles, and never two run at once. A change calls the next tick forward:
+ * at once, or once GAP_MS has passed since the last tick a change caused; changes meanwhile share it, one during a tick gets a tick after it.
  * @param onSettle - told the failures in a row after each tick
  */
 function createReadClockQ(tick, onSettle) {
-	const clock = { timer: null, settledAt: Date.now(), fails: 0, isBusy: false, isLive: true };
-	const run = async () => {
-		if (clock.isBusy) return;
-		clearTimeout(clock.timer);
-		clock.isBusy = true;
-		let isGood = false;
-		// a throw → a failed read for the backoff, the chain kept; the error still reaches the browser as an unhandled rejection
-		try {
-			isGood = await tick();
-		} finally {
-			Object.assign(clock, { isBusy: false, settledAt: Date.now(), fails: isGood ? 0 : clock.fails + 1 });
-			onSettle?.(clock.fails);
-			if (clock.isLive) clock.timer = setTimeout(run, getPollDelayQ(clock.fails));
-		}
-	};
-	clock.timer = setTimeout(run, POLL_Q.MS);
+	const clock = { tick, onSettle, timer: null, settledAt: Date.now(), fails: 0, isBusy: false, isLive: true, change: { isDue: false, settledAt: -Infinity } };
+	putNextTickQ(clock);
 	return {
-		runIfStale: () => { if (isReadStaleQ(clock.settledAt, Date.now())) run(); },
+		runIfStale: () => { if (isReadStaleQ(clock.settledAt, Date.now())) runTickQ(clock); },
+		putChange: () => {
+			if (clock.change.isDue) return;
+			clock.change.isDue = true;
+			if (!clock.isBusy) putNextTickQ(clock);
+		},
 		stop: () => {
 			clock.isLive = false;
 			clearTimeout(clock.timer);
 		},
 	};
+}
+
+function putNextTickQ(clock) {
+	if (!clock.isLive) return;
+	clearTimeout(clock.timer);
+	const { isDue, settledAt } = clock.change;
+	const delay = isDue ? Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now()) : getPollDelayQ(clock.fails);
+	clock.timer = setTimeout(() => runTickQ(clock), delay);
+}
+
+async function runTickQ(clock) {
+	if (clock.isBusy) return;
+	clearTimeout(clock.timer);
+	const { isDue: isChangeDue } = clock.change;
+	clock.isBusy = true;
+	clock.change.isDue = false;
+	let isGood = false;
+	// a throw → a failed read for the backoff, the chain kept; the error still reaches the browser as an unhandled rejection
+	try {
+		isGood = await clock.tick();
+	} finally {
+		Object.assign(clock, { isBusy: false, settledAt: Date.now(), fails: isGood ? 0 : clock.fails + 1 });
+		if (isChangeDue) clock.change.settledAt = clock.settledAt;
+		clock.onSettle?.(clock.fails);
+		putNextTickQ(clock);
+	}
 }
 
 function getPollDelayQ(fails) {
@@ -1030,11 +1090,107 @@ function isReadStaleQ(settledAt, now) {
 }
 
 /**
- * One read in flight: a read asked for meanwhile joins it; a fresh one — after an owner act the read in flight may predate — runs after it.
- * @param flight - ref holding the read in flight, null when none
+ * The page's change stream: one at a time, while the page shows. One that lasted is renewed at once; one refused for now or cut short is asked
+ * for again after 1, 2, 4 … good reads of the page (putRead) → a monitor that does not answer meets the timer's reads alone.
+ * @param onChange - something changed, or may have while no stream was open
+ * @param onOpen - told whether the page hears of changes; a renewal under way keeps the last word
  */
-function getJoinedReadQ(flight, start, isFresh = false) {
-	if (flight.current !== null && !isFresh) return flight.current;
+function createChangeStreamQ({ onChange, onOpen }) {
+	const stream = { onChange, onOpen, ask: null, isShown: false, fails: 0, wait: 0 };
+	return {
+		setShown: (isShown) => {
+			stream.isShown = isShown;
+			if (isShown) return void putAskQ(stream);
+			const { ask } = stream;
+			stream.ask = null;
+			ask?.abort();
+		},
+		putRead: () => {
+			stream.wait = Math.max(0, stream.wait - 1);
+			putAskQ(stream);
+		},
+	};
+}
+
+async function putAskQ(stream) {
+	if (!stream.isShown || stream.ask !== null || stream.wait > 0 || streamRefusalQ.isFinal) return;
+	const ask = new AbortController();
+	stream.ask = ask;
+	const end = await getStreamEndQ(ask, stream);
+	// closed by setShown → its end says nothing about the server
+	if (stream.ask !== ask) return;
+	putStreamEndQ(stream, end);
+	putAskQ(stream);
+}
+
+// what a stream's end leaves for the next ask: none to wait for after one that lasted, no ask at all after a refusal that stands
+function putStreamEndQ(stream, end) {
+	const fails = end === "steady" ? 0 : stream.fails + 1;
+	Object.assign(stream, { ask: null, fails, wait: fails === 0 ? 0 : Math.min(2 ** (fails - 1), STREAM_Q.WAIT_MAX) });
+	if (end === "refused") streamRefusalQ.isFinal = true;
+	if (fails > 0) stream.onOpen(false);
+}
+
+/**
+ * One stream from its ask to its end; a wait past its bound ends it.
+ * @returns `steady` it lasted · `failed` none came, or it was cut short · `refused` an answer that stands until the page loads again
+ */
+async function getStreamEndQ(ask, { onChange, onOpen }) {
+	const heard = { firstAt: Date.now(), at: Date.now(), timer: null };
+	putHeardQ(heard, ask, STREAM_Q.OPEN_MS);
+	try {
+		const response = await fetch(`${OWNER_API_Q}${STREAM_Q.PATH}`, { headers: { Accept: STREAM_Q.TYPE }, signal: ask.signal });
+		if (!isStreamQ(response)) return (await isRefusalFinalQ(response)) ? "refused" : "failed";
+		onOpen(true);
+		// a change between the last read and the opening sent no mark to this page
+		onChange();
+		await readMarksQ(response.body, { onHeard: () => putHeardQ(heard, ask, STREAM_Q.SILENT_MS), onChange });
+	} catch {
+		// unreachable, cut or silent → the time it lasted decides alone
+	} finally {
+		clearTimeout(heard.timer);
+		ask.abort();
+	}
+	return heard.at - heard.firstAt >= STREAM_Q.STEADY_MS ? "steady" : "failed";
+}
+
+// something was heard now → the next word has `nextWithin` to come, else the ask is given up
+function putHeardQ(heard, ask, nextWithin) {
+	clearTimeout(heard.timer);
+	Object.assign(heard, { at: Date.now(), timer: setTimeout(() => ask.abort(), nextWithin) });
+}
+
+// a browser that hands out no readable body has no stream either
+function isStreamQ(response) {
+	return response.ok && response.headers.get("content-type")?.startsWith(STREAM_Q.TYPE) === true && typeof response.body?.getReader === "function";
+}
+
+// too many streams, a server error and a page session not renewed yet (ui.jsx → installOwnerFetch) pass; every other answer stands
+async function isRefusalFinalQ(response) {
+	if (response.status === 403) return (await response.json().catch(() => null))?.error !== "owner_session";
+	return response.status < 500 && response.status !== 429;
+}
+
+// a `data:` line = a change, a comment line = the heartbeat · a chunk may end inside a line
+async function readMarksQ(body, { onHeard, onChange }) {
+	const reader = body.getReader();
+	const decoder = new TextDecoder();
+	let rest = "";
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return;
+		onHeard();
+		const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
+		rest = lines.pop();
+		if (lines.some((line) => line.startsWith("data:"))) onChange();
+	}
+}
+
+/**
+ * One read at a time: the one in flight may predate the act or the change that asks for the next → the next runs after it.
+ * @param flight - ref holding the last read asked for, null when none
+ */
+function getQueuedReadQ(flight, start) {
 	const read = (flight.current ?? Promise.resolve()).then(() => start());
 	flight.current = read;
 	read.finally(() => {

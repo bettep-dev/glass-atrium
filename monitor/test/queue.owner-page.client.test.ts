@@ -720,6 +720,21 @@ describe("relay refusals and redaction", () => {
     ]);
   });
 
+  // the list left the copy out: a redaction asked for since the relay read explains it, an earlier one does not
+  const asks = [
+    { name: "asked for after the relay read keeps its row", askedAt: 2_000, rows: [415] },
+    { name: "asked for before the relay read keeps none", askedAt: 500, rows: [] },
+  ];
+  for (const ask of asks) {
+    test(`a relay on its way that the open list no longer holds, its redaction ${ask.name}`, () => {
+      const { relay, ...copy } = fixture.items.find((item) => item.id === 415)!;
+      const read = { items: [{ ...copy, relay: { ...relay!, redaction: null }, readStartedAt: 1_000 }], nextCursor: null, refusals: [] };
+      const reads = { done: { items: [], nextCursor: null }, relays: read, redactAskedAt: new Map([[415, ask.askedAt]]) };
+      const groups = call<Array<{ rows: Array<{ id: number }> }>>("getListGroupsQ", [], reads, { profile: "" }, []);
+      assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), ask.rows);
+    });
+  }
+
   // layout §2 → Foot: the open list leaves a redacted copy out and the relay read brings it back → the two land together or the row drops for a render
   test("a redaction's re-read lands the list and both Done reads at once: a relay on its way keeps its row and its sheet while the relay read is late", async () => {
     const redacted = fixture.items.find((item) => item.id === 415)!;
@@ -758,7 +773,7 @@ describe("relay refusals and redaction", () => {
       return [call<{ kind: string }>("getSheetStateQ", groups, "415", held).kind, row?.copies.some((copy) => copy.relay.redaction !== null) ?? null];
     };
     const seeded = run();
-    await Promise.all([seeded.readList({ isFresh: true }), seeded.done.read(), seeded.relays.read()]);
+    await Promise.all([seeded.readList(), seeded.done.read(), seeded.relays.read()]);
     const before = getShown();
     isRedacted = true;
     const reads = run();
@@ -2598,16 +2613,20 @@ describe("the page re-reads itself", () => {
     });
   }
 
-  test("a read asked for while one is in flight joins it; a fresh one runs after it", async () => {
+  test("a read asked for while one is in flight runs after it", async () => {
     const flight = { current: null as Promise<unknown> | null };
     const started: string[] = [];
-    const start = (label: string) => () => { started.push(label); return Promise.resolve(label); };
-    const join = screen.getJoinedReadQ as (flight: unknown, start: () => Promise<unknown>, isFresh?: boolean) => Promise<unknown>;
-    const first = join(flight, start("action"), true);
-    const joined = join(flight, start("tick"));
-    const fresh = join(flight, start("next action"), true);
-    assert.deepEqual(await Promise.all([first, joined, fresh]), ["action", "action", "next action"]);
-    assert.deepEqual(started, ["action", "next action"]);
+    let release: () => void = () => undefined;
+    const firstLate = new Promise<void>((resolve) => { release = resolve; });
+    const put = screen.getQueuedReadQ as (flight: unknown, start: () => Promise<unknown>) => Promise<unknown>;
+    const reads = [
+      put(flight, async () => { started.push("action"); await firstLate; return "action"; }),
+      put(flight, async () => { started.push("tick"); return "tick"; }),
+    ];
+    await new Promise((resolve) => setImmediate(resolve));
+    const whileFirst = [...started];
+    release();
+    assert.deepEqual([whileFirst, await Promise.all(reads), started], [["action"], ["action", "tick"], ["action", "tick"]]);
     assert.equal(flight.current, null);
   });
 
@@ -2783,6 +2802,7 @@ describe("page header freshness", () => {
     { name: "a failed list read with rows loaded says the page is not updated, when it last read and when it tries again", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
     { name: "three failed checks in a row say the slower step", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 3 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 60s$/ },
     { name: "a landed read shows the page's cadence", queue: { list: list() }, stamp: /^Checks every 15s$/ },
+    { name: "a failed list read says so beside an open stream too", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1, isStreamOpen: true }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
   ];
   for (const row of rows) {
     test(row.name, () => {
@@ -2807,6 +2827,12 @@ describe("page header freshness", () => {
       assert.deepEqual(regions, [[stamp, `Last read ${(realUi.formatKstFull as (iso: string) => string)("2026-11-13T12:30:15.000Z")}`]]);
     });
   }
+
+  // the checks go on beside the stream for what no change is sent for → the title says so
+  test("beside an open stream the line's title names the last read and the cadence that goes on", () => {
+    const { regions } = getHeader({ list: list({ readAt: "2026-11-13T12:30:15.000Z" }), isStreamOpen: true });
+    assert.deepEqual(regions, [["Shows changes at once", `Last read ${(realUi.formatKstFull as (iso: string) => string)("2026-11-13T12:30:15.000Z")} · also checks every 15s`]]);
+  });
 });
 
 const ENDED_ID = "3d8a5f20-7c41-4b9e-8e2d-5a1c6b0f9e37";
