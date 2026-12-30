@@ -179,6 +179,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor also listens on `::1`, so no other program can answer at
   `localhost` in its place there. On a host where `::1` is taken or missing it
   logs an error and runs on without it.
+- The monitor's database can keep what became of an act the owner approved on the
+  Queue page, and which pull request or commit landed each stream of a plan; no
+  page or command uses either yet. This change carries two database migrations
+  that change no stored row.
 
 ### Changed
 
@@ -475,6 +479,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
+- A subagent that polls by reading, such as a repeated `tail` of a log or a
+  `gh pr checks`, is not held by the no-progress brake; other identical calls in
+  a row are. Only the agent's turn cap ends a read that is repeated without end.
+  The turn-budget notice takes the number of an agent's `maxTurns` line alone.
+  The notes about an idle subagent name this machine's load and, when the
+  machine is full, what makes it so.
+- An agent-file improvement can add a rule as the first or the last line of an
+  editable region, a region of one line included; nothing outside the region
+  may change. A proposal stored before this version that adds a line there
+  stays refused.
 - An agent-file improvement whose apply is stopped in the middle is undone byte
   for byte, by the stopped run itself or by the next one, before anything else is
   applied; it is never counted as applied. When the file cannot be put back
@@ -593,6 +607,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the winter name.
 - An open Queue page shows a change in the queue within a few seconds. It also
   checks every 15 seconds; without a change stream, those checks are all it has.
+- An answer reaches a waiting queue session within about a second, and wakes an
+  idle one as fast: the monitor keeps the session's request open until something
+  is there for it. With a monitor that does not, the session asks every few
+  seconds.
 - On the Queue page, an item you answered, marked as read or resent stays locked
   until the page has read the queue again. Its buttons came back a moment
   earlier, so a second press sent the act twice.
@@ -615,6 +633,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a relay to several sessions names every recipient and counts
   how many received it while a copy is still on its way. Its open sheet stays
   open when one of them receives it, and a reload of the page opens it again.
+- The Queue page keeps its place while it reads. A relay that has just ended or
+  was redacted keeps its row and its open sheet, without its title and text,
+  until the page has read how it ended, and stays marked as the current row with
+  its sheet closed. An opened waiting line is open again after a read that
+  failed. A time ahead of the device's clock reads `now`.
 - On the Queue page, the box of a report or a decision takes no words and no
   images while an act that ends its draft is being sent, such as an order, an
   answer or `Mark as read`. What you typed or added in that moment used to be
@@ -694,6 +717,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nor the records of one filter under another. While a new choice loads, its
   cards and the record list read as loading, and a read that fails says so
   instead of leaving the old figures or records in place.
+- On Task results, Record attribution and Recording channels count whole UTC days:
+  a 7-day window is today and the six full days before it.
+- "Failures by agent" on Task results lists agents with equal figures by name.
 - The "Needs you" heading on Task results no longer gives the count of one page
   as the count of the window: until the window's own count is read it says "on
   this page", and changing the order keeps the count it has.
@@ -817,6 +843,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
+- On a signal, `wiki-daemon-cycle.sh` ends with 130 (INT) or 143 (TERM) once the
+  running stage has returned, starts no later stage and frees the lock. An index
+  sync that could not mirror to the database reads `partial` in both steps of the
+  nightly wiki job, and a release pass reports how its sync ended. The job names
+  raw sources that share one address once; `index/collisions-told.tsv` lists the
+  told ones.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with
@@ -1163,6 +1195,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
+- The nightly improvement run judges an agent you added by the scope file its
+  registry row names, with the guardrails of that scope. When the database driver
+  is missing, a loop event that could not be written is named in the log and not
+  counted as stored.
 
 ### Fixed
 

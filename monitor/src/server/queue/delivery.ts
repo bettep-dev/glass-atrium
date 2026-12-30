@@ -10,6 +10,7 @@ import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { queueChanges } from "./changes.js";
 import { QueueRequestError } from "./errors.js";
+import { isAskHeld } from "./pending-hold.js";
 import { type LockedSession, UNACKED_NOTICE_WHERE, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 
@@ -42,6 +43,8 @@ export type AckResult = "first" | "already_handled";
 /** A wait poll names the Claude process it waits for → its claim needs the row live for that process. */
 export interface WaitPoll {
   pid: number;
+  /** aborted once the caller has left → its claim would be read by nobody */
+  caller?: AbortSignal;
 }
 
 // session id → last accepted wait poll; in memory only → a running wait repopulates it within one poll after a restart
@@ -55,6 +58,8 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
   const claims = await getPrisma().$transaction(async (tx) => {
     const session = await lockOwnSession(tx, sessionId);
     if (wait !== undefined) assertLiveFor(session, wait.pid);
+    // looked at with the lock in hand → the wait for the lock counts too; the items stay for the next ask
+    if (wait?.caller?.aborted === true) return [];
     const sentAt = new Date();
     const items = await tx.queueItem.findMany({
       where: await getClaimableWhere(tx, sessionId, sentAt, wait === undefined ? "plain" : "wake"),
@@ -96,8 +101,9 @@ export async function getPendingCount(sessionId: string, poll: WaitPoll): Promis
   return pending;
 }
 
-/** True while the session's last accepted wait poll is younger than WAIT_FRESH_MS. */
+/** True while the session's ask is held, and while its last accepted wait poll is younger than WAIT_FRESH_MS. */
 export function isSessionWaiting(sessionId: string, now: Date = new Date()): boolean {
+  if (isAskHeld(sessionId)) return true;
   const polledAt = lastWaitPollAt.get(sessionId);
   return polledAt !== undefined && now.getTime() - polledAt < WAIT_FRESH_MS;
 }

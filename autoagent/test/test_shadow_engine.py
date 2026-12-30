@@ -5335,6 +5335,12 @@ class HarmCheckTest(unittest.TestCase):
 class GuardrailCountTest(unittest.TestCase):
     """k from the scope map alone (R4): 3 only where the map names a non-DEV scope file."""
 
+    def setUp(self) -> None:
+        # the map reads the registry under the base root → the shipped one, never an install's
+        root = mock.patch.dict(os.environ, {"GA_DATA_ROOT": str(_REPO_ROOT)})
+        root.start()
+        self.addCleanup(root.stop)
+
     def test_the_three_code_agents_have_four_guardrails(self) -> None:
         for agent in _CODE_AGENTS:
             self.assertEqual(dc.get_guardrail_count(agent), 4, agent)

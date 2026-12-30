@@ -4,16 +4,13 @@
 # the per-agent counter below is rewritten on every subagent call, so its mtime is the last-tool-call stamp;
 # the last activity is the newer of that and the agent's live-child marker (set_agent_activity).
 # The same call lists this session's teammates that went idle with no completion block ever delivered
-# (list_open_stops, from the marks of lib/open-stop.sh).
+# (list_open_stops, from the marks of lib/open-stop.sh). Both name this machine's load (get_machine_note).
 #
 # Per-agent_id TOOL_USE counter; fires a STDERR advisory at ~70%/~80% of a TOOL_USE budget.
-# ADVISORY-FIRST — exits 0 by default. The block path is the no-progress brake (N consecutive
-# exact-duplicate call signatures) over TWO independent limits: a one-shot STDERR advisory at
-# SUBAGENT_NOPROGRESS_LIMIT and an exit-2 block at the higher SUBAGENT_NOPROGRESS_BLOCK_LIMIT. The block
-# is DEFAULT-ARMED; SUBAGENT_NOPROGRESS_DISARM=1 downgrades it to advisory-only. Everything else always
-# fails open to exit 0. The two limits are split (not one nested branch) so the advisory can fire on a
-# streak that later blocks — the single-limit shape hid the advisory inside the block branch, so once
-# armed it never fired.
+# The hook blocks (exit 2) in one case, the no-progress brake: a subagent's identical call (same tool and
+# input), read-only polls aside (compute_signature), repeated SUBAGENT_NOPROGRESS_BLOCK_LIMIT times in a row
+# while SUBAGENT_NOPROGRESS_DISARM is not 1. A streak that reaches the lower SUBAGENT_NOPROGRESS_LIMIT gets a
+# one-shot advisory first.
 # WHY: a subagent has no runtime budget meter, so it runs to its maxTurns hard cap, which kills it
 # mid-tool-use → no [COMPLETION] → costly orchestrator recovery. The SubagentStart meter states the
 # budget at spawn; THIS hook nudges again as the live count climbs, while the agent can still act.
@@ -32,8 +29,8 @@
 # surface). Counter store: ~/.glass-atrium/data/agent-tool-budget/<key> — a DISJOINT path, NOT
 # session-spawns/ (consumed by advisory-spawn-budget.sh + enforce-verification-gate.sh; appending
 # there would corrupt both).
-# fail-open on EVERYTHING: missing agent_id, absent jq, un-writable/corrupt counter, internal error →
-# exit 0 silently. No block path exists, so worst case is a missing or spurious advisory line.
+# fail-open on every fault: missing agent_id, absent jq, un-writable/corrupt counter, internal error →
+# exit 0, so a fault costs a missing or spurious advisory line.
 #
 # OVERAGE RECORDING (record-and-continue): beyond the STDERR advisory, writes a durable best-effort
 # PG row (core.budget_overages) at each crossing — 100% (count == budget) then every floor(budget/5)
@@ -132,10 +129,31 @@ print(json.dumps({
 # new state (zero forward delta); a signature CHANGE means the loop varied and made progress. json.dumps
 # is sort_keys+compact so key-order jitter never perturbs the hash. Echoes the hex digest, or EMPTY on ANY
 # failure (absent python3 / malformed input / non-object root) → the caller then skips the brake (fail-open).
+# A read-only poll echoes POLL_SIGNATURE instead: what it reads may have changed since the last look. A poll is
+#   · a Grep, Glob, WebFetch or WebSearch call
+#   · a Read of a file that is there — a missing one and a folder answer nothing, so asking again is the stuck loop
+#   · a shell command that only reads, by lib/reading_command.py and hook-utils.sh → READ_ONLY_TOOLS; one that cannot be
+#     judged is none and counts, so without the module every one does, and without the list most
 # Args: $1=json_input.
 compute_signature() {
-  printf '%s\n' "${1}" | python3 -I -S -c '
-import sys, json, hashlib
+  printf '%s\n' "${1}" | python3 -I -S -c "${SIGNATURE_PY}" "${POLL_SIGNATURE}" "${BASH_SOURCE[0]%/*}/lib" "${READ_ONLY_TOOLS-}" 2>/dev/null || true
+}
+readonly POLL_SIGNATURE="poll"
+# shellcheck disable=SC2016  # python program text
+readonly SIGNATURE_PY='
+import sys, json, hashlib, os
+
+
+def is_poll(tool, ti):
+    if tool == "Read":
+        return os.path.isfile(ti["file_path"])
+    if tool == "Bash":
+        sys.path.insert(0, sys.argv[2])
+        from reading_command import is_reading
+        return is_reading(ti["command"], sys.argv[3].split())
+    return tool in ("Grep", "Glob", "WebFetch", "WebSearch")
+
+
 try:
     d = json.load(sys.stdin)
     if not isinstance(d, dict):
@@ -145,12 +163,18 @@ except Exception:
 tool = str(d.get("tool_name", ""))
 ti = d.get("tool_input", {})
 try:
+    poll = is_poll(tool, ti)
+except Exception:
+    poll = False
+if poll:
+    print(sys.argv[1])
+    sys.exit(0)
+try:
     canon = json.dumps(ti, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 except Exception:
     canon = repr(ti)
 print(hashlib.sha256((tool + "\x00" + canon).encode("utf-8", "replace")).hexdigest())
-' 2>/dev/null || true
-}
+'
 
 # TUNE: TOOL_USE budget — anchored to the 40-52 tool_use truncation band (skills/glass-atrium-ops-orchestrator-role.md
 # → Delegation-size discipline, HARD SECONDARY trigger). 40 = the band's lower edge, so the 80% advisory lands at 32, before the danger
@@ -204,6 +228,31 @@ noprogress_disarmed=0
 # tool's 10-minute foreground cap, so a single long tool call never reads as a stall.
 readonly STALL_IDLE_MIN=20
 
+# get_machine_note — one sentence with this machine's load, and what makes it full where it is full (the rule of the
+# gates, lib/machine-state.sh), so that a slow machine can be told from a stuck agent. The processor share stays out:
+# its reading takes up to ten seconds, in front of a tool call. Prints nothing where the load cannot be read.
+# shellcheck disable=SC2312  # a command that fails here is a note without this sentence
+get_machine_note() {
+  local lib="${BASH_SOURCE[0]%/*}/lib/machine-state.sh" signs load cores full
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source-path=SCRIPTDIR source=lib/machine-state.sh
+  source "${lib}"
+  signs="$(machine_get_signs)"
+  load="$(machine_get_word "${signs}" load)"
+  cores="$(machine_get_word "${signs}" cores)"
+  [[ "${load} ${cores}" =~ ^[0-9.]+\ [0-9]+$ ]] || return 0
+  full="$(machine_get_full_reason)"
+  printf ' This machine%s: %sload %s on %s cores.' "${full:+ is full}" "${full:+${full}; }" "${load}" "${cores}"
+}
+
+# set_machine_note — sets machine_note to that sentence, asked for once per call and only where a note is written.
+unset -v machine_note
+set_machine_note() {
+  [[ -z "${machine_note+set}" ]] || return 0
+  # shellcheck disable=SC2310,SC2312  # a reading that fails is a note without it
+  machine_note="$(get_machine_note 2>/dev/null || true)"
+}
+
 # list_stalled_agents — main-session branch: one stderr line per running agent of this session (live-child
 # marker + a transcript under the session's subagents dir) whose last activity (set_agent_activity) is idle
 # past STALL_IDLE_MIN and inside LIVE_CHILD_TTL_MIN.
@@ -225,7 +274,8 @@ list_stalled_agents() {
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
     : 2>/dev/null >"${stall}" || true
-    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking."
+    set_machine_note
+    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event.${machine_note} Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
     hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
   done
@@ -300,12 +350,13 @@ list_open_stops() {
     # shellcheck disable=SC2310  # status 1: another call of this session listed it
     claim_open_stop_mark "${key}" || continue
     listed=$((listed + 1))
+    set_machine_note
     who="agent ${key}"
     [[ -z "${open_stop_token}" ]] || who+=" (teammate ${open_stop_token})"
     what="and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it"
     [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] \
       || what="while a background command it started has not reported its end — it is idle, and the end of that command will not wake it"
-    note="${who} ended its turn ${what} (reason: ${open_stop_reason}). Check its output, message it, or stop it. Non-blocking."
+    note="${who} ended its turn ${what} (reason: ${open_stop_reason}).${machine_note} Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
     hook_add_advisory "[subagent-open-stop-advisory] ${note}"
   done
@@ -434,8 +485,8 @@ printf '%s\n' "${new_count}" 2>/dev/null >"${counter_file}" || exit 0
 
 # 5. No-progress mechanical brake. Track the per-agent streak of exact-duplicate call signatures in a
 #    DISJOINT sibling state file (.sig, TTL-swept with the counter). A repeated identical signature is
-#    zero forward delta; a varied signature resets the streak (a legitimate loop is unaffected). At the
-#    hard limit → BLOCK (exit 2) when the burn-in flag is armed, else a one-shot STDERR advisory.
+#    zero forward delta; a varied signature resets the streak (a legitimate loop is unaffected), and a
+#    read-only poll ends it at 0.
 #    AD-4 deviation: plan specified "signature + zero-file-delta", but signature-only ships — the exact-duplicate call-signature sha256 is the tractable PreToolUse-only proxy; true zero-file-delta needs PostToolUse file-diff state not available in this hook's event.
 #    Precedent note: the ag2/AutoGen max_consecutive_auto_reply citation is goal-level only — that API is absent from ag2 1.0.0b0 (it lived in legacy AutoGen 0.x), so this streak brake is Atrium-designed, not a 1:1 port.
 if [[ -n "${signature}" ]]; then
@@ -454,7 +505,9 @@ if [[ -n "${signature}" ]]; then
   fi
 
   repeat=1
-  if [[ -n "${prior_signature}" && "${signature}" == "${prior_signature}" ]]; then
+  if [[ "${signature}" == "${POLL_SIGNATURE}" ]]; then
+    repeat=0
+  elif [[ -n "${prior_signature}" && "${signature}" == "${prior_signature}" ]]; then
     repeat=$((10#${prior_repeat} + 1))
   fi
   # Persist the streak; write failure → fail-open (the brake may misfire next call, never crashes).

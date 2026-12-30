@@ -100,18 +100,24 @@ drive_engine() {
 }
 
 @test "the queue listener is bound asyncRewake on SessionStart and Stop, with a timeout its own lifetime ends inside" {
-  local rows lifetime poll_s max_s event options bad=""
+  local rows lifetime poll_s hold_s max_s event options bad=""
   rows="$(drive_engine get_expected_binding_option_rows)"
-  # the CLI's own constants: the host SIGTERMs the hook at the timeout, so the last poll must end before it
+  # the CLI's own constants: the host SIGTERMs the hook at the timeout, so the last poll, its hold included, must end before it
   lifetime="$(sed -n 's/^readonly LISTEN_LIFETIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
   poll_s="$(sed -n 's/^readonly WAIT_POLL_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
-  max_s="$(sed -n 's/^readonly CLI_MAX_TIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
+  hold_s="$(sed -n 's/^readonly WAIT_HOLD_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
+  max_s="$(sed -n 's/^readonly QUEUE_OPS_MAX_TIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/lib/queue-ops.sh")"
+  # a constant under another name reads as empty, and an empty one would count as no time at all
+  [[ -n "${lifetime}" && -n "${poll_s}" && -n "${hold_s}" && -n "${max_s}" ]] || {
+    echo "a constant was not found: lifetime=${lifetime} poll=${poll_s} hold=${hold_s} limit=${max_s}"
+    return 1
+  }
   for event in SessionStart Stop; do
     options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-listener.sh" { print $3 }' <<<"${rows}")"
-    jq -e --argjson floor "$((lifetime + poll_s + max_s))" '.asyncRewake == true and .timeout > $floor' \
+    jq -e --argjson floor "$((lifetime + poll_s + hold_s + max_s))" '.asyncRewake == true and .timeout > $floor' \
       <<<"${options}" >/dev/null 2>&1 || bad="${bad} ${event}:${options:-unbound}"
   done
-  [[ -n "${lifetime}" && -z "${bad}" ]] || {
+  [[ -z "${bad}" ]] || {
     echo "lifetime=${lifetime} listener binding options:${bad}"
     return 1
   }

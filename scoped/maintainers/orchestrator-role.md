@@ -460,7 +460,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 ### `### Answers and messages`
 
 - What the cannot-continue row's tail and the measured line rest on: `scoped/shared-hook-capability-contract.md` → "`asyncRewake` command hooks — measured record" → **Background command exit**.
-- What the waiting-mark line in `## Owner Queue Waiting` rests on: `monitor/src/server/queue/delivery.ts` → `isSessionWaiting`, refreshed by `claimPendingItems` on a wait poll and by `getPendingCount` on a listener's count read · `monitor/public/src/screens/queue.jsx` → `getSessionLineQ` · `PullLineQ`.
+- What the waiting-mark line in `## Owner Queue Waiting` rests on: `monitor/src/server/queue/delivery.ts` → `isSessionWaiting`, true while the session's ask is held (`monitor/src/server/queue/pending-hold.ts` → `isAskHeld`) and refreshed by `claimPendingItems` on a wait poll and by `getPendingCount` on a listener's count read · `monitor/public/src/screens/queue.jsx` → `getSessionLineQ` · `PullLineQ`.
 - What the turn-end hold line in `## Owner Queue Waiting`, and the check's line in `## Owner Queue Listener`, rest on:
   - the hold and its silence beside a wait or a listener: `hooks/queue-turn-end-check.sh` → `set_wait_reason`, silent on the lock states `live` and `listener` and on the listening mark (`scripts/lib/queue-session.sh` → `queue_get_poller`);
   - the record ask carrying no wait sentence: an item posted in answer to it takes its wait step from the post's `next` (`scripts/lib/queue-ops.sh` → `queue_print_post_result`);

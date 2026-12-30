@@ -57,7 +57,7 @@ def _pattern():
 def _classify(*, status: str, rationale: str):
     """Drive the `invalid` branch: only run_pre_verify is the external call, and
     the three pre-classification steps are stubbed so the fixture stays about the
-    reason string rather than about difflib re-derivation."""
+    reason string rather than about re-derivation."""
     verdict = dc.PreVerifyResult(
         passed=False,
         status=status,

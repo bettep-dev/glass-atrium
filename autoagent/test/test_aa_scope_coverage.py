@@ -155,6 +155,14 @@ _STOPS = (
         "lib/ga-launchd.sh, lib/ga-env.sh, lib/ga-daemons.sh and scripts/lib/fakechat-cleanup.sh "
         "tear down retired labels, sessions and fakechat ports only; RetireStopTest holds that",
     ),
+    Stop(
+        "hooks/advisory-subagent-budget.sh",
+        "hooks/lib/machine-state.sh",
+        None,
+        "read-only diagnostic",
+        "its reading only words the main session's notes on idle agents: it writes no table, and "
+        "no call is counted or held by it",
+    ),
 )
 
 
@@ -246,6 +254,13 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         'python3 -c "${PROJECT_GUARD_PY}"',
         None,
         "the project settings scan: Python source held in the library's own literal, never a file",
+    ),
+    DeclaredEdge(
+        "hooks/advisory-subagent-budget.sh",
+        'python3 -c "${SIGNATURE_PY}"',
+        "hooks/lib/reading_command.py",
+        "the call signature: Python source held in the hook's own literal, whose one import from "
+        "the repo is the judge of a read-only command",
     ),
     DeclaredEdge(
         "hooks/hook-utils.sh",
