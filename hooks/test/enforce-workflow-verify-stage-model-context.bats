@@ -292,11 +292,12 @@ many_notes_script() {
   done
 }
 
-# A dispatcher run with its own HOME, data root and temp dir; $1 = the Workflow script.
+# A dispatcher run with its own HOME, data root and temp dir, the machine gate off: the load of this machine would
+# decide a row; $1 = the Workflow script.
 run_dispatcher() {
   local box="${BATS_TEST_TMPDIR}/dispatch"
   mkdir -p "${box}/home" "${box}/data" "${box}/tmp" "${box}/cwd"
-  run --separate-stderr env HOME="${box}/home" GA_DATA_ROOT="${box}/data" TMPDIR="${box}/tmp" bash -c '
+  run --separate-stderr env HOME="${box}/home" GA_DATA_ROOT="${box}/data" TMPDIR="${box}/tmp" GA_MACHINE_GATE_OFF=1 bash -c '
     cd "$3" || exit 97
     payload="$(jq -n --arg s "$1" '\''{session_id:"s1",hook_event_name:"PreToolUse",tool_name:"Workflow",cwd:"/",tool_input:{script:$s}}'\'')"
     printf "%s" "${payload}" | "$2"

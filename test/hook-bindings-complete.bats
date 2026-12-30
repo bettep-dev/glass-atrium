@@ -71,6 +71,15 @@ drive_engine() {
   fi
 }
 
+@test "each gate on the machine's load is bound once, to the calls it judges" {
+  local rows
+  rows="$(array_rows | grep -F -e enforce-heavy-command.sh -e enforce-machine-load.sh)" || true
+  [[ "${rows}" == $'PreToolUse\tenforce-heavy-command.sh\tBash\nPreToolUse\tenforce-machine-load.sh\tAgent|Workflow' ]] || {
+    echo "binding rows: ${rows:-none}"
+    return 1
+  }
+}
+
 @test "every binding-options row is a JSON object of managed keys for an expected (event, hook) pair" {
   local rows expected event hook options bad=""
   rows="$(drive_engine get_expected_binding_option_rows)" || {

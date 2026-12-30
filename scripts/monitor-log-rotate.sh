@@ -7,32 +7,36 @@
 #   and the named data-root logs (retiring any pre-move /tmp copy of those first);
 #   (2) rotate a log
 #   only when size exceeds the threshold (default 50 MiB), else skip silently;
-#   (3) copy to a timestamped sibling, gzip it, then truncate the original in place
-#      (`: > "${log}"`). Truncation (NOT unlink + recreate) is mandatory: launchd
+#   (3) copy to a new timestamped file, add what the log gained meanwhile and truncate the
+#      original in place, then gzip the copy. The copy sits beside its log, a /tmp member's in the
+#      data-root log dir; a name that exists is refused, and so is a folder of another account. A folder that
+#      group or others can write to is set to owner-only first. Truncation (NOT unlink + recreate) is mandatory: launchd
 #      opens the StandardOutPath/StandardErrorPath fds at launch and never reopens
 #      them — replacing the inode orphans the daemon's fd, silently swallowing log
 #      output until restart.
-#   (4) prune .gz archives older than 30 days via `find -delete` — the one place
-#      files are removed; glob-bounded in a known dir, build-artifact exception.
+#   (4) prune this script's own .gz archives older than 30 days via `find -delete`;
+#      glob-bounded in a known dir, build-artifact exception. Any other .gz stays.
 #
 # Rationale: monitor.out.log can accumulate 4 MiB+ in 3 days, masking the err.log
 # stale-mtime diagnostic. Daily size-triggered rotation keeps the active log small
 # for grep + tail while preserving compressed history.
 #
-# Idempotency: safe to re-invoke. Below-threshold = no-op; the per-second timestamp
-# suffix would collide only on same-second concurrent runs — acceptable since launchd
-# dispatches this at 02:30 daily, never concurrently.
+# Idempotency: safe to re-invoke. Below-threshold = no-op; of two runs in the same second the
+# later one finds the timestamped name taken and leaves that log for the next run.
 #
 # Invoked by: launchd (com.glass-atrium.monitor-log-rotate.plist) daily at 02:30 on the system clock.
 # Manual invocation: bash monitor-log-rotate.sh
 #
 # Exit codes:
 #   0 = success (zero or more rotations completed)
-#   1 = unrecoverable error (handled by set -e + trap)
+#   1 = at least one log could not be rotated (every other log still was), or an
+#       unrecoverable error (handled by set -e + trap)
+#
+# shellcheck disable=SC2310  # a function whose status a caller tests checks each of its steps itself
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-# The shared path guard gates the one forced delete here (retire_legacy_tmp_log).
+# The shared path guard gates the forced deletes here (create_snapshot, retire_legacy_tmp_log).
 # Readability checked first: bash 3.2 under set -e exits on a failed source before any message.
 SELF_DIR="$(dirname -- "${BASH_SOURCE[0]}")"
 readonly PATH_GUARD="${SELF_DIR}/lib/path-guard.sh"
@@ -57,7 +61,8 @@ readonly LOG_ROOT="${HOME}/.claude/logs"
 # that fd until it is reloaded, so these copies are still rotated, never removed. The sink is
 # shared with every local account, so a member is touched only when it is a regular file this
 # user owns (a planted symlink or a foreign file is left alone), the members are named rather
-# than globbed, and the archive prune is keyed to each member's own name. Overridable for test
+# than globbed, the archive prune is keyed to each member's own name, and a member's snapshot is
+# made in the data-root log dir, where no other account can plant a link. Overridable for test
 # seeding only.
 readonly TMP_LOG_ROOT="${GA_TMP_LOG_ROOT:-/tmp}"
 readonly TMP_LOG_NAMES="autoagent-daemon-loop.log
@@ -69,25 +74,59 @@ glass-atrium-update-oneshot.log"
 # Third sink: the owner-only data-root log dir that the shell-appended daemon logs moved
 # to out of /tmp. A pre-move copy still sitting in /tmp is archived here once (only a
 # regular file this user owns; a symlink or a foreign file is left alone) and removed —
-# nothing holds those two open, so removing them orphans no fd.
+# nothing holds these open, so removing them orphans no fd.
 DATA_LOG_ROOT="$(atrium_daemon_log_dir)"
 readonly DATA_LOG_ROOT
 readonly DATA_LOG_NAMES="wiki-daemon-loop.log
-autoagent-status-backfill.log"
+autoagent-status-backfill.log
+autoagents-eval.log"
 # The launchd sinks' current home (render-launchd-plists.sh -> DATA_LOG_DIR, update.sh's one-shot):
 # the same names as the legacy /tmp members, rotated in the data-root dir.
 readonly DATA_SINK_NAMES="${TMP_LOG_NAMES}"
 # 50 MiB threshold — keeps the active log under a single grep buffer, batching
 # rotations to ~weekly cadence at observed write rates.
 readonly MAX_SIZE_BYTES=$((50 * 1024 * 1024))
-# 30 days — compressed archive retention; older .gz files are pruned. Adjust
-# only if regulatory retention requirements change.
+# 30 days — compressed archive retention. Adjust only if regulatory retention requirements change.
 readonly ARCHIVE_RETENTION_DAYS=30
+# The stamp every archive name carries, and the glob the prune knows it by.
+readonly STAMP_FORMAT="%Y-%m-%d_%H%M%S"
+readonly STAMP_GLOB="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]"
 
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
+# ensure_own_folder <folder> — made owner-only when missing. An existing one must be this user's, and one that
+# group or others can write to is set to owner-only → no other account can plant or swap a name in it.
+ensure_own_folder() {
+  local writable_by_others
+  (umask 077 && mkdir -p -- "$1") || return 1
+  if [[ ! -O "$1" ]]; then
+    printf 'monitor-log-rotate: %s belongs to another account, no log is copied there\n' "$1" >&2
+    return 1
+  fi
+  writable_by_others="$(find -H "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \))" || return 1
+  [[ -z "${writable_by_others}" ]] || chmod -- 700 "$1"
+}
+
+# create_private_file <path> — an empty owner-only file in a folder of this user's own. The call that
+# creates it refuses a name that exists, a link included → nothing is written through a planted name.
+create_private_file() {
+  ensure_own_folder "${1%/*}" \
+    && perl -MFcntl -e 'sysopen(my $file, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL, 0600) or die "create $ARGV[0]: $!\n"' -- "$1"
+}
+
+# create_snapshot <log> <snapshot> — a copy that stops half way is deleted: the log still holds every line.
+create_snapshot() {
+  local log_path="$1" snapshot="$2"
+  create_private_file "${snapshot}" || return 1
+  if cp "${log_path}" "${snapshot}"; then return 0; fi
+  if ga_guard_path "${snapshot}"; then rm -f -- "${snapshot:?}"; fi
+  return 1
+}
+
+# rotate_one <log> [archive path without its stamp] — the default archive sits beside the log.
+# Callers test its status, which switches errexit off in here → every step checks its own.
 rotate_one() {
-  local log_path="$1"
+  local log_path="$1" archive_base="${2:-$1}"
 
   # Missing file is normal for monitor.err.log (zero stderr since the last launchd
   # reload) — skip silently rather than warn.
@@ -98,26 +137,43 @@ rotate_one() {
   # POSIX byte count (identical on BSD+GNU) — NOT `stat -f`/`stat -c` (BSD/GNU-divergent:
   # GNU `-f` means --file-system, so '%z' becomes a bad file operand and the ERR trap dies).
   local size
-  size="$(wc -c <"${log_path}" | tr -d '[:space:]')"
+  size="$(wc -c <"${log_path}" | tr -d '[:space:]')" || return 1
 
   if ((size <= MAX_SIZE_BYTES)); then
     return 0
   fi
 
-  # 1. snapshot the live log to a timestamped sibling
-  local stamp
-  stamp="$(date +"%Y-%m-%d_%H%M%S")"
-  local rotated="${log_path}.${stamp}"
+  # 1. snapshot the live log
+  local rotated
+  rotated="${archive_base}.$(date +"${STAMP_FORMAT}")" || return 1
+  create_snapshot "${log_path}" "${rotated}" || return 1
 
-  cp "${log_path}" "${rotated}"
+  # 2. finish the snapshot and empty the original in place; preserves the daemon's open fd.
+  #    A cut that fails keeps the snapshot: the log may be empty already.
+  cut_log "${log_path}" "${rotated}" || return 1
 
-  # 2. compress the snapshot — gzip removes the source on success
-  gzip "${rotated}"
-
-  # 3. truncate the original in place; preserves the daemon's open fd
-  : >"${log_path}"
+  # 3. compress the snapshot — gzip removes the source on success and refuses an archive name that exists
+  gzip "${rotated}" || return 1
 
   echo "rotated: ${rotated}.gz (size=${size})"
+}
+
+# cut_log <log> <snapshot> — append what the log holds past the snapshot's end, then truncate the log.
+# One process does both → no command start between the last read and the cut.
+# ponytail: a line landing between that empty read and the truncate is lost, as no call reads and cuts
+# at once; closing it takes a writer that reopens its log on request.
+cut_log() {
+  perl -e '
+    use strict; use warnings;
+    my ($log_path, $snapshot_path) = @ARGV;
+    open(my $log, "+<:raw", $log_path) or die "open $log_path: $!\n";
+    open(my $snapshot, ">>:raw", $snapshot_path) or die "open $snapshot_path: $!\n";
+    sysseek($log, -s $snapshot, 0) or die "seek $log_path: $!\n";
+    while (my $length = sysread($log, my $chunk, 1 << 20) // die "read $log_path: $!\n") {
+      (syswrite($snapshot, $chunk) // 0) == $length or die "write $snapshot_path: $!\n";
+    }
+    truncate($log, 0) or die "truncate $log_path: $!\n";
+  ' -- "$1" "$2"
 }
 
 # Archive a pre-move /tmp copy of a data-root log into DATA_LOG_ROOT, then remove it.
@@ -125,55 +181,65 @@ retire_legacy_tmp_log() {
   local name="$1"
   local legacy="${TMP_LOG_ROOT}/${name}"
   [[ -f "${legacy}" && ! -L "${legacy}" && -O "${legacy}" ]] || return 0 # GA-ABSORB[benign]: no legacy copy, or a symlink or foreign file we must never read or remove — nothing to retire
-  (umask 077 && mkdir -p -- "${DATA_LOG_ROOT}")
   local dest
-  dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"%Y-%m-%d_%H%M%S").gz"
-  gzip -c -- "${legacy}" >"${dest}"
+  dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"${STAMP_FORMAT}").gz" || return 1
+  create_private_file "${dest}" || return 1
+  gzip -c -- "${legacy}" >"${dest}" || return 1
   if ga_guard_path "${legacy}"; then rm -f -- "${legacy:?}"; fi
+  [[ ! -e "${legacy}" ]] || return 1
   echo "retired legacy /tmp log: ${legacy} -> ${dest}"
 }
 
+# prune_archives <dir> <log name> — the stamp keeps an archive someone else made of the same log out.
 prune_archives() {
-  local dir="$1" pattern="$2"
+  local dir="$1" name="$2"
   # `|| true` justified: find exits non-zero on an empty dir or a concurrent-delete
   # race — a no-op here that MUST NOT fail the rotation cycle.
   # GA-ABSORB[benign]: find exits non-zero on an empty dir or a concurrent-delete race — a prune no-op, never a failure
-  find "${dir}" -maxdepth 1 -name "${pattern}" -mtime +"${ARCHIVE_RETENTION_DAYS}" -delete 2>/dev/null || true
+  find "${dir}" -maxdepth 1 -name "${name}.*${STAMP_GLOB}.gz" -mtime +"${ARCHIVE_RETENTION_DAYS}" -delete 2>/dev/null || true
+}
+
+HAS_FAILED=0
+# note_failure <log> — the failed step has said why; the run goes on with the other logs.
+note_failure() {
+  printf 'monitor-log-rotate: ERROR: could not finish rotating %s (reason above); going on with the other logs\n' "$1" >&2
+  HAS_FAILED=1
 }
 
 main() {
-  local log name
-  for log in "${LOG_ROOT}/monitor.out.log" "${LOG_ROOT}/monitor.err.log"; do
-    rotate_one "${log}"
+  local name
+  for name in monitor.out.log monitor.err.log; do
+    rotate_one "${LOG_ROOT}/${name}" || note_failure "${LOG_ROOT}/${name}"
+    prune_archives "${LOG_ROOT}" "${name}"
   done
-  prune_archives "${LOG_ROOT}" "*.gz"
 
   # Intentional split of the newline-separated member list (IFS=$'\n\t').
   # shellcheck disable=SC2086
   for name in ${TMP_LOG_NAMES}; do
     # shared dir → only a regular file this user owns, never a symlink or someone else's file
     if [[ -f "${TMP_LOG_ROOT}/${name}" && ! -L "${TMP_LOG_ROOT}/${name}" && -O "${TMP_LOG_ROOT}/${name}" ]]; then
-      rotate_one "${TMP_LOG_ROOT}/${name}"
+      rotate_one "${TMP_LOG_ROOT}/${name}" "${DATA_LOG_ROOT}/${name}.legacy-tmp" || note_failure "${TMP_LOG_ROOT}/${name}"
     fi
-    prune_archives "${TMP_LOG_ROOT}" "${name}.*.gz"
+    prune_archives "${TMP_LOG_ROOT}" "${name}"
   done
 
   # shellcheck disable=SC2086
   for name in ${DATA_SINK_NAMES}; do
-    rotate_one "${DATA_LOG_ROOT}/${name}"
+    rotate_one "${DATA_LOG_ROOT}/${name}" || note_failure "${DATA_LOG_ROOT}/${name}"
     if [[ -d "${DATA_LOG_ROOT}" ]]; then
-      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+      prune_archives "${DATA_LOG_ROOT}" "${name}"
     fi
   done
 
   # shellcheck disable=SC2086
   for name in ${DATA_LOG_NAMES}; do
-    retire_legacy_tmp_log "${name}"
-    rotate_one "${DATA_LOG_ROOT}/${name}"
+    retire_legacy_tmp_log "${name}" || note_failure "${TMP_LOG_ROOT}/${name}"
+    rotate_one "${DATA_LOG_ROOT}/${name}" || note_failure "${DATA_LOG_ROOT}/${name}"
     if [[ -d "${DATA_LOG_ROOT}" ]]; then
-      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+      prune_archives "${DATA_LOG_ROOT}" "${name}"
     fi
   done
 }
 
 main "$@"
+exit "${HAS_FAILED}"

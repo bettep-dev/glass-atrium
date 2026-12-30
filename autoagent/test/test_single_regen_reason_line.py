@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -68,6 +69,7 @@ def _classify(*, status: str, rationale: str):
         target = Path(d) / "dev-python.md"
         target.write_text("x\n", encoding="utf-8")
         with (
+            mock.patch.dict(os.environ, {"AUTOAGENT_BACKUP_DIR": d}),
             mock.patch.object(dc, "_stored_diff_already_applied", return_value=False),
             mock.patch.object(dc, "_rederive_diff_against_file", return_value="D"),
             mock.patch.object(dc, "_gate_validated_diff", return_value="D"),

@@ -99,7 +99,7 @@ def _diff_modifies_out_of_region(diff_text: str, target_file: Path) -> bool:
     Conservative: returns True only when a removed line UNIQUELY matches an
     out-of-region file line. An ambiguous (multi-match), in-region, or absent
     match is NOT decisive evidence (→ False) so a re-anchorable add is never
-    mis-flagged. Missing / unreadable file → False (no evidence).
+    mis-flagged. Missing / unreadable / non-UTF-8 file → False (no evidence).
     """
     _context, _added, removed = _split_fragment_lines(diff_text)
     removed_needles = [r[1:].rstrip("\n") for r in removed if r[1:].strip()]
@@ -110,7 +110,7 @@ def _diff_modifies_out_of_region(diff_text: str, target_file: Path) -> bool:
         return False
     try:
         target_lines = _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
 
     spans = _editable_spans(target_lines)
@@ -150,9 +150,9 @@ def _added_content_lines(diff_text: str) -> list[str]:
 def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
     """True iff the stored diff's added content is ALREADY present in the file.
 
-    If the same change was previously applied+committed and is already in the file,
-    re-deriving is pointless → caller should mark the row applied, not fossilize it
-    at pending. Verdict:
+    Text present is not an apply finished: a caller asks `_has_unfinished_apply` first.
+    Then the same change was applied before → re-deriving would add it again, and the row
+    is to be marked applied, not fossilized at pending. Verdict:
 
       - 1+ added content line (whitespace excluded) exists AND
       - every added content line is present verbatim in the current file
@@ -160,7 +160,7 @@ def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
     Edge:
       - file missing → False (not already_applied — that's the unrecoverable area)
       - 0 added content lines (pure delete/whitespace) → False (undecidable)
-      - file read failure → False (conservative; caller logs)
+      - file read failure, non-UTF-8 body included → False (conservative; caller logs)
     """
     if not target_file.exists():
         return False
@@ -172,7 +172,7 @@ def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
             ln.rstrip("\n")
             for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
         }
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     return all(line.rstrip("\n") in file_lines for line in added)
 

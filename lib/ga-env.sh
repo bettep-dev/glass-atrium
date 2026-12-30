@@ -258,6 +258,8 @@ ga_init_env() {
     "PreToolUse	enforce-commit-guard.sh	Bash"
     "PreToolUse	enforce-delegation.sh	NotebookEdit"
     "PreToolUse	enforce-delegation.sh	Write|Edit|MultiEdit"
+    "PreToolUse	enforce-heavy-command.sh	Bash"
+    "PreToolUse	enforce-machine-load.sh	Agent|Workflow"
     "PreToolUse	enforce-verification-gate.sh	Agent"
     "PreToolUse	enforce-workflow-verify-stage.sh	Workflow"
     "PreToolUse	lint-workflow-template-literal.sh	Workflow"
@@ -354,7 +356,8 @@ ga_init_env() {
   # call whose hooks it cannot pick. The host itself lets such a call through, and so does the
   # dispatcher for every hook not listed here.
   # Listed: the gates that keep a secret, the owner's voice, a protected file or history from the call.
-  # Not listed, though they can block: advisory-subagent-budget.sh (a stuck-loop brake) and
+  # Not listed, though they can block: advisory-subagent-budget.sh (a stuck-loop brake), enforce-heavy-command.sh and
+  # enforce-machine-load.sh (a full machine takes no heavy command and no new builder) and
   # lint-workflow-template-literal.sh (a lint) — a fault in one of those must not stop every call.
   # hooks/test/hook-dispatch.bats fails for a bound PreToolUse hook that can block and is in neither set.
   HOOK_FAIL_CLOSED_GATES=(

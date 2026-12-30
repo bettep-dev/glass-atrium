@@ -591,10 +591,11 @@ def get_row(text, place):
     scanner = Scanner(text, place.depth)
     try:
         scanner.read_list()
-        return get_commands_row(scanner.commands, place)
-    except (ValueError, RecursionError):
+    except ValueError:
         # a shell runs the commands ahead of the place that it cannot read
-        return ROW.UNREADABLE if NAMED.search(text) else get_commands_row(scanner.commands, place)
+        if NAMED.search(text):
+            return ROW.UNREADABLE
+    return get_commands_row(scanner.commands, place)
 
 
 def get_commands_row(commands, place):
@@ -663,15 +664,17 @@ def get_program(word):
 
 
 def get_program_row(words, bodies, place):
-    """The row of one simple command, judged by the program that stands behind its assignments and keywords."""
-    index = 0
-    while index < len(words) and (WORD.ASSIGNMENT.match(words[index].text) or words[index].text in KEYWORDS):
-        index += 1
-    if index == len(words):
+    """The row of one simple command: that of its program, or of what the program starts."""
+    words = get_call_words(words)
+    if not words:
         return ""
-    program = get_program(words[index])
-    judge = JUDGES.get(program)
-    return judge(Call(program, words[index + 1 :], bodies, place)) if judge else ""
+    program = get_program(words[0])
+    return JUDGES.get(program, get_child_row)(Call(program, words[1:], bodies, place))
+
+
+def get_call_words(words):
+    """The words of a simple command from its program on, behind its assignments and keywords."""
+    return list(itertools.dropwhile(lambda word: WORD.ASSIGNMENT.match(word.text) or word.text in KEYWORDS, words))
 
 
 def get_operands(words, prefix):
@@ -688,18 +691,32 @@ def get_operands(words, prefix):
     return words[index:]
 
 
-def get_prefix_row(call):
-    """A program that runs the command behind its own options and operands."""
-    prefix = PREFIXES[call.program]
-    if call.program == "command" and call.words and re.match(r"-p*[vV]", call.words[0].text):
-        return ""
-    return get_program_row(get_operands(call.words, prefix)[prefix.operands :], call.bodies, call.place)
+def get_child_row(call):
+    """The row of what a program starts, empty for one that starts nothing."""
+    child = get_child(call.program, call.words, call.bodies)
+    rows = (get_inner_row(text, call.place) for text in child.texts)
+    return get_program_row(child.words, call.bodies, call.place) or next(filter(None, rows), "")
 
 
-def get_text_row(call):
-    """A program that joins its words to a command text of its own."""
-    words = get_operands(call.words, PREFIXES[call.program])
-    return get_inner_row(" ".join(word.text for word in words), call.place)
+# what a program starts: the words of one command, the texts it runs as commands of their own, and the named lock
+# that the command waits for
+Child = namedtuple("Child", "words texts lock", defaults=((), (), ""))
+
+
+def get_child(program, words, bodies):
+    """What a program starts, given the words behind its name and the texts it reads on stdin."""
+    if program in ("ga-wait.sh", "ga-wait"):
+        return get_run_form_child(words)
+    if program in SHELLS:
+        return get_shell_child(words, bodies)
+    is_lookup = program == "command" and words and re.match(r"-p*[vV]", words[0].text)
+    if program not in PREFIXES or is_lookup:
+        return Child()
+    prefix = PREFIXES[program]
+    operands = get_operands(words, prefix)[prefix.operands :]
+    if program in ("watch", "eval"):
+        return Child(texts=[" ".join(word.text for word in operands)])
+    return Child(operands)
 
 
 def get_env_row(call):
@@ -712,12 +729,13 @@ def get_env_row(call):
     return get_program_row(words, call.bodies, call.place) if words else ROW.DUMP
 
 
-def get_run_form_row(call):
+def get_run_form_child(words):
     """scripts/ga-wait.sh run [options] <lock> -- <command>"""
-    texts = [word.text for word in call.words]
+    texts = [word.text for word in words]
     if texts[:1] != ["run"] or "--" not in texts:
-        return ""
-    return get_program_row(call.words[texts.index("--") + 1 :], call.bodies, call.place)
+        return Child()
+    end = texts.index("--")
+    return Child(words[end + 1 :], lock=texts[end - 1])
 
 
 def get_shell_options(words):
@@ -733,14 +751,14 @@ def get_shell_options(words):
     return letters, words[index:]
 
 
-def get_shell_row(call):
+def get_shell_child(words, bodies):
     """A shell: the text behind -c, else the script it is given, else what it reads on stdin."""
-    letters, words = get_shell_options(call.words)
+    letters, operands = get_shell_options(words)
     if "c" in letters:
-        return get_inner_row(words[0].text, call.place) if words else ""
-    if words and "s" not in letters:
-        return get_program_row(words, call.bodies, call.place)
-    return next(filter(None, (get_inner_row(body, call.place) for body in call.bodies)), "")
+        return Child(texts=[word.text for word in operands[:1]])
+    if operands and "s" not in letters:
+        return Child(operands)
+    return Child(texts=bodies)
 
 
 def get_container_words(call):
@@ -989,11 +1007,8 @@ LISTERS = {
     "ps": get_ps_row,
 }
 BUILTINS = {**dict.fromkeys(DECLARATIONS, get_declaration_row), "set": get_set_row}
+# the programs with a rule of their own; any other is judged by what it starts
 JUDGES = {
-    **dict.fromkeys(PREFIXES, get_prefix_row),
-    **dict.fromkeys(("watch", "eval"), get_text_row),
-    **dict.fromkeys(("ga-wait.sh", "ga-wait"), get_run_form_row),
-    **dict.fromkeys(SHELLS, get_shell_row),
     **dict.fromkeys(("echo", "printf", "print"), get_echo_row),
     **LISTERS,
     **BUILTINS,
@@ -1013,6 +1028,8 @@ def main():
     try:
         text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").replace(MARK, "")
         sys.stdout.write(get_row(text, Place(0, sys.platform != "darwin")))
+    except RecursionError:  # what lies deeper than the interpreter follows is unknown, a secret's echo included
+        sys.stdout.write(ROW.UNREADABLE)
     except Exception:  # no traceback: it could carry a part of the command
         return 1
     return 0

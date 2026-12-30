@@ -1,7 +1,7 @@
 """Daemon-owned MANIFEST ingest: every hook MANIFEST line lands in core.spawn_manifest once.
 
 ``daemon_cycle.ingest_manifest_log`` renames the live log into a contract-named spool,
-re-reads that spool on the next cycle and unlinks it only after the re-read commits;
+re-reads that spool on the next cycle and unlinks it only after its close row is stored;
 (spool, line offset) is the only position. The unit classes run the real ingest over a
 temp log root with an in-memory table standing in for the database boundary; the live
 class runs the real writer SQL on the ephemeral cluster (``live-pg-ephemeral.bats``).
@@ -647,6 +647,19 @@ class TestManifestRotation(_IngestCase):
         self.assertEqual([p.name for p in self.log_root.iterdir()], [dc.MANIFEST.LOG_NAME])
         self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
         self.assertIn("WARN: manifest ingest skipped", self.stderr)
+
+    def test_a_cycle_without_the_pg_write_layer_leaves_a_pending_spool_in_place(self) -> None:
+        self._append(self.live_log, _get_line())
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        self._append(self.live_log, _get_line("next-cycle"))
+
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
+            ingest = self._ingest(_CYCLE_2)
+
+        self.assertEqual(self._get_spools(), [spool])
+        self.assertTrue(self.live_log.exists(), "the live log was renamed past a pending spool")
+        self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
 
     def test_a_held_lock_skips_the_ingest_and_unlinks_nothing(self) -> None:
         self._append(self.live_log, _get_line())
@@ -1834,6 +1847,15 @@ class TestStoredOtherHashRows(_IngestCase):
 
 
 class TestManifestCloseRecord(_IngestCase):
+    def _set_real_event_writer(self, db_path: Path) -> None:
+        """The shipped close-row writer over a stand-in store, which has no table until created."""
+        writer = self.enterContext(stub.load_helper(db_path))
+        self.enterContext(
+            mock.patch.object(
+                dc.pg_access, "_pg_write_loop_event", writer.write_autoagent_loop_event
+            )
+        )
+
     def test_a_closed_spool_records_lines_read_and_lines_without_a_row_and_no_rule_line_change(
         self,
     ) -> None:
@@ -1858,6 +1880,45 @@ class TestManifestCloseRecord(_IngestCase):
             ("manifest-spool-closed", spool.name, 0, 0, 3, 1),
         )
         self.assertIn("1 line(s) without a row", self.stderr)
+
+    def test_a_spool_whose_close_row_is_not_stored_stays_and_is_not_reported_closed(self) -> None:
+        self._append(self.live_log, _get_line() * 2)
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        self._append(self.live_log, _get_line("next-cycle"))
+        self._set_real_event_writer(self.base_root / "loop-events.sqlite")
+
+        ingest = self._ingest(_CYCLE_2)
+
+        self.assertEqual(self._get_spools(), [spool], "a spool was unlinked without its close row")
+        self.assertTrue(self.live_log.exists(), "the live log was renamed past a pending spool")
+        self.assertEqual(ingest.closed, [])
+        self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
+        self.assertRegex(
+            self.stderr,
+            rf"spool {re.escape(spool.name)} kept, .* — OperationalError: .*autoagent_loop_events",
+        )
+
+    def test_the_cycle_after_an_unstored_close_row_stores_it_once_and_removes_the_spool(
+        self,
+    ) -> None:
+        self._append(self.live_log, _get_line() * 2)
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        store = self.base_root / "loop-events.sqlite"
+        self._set_real_event_writer(store)
+        self._ingest(_CYCLE_2)
+        stub.create_loop_events_table(store)
+
+        self._ingest(_CYCLE_3)
+
+        self.assertFalse(spool.exists(), "the kept spool was not closed")
+        columns = ("subject", "lines_read", "lines_without_row")
+        self.assertEqual(
+            stub.read_loop_events(store, columns),
+            [dict(zip(columns, (spool.name, "2", "0"), strict=True))],
+        )
+        self.assertEqual(self.table.count(spool.name), 2)
 
     def test_a_nul_bearing_line_is_read_without_a_row_and_its_spool_still_closes(
         self,
@@ -2215,8 +2276,8 @@ class TestManifestIngestCycleWiring(unittest.TestCase):
 
 @unittest.skipIf(dc is None, f"daemon_cycle import failed: {_IMPORT_ERROR}")
 class TestSpawnManifestWriterLivePg(unittest.TestCase):
-    """The writer's, the binding reads' and the stored-rows read's real SQL on the ephemeral
-    cluster; skips anywhere else."""
+    """The writer's, the spool close's, the binding reads' and the stored-rows read's real SQL on
+    the ephemeral cluster; skips anywhere else."""
 
     _SPOOL = "inject-scope-rules.manifest.log.20261005T030000Z.4242.spool"
     # Built by live-pg-ephemeral.bats up to the migration adding the exposure columns.
@@ -2379,6 +2440,38 @@ class TestSpawnManifestWriterLivePg(unittest.TestCase):
         self.assertEqual(self.writer.write_spawn_manifest_rows(self._SPOOL, reread), 3)
         self.assertEqual(self.writer.write_spawn_manifest_rows(self._SPOOL, reread), 3)
         self.assertEqual(self.writer.get_spawn_manifest_row_count(self._SPOOL), 3)
+
+    def test_the_ingest_stores_one_close_row_with_the_spool_s_counts_and_removes_the_spool(
+        self,
+    ) -> None:
+        self._use_ledger()
+        set_install_tree(self)
+        log_root = tempfile.TemporaryDirectory()
+        self.addCleanup(log_root.cleanup)
+        live_log = Path(log_root.name) / dc.MANIFEST.LOG_NAME
+        live_log.write_text(
+            _get_line() + "not a manifest line\n" + _get_line("b77"), encoding="utf-8"
+        )
+        stderr = io.StringIO()
+
+        with (
+            mock.patch.object(self.writer, "_connect", self.ledger),
+            contextlib.redirect_stderr(stderr),
+        ):
+            spool = dc.ingest_manifest_log(live_log, now=_CYCLE_1).rotated_to
+            dc.ingest_manifest_log(live_log, now=_CYCLE_2)
+
+        with self.ledger() as conn:
+            stored = conn.execute(
+                "SELECT event_ts, eval_result, subject, lines_read, lines_without_row"
+                " FROM core.autoagent_loop_events"
+            ).fetchall()
+        self.assertEqual(
+            stored,
+            [(_CYCLE_2, dc.MANIFEST_SPOOL_CLOSED_EVAL_RESULT, spool, 3, 1)],
+            stderr.getvalue(),
+        )
+        self.assertFalse(live_log.with_name(spool).exists(), "the closed spool stayed")
 
     def test_exposure_fields_are_stored_and_a_pre_field_line_stores_nulls(self) -> None:
         rows = self._get_rows(
