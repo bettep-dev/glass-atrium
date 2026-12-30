@@ -181,6 +181,7 @@ get_call() {
     "Bash:for run in 12 13; do gh run view \"\${run}\"; sleep 5; done; gh run list -w build"
     "Bash:until ! kill -0 4242 2>/dev/null; do sleep 5; done; date -u +%T"
     "Bash:LC_ALL=C sort build.log | uniq -c"
+    "Bash:[[ -s build.log && ! -f build.done ]] && tail -5 build.log"
     "Bash:DIR=logs; find \"\${DIR}/ci\" -newer a; git -C \"\${DIR}\" log -1; sort \"\${DIR}.log\"; curl -s http://localhost:\${PORT}/health"
   )
   local others=(
@@ -266,6 +267,14 @@ get_call() {
     "Bash:CURL_HOME=./build; curl -s http://localhost:8080/health"
     "Bash:PERL5LIB=./build; shasum build.log"
     "Bash:LD_PRELOAD=./build.so; tail build.log"
+    "Bash:XDG_CONFIG_HOME=./build; git status"
+    "Bash:BASH_ENV=./build.sh; bash scripts/ga-wait.sh list"
+    "Bash:ACT='a[\$'\"(make)]\"; tail -n \$[ACT] build.log"
+    "Bash:ACT='a[\$'\"(make)]\"; (( ACT )); tail build.log"
+    "Bash:ACT='a[\$'\"(make)]\"; [[ \${ACT} -eq 0 ]] && tail build.log"
+    "Bash:[ -v 'a[\$''(make)]' ] || tail build.log"
+    "Bash:test 'a[\$''(make)]' -ge 0; tail build.log"
+    "Bash:uniq -- -build.log copy.log"
     "Bash:tail -5 build.log #$(printf '%04000d' 0)"
   )
   # With both limits at one a call that counts blocks at once.

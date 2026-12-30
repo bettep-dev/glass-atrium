@@ -4,7 +4,7 @@
 Every simple command of the text has to read, or to wait or go along with one that does; one at least reads. A form that
 is not plainly such a one is none: a tool that is not listed or stands behind a path of its own, an argument by which a
 listed one writes, runs or opens something or that a variable helps to spell, a redirect that writes, a here-document, a
-substitution, a function, an assignment that can reach a program, a text that is too long or cannot be read.
+substitution, a function, arithmetic, an assignment that can reach a program, a text that is too long or cannot be read.
 A heuristic over the text alone, read with process_listing.py → Scanner: the value of a variable is seen only where the
 text sets it, and what the settings of a tool start is not seen.
 """
@@ -30,8 +30,16 @@ READERS = frozenset("[[ ps pgrep top uptime df du sort".split())
 VALUE = "\x01"
 # an option that a variable helps to spell: -$X, $X-delete
 BUILT_OPTION = re.compile(r"\0(\x01-|-[^\0]*\x01)")
+# a test of numbers, or of a name with -v: bash reads these as arithmetic, where a substitution in a subscript runs,
+# also one that quotes or a variable keep from the text. Seen in [[ ]] of bash 3.2; the other tests count by the same
+# doubt.
+NUMBER = r"-(eq|ne|lt|le|gt|ge|v)"
+# in the text of a [[ ]], whose words the scanner does not keep; the shells take such an operator only as written
+NUMBER_TEST = re.compile(rf"(?<![^\s(!]){NUMBER}(?![^\s)])")
 # the arguments by which a listed tool writes, runs or opens something
 ACTS = {
+    "[": re.compile(rf"\0{NUMBER}(\0|$)"),
+    "test": re.compile(rf"\0{NUMBER}(\0|$)"),
     "find": re.compile(r"\0-(delete|exec|ok|fprint|fls)"),
     "rg": re.compile(r"\0--(pre|hostname-bin)(=|\0|$)"),
     "sort": re.compile(r"\0-(\w*o|-o|-co)"),
@@ -43,8 +51,8 @@ ADDRESS = r"(\d+|\$|/(\\.|[^\\/\0\x01])*/)"
 FORMS = {
     "kill": re.compile(r"\0-0(\0[^\0]+)+"),
     "date": re.compile(r"(\0\+[^\0\x01]*|\0-[uR]|\0-I\w*|\0-[rdv]\0?[^\0\x01]+)*"),
-    # a second file is the one it writes
-    "uniq": re.compile(r"(\0-[^\0\x01]+)*(\0[^\0\x01]+)?"),
+    # a second file is the one it writes; behind -- a file can look like an option
+    "uniq": re.compile(r"(\0-(?!-(\0|$))[^\0\x01]+)*(\0[^\0\x01]+)?"),
     # a script of line numbers or patterns with p, q or =
     "sed": re.compile(rf"(\0-[nEr]+)+(\0-e)?\0({ADDRESS}(,{ADDRESS})?!?[pq=];?)+(\0[^-\0][^\0]*)*"),
     # a -w text can name a file to write, one that starts with @ is read from a file
@@ -68,7 +76,7 @@ WAIT_HELPER = re.compile(r"(?:(?:\$HOME|\$\{HOME\})?[^$]*/)?(ga-wait\.sh)")
 DISPLAY = re.compile(r"LC_\w+|LANG|TZ|COLUMNS|NO_COLOR")
 # names with a meaning to the shell or to a tool of the lists, also where this process does not see them set: a hook drops
 # what a project's settings export. zsh ties path to PATH
-OWN_NAME = re.compile(r"IFS|\w*(PATH|PAGER)|(GIT|GH|RIPGREP|CURL|(DY)?LD)_\w*|PERL5\w*", re.I)
+OWN_NAME = re.compile(r"IFS|\w*(PATH|PAGER)|(GIT|GH|RIPGREP|CURL|(DY)?LD|XDG)_\w*|PERL5\w*|BASH_ENV", re.I)
 # in an assigned value: an option, or a blank at the end, behind which the word it is put into can go on with one
 OPTION = re.compile(r"(^|\s)\x01?-|\s$")
 # names that the shell fills from earlier words of the text
@@ -82,8 +90,8 @@ NUMBERED = re.compile(r"\\[^nrt\\']")
 class Reader(Scanner):
     """The scanner, with a note of what the words do not show.
 
-    That is a redirect that can write, a text for stdin, a numbered character, or a function: its body can hand the
-    words of its call to a tool.
+    That is a redirect that can write, a text for stdin, a numbered character, arithmetic, or a function: its body can
+    hand the words of its call to a tool.
     """
 
     def __init__(self, text):
@@ -101,8 +109,14 @@ class Reader(Scanner):
         super().read_parenthesis()
 
     def read_first_word(self, word, keyword):
-        self.is_plain &= keyword != "function"
+        start = self.index
         super().read_first_word(word, keyword)
+        is_number_test = keyword == "[[" and NUMBER_TEST.search(self.text, start, self.index)
+        self.is_plain &= keyword != "function" and not is_number_test
+
+    def read_arithmetic(self, end):
+        self.is_plain = False
+        super().read_arithmetic(end)
 
     def read_ansi(self, word):
         start = self.index
@@ -112,7 +126,7 @@ class Reader(Scanner):
 
 def is_reading(text, tools):
     """Whether a command only reads. tools: the caller's list of tools that read, judged by ACTS where they can do more."""
-    if len(text) > MAX_LENGTH or "$(" in text or "`" in text:
+    if len(text) > MAX_LENGTH or "$(" in text or "`" in text or "$[" in text:
         return False
     reader = Reader(text)
     try:
