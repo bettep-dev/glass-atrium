@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
+  and prints the call that runs them; it runs nothing itself. It names what it
+  left out, what no test covers and what it could not judge; `--help` says how it
+  finds them.
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
   line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
