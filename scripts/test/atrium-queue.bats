@@ -223,12 +223,6 @@ request_body() {
   jq -r --arg p "$1" 'select((.path | split("?")[0]) == $p) | .body' "${BATS_TEST_TMPDIR}/requests.log"
 }
 
-# → the seconds the monitor was asked to hold each wait's ask, one line per ask
-wished_holds() {
-  jq -r '.path | select(startswith("/api/queue/pending")) | capture("holdS=(?<s>[0-9]+)$").s // "none"' \
-    "${BATS_TEST_TMPDIR}/requests.log"
-}
-
 # → what ended each held ask (reply · time · caller), one line each
 held_ends() {
   jq -r '.by' "${BATS_TEST_TMPDIR}/requests.log.held" 2>/dev/null || true
@@ -1209,7 +1203,7 @@ ${foreign/\%s/6}" \
   }
 }
 
-@test "a monitor that answers a wish for a hold at once with nothing is asked once per poll, in the body it has always read" {
+@test "a monitor that answers a wish for a hold at once with nothing is asked once per poll, the wish in no field of the body" {
   start_stub
   start_owner
   use_fast_wait 5
@@ -1232,18 +1226,13 @@ ${foreign/\%s/6}" \
   set_reply '200 hold' '{"items":[]}'
   start_waiter
   await_exit "${WAITER_PID}"
-  local hold holds
-  holds="$(wished_holds)"
-  [[ "${AWAITED_STATUS}" == 4 && -n "${holds}" ]] || {
-    echo "status=${AWAITED_STATUS} holds=${holds} $(cat "${BATS_TEST_TMPDIR}/waiter.err")"
+  local is_kept
+  is_kept="$(jq -s 'length > 0 and all(.[]; .path | test("[?]holdS=[0-3]$"))' "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${AWAITED_STATUS}" == 4 && "${is_kept}" == true ]] || {
+    echo "status=${AWAITED_STATUS} $(cat "${BATS_TEST_TMPDIR}/waiter.err")"
+    jq -c '[.at, .path]' "${BATS_TEST_TMPDIR}/requests.log"
     return 1
   }
-  while IFS= read -r hold; do
-    [[ "${hold}" =~ ^[0-9]+$ ]] && ((hold <= 3)) || {
-      echo "asked for a hold of ${hold} s with 3 s of waiting at most"
-      return 1
-    }
-  done <<<"${holds}"
 }
 
 @test "wait ends with exit 4 and a start-again line when the bound passes with nothing claimed and no listener started" {
