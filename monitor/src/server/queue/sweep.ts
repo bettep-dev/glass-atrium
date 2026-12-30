@@ -11,6 +11,7 @@ import type { Prisma, QueueImageType, QueueSessionExitReason, QueueSessionState 
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import { buildResumePayload } from "./envelope.js";
 import type { HostStateProvider } from "./host-state.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
@@ -135,7 +136,8 @@ async function putProbedState(row: SessionProbeRow, deps: SweepDeps): Promise<vo
 async function putSessionState(row: SessionProbeRow, state: "live" | "exited"): Promise<void> {
   if (state === row.state) return;
   const data: Prisma.QueueSessionUpdateManyMutationInput = state === "exited" ? { state, exitReason: "dead" } : { state, exitReason: null, lastSeenAt: new Date() };
-  await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, pid: row.pid, state: row.state }, data });
+  const moved = await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, pid: row.pid, state: row.state }, data });
+  if (moved.count > 0) queueChanges.publish();
 }
 
 async function resumeExitedSessions(deps: SweepDeps): Promise<void> {
@@ -183,7 +185,9 @@ async function withdrawGoneScanApprovals(deps: SweepDeps): Promise<void> {
     }
     afterId = items.at(-1)?.id;
   } while (items.length === BATCH_LIMIT);
-  if (withdrawnCount > 0) logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
+  if (withdrawnCount === 0) return;
+  queueChanges.publish();
+  logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
 }
 
 // One batch in id order after the last id read → held items filling a batch never hide a gone one behind them
@@ -211,14 +215,15 @@ async function settleItems(deps: SweepDeps): Promise<void> {
 }
 
 async function settleSessionItems(sessionId: string, now: Date): Promise<void> {
-  await getPrisma().$transaction(async (tx) => {
-    if ((await lockSession(tx, sessionId)) === null) return;
+  const movedCount = await getPrisma().$transaction(async (tx) => {
+    if ((await lockSession(tx, sessionId)) === null) return 0;
     const session = await tx.queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true, exitReason: true, lastSeenAt: true } });
-    if (isRelayLapsed(session, now)) {
-      await tx.queueItem.updateMany({ where: { sessionId, kind: "relay", status: { in: SETTLEABLE } }, data: { status: "withdrawn", relayClosedAt: now } });
-    }
-    await putSettledItems(tx, sessionId, session.state === "exited", now);
+    const lapsed = isRelayLapsed(session, now)
+      ? await tx.queueItem.updateMany({ where: { sessionId, kind: "relay", status: { in: SETTLEABLE } }, data: { status: "withdrawn", relayClosedAt: now } })
+      : { count: 0 };
+    return lapsed.count + (await putSettledItems(tx, sessionId, session.state === "exited", now));
   });
+  if (movedCount > 0) queueChanges.publish();
 }
 
 // A replaced id never returns; an ended or dead row gets the lapse bound to come back under its own id

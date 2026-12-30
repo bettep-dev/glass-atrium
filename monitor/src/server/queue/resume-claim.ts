@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type QueueDeliveryAbortReason, type QueueItemStatus } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import type { EnvelopeItem, ResumableKind } from "./envelope.js";
 import { findWorktreeRoot, lockSession } from "./registry.js";
 
@@ -102,7 +103,7 @@ export async function claimResume(sessionId: string, now: Date, hooks: ClaimHook
   if (target === null) return null;
   const root = await findWorktreeRoot(target.cwd);
   const configDir = target.isConfigDirSet ? target.configDir : null;
-  return getPrisma().$transaction(
+  const claim = await getPrisma().$transaction(
     async (tx) => {
       if (root !== null) await lockWorktree(tx, root);
       await lockSession(tx, sessionId);
@@ -114,6 +115,8 @@ export async function claimResume(sessionId: string, now: Date, hooks: ClaimHook
     },
     { isolationLevel: "ReadCommitted", timeout: RESUME.TX_TIMEOUT_MS },
   );
+  if (claim !== null) queueChanges.publish();
+  return claim;
 }
 
 /** Text hashed into the per-worktree advisory lock id. */
@@ -147,14 +150,16 @@ export async function putSpawnFailed(claim: ResumeClaim): Promise<void> {
 
 /** The captured bg id onto every resume row of the spawn. */
 export async function putBgId(claim: ResumeClaim, bgId: string): Promise<void> {
-  await getPrisma().queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, route: "resume", bgId: null }, data: { bgId } });
+  const named = await getPrisma().queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, route: "resume", bgId: null }, data: { bgId } });
+  if (named.count > 0) queueChanges.publish();
 }
 
 // Guarded on the read cwd → a register that moved the row meanwhile keeps its own root
 async function putWorktreeRoot(row: { sessionId: string; cwd: string; worktreeRoot: string | null }): Promise<void> {
   const root = await findWorktreeRoot(row.cwd);
   if (root === row.worktreeRoot) return;
-  await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, cwd: row.cwd }, data: { worktreeRoot: root } });
+  const moved = await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, cwd: row.cwd }, data: { worktreeRoot: root } });
+  if (moved.count > 0) queueChanges.publish();
 }
 
 async function lockWorktree(tx: Prisma.TransactionClient, root: string): Promise<void> {
@@ -217,6 +222,7 @@ async function putUnspawned(claim: ResumeClaim, itemStatus: QueueItemStatus, del
     await tx.queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, result: "sent" }, data: delivery });
     await clearOwnMarker(tx, claim);
   });
+  queueChanges.publish();
 }
 
 async function clearOwnMarker(tx: Prisma.TransactionClient, claim: ResumeClaim): Promise<void> {
