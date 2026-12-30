@@ -43,7 +43,7 @@ array_rows() {
 
 # Run one engine function inside the initialized engine; stdout = its output.
 drive_engine() {
-  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
+  env HOME="${BATS_TEST_TMPDIR}/home" GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
     set -Eeuo pipefail
     source "$1/lib/ga-core.sh"
     ga_init_env "$1"
@@ -85,7 +85,7 @@ drive_engine() {
   local settings="${BATS_TEST_TMPDIR}/settings.json" bound
   mkdir -p "${BATS_TEST_TMPDIR}/home"
   printf '{}\n' >"${settings}"
-  HOME="${BATS_TEST_TMPDIR}/home" run drive_engine wire_hooks
+  run drive_engine wire_hooks
   bound="$(jq -cS '[.hooks | to_entries[] | .key as $event | .value[]
     | select(any(.hooks[]; .command | endswith("/block-monitor-browser.sh")))
     | {$event, matcher, hooks: (.hooks | map(del(.command)))}]' "${settings}")"
@@ -93,7 +93,7 @@ drive_engine() {
     echo "wired as ${bound}: ${output}"
     return 1
   }
-  HOME="${BATS_TEST_TMPDIR}/home" run drive_engine unwire_hooks
+  run drive_engine unwire_hooks
   [[ "${status}" -eq 0 && "$(cat -- "${settings}")" != *block-monitor-browser* ]] || {
     echo "after unwiring: ${output}"
     return 1
