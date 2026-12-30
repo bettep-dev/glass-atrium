@@ -10,7 +10,9 @@
 #   (3) copy to a new timestamped file, add what the log gained meanwhile and truncate the
 #      original in place, then gzip the copy. The copy sits beside its log, a /tmp member's in the
 #      data-root log dir; a name that exists is refused, and so is a folder of another account. A folder that
-#      group or others can write to is set to owner-only first. Truncation (NOT unlink + recreate) is mandatory: launchd
+#      group or others can write to is set to owner-only first. A log that is a link or has a second name stays as
+#      it is. A log has one unfinished copy at most: the next run goes on with it before it makes another.
+#      Truncation (NOT unlink + recreate) is mandatory: launchd
 #      opens the StandardOutPath/StandardErrorPath fds at launch and never reopens
 #      them — replacing the inode orphans the daemon's fd, silently swallowing log
 #      output until restart.
@@ -21,8 +23,8 @@
 # stale-mtime diagnostic. Daily size-triggered rotation keeps the active log small
 # for grep + tail while preserving compressed history.
 #
-# Idempotency: safe to re-invoke. Below-threshold = no-op; of two runs in the same second the
-# later one finds the timestamped name taken and leaves that log for the next run.
+# Idempotency: safe to re-invoke. Below-threshold = no-op; of two runs at once the later one
+# finds the copy of the earlier one and leaves that log to it.
 #
 # Invoked by: launchd (com.glass-atrium.monitor-log-rotate.plist) daily at 02:30 on the system clock.
 # Manual invocation: bash monitor-log-rotate.sh
@@ -91,6 +93,8 @@ readonly ARCHIVE_RETENTION_DAYS=30
 # The stamp every archive name carries, and the glob the prune knows it by.
 readonly STAMP_FORMAT="%Y-%m-%d_%H%M%S"
 readonly STAMP_GLOB="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]"
+# A snapshot written to within this time may be another run's work in progress.
+readonly SNAPSHOT_BUSY_MINUTES=60
 
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
@@ -114,6 +118,13 @@ create_private_file() {
     && perl -MFcntl -e 'sysopen(my $file, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL, 0600) or die "create $ARGV[0]: $!\n"' -- "$1"
 }
 
+# is_only_name <file> — false for a link and for a file with a second name: emptying it would empty a file elsewhere.
+is_only_name() {
+  local found
+  found="$(find "$1" -maxdepth 0 -type f -links 1)" || return 1
+  [[ -n "${found}" ]]
+}
+
 # create_snapshot <log> <snapshot> — a copy that stops half way is deleted: the log still holds every line.
 create_snapshot() {
   local log_path="$1" snapshot="$2"
@@ -121,6 +132,47 @@ create_snapshot() {
   if cp "${log_path}" "${snapshot}"; then return 0; fi
   if ga_guard_path "${snapshot}"; then rm -f -- "${snapshot:?}"; fi
   return 1
+}
+
+# get_left_snapshot <archive path without its stamp> — the newest uncompressed snapshot an earlier run left there.
+# Lines are added to it → only a file of this user's own that no other name leads to. One whose archive stands beside
+# it is not taken: gzip refuses that name, and the log was cut before gzip ran. -H: the folder may be a link.
+get_left_snapshot() {
+  local newest
+  newest="$(find -H "${1%/*}" -maxdepth 1 -type f -links 1 -user "${EUID}" -name "${1##*/}.${STAMP_GLOB}" | sort | tail -n 1)" || return 1
+  [[ -z "${newest}" || -e "${newest}.gz" ]] || printf '%s\n' "${newest}"
+}
+
+# is_start_of <snapshot> <log> — the log still begins with the whole snapshot, so it was not cut after the copy.
+# ponytail: a log cut and then filled with the same bytes again passes too and loses that one repeat;
+# telling them apart takes a mark set at the cut.
+is_start_of() {
+  local size
+  size="$(wc -c <"$1" | tr -d '[:space:]')" || return 1
+  head -c "${size}" "$2" | cmp -s - "$1"
+}
+
+SNAPSHOT=""
+# set_snapshot <log> <archive path without its stamp> — sets SNAPSHOT to the copy to finish: the one an earlier run left
+# while the log still begins with it, else a new one. A left one whose log was cut only lacks its compression.
+set_snapshot() {
+  local log_path="$1" archive_base="$2" busy
+  SNAPSHOT="$(get_left_snapshot "${archive_base}")" || return 1
+  if [[ -n "${SNAPSHOT}" ]]; then
+    busy="$(find "${SNAPSHOT}" -maxdepth 0 -mmin "-${SNAPSHOT_BUSY_MINUTES}")" || return 1
+    if [[ -n "${busy}" ]]; then
+      printf 'monitor-log-rotate: a copy made less than %s minutes ago stands at %s, no second one is made\n' \
+        "${SNAPSHOT_BUSY_MINUTES}" "${SNAPSHOT}" >&2
+      return 1
+    fi
+    if is_start_of "${SNAPSHOT}" "${log_path}"; then
+      touch -- "${SNAPSHOT}" # the archive's age counts from the cut, not from the first try
+      return
+    fi
+    gzip "${SNAPSHOT}" || return 1
+  fi
+  SNAPSHOT="${archive_base}.$(date +"${STAMP_FORMAT}")" || return 1
+  create_snapshot "${log_path}" "${SNAPSHOT}"
 }
 
 # rotate_one <log> [archive path without its stamp] — the default archive sits beside the log.
@@ -143,30 +195,36 @@ rotate_one() {
     return 0
   fi
 
-  # 1. snapshot the live log
-  local rotated
-  rotated="${archive_base}.$(date +"${STAMP_FORMAT}")" || return 1
-  create_snapshot "${log_path}" "${rotated}" || return 1
+  # 1. owner-only folder first → what the look at the log's name finds stays so
+  ensure_own_folder "${archive_base%/*}" || return 1
+  if ! is_only_name "${log_path}"; then
+    printf 'monitor-log-rotate: %s is a link or has a second name, it is not rotated\n' "${log_path}" >&2
+    return 1
+  fi
 
-  # 2. finish the snapshot and empty the original in place; preserves the daemon's open fd.
+  # 2. snapshot the live log
+  set_snapshot "${log_path}" "${archive_base}" || return 1
+
+  # 3. finish the snapshot and empty the original in place; preserves the daemon's open fd.
   #    A cut that fails keeps the snapshot: the log may be empty already.
-  cut_log "${log_path}" "${rotated}" || return 1
+  cut_log "${log_path}" "${SNAPSHOT}" || return 1
 
-  # 3. compress the snapshot — gzip removes the source on success and refuses an archive name that exists
-  gzip "${rotated}" || return 1
+  # 4. compress the snapshot — gzip removes the source on success and refuses an archive name that exists
+  gzip "${SNAPSHOT}" || return 1
 
-  echo "rotated: ${rotated}.gz (size=${size})"
+  echo "rotated: ${SNAPSHOT}.gz (size=${size})"
 }
 
 # cut_log <log> <snapshot> — append what the log holds past the snapshot's end, then truncate the log.
-# One process does both → no command start between the last read and the cut.
+# The open refuses a link. One process does both → no command start between the last read and the cut.
 # ponytail: a line landing between that empty read and the truncate is lost, as no call reads and cuts
 # at once; closing it takes a writer that reopens its log on request.
 cut_log() {
   perl -e '
-    use strict; use warnings;
+    use strict; use warnings; use Fcntl qw(O_RDWR O_NOFOLLOW);
     my ($log_path, $snapshot_path) = @ARGV;
-    open(my $log, "+<:raw", $log_path) or die "open $log_path: $!\n";
+    sysopen(my $log, $log_path, O_RDWR | O_NOFOLLOW) or die "open $log_path: $!\n";
+    binmode($log);
     open(my $snapshot, ">>:raw", $snapshot_path) or die "open $snapshot_path: $!\n";
     sysseek($log, -s $snapshot, 0) or die "seek $log_path: $!\n";
     while (my $length = sysread($log, my $chunk, 1 << 20) // die "read $log_path: $!\n") {
