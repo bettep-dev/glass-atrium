@@ -599,6 +599,8 @@ function registerFixtureRoutes(app: FastifyInstance, harness: Harness): void {
     const { line = EMPTY_LINE } = harness.fixture;
     return line ?? reply.code(500).send({ error: "queue_environment_failure" });
   });
+  // the page as a device whose route is closed: no stream → its own 15 s checks alone move a fixture
+  app.get("/api/queue/owner/changes", async (_request, reply) => reply.code(403).send({ error: "route_not_available" }));
   // the owner read of captured lines (queue-owner.ts): private, no-store on every reply; no waiting request → 409 secret_request_gone
   app.get<{ Params: { id: string } }>("/api/queue/owner/items/:id/scan-approval", async (request, reply) => {
     const id = Number(request.params.id);

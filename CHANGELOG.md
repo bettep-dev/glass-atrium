@@ -588,6 +588,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a full date and time names the zone as it was at that time.
   In a zone with daylight saving, a summer time read in winter was labelled with
   the winter name.
+- An open Queue page shows a change in the queue within a few seconds. It also
+  checks every 15 seconds; without a change stream, those checks are all it has.
 - On the Queue page, an item you answered, marked as read or resent stays locked
   until the page has read the queue again. Its buttons came back a moment
   earlier, so a second press sent the act twice.
@@ -1158,6 +1160,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `scripts/autoagent-status-backfill.py` marks a proposal applied by the id its
   applied-log line carries, and only while that proposal is pending. The day in
   the log file's name serves only lines without an id and a cycle date.
+- The nightly improvement run judges an agent you added by the scope file its
+  registry row names, with the guardrails of that scope. When the database driver
+  is missing, a loop event that could not be written is named in the log and not
+  counted as stored.
 
 ### Fixed
 
