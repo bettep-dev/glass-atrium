@@ -178,7 +178,7 @@ async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOpti
   });
 }
 
-// The two asks of a waiting session: the wait's, which claims, and the listener's, which only counts; one service → one held ask per session over both
+// The two asks of a waiting session: the wait's, which claims, and the listener's, which only counts; one service → one stop ends the held asks of both
 function registerPendingRoutes(app: FastifyInstance): void {
   const holds = new PendingHoldService(queueChanges);
   // before the server waits for its open connections, which a held ask would keep to the end of its hold

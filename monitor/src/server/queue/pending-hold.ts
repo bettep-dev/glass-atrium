@@ -6,7 +6,7 @@ import type { QueueChanges } from "./changes.js";
 import { QueueRequestError } from "./errors.js";
 
 export const PENDING_HOLD = {
-  // also the longest a wait goes on after its lock or its owner is gone: the CLI looks at both between two asks
+  // also the longest a wait goes on after another took its lock: the CLI looks at the lock between two asks
   MAX_MS: 25_000,
   // sessions held at once over every listener; past it an ask is answered at once
   OPEN_MAX: 64,

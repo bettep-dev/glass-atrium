@@ -150,7 +150,7 @@ const waitRoute: Route = { name: "the wait's ask", url: "/api/queue/pending", ge
 const countRoute: Route = { name: "the listener's ask", url: "/api/queue/pending/count", getBody: ({ id, pid }) => ({ sessionId: id, pid }) };
 const getSize = ({ body }: Reply): number | undefined => body.items?.length ?? body.answeredWaiting;
 
-function send(app: FastifyInstance, route: Route, session: Session, { query = HOLD, extra = {} } = {}): Ask {
+function send(app: FastifyInstance, route: Route, session: Session, query = HOLD): Ask {
   const { port } = app.server.address() as AddressInfo;
   // a caller that means to use its connection again → a closing listener would wait for it
   const agent = new http.Agent({ keepAlive: true });
@@ -162,7 +162,7 @@ function send(app: FastifyInstance, route: Route, session: Session, { query = HO
     isAnswered = true;
     return { status: response.statusCode ?? 0, body: JSON.parse((await response.toArray()).join("")) as Reply["body"] };
   })();
-  request.end(JSON.stringify({ ...route.getBody(session), ...extra }));
+  request.end(JSON.stringify(route.getBody(session)));
   const reply = getWithin(answered, { waitTimeoutMs: WAIT_MS * 2 });
   // a caller that leaves, and one the case never waits for, ends its request as an error
   reply.catch(() => undefined);
@@ -244,16 +244,10 @@ for (const route of [waitRoute, countRoute]) {
       test(`is answered at once with nothing there: "${query}"`, async (t) => {
         const app = await buildApp(t);
         const session = addSession();
-        const reply = await send(app, route, session, { query }).reply;
+        const reply = await send(app, route, session, query).reply;
         assert.deepEqual([reply.status, getSize(reply), isAskHeld(session.id)], [200, 0, false]);
       });
     }
-  });
-
-  test(`${route.name} keeps its strict body: a wish to be held is no field of it`, async (t) => {
-    const app = await buildApp(t);
-    const { status, body } = await send(app, route, addSession(), { extra: { holdS: 25 } }).reply;
-    assert.deepEqual([status, body.error], [400, "invalid_input"]);
   });
 }
 

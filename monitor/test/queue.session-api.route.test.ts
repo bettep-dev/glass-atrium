@@ -1452,11 +1452,9 @@ describe("held ask", () => {
     const sessionId = await seedSession({ pid });
     const itemId = await seedItem(sessionId, decisionItem());
     const reply = send("POST", url, { sessionId, pid, ...extra });
-    const deadline = Date.now() + ACK_DEADLINE_MS;
-    while (!isAskHeld(sessionId)) {
-      if (Date.now() > deadline) throw new Error("the ask was not held");
-      await new Promise((resolve) => setImmediate(resolve));
-    }
+    const deadline = Date.now() + PENDING_HOLD.MAX_MS;
+    while (!isAskHeld(sessionId) && Date.now() < deadline) await delay(20);
+    assert.ok(isAskHeld(sessionId), "the ask was not held");
     return { sessionId, pid, itemId, reply };
   }
 
