@@ -9,7 +9,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { insertAudit, setAuditRecorded, setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
+import { getCallerSignal } from "../page-reads.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
+import { queueChanges } from "../queue/changes.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
 import { QueueRequestError } from "../queue/errors.js";
@@ -17,6 +19,7 @@ import { HELD_CALL_LIMIT, type OpenedCall, getCallAgentOrThrow, heldCalls } from
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow, takeDeny, withdrawPromptItems } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
+import { type PendingAsk, PendingHoldService } from "../queue/pending-hold.js";
 import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
 import type { TargetDeps } from "../queue/prompt-target.js";
@@ -37,6 +40,7 @@ import {
   heldCallHeadersSchema,
   pendingBodySchema,
   pendingCountBodySchema,
+  pendingHoldQuerySchema,
   postItemBodySchema,
   promptEndedBodySchema,
   promptOpenedBodySchema,
@@ -97,8 +101,8 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   );
   registerSessionRoutes(app, options.homeDir);
   registerItemRoutes(app, options.imageDir, options.scannerPath);
-  registerDeliveryRoutes(app);
-  registerPendingCountRoute(app);
+  registerPendingRoutes(app);
+  registerAckRoute(app);
   registerWithdrawRoute(app);
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
@@ -174,32 +178,58 @@ async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOpti
   });
 }
 
-function registerDeliveryRoutes(app: FastifyInstance): void {
+// The two asks of a waiting session: the wait's, which claims, and the listener's, which only counts; one service → one held ask per session over both
+function registerPendingRoutes(app: FastifyInstance): void {
+  const holds = new PendingHoldService(queueChanges);
+  // before the server waits for its open connections, which a held ask would keep to the end of its hold
+  app.addHook("preClose", async () => holds.stop());
+  registerPendingRoute(app, holds);
+  registerPendingCountRoute(app, holds);
+}
+
+function registerPendingRoute(app: FastifyInstance, holds: PendingHoldService): void {
   app.post("/api/queue/pending", POST_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {
       route: "/api/queue/pending",
       schema: pendingBodySchema,
       input: request.body,
-      work: async (body) => ({ items: await getClaimViews(await claimPendingItems(body.sessionId, body.pid === undefined ? undefined : { pid: body.pid })) }),
+      work: async ({ sessionId, pid }) => {
+        // a plain pull names no process to check again before a later claim → never held
+        if (pid === undefined) return { items: await getClaimViews(await claimPendingItems(sessionId)) };
+        const wish = getHoldWish(request, reply);
+        const look = () => claimPendingItems(sessionId, { pid, caller: wish.caller });
+        return { items: await getClaimViews(await holds.getAnswer({ ...wish, sessionId, look, hasAny: (claims) => claims.length > 0 })) };
+      },
     }),
   );
+}
+
+function registerPendingCountRoute(app: FastifyInstance, holds: PendingHoldService): void {
+  app.post("/api/queue/pending/count", POST_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/pending/count",
+      schema: pendingCountBodySchema,
+      input: request.body,
+      work: ({ sessionId, pid }) =>
+        holds.getAnswer({ ...getHoldWish(request, reply), sessionId, look: () => getPendingCount(sessionId, { pid }), hasAny: (count) => count.answeredWaiting > 0 }),
+    }),
+  );
+}
+
+function getHoldWish(request: FastifyRequest, reply: FastifyReply): Pick<PendingAsk<unknown>, "holdMs" | "caller"> {
+  const holdMs = pendingHoldQuerySchema.parse(request.query).holdS * 1_000;
+  // the connection closes with its hold → one that a stop ended never keeps the closing listener until the keep-alive timeout
+  if (holdMs > 0) reply.header("connection", "close");
+  return { holdMs, caller: getCallerSignal(reply) };
+}
+
+function registerAckRoute(app: FastifyInstance): void {
   app.post<{ Params: IdParams }>("/api/queue/items/:id/ack", POST_ROUTE_OPTIONS, async (request, reply) =>
     handleItemRequest(request, reply, {
       route: "/api/queue/items/:id/ack",
       schema: ackBodySchema,
       input: request.body,
       work: async (id, body) => ({ result: await ackItem(id, body.sessionId, body.msgId) }),
-    }),
-  );
-}
-
-function registerPendingCountRoute(app: FastifyInstance): void {
-  app.post("/api/queue/pending/count", POST_ROUTE_OPTIONS, async (request, reply) =>
-    handleParsed(request, reply, {
-      route: "/api/queue/pending/count",
-      schema: pendingCountBodySchema,
-      input: request.body,
-      work: (body) => getPendingCount(body.sessionId, { pid: body.pid }),
     }),
   );
 }

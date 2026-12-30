@@ -93,6 +93,12 @@ export const pendingBodySchema = z
 // The listener's count read always names its Claude pid → every accepted read is a live poll
 export const pendingCountBodySchema = z.strictObject({ sessionId, pid });
 
+/**
+ * The wish of either ask to be held, in seconds (pending-hold.ts). In the query, not in the strict body: a monitor that holds nothing never reads it.
+ * An unreadable wish counts as none → a refusal would end the caller's wait.
+ */
+export const pendingHoldQuerySchema = z.object({ holdS: z.string().regex(/^\d{1,4}$/).transform(Number).catch(0) });
+
 export const ackBodySchema = z.strictObject({ sessionId, msgId: z.uuid() });
 
 const optionSchema = z.strictObject({

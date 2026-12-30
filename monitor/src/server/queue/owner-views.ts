@@ -101,7 +101,7 @@ export interface OwnerSessionView extends SessionName {
   state: string;
   /** How an exited session ended; null on every other. */
   exitReason: string | null;
-  /** A wait poll arrived within the freshness window (delivery.ts → WAIT_FRESH_MS). */
+  /** Its ask is held, or a wait poll arrived within the freshness window (delivery.ts → isSessionWaiting). */
   isWaiting: boolean;
   permissionHint: string | null;
   /** Session marker: an automatic resume spawned and not yet registered; `bgId` from that spawn's resume rows. */
