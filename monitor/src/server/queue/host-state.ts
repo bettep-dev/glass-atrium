@@ -122,6 +122,17 @@ interface ListingOptions {
   readonly signal?: AbortSignal;
 }
 
+/** One call of a program that prints a listing. */
+export interface ListingCall {
+  readonly program: string;
+  readonly args: readonly string[];
+  /** The whole environment of the call → nothing of the monitor's own is added. */
+  readonly env: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+  readonly timeoutMs: number;
+  readonly stopSignal?: AbortSignal | undefined;
+}
+
 /** Reads the profiles' listings beside its caller, a sweep pass or a look at new held calls: a hanging `claude` holds up neither. */
 export class HostStateProvider {
   private readonly abort = new AbortController();
@@ -239,24 +250,38 @@ async function readListingNow(claudePath: string, configDir: string | null, { ti
 }
 
 async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
-  const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
-  const child = spawn(claudePath, [...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
   try {
-    return await Promise.race([getOutput(child), rejectAtLimit(limit, timeoutMs)]);
+    return await getListingTextOrThrow({ program: claudePath, args: LISTING_ARGS, env: buildClaudeChildEnv(configDir), timeoutMs, stopSignal });
   } catch (error) {
-    if (!child.stdout.closed) killChildGroup(child, "queue host session listing already gone at its end");
-    // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
-    child.stdout.destroy();
     if (stopSignal?.aborted !== true) logger.warn({ err: error, configDir }, "queue host session listing unreadable");
     return null;
   }
 }
 
-function getOutput(child: ChildProcessByStdio<null, Readable, null>): Promise<string> {
+/**
+ * What the program prints, once it ended with 0. It runs in a process group of its own: at a limit or the stop that whole
+ * group is killed, and the call settles at that moment, without waiting for its end.
+ * @throws when the program cannot start, fails, is late or stopped, or prints more than LISTING_LIMIT.STDOUT_BYTES
+ */
+export async function getListingTextOrThrow({ program, args, env, cwd, timeoutMs, stopSignal }: ListingCall): Promise<string> {
+  const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
+  const child = spawn(program, [...args], { cwd, env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+  try {
+    return await Promise.race([getOutputOrThrow(child), rejectAtLimit(limit, timeoutMs)]);
+  } catch (error) {
+    if (!child.stdout.closed) killChildGroup(child, "listing already gone at its end");
+    // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
+    child.stdout.destroy();
+    throw error;
+  }
+}
+
+function getOutputOrThrow(child: ChildProcessByStdio<null, Readable, null>): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let byteCount = 0;
     child.once("error", reject);
+    child.stdout.once("error", reject);
     child.once("close", (code, signal) => (code === 0 ? resolve(Buffer.concat(chunks).toString("utf8")) : reject(new Error(`the call ended with ${code ?? signal}`))));
     child.stdout.on("data", (chunk: Buffer) => {
       byteCount += chunk.length;

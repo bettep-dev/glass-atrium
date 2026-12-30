@@ -2,29 +2,28 @@
 // Program, argument, folder and environment are fixed here → no value from a request reaches the call.
 // The owner's raise is the one thing written: a small file beside the entry it names, in the form hooks/lib/line-store.sh reads (line_raise_load).
 
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { lstat, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { Readable } from "node:stream";
 
 import { z } from "zod";
 
 import { type TtlCache, createTtlCache } from "../architecture/ttl-cache.js";
 import { logger } from "../logger.js";
-import { killChildGroup } from "./child-group.js";
 import { getCwdSegments } from "./cwd-tail.js";
 import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
+import { getListingTextOrThrow } from "./host-state.js";
 import { getDisplayText } from "./prompt-target.js";
 
 /** Code points a shown name has at most → a raise names no longer one. */
 export const LINE_NAME_MAX = 64;
 /** TIMEOUT_MS: one call, start to end · KEPT_MS: how long an answer serves later reads. */
-const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000, STDOUT_BYTES: 1024 * 1024 } as const;
+const LISTING = { ARGUMENTS: ["list"], TIMEOUT_MS: 10_000, KEPT_MS: 10_000 } as const;
 /** Below the home folder the listing is called with. */
 const LINE_FOLDER = path.join(".glass-atrium", "data", "ga-waiting-line");
+/** OWN: how this process's drafts begin → one that begins otherwise was left by a monitor that ended while it wrote. */
+const DRAFT_PREFIX = { ANY: ".raise-draft.", OWN: `.raise-draft.${randomUUID()}.` } as const;
 
 export interface LineHolder {
   /** uncertain → whether its process still runs could not be told · damaged → its record cannot be read; both count as held. */
@@ -150,7 +149,7 @@ export class WaitingLineProvider {
   }
 
   private async getTextOrThrow(): Promise<string> {
-    const listing = (this.running ??= getListingText(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
+    const listing = (this.running ??= getScriptTextOrThrow(this.scriptPath, this.limits.timeoutMs ?? LISTING.TIMEOUT_MS).finally(() => {
       this.running = null;
     }));
     const text = await listing;
@@ -161,37 +160,9 @@ export class WaitingLineProvider {
 /**
  * The script goes by the data root and the settings file its environment names, but not inside a session
  * → without those variables, and below no project's folder, it reads the line the sessions use.
- * Past a limit its whole process group is killed, and the call settles without waiting for that end.
  */
-async function getListingText(scriptPath: string, timeoutMs: number): Promise<string> {
-  const child = spawn(scriptPath, LISTING.ARGUMENTS, {
-    cwd: "/",
-    env: { HOME: homedir(), PATH: "/usr/bin:/bin" },
-    stdio: ["ignore", "pipe", "ignore"],
-    detached: true,
-  });
-  try {
-    const [text] = await Promise.all([getOutputOrThrow(child.stdout), once(child, "close", { signal: AbortSignal.timeout(timeoutMs) })]);
-    if (child.exitCode === 0) return text;
-  } catch (error) {
-    killChildGroup(child, "waiting line listing already gone at its end");
-    // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
-    child.stdout.destroy();
-    throw error;
-  }
-  throw new Error(`the listing ended with ${child.exitCode ?? child.signalCode}`);
-}
-
-async function getOutputOrThrow(stdout: Readable): Promise<string> {
-  const chunks: Buffer[] = [];
-  let byteCount = 0;
-  // no encoding is set on the stream → every chunk is a Buffer
-  for await (const chunk of stdout as AsyncIterable<Buffer>) {
-    byteCount += chunk.length;
-    if (byteCount > LISTING.STDOUT_BYTES) throw new Error(`the listing is past ${LISTING.STDOUT_BYTES} bytes`);
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
+function getScriptTextOrThrow(scriptPath: string, timeoutMs: number): Promise<string> {
+  return getListingTextOrThrow({ program: scriptPath, args: LISTING.ARGUMENTS, env: { HOME: homedir(), PATH: "/usr/bin:/bin" }, cwd: "/", timeoutMs });
 }
 
 function getLine(text: string): WaitingLine {
@@ -227,6 +198,7 @@ async function createRaiseOrThrow({ entry, start }: RaisableEntry, raised: numbe
   try {
     await checkOwnFolderOrThrow(linePath);
     await checkOwnFolderOrThrow(entriesPath);
+    await deleteLeftDrafts(entriesPath);
     await putFileOrThrow(path.join(entriesPath, `raise-${entry}`), `start=${start}\nraised=${raised}\n`);
   } catch (error) {
     throw new QueueEnvironmentError("the raise could not be written", { cause: error });
@@ -238,9 +210,23 @@ async function checkOwnFolderOrThrow(folderPath: string): Promise<void> {
   if (!stats.isDirectory() || stats.uid !== process.getuid?.()) throw new Error("the line's folder is a link or another account's");
 }
 
+/**
+ * A draft is never read, so one that cannot be removed stops no raise.
+ * This process's own are left alone: another listener may still write one.
+ */
+async function deleteLeftDrafts(entriesPath: string): Promise<void> {
+  try {
+    const names = await readdir(entriesPath);
+    const left = names.filter((name) => name.startsWith(DRAFT_PREFIX.ANY) && !name.startsWith(DRAFT_PREFIX.OWN));
+    await Promise.all(left.map((name) => unlink(path.join(entriesPath, name))));
+  } catch (error) {
+    logger.warn({ err: error }, "a draft left by an earlier raise could not be removed");
+  }
+}
+
 // The draft is always a new file under a name the script never looks for; the rename replaces a link and writes through none
 async function putFileOrThrow(filePath: string, text: string): Promise<void> {
-  const draftPath = path.join(path.dirname(filePath), `.raise-draft.${randomUUID()}`);
+  const draftPath = path.join(path.dirname(filePath), `${DRAFT_PREFIX.OWN}${randomUUID()}`);
   try {
     await writeFile(draftPath, text, { flag: "wx", mode: 0o600 });
     await rename(draftPath, filePath);
