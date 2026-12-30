@@ -1,11 +1,12 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154  # bats sets BATS_TEST_DIRNAME, BATS_TEST_TMPDIR, status, output and stderr
 # shellcheck disable=SC2030,SC2031  # each @test runs in a subshell of its own; setup sets LOOK_SH anew for every one
-# ga-page-look.bats — pins the picture command: its two fixed lists, that only reads reach the monitor,
+# ga-page-look.bats — pins the picture command: its two fixed lists, that only GET and HEAD reach the monitor,
 # and that a run leaves its picture and nothing else.
 #
 # No run reaches a real monitor: every one names the port of a stand-in server of its own, or a dead port.
-# The cases that need a browser use the monitor's own packages and skip, by name, where none stand.
+# What the command does itself is shown with a stand-in for the browser's package, so it runs wherever node stands;
+# what a real browser does with it needs the monitor's own packages and skips, by name, where none stand.
 
 bats_require_minimum_version 1.5.0
 
@@ -34,7 +35,50 @@ require_browser() {
     "${REPO_ROOT}/monitor/node_modules/playwright" 2>/dev/null || skip "the monitor's packages and their browser required"
 }
 
-# Starts a stand-in monitor that serves <site>/page.html at / and logs every request: reads.log holds the GETs,
+require_node() {
+  command -v node >/dev/null 2>&1 || skip "node required"
+}
+
+# An install of its own, its monitor without the browser's package. Sets LOOK_SH.
+create_install() {
+  local install="${BATS_TEST_TMPDIR}/install"
+  mkdir -p "${install}/scripts/lib" "${install}/monitor/node_modules/playwright"
+  cp "${LOOK_SH}" "${install}/scripts/"
+  cp "${REPO_ROOT}/scripts/lib/atrium-config.sh" "${REPO_ROOT}/scripts/lib/path-guard.sh" "${install}/scripts/lib/"
+  LOOK_SH="${install}/scripts/ga-page-look.sh"
+}
+
+# Gives that install a stand-in for the package. Its browser opens the page, then sends each line of <sends>
+# ("METHOD path [protocol to upgrade to]") by the way out it was given. Args: $1=what differs, with <sends> and <tab> at hand
+write_package() {
+  cat >"${BATS_TEST_TMPDIR}/install/monitor/node_modules/playwright/index.js" <<JS
+const http = require("node:http");
+const sends = [];
+let wayOut;
+const getStatus = (page, line) => new Promise((resolve) => {
+  const [method, path, upgrade] = line.split(" ");
+  const target = method === "CONNECT" ? new URL(page).host : new URL(path, page).href;
+  const headers = upgrade ? { connection: "upgrade", upgrade } : {};
+  const request = http.request(wayOut, { method, path: target, headers, agent: false });
+  request.on("response", (response) => response.resume().on("end", () => resolve(response.statusCode)));
+  request.on("error", () => resolve(0)).end();
+});
+const tab = {
+  goto: async (page) => {
+    const status = await getStatus(page, "GET /");
+    for (const line of sends) await getStatus(page, line);
+    return { ok: () => status === 200 };
+  },
+  waitForLoadState: async () => {},
+  screenshot: async () => Buffer.from("picture"),
+};
+const browser = { newPage: async () => tab, close: async () => {} };
+exports.chromium = { launch: async ({ proxy }) => { wayOut = proxy.server; return browser; } };
+${1:-}
+JS
+}
+
+# Starts a stand-in monitor that serves <site>/page.html at / and logs every request: reads.log holds GET and HEAD,
 # changes.log everything else. Args: $1=site folder. Sets SERVER_PORT.
 start_server() {
   local site="$1" tries
@@ -45,13 +89,8 @@ const site = process.argv[2];
 const BODIES = { "/worker.js": 'oninstall = (event) => event.waitUntil(fetch("/act", { method: "POST" }));' };
 const log = (name, request) => fs.appendFileSync(`${site}/${name}.log`, `${request.method} ${request.url}\n`);
 const server = require("node:http").createServer((request, response) => {
-  log(request.method === "GET" ? "reads" : "changes", request);
+  log(["GET", "HEAD"].includes(request.method) ? "reads" : "changes", request);
   if (request.url === "/held") return;
-  if (request.url === "/stream") {
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.write(": open\n\n");
-    return;
-  }
   response.writeHead(200, { "content-type": request.url.endsWith(".js") ? "text/javascript" : "text/html" });
   response.end(request.url === "/" ? fs.readFileSync(`${site}/page.html`) : BODIES[request.url]);
 });
@@ -84,21 +123,63 @@ get_left_behind() {
   find "${LOOKS}" -mindepth 1
 }
 
-# Fails unless the last run ended with one line on stderr and nothing else. Args: $1=row name, $2=status, $3=that line
+# Fails unless the last run ended with one line on stderr and nothing else, or with its cause in one line above that one.
+# Args: $1=row name, $2=status, $3=that line, $4=pattern of the cause where one is named
 check_no_picture() {
-  [[ "${status}" -eq "$2" && -z "${output}" && "${stderr}" == "ga-page-look: $3" ]] \
+  local cause=""
+  if (($# > 3)); then
+    cause="${stderr%%$'\n'*}"
+    # shellcheck disable=SC2053  # $4 is a pattern: a browser's own words are not pinned
+    [[ "${cause}" == "ga-page-look: "$4 ]] || { echo "$1: no cause named: ${status} ${output} ${stderr}"; return 1; }
+    cause+=$'\n'
+  fi
+  [[ "${status}" -eq "$2" && -z "${output}" && "${stderr}" == "${cause}ga-page-look: $3" ]] \
     || { echo "$1: ${status} ${output} ${stderr}"; return 1; }
   [[ -z "$(get_left_behind)" ]] || { echo "$1: left $(get_left_behind)"; return 1; }
+}
+
+# Fails unless the picture is alone in its folder and nobody else has a right on either. Args: $1=row name, $2=picture path
+check_picture_alone() {
+  local folder="${2%/*}"
+  [[ -s "$2" && "$(find "${folder}" -mindepth 1)" == "$2" ]] || { echo "$1: left $(find "${folder}")"; return 1; }
+  [[ -z "$(find "${folder}" \( -perm -040 -o -perm -010 -o -perm -004 -o -perm -001 \))" ]] \
+    || { echo "$1: readable by others"; return 1; }
+}
+
+# Stops a run once its page holds a read open, by each signal, and fails unless nothing of it stays
+check_stopped_runs() {
+  local row name signal code pid tries stopped
+  for row in "ended|TERM|143" "terminal closed|HUP|129"; do
+    IFS='|' read -r name signal code <<<"${row}"
+    : >"${SITE}/reads.log"
+    TMPDIR="${LOOKS}" ATRIUM_MONITOR_PORT="${SERVER_PORT}" bash "${LOOK_SH}" dashboard >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&- &
+    pid="$!"
+    for ((tries = 0; tries < 300; tries++)); do
+      grep -qxF "GET /held" "${SITE}/reads.log" && break
+      sleep 0.1
+    done
+    # process numbers alone; every process of the run names its folder
+    [[ -n "$(pgrep -f "${LOOKS}/ga-page-look")" ]] || { echo "${name}: no browser was up: $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
+    kill "-${signal}" "${pid}"
+    stopped=0
+    wait "${pid}" || stopped=$?
+    [[ "${stopped}" -eq "${code}" ]] || { echo "${name}: ${stopped} $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
+    [[ -z "$(pgrep -f "${LOOKS}/ga-page-look" || true)" ]] || { echo "${name}: a process of the run is still there"; return 1; }
+    [[ -z "$(get_left_behind)" && ! -s "${BATS_TEST_TMPDIR}/out" ]] \
+      || { echo "${name}: left $(get_left_behind) $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
+  done
 }
 
 @test "an argument outside the two lists is refused by name and nothing is opened" {
   local -a rows=(
     "an address|http://127.0.0.1:1/"
     "an address as an option|--url=http://127.0.0.1:1/"
-    "an item of a page|queue?item=12"
-    "a page as the browser spells it|#queue"
-    "a page in another case|Queue"
-    "two pages in one argument|queue cost"
+    "the page of the owner's items|queue"
+    "the page of the owner's devices|remote-access"
+    "an item of a page|clauded-docs?item=12"
+    "a page as the browser spells it|#wiki"
+    "a page in another case|Wiki"
+    "two pages in one argument|wiki cost"
     "a script|javascript:void(0)"
     "no name at all|"
   )
@@ -109,49 +190,115 @@ check_no_picture() {
     run_look "${arg}"
     [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == *"refused: ${shown}"* ]] \
       || { echo "${name}: ${status} ${output} ${stderr}"; return 1; }
-    run_look queue "${arg}"
+    run_look wiki "${arg}"
     [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == *"refused: ${shown}"* ]] \
       || { echo "${name}, as a width: ${status} ${output} ${stderr}"; return 1; }
   done
-  run_look queue phone "#send"
+  run_look wiki phone "#send"
   [[ "${status}" -eq 2 && "${stderr}" == *"refused: \\#send"* ]] || { echo "a third argument: ${status} ${stderr}"; return 1; }
   run_look
   [[ "${status}" -eq 2 && -z "${output}" ]] || { echo "no argument: ${status} ${stderr}"; return 1; }
   [[ -z "$(get_left_behind)" ]]
 }
 
-@test "the page list is the monitor's own menu" {
+@test "the page list is the monitor's own menu less the owner's queue and devices" {
   local menu listed
   menu="$(sed -n '/^const NAV = \[/,/^\];/s/.*{ id: "\([a-z-]*\)".*/\1/p' "${REPO_ROOT}/monitor/public/src/app.jsx" | sort)"
   run_look --help
   [[ "${status}" -eq 0 ]] || { echo "${output} ${stderr}"; return 1; }
-  listed="$(sed -n 's/^Pages: //p' <<<"${output}" | tr ' ' '\n' | sort)"
-  [[ -n "${menu}" && "${listed}" == "${menu}" ]] || { echo "menu: ${menu}"; echo "listed: ${listed}"; return 1; }
+  listed="$(sed -n 's/^Pages: //p' <<<"${output}" | tr ' ' '\n')"
+  [[ -n "${menu}" && "$(printf '%s\n' "${listed}" queue remote-access | sort)" == "${menu}" ]] \
+    || { echo "menu: ${menu}"; echo "listed: ${listed}"; return 1; }
 }
 
 @test "an install with no browser to use gets one line and no picture" {
-  command -v node >/dev/null 2>&1 || skip "node required"
-  local install="${BATS_TEST_TMPDIR}/install" row name line
-  mkdir -p "${install}/scripts/lib" "${install}/monitor/node_modules/playwright"
-  cp "${LOOK_SH}" "${install}/scripts/"
-  cp "${REPO_ROOT}/scripts/lib/atrium-config.sh" "${REPO_ROOT}/scripts/lib/path-guard.sh" "${install}/scripts/lib/"
-  LOOK_SH="${install}/scripts/ga-page-look.sh"
+  require_node
+  create_install
+  local line="No browser found that this command can use; no picture was taken"
+  run_look dashboard
+  check_no_picture "the package is not installed" 3 "${line}" || return 1
+  write_package 'exports.chromium.launch = async () => { throw new Error("no executable"); };'
+  run_look dashboard
+  check_no_picture "the package finds no browser" 3 "${line}"
+}
+
+@test "a run without a picture names what failed: the monitor's answer, or what came after it" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  local silent="agents: The monitor did not answer with this page; no picture was taken" ended="agents: The run ended without a picture"
   local -a rows=(
-    "the package is not installed|"
-    "the package finds no browser|exports.chromium = { launch: async () => { throw new Error('no executable'); } };"
+    "no answer|5|${silent}|page.goto: Timeout|tab.goto = async () => { throw new Error('page.goto: Timeout\\nCall log'); };"
+    "an answer with an error status|5|${silent}||tab.goto = async () => ({ ok: () => false });"
+    "a page that does not end loading|1|${ended}|page.waitForLoadState: Timeout|tab.waitForLoadState = async () => { throw new Error('page.waitForLoadState: Timeout'); };"
+    "a picture that fails|1|${ended}|page.screenshot: Timeout|tab.screenshot = async () => { throw new Error('page.screenshot: Timeout\\nCall log'); };"
   )
+  local row name code line cause script
   for row in "${rows[@]}"; do
-    IFS='|' read -r name line <<<"${row}"
-    [[ -z "${line}" ]] || printf '%s\n' "${line}" >"${install}/monitor/node_modules/playwright/index.js"
-    run_look queue
-    check_no_picture "${name}" 3 "No browser found that this command can use; no picture was taken" || return 1
+    IFS='|' read -r name code line cause script <<<"${row}"
+    write_package "${script}"
+    ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look agents
+    check_no_picture "${name}" "${code}" "${line}" ${cause:+"${cause}"} || return 1
   done
+}
+
+@test "a run hands on nothing of its caller's environment but the program path and the home folder" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  # names alone; the last one is macOS's own, set in every process
+  write_package "require('node:fs').writeFileSync('${SITE}/names', Object.keys(process.env).filter((name) => name !== '__CF_USER_TEXT_ENCODING').sort().join(' '));"
+  printf 'require("node:fs").writeFileSync("%s/preloaded", "");\n' "${SITE}" >"${SITE}/preload.js"
+  NODE_OPTIONS="--require=${SITE}/preload.js" DEBUG='pw:*' ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look cost
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
+  [[ ! -e "${SITE}/preloaded" ]] || { echo "the caller's preload ran"; return 1; }
+  [[ "$(cat "${SITE}/names")" == "HOME PATH TMPDIR" ]] || { echo "names: $(cat "${SITE}/names")"; return 1; }
+}
+
+@test "whatever a browser sends, only GET and HEAD reach the monitor" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  local -a rows=(
+    "a sent form body|sends.push('POST /act');"
+    "a deletion|sends.push('DELETE /act');"
+    "a method no list names|sends.push('PROPFIND /act');"
+    "a tunnel|sends.push('CONNECT /act');"
+    "a socket|sends.push('GET /act websocket');"
+    "a change, then a picture that fails|sends.push('POST /act'); tab.screenshot = async () => { throw new Error('closed'); };"
+  )
+  local row name script
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name script <<<"${row}"
+    write_package "${script}"
+    ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look outcomes
+    [[ ! -e "${SITE}/changes.log" && "$(sort -u "${SITE}/reads.log")" == "GET /" ]] \
+      || { echo "${name} reached the server: $(cat "${SITE}"/*.log)"; return 1; }
+    check_no_picture "${name}" 4 "outcomes: Stopped: the page tried to change something while loading; no picture was taken" || return 1
+  done
+  write_package "sends.push('GET /rows', 'HEAD /rows');"
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look outcomes
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "two reads: ${status} ${output} ${stderr}"; return 1; }
+  [[ "$(tail -n 2 "${SITE}/reads.log")" == "GET /rows"$'\n'"HEAD /rows" ]] || { cat "${SITE}/reads.log"; return 1; }
+  check_picture_alone "two reads" "${output}"
+}
+
+@test "a run stopped in the middle leaves no process and no folder" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  write_package "sends.push('GET /held');"
+  check_stopped_runs
 }
 
 @test "every page is pictured at both widths, in a folder only this account reads" {
   require_browser
   local menu page row width css pixels picture
-  write_page 'fetch("/stream");'
+  write_page
   start_server "${SITE}"
   menu="$(bash "${LOOK_SH}" --help | sed -n 's/^Pages: //p' | tr ' ' '\n')"
   while read -r page; do
@@ -165,17 +312,21 @@ check_no_picture() {
         || { echo "${page} ${width}: $(cat "${SITE}/reads.log")"; return 1; }
       [[ "$(node -p 'require("node:fs").readFileSync(process.argv[1]).readUInt32BE(16)' "${picture}")" == "${pixels}" ]] \
         || { echo "${page} ${width}: not ${pixels} wide"; return 1; }
-      # the folder and the picture, nothing beside them, and no right for anybody else
-      [[ "$(find "${picture%/*}" -mindepth 1)" == "${picture}" ]] \
-        || { echo "${page} ${width}: left $(find "${picture%/*}")"; return 1; }
-      [[ -z "$(find "${picture%/*}" \( -perm -040 -o -perm -010 -o -perm -004 -o -perm -001 \))" ]] \
-        || { echo "${page} ${width}: readable by others"; return 1; }
+      check_picture_alone "${page} ${width}" "${picture}" || return 1
     done
   done <<<"${menu}"
   # no width named → the desktop's
-  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look queue
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look dashboard
   [[ "${status}" -eq 0 ]] || { echo "${output} ${stderr}"; return 1; }
-  [[ "$(tail -n 2 "${SITE}/reads.log")" == *"/drawn?page=queue&width=1440"* ]]
+  [[ "$(tail -n 2 "${SITE}/reads.log")" == *"/drawn?page=dashboard&width=1440"* ]]
+}
+
+@test "the browser package's debug switch, set by the caller, adds no line" {
+  require_browser
+  write_page
+  start_server "${SITE}"
+  DEBUG='pw:*' ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look wiki phone
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} $(wc -l <<<"${stderr}") lines on stderr"; return 1; }
 }
 
 @test "a page that tries to change something reaches nothing and gets no picture" {
@@ -215,31 +366,12 @@ check_no_picture() {
 @test "a monitor that does not answer is named and nothing stays behind" {
   require_browser
   run_look cost phone
-  check_no_picture "a dead port" 5 "cost: The monitor did not answer with this page; no picture was taken"
+  check_no_picture "a dead port" 5 "cost: The monitor did not answer with this page; no picture was taken" "page.goto: *"
 }
 
 @test "a run stopped in the middle leaves no browser, no profile and no picture" {
   require_browser
-  local row name signal code pid tries stopped
   write_page 'fetch("/held");'
   start_server "${SITE}"
-  for row in "ended|TERM|143" "terminal closed|HUP|129"; do
-    IFS='|' read -r name signal code <<<"${row}"
-    : >"${SITE}/reads.log"
-    TMPDIR="${LOOKS}" ATRIUM_MONITOR_PORT="${SERVER_PORT}" bash "${LOOK_SH}" queue >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&- &
-    pid="$!"
-    for ((tries = 0; tries < 300; tries++)); do
-      grep -qxF "GET /held" "${SITE}/reads.log" && break
-      sleep 0.1
-    done
-    # process numbers alone; every process of the run names its folder
-    [[ -n "$(pgrep -f "${LOOKS}/ga-page-look")" ]] || { echo "${name}: no browser was up: $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
-    kill "-${signal}" "${pid}"
-    stopped=0
-    wait "${pid}" || stopped=$?
-    [[ "${stopped}" -eq "${code}" ]] || { echo "${name}: ${stopped} $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
-    [[ -z "$(pgrep -f "${LOOKS}/ga-page-look" || true)" ]] || { echo "${name}: a process of the run is still there"; return 1; }
-    [[ -z "$(get_left_behind)" && ! -s "${BATS_TEST_TMPDIR}/out" ]] \
-      || { echo "${name}: left $(get_left_behind) $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
-  done
+  check_stopped_runs
 }

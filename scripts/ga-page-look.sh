@@ -5,13 +5,13 @@
 # removes it.
 #
 # The page and the width come from two fixed lists, and nothing else is an argument: no address, script, element
-# or item, so a run can only look.
+# or item, so a run can only look: only GET and HEAD requests reach the monitor.
 # The browser is the one the monitor's own packages brought (monitor/package.json → playwright); none there → no
 # picture, and nothing is downloaded.
 #
 # Exit codes:
 #   0   = picture saved, its path on stdout
-#   1   = unexpected error, no picture
+#   1   = the run ended without a picture for another reason, named on stderr
 #   2   = no page named, or an argument outside the two lists
 #   3   = no browser this command can use
 #   4   = the page tried to change something; nothing of it reached the monitor
@@ -31,13 +31,14 @@ source "${SCRIPT_DIR}/lib/atrium-config.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${SCRIPT_DIR}/lib/path-guard.sh"
 
-# the monitor's menu (monitor/public/src/app.jsx → NAV), bound to it by scripts/test/ga-page-look.bats
-readonly PAGES=(dashboard cost model-config agents outcomes improvement wiki architecture clauded-docs queue remote-access)
+# the monitor's menu (monitor/public/src/app.jsx → NAV) less two pages, bound to it by scripts/test/ga-page-look.bats
+# off the list: queue → the owner's items of every session · remote-access → the owner's devices and networks
+readonly PAGES=(dashboard cost model-config agents outcomes improvement wiki architecture clauded-docs)
 
 RUN_DIR=""
 
 # Runs in node, from stdin: argv = monitor folder, port, page, browser window as JSON, picture path.
-# Says nothing itself; its exit codes are this script's.
+# Names on stderr what failed; its exit codes are this script's.
 IFS= read -r -d '' DRIVER <<'JS' || true
 "use strict";
 const http = require("node:http");
@@ -52,7 +53,7 @@ const EXIT = { NO_BROWSER: 3, CHANGE_STOPPED: 4, NO_PAGE: 5 };
 const LIMIT_MS = { LAUNCH: 30_000, OPEN: 20_000, SETTLE: 15_000, QUIET: 1_000 };
 
 /**
- * The browser's only way out: a proxy that passes reads of this monitor and ends everything else here.
+ * The browser's only way out: a proxy that passes GET and HEAD to this monitor and ends everything else here.
  * Outside the browser → it also covers what a page-level hook can miss: workers, sockets, the browser's own requests.
  */
 const door = { underway: new Set(), stoppedCount: 0 };
@@ -74,8 +75,6 @@ function passRead({ method, url, headers }, response) {
   const { connection, upgrade, "proxy-connection": proxyConnection, ...kept } = headers;
   door.underway.add(response);
   const read = http.request(url, { method, headers: kept, agent: false }, (answer) => {
-    // a stream stays open as long as its page → never part of the loading
-    if (answer.headers["content-type"]?.startsWith("text/event-stream")) door.underway.delete(response);
     response.writeHead(answer.statusCode, answer.headers);
     answer.pipe(response);
   });
@@ -114,35 +113,55 @@ async function waitForQuiet() {
   }
 }
 
-/** @returns the picture's bytes, null when the page did not open */
-async function getPicture(browser) {
+// first line alone → the rest of a playwright message is the browser's own log
+function tellCause(error) {
+  console.error(`ga-page-look: ${error.message.split("\n", 1)[0]}`);
+}
+
+// "commit" → over with the answer itself, so a failure here means that none came
+async function getAnswer(tab) {
   try {
-    const tab = await browser.newPage(JSON.parse(view));
-    const shell = await tab.goto(`${MONITOR}/#${pageName}`, { timeout: LIMIT_MS.OPEN });
-    if (!shell.ok()) return null;
-    await waitForQuiet();
-    return await tab.screenshot({ fullPage: true, animations: "disabled" });
-  } catch {
+    return await tab.goto(`${MONITOR}/#${pageName}`, { timeout: LIMIT_MS.OPEN, waitUntil: "commit" });
+  } catch (error) {
+    tellCause(error);
     return null;
   }
+}
+
+/** @returns the picture's bytes, null when the monitor did not answer with the page; a failure after its answer is thrown */
+async function getPicture(browser) {
+  const tab = await browser.newPage(JSON.parse(view));
+  const answer = await getAnswer(tab);
+  if (!answer?.ok()) return null;
+  await tab.waitForLoadState("load", { timeout: LIMIT_MS.OPEN });
+  await waitForQuiet();
+  return tab.screenshot({ fullPage: true, animations: "disabled" });
 }
 
 async function main() {
   const server = http.createServer(onRequest).on("connect", onTunnel).on("upgrade", onTunnel);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const browser = await openBrowser(server.address().port);
-  const picture = await getPicture(browser);
-  await browser.close();
-  // last connection ended → what the page sent up to its end is counted too
-  await new Promise((resolve) => server.close(resolve));
-  if (door.stoppedCount > 0) process.exit(EXIT.CHANGE_STOPPED);
+  let picture;
+  try {
+    picture = await getPicture(browser);
+  } finally {
+    await browser.close();
+    // last connection ended → what the page sent up to its end is counted too
+    await new Promise((resolve) => server.close(resolve));
+    // ahead of a failure in the picture → a stopped change is always the one named
+    if (door.stoppedCount > 0) process.exit(EXIT.CHANGE_STOPPED);
+  }
   if (picture === null) process.exit(EXIT.NO_PAGE);
   writeFileSync(picturePath, picture, { flag: "wx" });
 }
 
 // exit, not a graceful close → playwright's own exit hook ends the browser at once
 process.once("SIGTERM", () => process.exit(1));
-main();
+main().catch((error) => {
+  tellCause(error);
+  process.exit(1);
+});
 JS
 readonly DRIVER
 
@@ -215,8 +234,10 @@ run_driver() {
   node="$(atrium_config_get '[paths]' 'node_bin' "$(command -v node || true)")"
   [[ -x "${node}" ]] || return 3
   mkdir -- "${RUN_DIR}/work" || return 1
+  # three variables alone → no debug switch, preload or secret of the caller reaches node or the browser's package
   # in the background → a signal is answered at once, not after the browser's own end
-  TMPDIR="${RUN_DIR}/work" "${node}" - "${GA_ROOT}/monitor" "${port}" "$1" "$2" "$3" <<<"${DRIVER}" &
+  env -i "PATH=${PATH}" "HOME=${HOME}" "TMPDIR=${RUN_DIR}/work" \
+    "${node}" - "${GA_ROOT}/monitor" "${port}" "$1" "$2" "$3" <<<"${DRIVER}" &
   wait "$!"
 }
 
