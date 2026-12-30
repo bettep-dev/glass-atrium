@@ -222,6 +222,15 @@ get_url_input() {
     "a line feed before its fragment={\"url\":\"http://localhost:${PORT}/\\n#/queue\"}"
     "a line feed inside its marks={\"url\":\"<\\nhttp://localhost:${PORT}/\\n>\"}"
     "a line feed between two schemes={\"url\":\"view-source:\\nhttp://localhost:${PORT}/\"}"
+    "a line feed inside its path={\"url\":\"http://localhost:${PORT}/do\\ncs/12\"}"
+    "a carriage return inside its path={\"url\":\"http://localhost:${PORT}/do\\rcs/12\"}"
+    "a line feed inside its fragment={\"url\":\"http://localhost:${PORT}/#/que\\nue\"}"
+    "a carriage return inside its fragment={\"url\":\"http://localhost:${PORT}/#/que\\rue\"}"
+    "another web address on the next line={\"url\":\"http://localhost:${PORT}/\\nhttps://example.com/\"}"
+    "two links={\"url\":\"http://localhost:${PORT}/docs/12\\nhttp://localhost:${PORT}/docs/123\"}"
+    "a link and a word={\"url\":\"http://localhost:${PORT}/docs/12\\nDone\"}"
+    "a word on the line behind its port={\"url\":\"http://localhost:${PORT}\\nDone\"}"
+    "a digit on the line behind its port={\"url\":\"http://localhost:${PORT}\\n5\"}"
     "a tab in its long form={\"url\":\"http://localhost:48\\u000923/\"}"
     "digits in their long form={\"url\":\"http://localhost:\\u0034823/\"}"
     "a nested value={\"pages\":[{\"at\":{\"href\":\"http://localhost:${PORT}/\"}}]}"
@@ -240,8 +249,7 @@ get_url_input() {
     "a labelled link=Übersicht:${link}"
     "a word and a link=Report"$'\n'"${link}"
     "a heading and a link=Report:"$'\r\n\r\n'"${link}"
-    "two links=${link}"$'\n'"${link}3"
-    "a link and a word=${link}"$'\n'"Done"
+    "a heading and two links=Report"$'\n'"${link}"$'\n'"${link}3"
   )
   for row in "${rows[@]}"; do
     passed "${row%%=*}" mcp__tracker__addComment "$(jq -cn --arg text "${row#*=}" '{body: $text}')" || return 1

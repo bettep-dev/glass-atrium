@@ -6,6 +6,7 @@ then the page's ports. Reads the call on stdin and prints one line of four words
 refused, the tool, main or subagent. Any failure ends without that line, which the hook takes for a refusal.
 """
 
+import itertools
 import json
 import re
 import sys
@@ -35,29 +36,27 @@ def is_page_named(text, port_pattern):
 
 
 def is_page_address(text, port_pattern):
-    """Whether the text is the page's address and nothing else."""
-    address = text.strip(OUTER_BLANKS)
-    joined = LINE_BREAKS.sub("", address)
-    if re.search(r"\s", joined):
+    """Whether the text is the page's address, whatever its later lines hold."""
+    lines = re.split(r"[\n\r]+", text.strip(OUTER_BLANKS).replace("\t", ""))
+    address = "".join(lines)
+    if re.search(r"\s", address):
         return False
-    found = ADDRESS.match(joined)
-    authority = found["authority"]
-    # the last colon is the port's: a user part and a host can hold the same digits
-    if not port_pattern.fullmatch(authority, max(authority.rfind(":") - 1, 0)):
+    start, stop = ADDRESS.match(address).span("authority")
+    line_ends = list(itertools.accumulate(map(len, lines)))
+    # a word on a line before a web address
+    if any(
+        end < start and WEB_ADDRESS.match(next_line) and not ADDRESS_FRONT.fullmatch(address, 0, end)
+        for end, next_line in zip(line_ends, lines[1:])
+    ):
         return False
-    return not is_several_lines(re.split(r"[\n\r]+", address.replace("\t", "")), joined, found.end())
-
-
-def is_several_lines(lines, joined, authority_end):
-    """Whether a line end parts two lines of a text, not two pieces of the address the joined lines make."""
-    end = 0
-    for line, next_line in zip(lines, lines[1:]):
-        end += len(line)
-        # a word before a web address, or a word behind the page's
-        if WEB_ADDRESS.match(next_line) and not ADDRESS_FRONT.fullmatch(joined, 0, end):
+    seen = colon = start
+    # the port ends with the authority, or at a line end inside it
+    for end in (*(end for end in line_ends if start < end < stop), stop):
+        # the last colon is the port's: a user part and a host can hold the same digits
+        colon = max(colon, address.rfind(":", seen, end))
+        if port_pattern.fullmatch(address, max(colon - 1, start), end):
             return True
-        if end > authority_end and next_line[0].isalnum():
-            return True
+        seen = end
     return False
 
 
