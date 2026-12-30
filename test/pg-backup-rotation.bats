@@ -106,9 +106,9 @@ count_nightly() {
   count_nightly_in "${BACKUP_DIR}"
 }
 
-# stub_failing <tool> [text] — the tool fails when an argument holds the text (always, without one).
+# stub_failing <tool> <text> — the tool fails when an argument holds the text.
 stub_failing() {
-  printf '#!/usr/bin/env bash\n[[ "$*" == *%s* ]] && exit 1\nexec %q "$@"\n' "${2:-}" "$(command -v "$1")" >"${FAKE_BIN}/$1"
+  printf '#!/usr/bin/env bash\n[[ "$*" == *%s* ]] && exit 1\nexec %q "$@"\n' "$2" "$(command -v "$1")" >"${FAKE_BIN}/$1"
   chmod +x "${FAKE_BIN}/$1"
 }
 
@@ -116,6 +116,16 @@ stub_failing() {
 stub_system() {
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$1" >"${FAKE_BIN}/uname"
   chmod +x "${FAKE_BIN}/uname"
+}
+
+# stub_pg_dump <command> — a pg_dump that opens its -f target, then runs <command> as its last act.
+stub_pg_dump() {
+  cat >"${FAKE_BIN}/pg_dump" <<STUB
+#!/usr/bin/env bash
+while [[ "\$1" != "-f" ]]; do shift; done
+exec 3>"\$2"
+$1
+STUB
 }
 
 # run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
@@ -142,7 +152,7 @@ run_backup() {
     return 1
   }
   # Pre-uninstall dump is excluded from the rotation budget, so the full 14-slot
-  # window is retained for nightly dumps (pre-fix this collapsed to 13).
+  # window is retained for nightly dumps.
   local kept
   kept="$(count_nightly)"
   [[ "${kept}" -eq "${RETAIN_COUNT}" ]] || {
@@ -204,7 +214,10 @@ run_backup() {
     FAKE_HOME="${SANDBOX}/${trash}"
     BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
     seed_nightly "$((RETAIN_COUNT + 2))"
-    for name in "${named[@]}"; do printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${name}"; done
+    for name in "${named[@]}"; do
+      printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${name}"
+      touch -t 202501010000 "${BACKUP_DIR}/${name}"
+    done
     [[ "${trash}" == "missing" ]] || mkdir -- "${TRASH_DIR}"
     run_backup
     [[ "${status}" -eq 0 ]] || {
@@ -287,33 +300,81 @@ run_backup() {
   done
 }
 
-@test "the dump a run has just made is kept when a clock set back stamps it older than the window" {
+@test "every dump made under a clock set back is kept while it stays so, beside the newest 14 from before" {
+  local row name reach times night stamp left
+  # name|what the wrong clock reaches|the pg_dump stub's last act on the file it has written
+  local -a rows=(
+    'wrong all through the run|both|touch -t 202501010000 "$2"'
+    'right again when the dump ends|stamp|:'
+  )
+  stub_system Linux
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name reach times <<<"${row}"
+    FAKE_HOME="${SANDBOX}/${reach}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres"
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    stub_pg_dump "printf PAYLOAD >&3; ${times}"
+    for night in 1 2 3; do
+      stamp="2025010${night}-000000"
+      printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "${stamp}" >"${FAKE_BIN}/date"
+      chmod +x "${FAKE_BIN}/date"
+      run_backup
+      [[ "${status}" -eq 0 ]] || {
+        echo "${name}, night ${night}: exit ${status}: ${output}"
+        return 1
+      }
+      left="$(find "${BACKUP_DIR}" -name 'glass_atrium-2025*.dump' -size +0c | wc -l | tr -d '[:space:]')"
+      [[ "${left}" -eq "${night}" && "$(count_nightly)" -eq "$((RETAIN_COUNT + night))" ]] || {
+        echo "${name}, night ${night}: left: $(ls "${BACKUP_DIR}"); out=${output}"
+        return 1
+      }
+    done
+  done
+}
+
+@test "the dump written last before a run is kept when 14 dumps carry a later stamp" {
+  local written_last="glass_atrium-20250101-000000.dump"
   stub_system Linux
   rmdir -- "${TRASH_DIR}"
-  seed_nightly "$((RETAIN_COUNT + 2))"
-  printf '#!/usr/bin/env bash\nprintf "20250101-000000\\n"\n' >"${FAKE_BIN}/date"
-  chmod +x "${FAKE_BIN}/date"
+  seed_nightly "${RETAIN_COUNT}"
+  printf 'WRITTEN LAST\n' >"${BACKUP_DIR}/${written_last}"
   run_backup
   [[ "${status}" -eq 0 ]] || {
     echo "script exit ${status}: ${output}"
     return 1
   }
-  [[ -s "${BACKUP_DIR}/glass_atrium-20250101-000000.dump" && "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" ]] || {
+  [[ -s "${BACKUP_DIR}/${written_last}" ]] || {
     echo "left: $(ls "${BACKUP_DIR}"); out=${output}"
     return 1
   }
 }
 
+@test "a dump named by hand among the newest takes no place of the 14 the script named" {
+  local by_hand="glass_atrium-20260120-000000-before-upgrade.dump" kept
+  seed_nightly "$((RETAIN_COUNT + 2))"
+  printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${by_hand}"
+  touch -t 202601200000 "${BACKUP_DIR}/${by_hand}"
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  # 16 seeds and today's dump → the three oldest seeds go.
+  kept="$(cd -- "${BACKUP_DIR}" && ls -d glass_atrium-[0-9]*.dump)"
+  [[ -s "${BACKUP_DIR}/${by_hand}" && "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" && "${kept%%$'\n'*}" == "glass_atrium-20260104-000000.dump" ]] || {
+    echo "kept: ${kept}; out=${output}"
+    return 1
+  }
+}
+
 @test "a rotation step that fails keeps the dumps it could not move and fails the run after the new dump is stored" {
-  local row name cause want_left
-  # name|cause|old dumps still there of the three past the window
+  local row name cause
   local -a rows=(
-    'one dump cannot be moved|mv|1'
-    'the dumps cannot be listed by age|sort|3'
-    'no trash folder, and one dump cannot be deleted|rm|1'
+    'one dump cannot be moved|mv'
+    'no trash folder, and one dump cannot be deleted|rm'
   )
   for row in "${rows[@]}"; do
-    IFS='|' read -r name cause want_left <<<"${row}"
+    name="${row%%|*}" cause="${row##*|}"
     FAKE_HOME="${SANDBOX}/${cause}"
     BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
     FAKE_BIN="${FAKE_HOME}/bin"
@@ -321,7 +382,6 @@ run_backup() {
     cp -- "${SANDBOX}/bin/pg_dump" "${FAKE_BIN}/pg_dump"
     case "${cause}" in
       mv) mkdir -- "${TRASH_DIR}" && stub_failing mv 20260101 ;;
-      sort) mkdir -- "${TRASH_DIR}" && stub_failing sort ;;
       rm) stub_system Linux && stub_failing rm 20260101 ;;
     esac
     seed_nightly "$((RETAIN_COUNT + 2))"
@@ -330,8 +390,9 @@ run_backup() {
       echo "${name}: exit ${status}: ${output}"
       return 1
     }
-    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + want_left))" ]] || {
-      echo "${name}: $(count_nightly) dumps left, expected ${RETAIN_COUNT} + ${want_left}: ${output}"
+    # one of the three past the window stays
+    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" ]] || {
+      echo "${name}: $(count_nightly) dumps left, expected $((RETAIN_COUNT + 1)): ${output}"
       return 1
     }
     [[ -n "$(find "${BACKUP_DIR}" -type f -name "glass_atrium-$(date +%Y%m%d)-*.dump" -size +0c)" ]] || {
@@ -343,16 +404,6 @@ run_backup() {
 
 # --- a dump counts only once it is complete ----------------------------------
 
-# stub_failing_pg_dump <command> — a pg_dump that opens its -f target, then runs <command> as its last act.
-stub_failing_pg_dump() {
-  cat >"${FAKE_BIN}/pg_dump" <<STUB
-#!/usr/bin/env bash
-while [[ "\$1" != "-f" ]]; do shift; done
-exec 3>"\$2"
-$1
-STUB
-}
-
 @test "a failed dump leaves the backup dir as it was, so no older dump loses its slot" {
   local row name before after
   local -a rows=(
@@ -363,7 +414,7 @@ STUB
   before="$(ls -A "${BACKUP_DIR}")"
   for row in "${rows[@]}"; do
     name="${row%%|*}"
-    stub_failing_pg_dump "${row#*|}"
+    stub_pg_dump "${row#*|}"
     run_backup
     [[ "${status}" -ne 0 ]] || {
       echo "${name}: the run reported success: ${output}"
@@ -382,7 +433,7 @@ STUB
   seed_nightly "${RETAIN_COUNT}"
   before="$(ls "${BACKUP_DIR}"/*.dump)"
   # No cleanup runs after this kill → only the dump names are compared, not the whole dir.
-  stub_failing_pg_dump 'printf HALF >&3; kill -KILL "${PPID}"'
+  stub_pg_dump 'printf HALF >&3; kill -KILL "${PPID}"'
   run_backup
   [[ "${status}" -ne 0 ]] || {
     echo "the run reported success: ${output}"

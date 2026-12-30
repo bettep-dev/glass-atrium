@@ -1,13 +1,7 @@
 #!/usr/bin/env bats
-# monitor-log-rotate-size.bats — pins the OS-portable byte-size read in monitor-log-rotate.sh. The
-# pre-fix code sized the log with a bare BSD `stat -f "%z"`; on GNU/Linux `-f` means --file-system, so
-# '%z' becomes a bad file operand and the `set -Eeuo pipefail` ERR trap kills the run (exit 1). The fix
-# uses POSIX `wc -c` (identical on BSD+GNU), mirroring scripts/pg-backup.sh.
-#
-# The rotation threshold is a large fixed 50 MiB (not env-overridable), so these tests exercise the
-# below-threshold branch — which still runs the size read + the `((size <= MAX))` arithmetic under
-# strict mode. Reaching exit 0 with the log untouched PROVES the size read yields a valid integer
-# (the old Linux code would have died in the ERR trap before ever comparing).
+# monitor-log-rotate-size.bats — pins scripts/monitor-log-rotate.sh: which logs rotate, that no line and no file
+# elsewhere is lost on the way, and which archives the prune takes. The 50 MiB threshold is fixed, so a test that
+# needs a rotation writes a log past it.
 
 ROTATE_SH="${BATS_TEST_DIRNAME}/../monitor-log-rotate.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
@@ -50,7 +44,7 @@ line3"
   before="$(cat "${logdir}/monitor.out.log")"
 
   run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
-  # Old Linux `stat -f "%z"` would die in the ERR trap here — exit 0 is the portability proof.
+  # A size read that fails makes the run end with 1 → exit 0 shows that the read works on this system.
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
 
   # Below 50 MiB → no-op: the live log is unchanged and no .gz archive was produced.
@@ -182,6 +176,8 @@ line3"
   # A folder this user cannot write to fails either way → the line tells the refusal from a failed write.
   grep -qxF "monitor-log-rotate: ${MR_TMP}/.glass-atrium/logs belongs to another account, no log is copied there" <<<"${output}" \
     || { echo "not refused for its owner: ${output}"; return 1; }
+  # A tried write names the file it could not create → the exit status is the refusal's own.
+  [ "$(grep -cF "create ${MR_TMP}/.glass-atrium/logs/" <<<"${output}")" -eq 0 ] || { echo "a write was tried: ${output}"; return 1; }
 }
 
 @test "a link planted in the shared folder under an archive's name is never written through" {
@@ -207,6 +203,46 @@ line3"
   run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
   [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
   [ "$(wc -c <"${MR_TMP}/victim.bin" | tr -d ' ')" -eq $((51 * 1024 * 1024)) ] || { echo "symlink target truncated"; return 1; }
+}
+
+@test "a log that cannot be rotated safely stays as it is, and the run fails after the other logs" {
+  local row name kind copies home folder log elsewhere tool
+  # what stands under the log's name|kind|copies of it then in the folder
+  local -a rows=(
+    "first case|link|0"
+    "second case|second|0"
+    "third case|chmod|0"
+    "fourth case|cp|1"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name kind copies <<<"${row}"
+    home="${MR_TMP}/${kind}" folder="${MR_TMP}/${kind}/.claude/logs" elsewhere="${MR_TMP}/${kind}/elsewhere"
+    log="${folder}/monitor.out.log"
+    mkdir -p "${folder}" "${home}/.glass-atrium/logs" "${home}/bin"
+    chmod 777 "${folder}"
+    write_oversized "${elsewhere}"
+    write_oversized "${home}/.glass-atrium/logs/autoagents-eval.log"
+    case "${kind}" in
+      link) ln -s "${elsewhere}" "${log}" ;;
+      second) ln "${elsewhere}" "${log}" ;;
+      *)
+        write_oversized "${log}"
+        tool="$(command -v "${kind}")"
+        printf '#!/usr/bin/env bash\n%q "$@" || exit\n[[ "$*" != *%q* ]] || ln -sf %q %q\n' \
+          "${tool}" "${folder}" "${elsewhere}" "${log}" >"${home}/bin/${kind}"
+        chmod +x "${home}/bin/${kind}"
+        ;;
+    esac
+
+    run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${home}/bin:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 1 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [ -s "${elsewhere}" ] && [ "$(tail -n 1 "${elsewhere}")" = "last line before" ] \
+      || { echo "${name}: the content is not whole: ${output}"; return 1; }
+    [ "$(find "${folder}" -name 'monitor.out.log.*' | wc -l)" -eq "${copies}" ] \
+      || { echo "${name}: $(ls -l "${folder}")"; return 1; }
+    ls "${home}/.glass-atrium/logs"/autoagents-eval.log.*.gz >/dev/null 2>&1 \
+      || { echo "${name}: the last log was not rotated: ${output}"; return 1; }
+  done
 }
 
 # --- nothing the writer or another tool put there is lost --------------------
@@ -269,6 +305,123 @@ line3"
     ls "${home}/.glass-atrium/logs"/autoagents-eval.log.*.gz >/dev/null 2>&1 \
       || { echo "${name}: the last log was not rotated: ${output}"; return 1; }
   done
+}
+
+@test "a log that cannot be cut has one copy however often the run comes, and one whole archive once it can be cut" {
+  local logdir="${MR_TMP}/.claude/logs" data="${MR_TMP}/.glass-atrium/logs" night log first="" copies
+  # One log gets a line between the runs, one none, and one stands in a folder that is reached through a link.
+  local -a logs=("${logdir}/monitor.out.log" "${logdir}/monitor.err.log" "${data}/pg-backup.log")
+  [ "$(id -u)" -ne 0 ] || skip "root writes a read-only log"
+  mkdir -p "${MR_TMP}/.glass-atrium" "${MR_TMP}/other-disk"
+  ln -s "${MR_TMP}/other-disk" "${data}"
+  for log in "${logs[@]}"; do write_oversized "${log}"; done
+  for night in "the first" "the same" "the second" "the third"; do
+    chmod 400 "${logs[@]}"
+    run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+    [ "${status}" -eq 1 ] || { echo "${night} night: exit ${status}: ${output}"; return 1; }
+    copies="$(find -H "${logdir}" "${data}" -name '*.log.*' | sort)"
+    [ "$(wc -l <<<"${copies}")" -eq "${#logs[@]}" ] && [ "${copies}" = "${first:-${copies}}" ] \
+      || { echo "${night} night, copies: ${copies}; at first: ${first}; ${output}"; return 1; }
+    first="${copies}"
+    chmod 600 "${logs[@]}"
+    printf 'after %s run\n' "${night}" >>"${logdir}/monitor.out.log"
+    # The run of the same night finds a copy just made.
+    [ "${night}" = "the first" ] || touch -t 202001010000 "${logdir}"/*.log.* "${data}"/*.log.*
+  done
+  for log in "${logs[@]}"; do cp "${log}" "${MR_TMP}/${log##*/}.written"; done
+
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  for log in "${logs[@]}"; do
+    [ ! -s "${log}" ] || { echo "${log}: not cut"; return 1; }
+    [ "$(find -H "${log%/*}" -name "${log##*/}.*" | wc -l)" -eq 1 ] || { echo "${log}: $(ls -l "${log%/*}/")"; return 1; }
+    gzip -dc "${log}".*.gz | cmp - "${MR_TMP}/${log##*/}.written" || { echo "${log}: the archive is not the log"; return 1; }
+  done
+}
+
+@test "what stands under a copy's name but is no copy to finish stays as it is, and the log still rotates" {
+  local row name kind home log other left
+  # what stands under the name|kind
+  local -a rows=(
+    "a link|link"
+    "a second name of a file|second"
+    "a copy whose archive was begun|archive"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name kind <<<"${row}"
+    home="${MR_TMP}/${kind}" log="${MR_TMP}/${kind}/.claude/logs/monitor.out.log" other="${MR_TMP}/${kind}/other"
+    left="${log}.2026-01-30_023000"
+    mkdir -p "${home}/.claude/logs"
+    stub_clock "${home}/bin"
+    write_oversized "${log}"
+    cp "${log}" "${home}/written"
+    # The log begins with it, as with a copy that is not finished yet.
+    head -c 1000 "${log}" >"${other}"
+    case "${kind}" in
+      link) ln -s "${other}" "${left}" ;;
+      second) ln "${other}" "${left}" ;;
+      *)
+        printf 'a log cut since\n' >"${other}"
+        cp "${other}" "${left}"
+        printf 'half' >"${left}.gz"
+        ;;
+    esac
+    cp "${other}" "${home}/before"
+    # Too old to be another run's work, a link's own time included.
+    touch -h -t 202001010000 "${left}"
+
+    run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${home}/bin:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    cmp "${other}" "${home}/before" && cmp "${left}" "${home}/before" || { echo "${name}: it was changed: ${output}"; return 1; }
+    [ "${kind}" != "archive" ] || [ "$(cat "${left}.gz")" = "half" ] || { echo "${name}: its archive was changed"; return 1; }
+    [ ! -s "${log}" ] || { echo "${name}: the log was not cut: ${output}"; return 1; }
+    gzip -dc "${log}.${STAMP}.gz" | cmp - "${home}/written" || { echo "${name}: the archive is not the log"; return 1; }
+  done
+}
+
+@test "a copy that could not be compressed is compressed before the log is copied again" {
+  local logdir="${MR_TMP}/.claude/logs" bin="${MR_TMP}/bin" log="${MR_TMP}/.claude/logs/monitor.out.log" run_name
+  # A stamp of its own for the first copy → no name is taken when the last run makes the second.
+  stub_clock "${bin}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${bin}/gzip"
+  chmod +x "${bin}/gzip"
+  write_oversized "${log}"
+  for run_name in "the first copy" "the log written since"; do
+    printf '%s\n' "${run_name}" >>"${log}"
+    cat "${log}" >>"${MR_TMP}/written"
+    run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" PATH="${bin}:${PATH}" bash "${ROTATE_SH}"
+    [ "${status}" -eq 1 ] || { echo "${run_name}: exit ${status}: ${output}"; return 1; }
+    [ "$(find "${logdir}" -name 'monitor.out.log.*' | wc -l)" -eq 1 ] || { echo "${run_name}: $(ls -l "${logdir}")"; return 1; }
+    # Yesterday's: too old to be another run's work, too young for the prune.
+    perl -e 'my $time = time - 86400; utime($time, $time, @ARGV) == @ARGV or die "utime: $!\n"' "${log}".*
+    # The first run has cut the log → it fills up again; the second one leaves it whole.
+    [ -s "${log}" ] || write_oversized "${log}"
+  done
+
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ "$(find "${logdir}" -name 'monitor.out.log.*.gz' | wc -l)" -eq 2 ] || { ls -l "${logdir}"; return 1; }
+  gzip -dc "${log}".*.gz | cmp - "${MR_TMP}/written" || { echo "the archives are not the log"; return 1; }
+}
+
+@test "a run that finds a copy another run has under way leaves that log to it" {
+  local home="${MR_TMP}" log="${MR_TMP}/.claude/logs/monitor.out.log" bin="${MR_TMP}/bin"
+  mkdir -p "${bin}"
+  write_oversized "${log}"
+  cp "${log}" "${home}/written"
+  # The copy stops half way for a whole second run, then goes on.
+  {
+    printf '#!/usr/bin/env bash\nif [[ "$*" == *monitor.out.log* && ! -e %q ]]; then\n' "${home}/second"
+    printf '  head -c 1000 "$1" >"$2"\n  bash %q >%q 2>&1\n  echo "exit $?" >>%q\nfi\n' "${ROTATE_SH}" "${home}/second" "${home}/second"
+    printf 'exec %q "$@"\n' "$(command -v cp)"
+  } >"${bin}/cp"
+  chmod +x "${bin}/cp"
+
+  run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${bin}:${PATH}" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}; second: $(cat "${home}/second")"; return 1; }
+  [ "$(tail -n 1 "${home}/second")" = "exit 1" ] || { echo "second: $(cat "${home}/second")"; return 1; }
+  [ "$(find "${home}/.claude/logs" -name 'monitor.out.log.*' | wc -l)" -eq 1 ] || { ls -l "${home}/.claude/logs"; return 1; }
+  gzip -dc "${log}".*.gz | cmp - "${home}/written" || { echo "the archive is not the log; second: $(cat "${home}/second")"; return 1; }
 }
 
 @test "a pre-move /tmp copy that cannot be archived or removed fails the run, and the next one is still archived" {
