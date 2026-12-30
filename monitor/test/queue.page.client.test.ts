@@ -14,6 +14,7 @@ import {
   getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
+import { CHANGE_STREAM, STREAM_MARK } from "../src/server/queue/change-stream.js";
 import type { LineEntry } from "../src/server/queue/waiting-line.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -49,8 +50,12 @@ const CHECK_MS = 15_000;
 // the page's step once several of its checks in a row have failed
 const SLOW_CHECK_MS = 60_000;
 const DEFAULT_ZONE = "UTC";
-const getRestPage = () => ({ check: async () => undefined, cadence: null, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
-const page: { check: () => Promise<void>; cadence: number | null; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
+const getRestPage = () => ({ check: async () => undefined, cadence: null, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null, timers: new Map(), stream: () => answer({}) });
+const page: {
+  check: () => Promise<void>; cadence: number | null; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null;
+  timers: Map<number, { run: () => unknown; at: number }>; stream: (signal: AbortSignal) => Response | Promise<Response>;
+} = getRestPage();
+let lastTimer = 0;
 
 // the screen's clock: the time a test set (page.now), else the machine's
 class PageDate extends Date {
@@ -70,11 +75,14 @@ const env = {
   // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
   setTimeout: (run: () => Promise<void>, delay: number) => {
     if (delay === CHECK_MS || delay === SLOW_CHECK_MS) Object.assign(page, { check: run, cadence: delay });
-    return 0;
+    lastTimer += 1;
+    page.timers.set(lastTimer, { run, at: PageDate.now() + delay });
+    return lastTimer;
   },
-  clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
-  fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
+  clearTimeout: (timer: number) => { page.timers.delete(timer); }, TextDecoder, setInterval: () => 0, clearInterval: () => undefined,
+  fetch: async (url: string, init?: { method?: string; body?: unknown; signal?: AbortSignal }) => {
     const target = new URL(url, ORIGIN);
+    if (getPath(target) === "/changes") return page.stream(init!.signal!);
     if (init?.method !== "POST") {
       const read = await page.read(target);
       return read instanceof Response ? read : answer(read);
@@ -85,7 +93,8 @@ const env = {
   },
 };
 const { setDisplayTimezone } = (await loadScreenModule(resolve(SRC, "ui.jsx"), env)) as { setDisplayTimezone: (zone: string) => void };
-const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env, [resolve(SRC, "screens/queue-line.jsx")])).ScreenQueue as React.FunctionComponent;
+const loadScreen = async () => (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env, [resolve(SRC, "screens/queue-line.jsx")])).ScreenQueue as React.FunctionComponent;
+const ScreenQueue = await loadScreen();
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());
@@ -157,10 +166,10 @@ function holdReads(isHeld: (url: URL) => boolean, read: Read = getRead): () => P
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
 const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 
-async function openPage(hash = "#queue"): Promise<void> {
+async function openPage(hash = "#queue", Screen = ScreenQueue): Promise<void> {
   window.history.replaceState(null, "", hash);
   page.root = createRoot(document.getElementById("root"));
-  await React.act(async () => page.root?.render(React.createElement(ScreenQueue)));
+  await React.act(async () => page.root?.render(React.createElement(Screen)));
   await settle();
 }
 
@@ -1347,5 +1356,316 @@ describe("the machine's waiting line above the desk", () => {
 
       assert.deepEqual({ acts, projects: getProjects() }, { acts: 2, projects: ["meadow", "harbor", "meadow"] });
     });
+  });
+});
+
+describe("how the page hears of a change", () => {
+  const OPEN_WORDS = "Shows changes at once";
+  const TIMER_WORDS = "Checks every 15s";
+  // the read an opened stream causes, and the rest behind it
+  const REST_MS = 3_000;
+  const MINUTE_MS = 60_000;
+  const encoder = new TextEncoder();
+  const getLine = () => document.querySelector(".queue-cadence")?.textContent;
+  const isListed = (number: number) => getListed().includes(number);
+  const addReport = (number: number) => { page.fixture.items = [...page.fixture.items, { ...report, id: 1000 + number, queuePosition: 900 + number, title: `Report ${number}.` }]; };
+
+  afterEach(() => { Reflect.deleteProperty(document, "visibilityState"); });
+
+  // the monitor's side: the asks it met, the streams it holds open, and its answer while it gives none
+  function createServer(refuse: (() => Response) | null = null) {
+    const open = new Set<ReadableStreamDefaultController<Uint8Array>>();
+    const server = {
+      asks: 0, open, refuse,
+      send: (mark: string) => { for (const stream of open) stream.enqueue(encoder.encode(mark)); },
+      end: () => { for (const stream of open) stream.close(); open.clear(); },
+      answer: (signal: AbortSignal): Response => {
+        server.asks += 1;
+        if (server.refuse !== null) return server.refuse();
+        const body = new ReadableStream<Uint8Array>({
+          start: (stream) => {
+            open.add(stream);
+            stream.enqueue(encoder.encode(STREAM_MARK.HEARTBEAT));
+            signal.addEventListener("abort", () => { if (open.delete(stream)) stream.error(signal.reason); });
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+      },
+    };
+    return server;
+  }
+  type StreamServer = ReturnType<typeof createServer>;
+
+  async function setTab(state: "visible" | "hidden"): Promise<void> {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    await React.act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+    await settle();
+  }
+
+  // the page's timers in their order on its own clock; an open stream's heartbeat comes with them unless it is silent
+  async function passTime(ms: number, server?: StreamServer): Promise<void> {
+    const until = PageDate.now() + ms;
+    for (;;) {
+      const [next] = [...page.timers].filter(([, timer]) => timer.at <= until).sort(([, left], [, right]) => left.at - right.at);
+      if (next === undefined) break;
+      const [id, { run, at }] = next;
+      page.timers.delete(id);
+      page.now = new Date(Math.max(at, PageDate.now())).toISOString();
+      server?.send(STREAM_MARK.HEARTBEAT);
+      await React.act(async () => { void run(); });
+      await settle();
+    }
+    page.now = new Date(until).toISOString();
+  }
+
+  async function openLive(server: StreamServer, Screen = ScreenQueue): Promise<void> {
+    page.now = new Date(FIXTURE_NOW).toISOString();
+    page.stream = server.answer;
+    await setTab("visible");
+    await openPage("#queue", Screen);
+    await passTime(REST_MS, server);
+  }
+
+  function countReads(path: string): () => number {
+    let count = 0;
+    const { read } = page;
+    page.read = (url) => { if (getPath(url) === path) count += 1; return read(url); };
+    return () => count;
+  }
+
+  test("a change shows within a second, long before the next check is due", async () => {
+    const server = createServer();
+    await openLive(server);
+    addReport(1);
+
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+
+    assert.deepEqual([isListed(1), server.asks], [true, 1]);
+  });
+
+  test("a mark cut in two by the network still counts as one change", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    for (const part of [STREAM_MARK.CHANGE.slice(0, 7), STREAM_MARK.CHANGE.slice(7)]) {
+      server.send(part);
+      await settle();
+    }
+    await passTime(REST_MS);
+
+    assert.equal(getReads(), 1);
+  });
+
+  test("a heartbeat asks for no read", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    server.send(STREAM_MARK.HEARTBEAT);
+    await settle();
+    await passTime(1_000);
+
+    assert.equal(getReads(), 0);
+  });
+
+  test("a change that lands during a check causes one more read after it, which brings it", async () => {
+    const server = createServer();
+    await openLive(server);
+    const land = holdReads((url) => getPath(url) === "/items");
+    const getReads = countReads("/items");
+    await checkPage();
+
+    addReport(1);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+    const during = { reads: getReads(), isShown: isListed(1) };
+    await land();
+    await passTime(1_000, server);
+
+    assert.deepEqual([during, { reads: getReads(), isShown: isListed(1) }], [{ reads: 1, isShown: false }, { reads: 2, isShown: true }]);
+  });
+
+  test("a change while the list is read behind an owner's act is not taken for part of that read", async () => {
+    const server = createServer();
+    page.fixture.items = buildReports(1);
+    await openLive(server);
+    await press("Report 1.");
+    const land = holdReads((url) => getPath(url) === "/items");
+    await press("Mark as read");
+
+    addReport(2);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+    page.read = getRead;
+    await land();
+
+    assert.equal(isListed(2), true);
+  });
+
+  test("fifty changes in five seconds cost at most four reads of the list, and the last one shows", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    for (let number = 1; number <= 50; number += 1) {
+      addReport(number);
+      server.send(STREAM_MARK.CHANGE);
+      await settle();
+      await passTime(100, server);
+    }
+    await passTime(REST_MS, server);
+
+    assert.equal(isListed(50), true);
+    assert.ok(getReads() >= 2 && getReads() <= 4, `reads of the list: ${getReads()}`);
+  });
+
+  test("beside an open stream the page still checks every 15 seconds, for what no change is sent for", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/sessions");
+
+    await passTime(MINUTE_MS, server);
+
+    assert.equal(getReads(), 4);
+  });
+
+  const refuse = (status: number, error: string) => () => answer({ error }, status);
+  const failures = [
+    { name: "a monitor with no place left", setUp: (server: StreamServer) => { server.refuse = refuse(429, "too_many_streams"); } },
+    { name: "a stopping monitor", setUp: (server: StreamServer) => { server.refuse = refuse(503, "monitor_stopping"); } },
+    { name: "a page session not renewed yet", setUp: (server: StreamServer) => { server.refuse = refuse(403, "owner_session"); } },
+    { name: "no answer at all", setUp: (server: StreamServer) => { server.refuse = () => { throw new TypeError("Failed to fetch"); }; } },
+    { name: "a stream cut at once each time", setUp: (server: StreamServer) => { const { answer: open } = server; page.stream = (signal) => { const response = open(signal); server.end(); return response; }; } },
+  ];
+  for (const failure of failures) {
+    test(`with ${failure.name} the page reads on its timer, says so, and asks for a stream at growing pauses`, async () => {
+      const server = createServer();
+      await openLive(server);
+      failure.setUp(server);
+      server.end();
+      await settle();
+      const asked = server.asks;
+
+      addReport(1);
+      await passTime(CHECK_MS + REST_MS);
+      const shown = { isShown: isListed(1), line: getLine() };
+      await passTime(10 * MINUTE_MS);
+      const asks = server.asks - asked;
+
+      assert.deepEqual(shown, { isShown: true, line: TIMER_WORDS });
+      assert.ok(asks >= 3 && asks <= 7, `asks in ten minutes: ${asks}`);
+    });
+  }
+
+  test("a silent stream is given up after two missed heartbeats, and the page reads on its timer meanwhile", async () => {
+    const server = createServer();
+    await openLive(server);
+    addReport(1);
+
+    await passTime(CHECK_MS);
+    const shown = { isShown: isListed(1), streams: server.open.size, asks: server.asks };
+    server.refuse = refuse(503, "monitor_stopping");
+    await passTime(3 * CHANGE_STREAM.HEARTBEAT_MS);
+
+    assert.deepEqual(shown, { isShown: true, streams: 1, asks: 1 });
+    assert.deepEqual({ streams: server.open.size, line: getLine() }, { streams: 0, line: TIMER_WORDS });
+  });
+
+  test("a monitor that stops and starts again meets the timer's reads alone, then gets its stream back with the first good one", async () => {
+    const server = createServer();
+    await openLive(server);
+    await passTime(2 * MINUTE_MS, server);
+    server.refuse = () => { throw new TypeError("Failed to fetch"); };
+    page.read = () => { throw new TypeError("Failed to fetch"); };
+    server.end();
+    await settle();
+
+    await passTime(10 * MINUTE_MS);
+    const down = { asks: server.asks, cadence: page.cadence };
+    server.refuse = null;
+    page.read = getRead;
+    await passTime(MINUTE_MS + REST_MS, server);
+
+    assert.deepEqual(down, { asks: 2, cadence: SLOW_CHECK_MS });
+    assert.deepEqual({ asks: server.asks, line: getLine(), cadence: page.cadence }, { asks: 3, line: OPEN_WORDS, cadence: CHECK_MS });
+  });
+
+  test("a hidden tab holds no stream; shown again it opens one and reads what changed meanwhile", async () => {
+    const server = createServer();
+    await openLive(server);
+
+    await setTab("hidden");
+    const hidden = { streams: server.open.size, asks: server.asks };
+    addReport(1);
+    await setTab("visible");
+    await passTime(1_000, server);
+
+    assert.deepEqual(hidden, { streams: 0, asks: 1 });
+    assert.deepEqual({ streams: server.open.size, asks: server.asks, isShown: isListed(1) }, { streams: 1, asks: 2, isShown: true });
+  });
+
+  test("a page left for another screen closes its stream", async () => {
+    const server = createServer();
+    await openLive(server);
+
+    await React.act(async () => page.root?.unmount());
+    await passTime(MINUTE_MS);
+
+    assert.deepEqual([server.open.size, server.asks], [0, 1]);
+  });
+
+  const standing = [
+    { name: "a device whose route is closed", refuse: refuse(403, "route_not_available") },
+    { name: "a device removed on the Mac", refuse: refuse(401, "not_registered") },
+    { name: "a monitor without the route", refuse: refuse(404, "not_found") },
+    { name: "a browser that hands out no readable body", refuse: () => Object.defineProperty(new Response("", { headers: { "content-type": "text/event-stream" } }), "body", { value: null }) },
+  ];
+  for (const row of standing) {
+    test(`${row.name} asks for a stream once for each page load, through hiding, showing, leaving and coming back`, async () => {
+      const server = createServer(row.refuse);
+      const Screen = await loadScreen();
+      await openLive(server, Screen);
+      const getReads = countReads("/items");
+
+      await passTime(10 * MINUTE_MS);
+      const reads = getReads();
+      await setTab("hidden");
+      await setTab("visible");
+      await React.act(async () => page.root?.unmount());
+      await openPage("#queue", Screen);
+      const line = getLine();
+      await React.act(async () => page.root?.unmount());
+      const { asks } = server;
+      await openPage("#queue", await loadScreen());
+
+      assert.deepEqual({ reads, asks, line, asksAfterLoad: server.asks }, { reads: 40, asks: 1, line: TIMER_WORDS, asksAfterLoad: 2 });
+    });
+  }
+
+  test("a stream that misses every other heartbeat is kept to the end of its life, then renewed at once, and the line never leaves its words", async () => {
+    const server = createServer();
+    await openLive(server);
+    for (let ms = 0; ms < CHANGE_STREAM.LIFE_MS; ms += 2 * CHANGE_STREAM.HEARTBEAT_MS) {
+      await passTime(2 * CHANGE_STREAM.HEARTBEAT_MS);
+      server.send(STREAM_MARK.HEARTBEAT);
+      await settle();
+    }
+    const opened = { line: getLine(), asks: server.asks };
+    const getDrawn = watchText();
+    const { held, land } = hold<void>();
+    page.stream = async (signal) => { await held; return server.answer(signal); };
+
+    server.end();
+    await settle();
+    await land();
+    await passTime(REST_MS, server);
+
+    assert.deepEqual([opened, { line: getLine(), asks: server.asks }], [{ line: OPEN_WORDS, asks: 1 }, { line: OPEN_WORDS, asks: 2 }]);
+    assert.doesNotMatch(getDrawn(), new RegExp(TIMER_WORDS));
   });
 });
