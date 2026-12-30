@@ -489,14 +489,6 @@ _copy_file_atomic() {
   return 1
 }
 
-# Make the pairs $2 the whole told record $1, so a clash that is gone leaves it.
-_put_collision_record() {
-  local _record="$1" _pairs="$2" _dir
-  _dir=$(dirname -- "${_record}")
-  # shellcheck disable=SC2310  # status returned to the caller, which branches on it
-  mkdir -p -- "${_dir}" && _copy_file_atomic "${_dir}" "$(basename -- "${_record}")" - <<<"${_pairs}"
-}
-
 # The daemon_runs status a wiki-sync exit status stands for.
 _get_sync_status() {
   case "$1" in
@@ -808,7 +800,8 @@ COLLISION_URLS=$(_collect_collision_source_urls "${RAW_DIR}")
 SKIPPED_RAWS=$(_collect_skipped_raws "${SKIP_RECORD}")
 # A non-empty collision set means several raws claim one source_url — those raws
 # are basename-matched only, so the shared url cannot mask an uncompiled twin.
-# A clash the told record does not hold is named in the log, then recorded.
+# A clash the told record does not hold is named in the log. The record then becomes this run's
+# pairs, so a clash that is gone leaves it.
 COLLISION_PAIRS=""
 if [ -n "$COLLISION_URLS" ]; then
   COLLISION_PAIRS=$(_collect_collision_pairs "${RAW_DIR}" "${COLLISION_URLS}")
@@ -819,12 +812,11 @@ if [ -f "$COLLISION_RECORD" ] && [ -r "$COLLISION_RECORD" ]; then
 fi
 if [ "$COLLISION_PAIRS" != "$TOLD_PAIRS" ]; then
   while IFS= read -r collision_line; do
-    if [ -n "$collision_line" ]; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${collision_line}" >>"$LOG_FILE"
-    fi
-  done <<<"$(_collision_warn_lines "${COLLISION_PAIRS}" "${TOLD_PAIRS}")"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${collision_line}" >>"$LOG_FILE"
+  done < <(_collision_warn_lines "${COLLISION_PAIRS}" "${TOLD_PAIRS}")
   # shellcheck disable=SC2310  # status branched on — a clash told twice must not stop the compile
-  if ! _put_collision_record "$COLLISION_RECORD" "$COLLISION_PAIRS"; then
+  if ! { mkdir -p -- "${COLLISION_RECORD%/*}" \
+    && _copy_file_atomic "${COLLISION_RECORD%/*}" "${COLLISION_RECORD##*/}" - <<<"$COLLISION_PAIRS"; }; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: the record of told collisions could not be written (${COLLISION_RECORD}) — the next run names the same collisions again" >>"$LOG_FILE"
   fi
 fi
