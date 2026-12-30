@@ -3274,7 +3274,7 @@ function buildAnalyticsDataO(overall) {
 // The server returns every result for all canonical agents in one query, so per-agent totals match exactly.
 // Results outside resultOrder (4 KPIs), such as needs_context, are not stacked → excluded from total/byResult (bar sums to 100%).
 // reconstructed = accumulated reconstructed_count (synthetic recovery rows) — splits the headline to writer-emitted (total-reconstructed).
-// Returns: total desc top-N (all when topN is omitted).
+// Returns: total desc, equal totals by agent name → top-N (all when topN is omitted).
 function buildAgentStackO(byAgentResult, resultOrder, topN) {
   const resultSet = new Set(resultOrder);
   const byAgent = new Map();
@@ -3290,7 +3290,7 @@ function buildAgentStackO(byAgentResult, resultOrder, topN) {
     byAgent.set(row.agent, entry);
   }
   return Array.from(byAgent.values())
-    .sort((a, b) => b.total - a.total)
+    .sort((a, b) => b.total - a.total || a.agent.localeCompare(b.agent))
     .slice(0, topN);
 }
 
