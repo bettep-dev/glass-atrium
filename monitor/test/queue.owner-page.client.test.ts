@@ -720,70 +720,23 @@ describe("relay refusals and redaction", () => {
     ]);
   });
 
-  // the list left the copy out: a redaction asked for since the relay read explains it, an earlier one does not
-  const asks = [
-    { name: "asked for after the relay read keeps its row", askedAt: 2_000, rows: [415] },
-    { name: "asked for before the relay read keeps none", askedAt: 500, rows: [] },
+  // unredacted and on its way, the loaded list would hold it → it ended or was redacted since the relay read, which has yet to say so
+  const { relay: redactedRelay, ...redactedCopy } = fixture.items.find((item) => item.id === 415)!;
+  const onWay = { ...redactedCopy, relay: { ...redactedRelay!, redaction: null } };
+  const pastRead = call<{ items: unknown[] }>("getKeptBeyondQ", { items: [onWay], nextCursor: null }, { items: [], nextCursor: null, readStartedAt: 2_000 }, () => true);
+  const absences = [
+    { name: "at the last place the loaded list covers keeps its row", copy: onWay, listEnd: onWay.queuePosition, rows: [415] },
+    { name: "past the end of the loaded list has none", copy: onWay, listEnd: onWay.queuePosition - 1, rows: [] },
+    { name: "past the relay read's end too, where no read corrects it, has none", copy: pastRead.items[0], listEnd: Infinity, rows: [] },
+    { name: "has none before the list was read", copy: onWay, listEnd: -Infinity, rows: [] },
   ];
-  for (const ask of asks) {
-    test(`a relay on its way that the open list no longer holds, its redaction ${ask.name}`, () => {
-      const { relay, ...copy } = fixture.items.find((item) => item.id === 415)!;
-      const read = { items: [{ ...copy, relay: { ...relay!, redaction: null }, readStartedAt: 1_000 }], nextCursor: null, refusals: [] };
-      const reads = { done: { items: [], nextCursor: null }, relays: read, redactAskedAt: new Map([[415, ask.askedAt]]) };
+  for (const absence of absences) {
+    test(`a relay the relay read shows on its way and the open list does not hold: ${absence.name}`, () => {
+      const reads = { done: { items: [], nextCursor: null }, relays: { items: [absence.copy], nextCursor: null, refusals: [] }, listEnd: absence.listEnd };
       const groups = call<Array<{ rows: Array<{ id: number }> }>>("getListGroupsQ", [], reads, { profile: "" }, []);
-      assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), ask.rows);
+      assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), absence.rows);
     });
   }
-
-  // layout §2 → Foot: the open list leaves a redacted copy out and the relay read brings it back → the two land together or the row drops for a render
-  test("a redaction's re-read lands the list and both Done reads at once: a relay on its way keeps its row and its sheet while the relay read is late", async () => {
-    const redacted = fixture.items.find((item) => item.id === 415)!;
-    const kept = { ...redacted, relay: { ...redacted.relay!, redaction: null } };
-    let isRedacted = false;
-    let releaseRelays: () => void = () => undefined;
-    const relaysLate = new Promise<void>((resolve) => { releaseRelays = resolve; });
-    const answer = (body: unknown) => ({ status: 200, json: async () => body });
-    const stateful = createStatefulReact();
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      React: stateful.react, URLSearchParams, window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
-      fetch: async (url: string) => {
-        const isAfter = isRedacted;
-        if (url.includes("kind=relay")) {
-          if (isAfter) await relaysLate;
-          return answer({ items: [isAfter ? redacted : kept], nextCursor: null, refusals: [] });
-        }
-        if (url.includes("kind=item")) return answer({ items: [], nextCursor: null, refusals: [] });
-        return answer({ items: isAfter ? [] : [kept], nextCursor: null });
-      },
-    })) as ScreenModule;
-    type Reread = (options?: unknown) => Promise<unknown>;
-    type Thread = { thread: unknown; read: Reread; reread: Reread };
-    const run = () => {
-      stateful.resetCursor();
-      const [list, setList] = (stateful.react.useState as (initial: unknown) => [{ data: { items: unknown[] } | null }, unknown])({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
-      const readList = (module.useListReadQ as (list: unknown, setList: unknown) => Reread)(list, setList);
-      const useThread = module.useThreadQ as (scope: unknown) => Thread;
-      return { list, readList, done: useThread({ selectedIds: [], kind: "item" }), relays: useThread({ selectedIds: [], kind: "relay" }) };
-    };
-    const held = { item: kept, copies: [kept] };
-    const getShown = () => {
-      const { list, done, relays } = run();
-      const groups = call<Array<{ rows: Array<{ id: number; copies: Array<{ relay: { redaction: unknown } }> }> }>>("getListGroupsQ", getPlain(list.data?.items ?? []), getPlain({ done: done.thread, relays: relays.thread }), { profile: "" }, []);
-      const row = groups.flatMap((group) => group.rows).find((one) => one.id === 415);
-      return [call<{ kind: string }>("getSheetStateQ", groups, "415", held).kind, row?.copies.some((copy) => copy.relay.redaction !== null) ?? null];
-    };
-    const seeded = run();
-    await Promise.all([seeded.readList(), seeded.done.read(), seeded.relays.read()]);
-    const before = getShown();
-    isRedacted = true;
-    const reads = run();
-    const reread = (module.getListsRereadQ as (readList: Reread, rereadDone: Reread, rereadRelays: Reread) => Promise<unknown>)(reads.readList, reads.done.reread, reads.relays.reread);
-    await new Promise((resolve) => setImmediate(resolve));
-    const whileLate = getShown();
-    releaseRelays();
-    await reread;
-    assert.deepEqual([before, whileLate, getShown()], [["item", false], ["item", false], ["item", true]]);
-  });
 });
 
 describe("screen", () => {
@@ -1588,13 +1541,13 @@ describe("relays in the Done part", () => {
   const sends = [
     { name: "a send with a copy on its way is drawn in the open part alone", open: onWay.filter((copy) => copy.id === 413), relayItems: kept(onWay), expected: [[false, "forwarded"], [true, "received"]] },
     { name: "an ended send the open read still holds stays in the open part", open: relays.items.filter((copy) => copy.id === 412), relayItems: kept(relays.items), expected: [[false, "forwarded"], [true, "received"]] },
-    { name: "a send on its way that the open read leaves out has no row", open: [], relayItems: kept(onWay), expected: [[true, "received"]] },
+    { name: "a send the relay read shows on its way and the open read no longer holds stays in the open part alone", open: [], relayItems: kept(onWay), expected: [[false, "forwarded"], [true, "received"]] },
     { name: "a redacted send on its way, which the open list leaves out, is drawn under In delivery from the relay read", open: [], relayItems: relays.items, expected: [[false, "redacted"], [true, "forwarded"], [true, "received"]] },
   ];
   const sendNames = new Map(relays.items.map((copy) => [copy.sendId, copy.id >= 415 ? "redacted" : copy.id >= 412 ? "forwarded" : "received"]));
   for (const row of sends) {
     test(`one send, one row: ${row.name}`, () => {
-      const drawn = getGroups(row.open, { done: thread(), relays: relayRead({ items: row.relayItems, refusals: [] }) })
+      const drawn = getGroups(row.open, { done: thread(), relays: relayRead({ items: row.relayItems, refusals: [] }), listEnd: Infinity })
         .flatMap((group) => group.rows.map((entry) => [group.isDone === true, sendNames.get(entry.item!.sendId)]));
       assert.deepEqual(drawn, row.expected);
     });

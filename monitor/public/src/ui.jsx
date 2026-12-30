@@ -2404,6 +2404,11 @@ function formatKstDate(iso) {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** A time on the day of `dayIso` → "HH:mm"; on another day → `formatOtherDay`'s form of it. */
+function formatKstTimeOnDay(iso, dayIso, formatOtherDay) {
+  return formatKstDate(iso) === formatKstDate(dayIso) ? formatKstTime(iso) : formatOtherDay(iso);
+}
+
 // UTC ISO → "YYYY-MM-DD HH:mm:ss <tz abbreviation>" — for hover/title detail
 function formatKstFull(iso) {
   const p = kstParts(iso);
@@ -2797,6 +2802,7 @@ function isOwnPath(input, location) {
   return new URL(input, location.origin).origin === location.origin;
 }
 
+/** An owner route refused the request for its page session; the body stays readable for the caller. */
 async function isSessionRefusal(response) {
   try {
     return (await response.clone().json())?.error === OWNER_PAGE.SESSION_ERROR;
@@ -3729,11 +3735,11 @@ window.UI = {
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
-  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
+  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal,
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstTimeOnDay, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,
@@ -3759,11 +3765,11 @@ export {
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
-  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
+  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal,
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstTimeOnDay, formatKstFull, DAY_MS, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,

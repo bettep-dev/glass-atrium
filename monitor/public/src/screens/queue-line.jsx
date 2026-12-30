@@ -1,8 +1,8 @@
 // The machine's waiting line above the Queue desk: who runs in a heavy slot or under a lock, then who waits, in the server's order.
 // queue.jsx draws the part and reads it on its own tick; nobody there → nothing drawn.
 import {
-  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, TONE_GLYPH, formatKstDate,
-  formatKstDateTime, formatKstFull, formatKstTime, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
+  Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, TONE_GLYPH, formatKstDateTime,
+  formatKstFull, formatKstTimeOnDay, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
 } from "../ui.js";
 
 const {
@@ -70,37 +70,43 @@ async function getLineOrThrowQL() {
 	const line = await response.json();
 	// another shape → a failed read, never an empty line
 	if (!Array.isArray(line?.holders) || !Array.isArray(line.waiting)) throw new Error(`HTTP ${response.status} without holders and waiting calls`);
+	if (!line.holders.every((holder) => Object.hasOwn(HOLDER_QL, holder.state))) throw new Error(`HTTP ${response.status} with an unknown holder state`);
 	return line;
 }
 
 /**
- * The latest read decides: failed → the failure alone, since counts of a line that moves on would mislead · somebody there → one folded line,
- * which also stays while a press's answer shows: the refused call may have been the last one there.
+ * The latest read decides: failed → the failure alone, since counts of a line that moves on would mislead; the fold stays mounted unseen → a list
+ * the owner opened is open again with the next good read · somebody there → one folded line, which also stays while a press's answer shows: the
+ * refused call may have been the last one there.
  * @param line - what useWaitingLine returns
  * @param getAge - the desk rows' own wording of a time's age, so a wait reads as they do
  */
 function WaitingLine({ line: { region, read, notice, raise }, getAge }) {
-	if (region.error !== null) {
-		return (
-			<div className="card queue-line">
-				<RegionUnavailable source={LINE_QL.SOURCE} error={region.error} isBusy={region.busy} onRetry={read} />
-			</div>
-		);
-	}
+	const isFailed = region.error !== null;
 	const { holders = [], waiting = [] } = region.data ?? {};
-	const isNoticeShown = notice !== null && Date.now() - notice.at < LINE_QL.NOTICE_MS;
-	if (holders.length + waiting.length === 0 && !isNoticeShown) return null;
+	const shownNotice = notice !== null && Date.now() - notice.at < LINE_QL.NOTICE_MS ? notice : null;
+	const hasFold = holders.length + waiting.length > 0 || shownNotice !== null;
+	if (!isFailed && !hasFold) return null;
+	return (
+		<div className="queue-line">
+			{isFailed && <div className="card"><RegionUnavailable source={LINE_QL.SOURCE} error={region.error} isBusy={region.busy} onRetry={read} /></div>}
+			{hasFold && <div hidden={isFailed}><LineFoldQL holders={holders} waiting={waiting} notice={shownNotice} getAge={getAge} onRaise={raise} /></div>}
+		</div>
+	);
+}
+
+function LineFoldQL({ holders, waiting, notice, getAge, onRaise }) {
 	// a damaged record blocks its place until a person looks → the shared fold opens itself on warn
 	const tone = holders.some((holder) => holder.state === "damaged") ? "warn" : undefined;
 	return (
-		<Disclosure className="queue-line" title={getCountsQL(holders.length, waiting.length)} tone={tone}>
+		<Disclosure title={getCountsQL(holders.length, waiting.length)} tone={tone}>
 			<div className="queue-line-body">
 				<ol className="queue-line-list" role="list" tabIndex={0} aria-label="Running, then waiting in the order they start">
 					{holders.map((holder, index) => <HolderRowQL key={`holder-${index}`} holder={holder} />)}
-					{waiting.map((entry, index) => <LineRowQL key={getCallKeyQL(waiting, index)} entry={entry} when={`waiting ${getAge(entry.since)}`} place={entry.place} onRaise={raise} />)}
+					{waiting.map((entry, index) => <LineRowQL key={getCallKeyQL(waiting, index)} entry={entry} when={`waiting ${getAge(entry.since)}`} place={entry.place} onRaise={onRaise} />)}
 				</ol>
 				<p role="status" className="queue-line-note">
-					{isNoticeShown && <><span aria-hidden="true" className={`text-${notice.tone}`}>{`${TONE_GLYPH[notice.tone]} `}</span>{notice.text}</>}
+					{notice !== null && <><span aria-hidden="true" className={`text-${notice.tone}`}>{`${TONE_GLYPH[notice.tone]} `}</span>{notice.text}</>}
 				</p>
 			</div>
 		</Disclosure>
@@ -166,8 +172,7 @@ function RaiseButtonQL({ entry, onRaise }) {
 }
 
 function getSinceQL(since) {
-	const isToday = formatKstDate(since) === formatKstDate(new Date().toISOString());
-	return isToday ? formatKstTime(since) : formatKstDateTime(since);
+	return formatKstTimeOnDay(since, new Date().toISOString(), formatKstDateTime);
 }
 
 export { WaitingLine, useWaitingLine };

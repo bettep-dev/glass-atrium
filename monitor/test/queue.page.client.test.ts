@@ -198,6 +198,9 @@ async function press(name: string | RegExp): Promise<void> {
   await settle();
 }
 
+const isDrawn = (node: Element) => node.closest("[hidden]") === null;
+const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
+
 // the numbers of the listed reports (buildReports)
 const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
 
@@ -399,25 +402,27 @@ describe("a relay to three sessions, received by some of them", () => {
 
   type Ends = Parameters<typeof getRelayRowFixture>[0];
   const isListRead = (url: URL) => getPath(url) === "/items";
-  const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
   const checks: Array<{ name: string; from: Ends; to: Ends; isLate: (url: URL) => boolean }> = [
     { name: "its first session has received it, the list read landing first", from: [], to: ["received"], isLate: isRelayRead },
     { name: "its first session has received it, the relay read landing first", from: [], to: ["received"], isLate: isListRead },
     { name: "its last two sessions have received it, the relay read landing first", from: ["received"], to: ["received", "received", "received"], isLate: isListRead },
+    { name: "its last two sessions have received it, the list read landing first", from: ["received"], to: ["received", "received", "received"], isLate: isRelayRead },
   ];
   for (const check of checks) {
-    test(`its open sheet stays and names all three throughout a check that finds ${check.name}`, async () => {
+    test(`its row and its open sheet stay and the sheet names all three throughout a check that finds ${check.name}`, async () => {
+      const getShown = () => ({ rows: getControls(RELAY).length, to: getRecipients() });
       page.fixture = getRelayRowFixture(check.from);
       await openPage(`#queue?item=${firstId}`);
       const getDrawn = watchText();
       page.fixture = getRelayRowFixture(check.to);
       const land = holdReads(check.isLate);
       await checkPage();
-      const whileLate = getRecipients();
+      const whileLate = getShown();
 
       await land();
 
-      assert.deepEqual({ whileLate, landed: getRecipients() }, { whileLate: ALL_THREE, landed: ALL_THREE });
+      const whole = { rows: 1, to: ALL_THREE };
+      assert.deepEqual({ whileLate, landed: getShown() }, { whileLate: whole, landed: whole });
       assert.doesNotMatch(getDrawn(), /This relay left the list|to 2 sessions/);
     });
   }
@@ -472,7 +477,29 @@ describe("a relay to three sessions, received by some of them", () => {
       assert.equal(document.activeElement, focused);
       assert.equal(getControl(RELAY).getAttribute("aria-selected"), "true");
     });
+
+    test(`with its sheet closed again it stays the list's current row when ${move.name}`, async () => {
+      page.fixture = getRelayRowFixture();
+      const change = await move.open();
+      await React.act(async () => getControls(/^Back to/).find((one) => one.title.includes("Esc"))!.click());
+
+      await change();
+
+      assert.equal(getControl(RELAY).getAttribute("aria-selected"), "true");
+    });
   }
+
+  test("its open sheet says that it left the list once the list no longer holds it and the relay page does not reach it", async () => {
+    page.fixture = getRelayRowFixture();
+    page.read = getReadShort;
+    await openPage();
+    await press(RELAY);
+    page.fixture = getRelayRowFixture(["received", "received", "received"]);
+
+    await checkPage();
+
+    assert.match(document.body.textContent!, /This relay left the list\./);
+  });
 
   test("a reload opens its sheet again when the relay page read then does not reach it", async () => {
     page.fixture = getRelayRowFixture();
@@ -1139,8 +1166,8 @@ describe("the machine's waiting line above the desk", () => {
   const LINE_WORDS = /this machine|the waiting line/;
   const BUSY_WORDS = "1 running · 3 waiting for this machine";
   const [running] = BUSY_LINE.holders;
-  const getFold = () => getControls(/ this machine$/)[0];
-  const getRows = () => Array.from(document.querySelectorAll('ol[aria-label^="Running"] > li')).map((row) => row.textContent);
+  const getFold = () => getControls(/ this machine$/).find(isDrawn);
+  const getRows = () => Array.from(document.querySelectorAll('ol[aria-label^="Running"] > li')).filter(isDrawn).map((row) => row.textContent);
   const isShown = (text: string) => document.body.textContent?.includes(text) === true;
 
   async function openLine(line: QueueFixture["line"]): Promise<void> {
@@ -1201,6 +1228,7 @@ describe("the machine's waiting line above the desk", () => {
   const failures = [
     { name: "the server's error", read: () => answer({ error: "queue_environment_failure" }, 500) },
     { name: "an answer of another shape", read: () => ({}) },
+    { name: "a holder in a state the page has no words for", read: () => ({ ...BUSY_LINE, holders: [{ ...running!, state: "paused" }] }) },
     { name: "no answer at all", read: () => { throw new TypeError("Failed to fetch"); } },
   ];
   for (const failure of failures) {
@@ -1217,6 +1245,21 @@ describe("the machine's waiting line above the desk", () => {
       assert.equal(getFold()?.textContent, BUSY_WORDS);
     });
   }
+
+  test("a list the owner opened gives way to a failed read and is open again with the next good one", async () => {
+    await openLine(BUSY_LINE);
+    await press(BUSY_WORDS);
+    const opened = getRows();
+    page.read = (url) => (getPath(url) === "/line" ? answer({ error: "queue_environment_failure" }, 500) : getRead(url));
+    await checkPage();
+    const whileFailed = getRows();
+    page.read = getRead;
+
+    await checkPage();
+
+    assert.equal(opened.length, 4);
+    assert.deepEqual({ whileFailed, after: getRows() }, { whileFailed: [], after: opened });
+  });
 
   test("each check brings the line as it stands then", async () => {
     await openLine(BUSY_LINE);
@@ -1359,7 +1402,24 @@ describe("the machine's waiting line above the desk", () => {
   });
 });
 
+test("on a device whose clock runs five seconds behind the monitor's, a report just posted and a call that just began to wait read as now", async () => {
+  const at = new Date(FIXTURE_NOW).toISOString();
+  page.now = new Date(FIXTURE_NOW - 5_000).toISOString();
+  Object.assign(page.fixture, {
+    items: buildReports(1).map((item) => ({ ...item, askedAt: at })),
+    line: { holders: [], waiting: [{ lock: "heavy", place: 1, project: "quartz", since: at }] },
+  });
+  await openPage();
+  await press(/ this machine$/);
+  const row = getControl("Report 1.");
+
+  assert.match(row.textContent!, /now/);
+  assert.match(getName(row), /, posted 0s ago$/);
+  assert.match(document.body.textContent!, /quartz · heavy command · waiting now · place 1/);
+});
+
 describe("how the page hears of a change", () => {
+  const RELAY = /Relay from .* to meadow/;
   const OPEN_WORDS = "Shows changes at once";
   const TIMER_WORDS = "Checks every 15s";
   // the read an opened stream causes, and the rest behind it
@@ -1516,33 +1576,68 @@ describe("how the page hears of a change", () => {
     assert.equal(isListed(2), true);
   });
 
-  test("a relay being redacted keeps its row and its open sheet when the change is read before the act is answered and the relay read is late", async () => {
-    const RELAY = /Relay from .* to meadow/;
-    const server = createServer();
-    page.fixture = getRelayRowFixture();
-    await openLive(server);
-    await press(RELAY);
-    const getShown = () => ({ rows: getControls(RELAY).length, isRedacted: document.body.textContent!.includes("Text redacted") });
-    const posted = hold<Response>();
-    let landRelays = async (): Promise<void> => undefined;
-    page.reply = () => {
-      page.fixture = getRedactedFixture();
-      landRelays = holdReads((url) => url.searchParams.get("kind") === "relay");
-      server.send(STREAM_MARK.CHANGE);
-      return posted.held;
-    };
-    const getDrawn = watchText();
-
+  async function redact(): Promise<void> {
     await press("Redact text");
     // the dialog's own button stands after the one that opened it
     await React.act(async () => getControls(/^Redact text$/).at(-1)!.click());
-    await passTime(1_000, server);
-    const whileLate = getShown();
-    await posted.land(answer({ ok: true }));
-    await landRelays();
+    await settle();
+  }
 
-    assert.deepEqual([whileLate, getShown()], [{ rows: 1, isRedacted: false }, { rows: 1, isRedacted: true }]);
-    assert.doesNotMatch(getDrawn(), /This relay left the list/);
+  // the relay read of a check started between the ask and its answer; each hands back what brings the relays as they stand
+  const relayReads = [
+    { name: "is late", start: () => holdReads(isRelayRead) },
+    {
+      name: "still shows the copy as it was",
+      start: () => {
+        const { relays } = getRelayRowFixture();
+        page.read = (url) => (isRelayRead(url) ? { ...relays, nextCursor: null } : getRead(url));
+        return async () => { page.read = getRead; };
+      },
+    },
+  ];
+  for (const relayRead of relayReads) {
+    test(`a relay being redacted keeps its row and its open sheet when the change is read before the act is answered and the relay read ${relayRead.name}`, async () => {
+      const server = createServer();
+      page.fixture = getRelayRowFixture();
+      await openLive(server);
+      await press(RELAY);
+      const getShown = () => ({ rows: getControls(RELAY).length, isRedacted: document.body.textContent!.includes("Text redacted") });
+      const posted = hold<Response>();
+      let landRelays = async (): Promise<void> => undefined;
+      page.reply = () => {
+        page.fixture = getRedactedFixture();
+        landRelays = relayRead.start();
+        server.send(STREAM_MARK.CHANGE);
+        return posted.held;
+      };
+      const getDrawn = watchText();
+
+      await redact();
+      await passTime(1_000, server);
+      const whileAsked = getShown();
+      await posted.land(answer({ ok: true }));
+      await landRelays();
+      await checkPage();
+
+      assert.deepEqual([whileAsked, getShown()], [{ rows: 1, isRedacted: false }, { rows: 1, isRedacted: true }]);
+      assert.doesNotMatch(getDrawn(), /This relay left the list/);
+    });
+  }
+
+  test("with the relay read never answered, a redaction still brings the open list, its relay keeps its row, and the sheet takes the focus back", async () => {
+    page.fixture = getRelayRowFixture();
+    await openPage();
+    await press(RELAY);
+    page.reply = () => {
+      page.fixture = getRedactedFixture();
+      addReport(1);
+      page.read = (url) => (isRelayRead(url) ? neverAnswer() : getRead(url));
+      return answer({ ok: true });
+    };
+
+    await redact();
+
+    assert.deepEqual({ isNewsListed: isListed(1), rows: getControls(RELAY).length, focused: document.activeElement?.id }, { isNewsListed: true, rows: 1, focused: "queue-sheet-title" });
   });
 
   const unanswered = [
