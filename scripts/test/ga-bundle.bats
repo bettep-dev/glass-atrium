@@ -42,9 +42,10 @@ get_state() {
 }
 
 # run_bundle STATUS ARGUMENT... — runs the command in FROM, the repository's top by default, with the variables of CALLER;
-# fails on another status or a changed state.
+# fails on another status or a changed state. The call is printed first: bats shows it above whatever check fails next.
 run_bundle() {
   local before
+  printf 'ga-bundle.sh%s\n' "$(printf ' %q' "${@:2}")"
   before="$(get_state)"
   run --separate-stderr env "${CALLER[@]}" bash -c 'cd -- "$1" && bash "${@:2}"' _ "${FROM:-${REPO}}" \
     "${BATS_TEST_DIRNAME}/../ga-bundle.sh" "${@:2}"
@@ -101,6 +102,34 @@ has_lines() {
     'a + d: joins, settled in notes.md' 'c + d: conflicts in code.txt'
   has_lines 'proposed set' main a c
   has_lines 'to make anew' made.json
+}
+
+@test "a look and a join end with the changed files, the tests among them and the suites the setting names, none run" {
+  # either suite, run from any folder, leaves this file
+  local mark="${BATS_TEST_TMPDIR}/ran"
+  mkdir "${REPO}"/{lib,test}
+  put_commit test/gone.sh '1' test/run.sh '1' code.txt 'old'
+  add_branch a main latest-ß.txt 'a' lib/FooTest.kt 'a' code.txt 'a'
+  git -C "${REPO}" switch -q -c b
+  git -C "${REPO}" rm -q test/gone.sh
+  put_commit test/run.sh 'b'
+  git -C "${REPO}" switch -q main
+  add_branch late main code.txt 'late' test/late.sh 'late'
+  add_branch refused main bad.txt 'x' test/refused.sh 'x'
+  run_bundle 0 look main a b late
+  has_lines 'changed files' code.txt latest-ß.txt lib/FooTest.kt test/gone.sh test/run.sh
+  has_lines 'tests among them' lib/FooTest.kt test/run.sh
+  has_lines 'suites to run' 'none is named in .ga-bundle'
+  put_commit .ga-bundle "suite test/all.sh\nsuite touch ${mark}" test/all.sh "touch ${mark}" code.txt 'target'
+  run_bundle 0 look main late
+  has_lines 'changed files' none
+  has_lines 'tests among them' none
+  has_lines 'suites to run' test/all.sh "touch ${mark}"
+  run_bundle 0 join "${NEW}" bundle main refused b
+  has_lines 'changed files' test/gone.sh test/run.sh
+  has_lines 'tests among them' test/run.sh
+  has_lines 'suites to run' test/all.sh "touch ${mark}"
+  [[ ! -e "${mark}" ]]
 }
 
 @test "a look gives the same answer from every folder of a repository and from its bare clone" {
@@ -246,18 +275,32 @@ has_lines() {
     && [[ "$(git -C "${NEW}" rev-parse bundle)" == "$(git -C "${REPO}" rev-parse main)" ]]
 }
 
-@test "a refused merge that leaves a changed file behind ends the join, and the worktree is named" {
-  printf '#!/bin/sh\necho changed >code.txt\nexit 1\n' >"${REPO}/.git/hooks/pre-merge-commit"
+@test "a refused merge that leaves a changed file behind ends the join with the branch, the reason and what to do" {
+  printf '#!/bin/sh\n[ ! -e new.txt ] || { echo changed >code.txt; echo no new file; exit 1; }\n' >"${REPO}/.git/hooks/pre-merge-commit"
+  add_branch fits main one.txt '1'
   add_branch a main new.txt 'a'
-  run_bundle 70 join "${NEW}" bundle main a
-  [[ "${stderr}" == *"a refused merge cannot be taken back in ${NEW}"* ]]
+  run_bundle 70 join "${NEW}" bundle main fits a
+  [[ "${stderr}" == *'the merge of a was refused and cannot be taken back (git said: no new file'*'leave a out'* ]] \
+    && [[ "${stderr}" == *"git status"*"take away the worktree ${NEW} (git worktree remove)"*'the branch bundle' ]] \
+    || { echo "${stderr}"; return 1; }
+  # what the message says to do makes room for the next call
+  git -C "${NEW}" restore code.txt
+  git -C "${REPO}" worktree remove "${NEW}"
+  git -C "${REPO}" branch -q -D bundle
+  run_bundle 0 join "${NEW}" bundle main fits
 }
 
 @test "a join called from a git hook leaves the hook's own worktree and index as they are" {
-  local CALLER=(GIT_DIR="${REPO}/.git" GIT_WORK_TREE="${REPO}" GIT_INDEX_FILE="${REPO}/.git/index")
+  local name CALLER=()
+  for name in $(git rev-parse --local-env-vars); do CALLER+=("${name}=${BATS_TEST_TMPDIR}/elsewhere"); done
+  CALLER+=(GIT_DIR="${REPO}/.git" GIT_WORK_TREE="${REPO}" GIT_INDEX_FILE="${REPO}/.git/index")
+  # settings for one run hold in the join as well
+  CALLER+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=runner)
+  CALLER+=(GIT_CONFIG_PARAMETERS="'user.email=runner@example.invalid'")
   add_branch a main new.txt 'a'
   run_bundle 0 join "${NEW}" bundle main a
-  [[ "$(git -C "${NEW}" log -1 --format=%s)" == 'Merge a into bundle' && -e "${NEW}/new.txt" ]]
+  [[ "$(git -C "${NEW}" log -1 --format='%s, %an %ae')" == 'Merge a into bundle, runner runner@example.invalid' ]] \
+    && [[ -e "${NEW}/new.txt" ]]
 }
 
 @test "a join takes the branches that only a refused one kept out" {

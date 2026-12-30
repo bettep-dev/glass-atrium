@@ -42,8 +42,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   runs keeps running, and a later press on another call goes before it.
 - `scripts/ga-bundle.sh look <target> <branch>...` shows which finished branches
   join a target and each other without a conflict and proposes the set that
-  fits; `join` merges that set in a new worktree on a new branch. A project
-  names in `.ga-bundle` the files whose conflicts it may settle.
+  fits; `join` merges that set in a new worktree on a new branch. Both end with
+  what has to be checked: the changed files, the tests among them and the suites
+  the project names. A project names those suites in `.ga-bundle`, and the files
+  whose conflicts the command may settle.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with

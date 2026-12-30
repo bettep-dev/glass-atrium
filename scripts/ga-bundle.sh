@@ -8,16 +8,16 @@ IFS=$'\n\t'
 
 readonly SETTING=.ga-bundle
 readonly EXIT_NONE=1 EXIT_USAGE=64 EXIT_NO_ANSWER=69 EXIT_STUCK=70 EXIT_REFUSED=77
+# a path with the word test, tests, spec or specs in it, FooTest.kt too, latest.txt not
+readonly TEST_PATH='((^|[^[:alpha:]])(tests?|specs?)|Tests?|Specs?)([^[:lower:]]|$)'
 
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/path-guard.sh"
-# a caller inside a git hook names its own repository and index in these
-unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 
 # Number 0 is the target, the others are the branches in the given order; ALL and TAKEN list numbers, a line each.
 NAMES=() SHAS=() BASES=() REASONS=() ALL="" TAKEN=""
-# The files the setting names, a line each.
-BOTH_SIDES="" MADE_ANEW=""
+# The files and the suites the setting names, a line each.
+BOTH_SIDES="" MADE_ANEW="" SUITES=""
 FOLDER="" BUNDLE="" SCRATCH="" MESSAGE='Merge {branch} into {new-branch}'
 
 usage() {
@@ -38,6 +38,10 @@ A conflict keeps its branch out, except in a file that ${SETTING} in the target'
   made-anew <file>    the side of the bundle so far is kept, and the file is to be made anew after the join
 Where one side deletes such a file, or the project's .gitattributes gives it a merge of its own, git may still conflict.
 
+Both forms end with what has to be checked on the joined set, and run none of it: the changed files, the tests among
+them (test, tests, spec or specs is a word of the path), and the suites that the same setting names, one per line:
+  suite <text>        a suite to run on every bundle, by its file or its call
+
 Exit status: 0 done, each branch left out is named · ${EXIT_NONE} join: no branch was joined · ${EXIT_USAGE} usage ·
 ${EXIT_NO_ANSWER} a branch, the setting or git gives no answer · ${EXIT_STUCK} the new worktree stands as git left it ·
 ${EXIT_REFUSED} the folder exists already, or a branch stands in the place of the new one.
@@ -52,11 +56,18 @@ end() {
 
 fail_unanswered() { end "${EXIT_NO_ANSWER}" "$1"; }
 
+# Ends a join whose new worktree stays: $1 says why, $2 what to do before it is taken away.
+fail_stuck() {
+  local remedy="take away the worktree ${FOLDER} (git worktree remove) and, if it is there, the branch ${BUNDLE}"
+  end "${EXIT_STUCK}" "$1: before the next call ${2:-}${remedy}"
+}
+
 cleanup() {
   if ga_guard_path "${SCRATCH}"; then rm -rf -- "${SCRATCH:?}"; fi
 }
 
 main() {
+  clear_caller_repository
   case "${1:-}" in
     look) shift ;;
     join)
@@ -75,6 +86,16 @@ main() {
   run_form "$@"
 }
 
+# Only the folder of the call decides the repository: a git hook hands its own on in the variables git names here. The
+# two that carry settings for one run stay, because a runner can name a safe directory in them.
+clear_caller_repository() {
+  local names name
+  names="$(git rev-parse --local-env-vars)" || fail_unanswered "git does not name its own variables"
+  for name in ${names}; do
+    [[ "${name}" == GIT_CONFIG_PARAMETERS || "${name}" == GIT_CONFIG_COUNT ]] || unset -v "${name}"
+  done
+}
+
 # Looks at target $1 and the branches behind it, and joins them where a folder is given.
 run_form() {
   (($# > 1)) || end "${EXIT_USAGE}" "a target and at least one branch are needed (see --help)"
@@ -87,6 +108,7 @@ run_form() {
   build_set commit_scratch
   print_set "proposed set"
   [[ -z "${FOLDER}" ]] || join_set
+  print_checks
 }
 
 require_free_place() {
@@ -134,6 +156,7 @@ load_setting() {
     case "${kind}" in
       both-sides) BOTH_SIDES+="${file}"$'\n' ;;
       made-anew) MADE_ANEW+="${file}"$'\n' ;;
+      suite) SUITES+="${file}"$'\n' ;;
       *) fail_unanswered "cannot read line ${line} of ${SETTING} in ${NAMES[0]}" ;;
     esac
   done <"${SCRATCH}/setting"
@@ -158,7 +181,7 @@ write_attributes() {
   {
     [[ ! -r "${own}" ]] || cat -- "${own}"
     LC_ALL=C sed "${escape[@]}" -e 's|..*|"/&" merge=union|' <<<$'\n'"${BOTH_SIDES}"
-    LC_ALL=C sed "${escape[@]}" -e 's|..*|"/&" merge=ga-bundle-target|' <<<"${MADE_ANEW}"
+    LC_ALL=C sed "${escape[@]}" -e 's|..*|"/&" merge=ga-bundle-so-far|' <<<"${MADE_ANEW}"
   } >"${SCRATCH}/attributes"
 }
 
@@ -199,7 +222,7 @@ judge() {
   merge_trees "$1" "$2"
   if [[ -n "${STOP}" && -e "${SCRATCH}/attributes" ]]; then
     SETTLED="${FILES}"
-    OPTIONS+=(-c "core.attributesFile=${SCRATCH}/attributes" -c merge.ga-bundle-target.driver=true)
+    OPTIONS+=(-c "core.attributesFile=${SCRATCH}/attributes" -c merge.ga-bundle-so-far.driver=true)
     merge_trees "$1" "$2"
   fi
   [[ -n "${STOP}" ]] || find_lost_line "$1" "$2"
@@ -267,7 +290,7 @@ commit_scratch() {
 
 # Prints the target with the branches taken under title $1, then those left out and the files to make anew.
 print_set() {
-  local index holder reason file
+  local index holder reason
   printf '%s\n' "$1"
   for index in ${TAKEN}; do printf '  %s\n' "${NAMES[index]}"; done
   printf 'left out\n'
@@ -281,23 +304,27 @@ print_set() {
     done
     printf '  %s: %s\n' "${NAMES[index]}" "${reason}"
   done
-  printf 'to make anew after the join\n'
-  [[ -n "${MADE_ANEW}" ]] || printf '  none is named in %s\n' "${SETTING}"
-  for file in ${MADE_ANEW}; do printf '  %s\n' "${file}"; done
+  print_list "to make anew after the join" "${MADE_ANEW}" "none is named in ${SETTING}"
+}
+
+# Prints the lines of $2 under title $1, or $3 where there are none.
+print_list() {
+  local line
+  printf '%s\n' "$1"
+  for line in ${2:-$3}; do printf '  %s\n' "${line}"; done
 }
 
 join_set() {
-  local stands="git ended with an error, and what it made stands: before the next call take away the worktree ${FOLDER}"
-  stands+=" (git worktree remove) and, if it is there, the branch ${BUNDLE}"
+  local stands="git ended with an error, and what it made stands"
   [[ "${TAKEN}" != $'0\n' ]] || end "${EXIT_NONE}" "no branch fits, nothing was made"
   # detached first: a worktree git cannot make would leave its new branch behind
   if ! git worktree add --quiet --detach -- "${FOLDER}" "${SHAS[0]}"; then
     # the error of the project's post-checkout hook is git's own, with the worktree made
-    [[ ! -e "${FOLDER}" ]] || end "${EXIT_STUCK}" "${stands}"
+    [[ ! -e "${FOLDER}" ]] || fail_stuck "${stands}"
     fail_unanswered "git cannot make ${FOLDER}"
   fi
   CDPATH="" cd -- "${FOLDER}"
-  git switch --quiet --no-track -c "${BUNDLE}" || end "${EXIT_STUCK}" "${stands}"
+  git switch --quiet --no-track -c "${BUNDLE}" || fail_stuck "${stands}"
   build_set merge_branch
   print_set "joined in ${PWD} on ${BUNDLE}"
   [[ "${TAKEN}" != $'0\n' ]] || exit "${EXIT_NONE}"
@@ -309,12 +336,28 @@ merge_branch() {
   message=${message//\{new-branch\}/"${BUNDLE}"}
   message=${message//\{branch\}/"${NAMES[$1]}"}
   if ! said="$(git "${OPTIONS[@]}" merge --no-ff -m "${message}" "${SHAS[$1]}" 2>&1)"; then
-    STOP="the merge was refused: ${said//$'\n'/; }"
+    said="${said//$'\n'/; }"
+    STOP="the merge was refused: ${said}"
     ! git rev-parse --verify --quiet MERGE_HEAD >/dev/null || git merge --abort || true
     state="$(git rev-parse HEAD && git status --porcelain --untracked-files=no)" || state=""
-    [[ "${state}" == "${TIP}" ]] || end "${EXIT_STUCK}" "a refused merge cannot be taken back in ${FOLDER}"
+    [[ "${state}" == "${TIP}" ]] \
+      || fail_stuck "the merge of ${NAMES[$1]} was refused and cannot be taken back (git said: ${said})" \
+        "settle the reason or leave ${NAMES[$1]} out, undo the changes git status shows in the worktree, and "
   fi
   TIP="$(git rev-parse HEAD)"
+}
+
+# Prints what has to be checked on TIP, the set as joined.
+print_checks() {
+  local -a list=(git -c core.quotePath=false diff-tree -r --name-only)
+  local files tests
+  files="$("${list[@]}" "${SHAS[0]}" "${TIP}")" || fail_unanswered "git does not list the changed files"
+  # a deleted test leaves nothing to run
+  tests="$("${list[@]}" --diff-filter=d "${SHAS[0]}" "${TIP}")" || fail_unanswered "git does not list the changed files"
+  tests="$(LC_ALL=C grep -E -e "${TEST_PATH}" <<<"${tests}")" || tests=""
+  print_list "changed files" "${files}" none
+  print_list "tests among them" "${tests}" none
+  print_list "suites to run beside them" "${SUITES}" "none is named in ${SETTING}"
 }
 
 main "$@"
