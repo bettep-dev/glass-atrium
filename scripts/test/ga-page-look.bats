@@ -217,18 +217,19 @@ check_stopped_runs() {
   local line="No browser found that this command can use; no picture was taken"
   run_look dashboard
   check_no_picture "the package is not installed" 3 "${line}" || return 1
-  write_package 'exports.chromium.launch = async () => { throw new Error("no executable"); };'
+  write_package "exports.chromium.launch = async () => { throw new Error('browserType.launch: Executable doesn\\'t exist at /none\\nbox'); };"
   run_look dashboard
   check_no_picture "the package finds no browser" 3 "${line}"
 }
 
-@test "a run without a picture names what failed: the monitor's answer, or what came after it" {
+@test "a run without a picture names what failed: the browser's start, the monitor's answer, or what came after it" {
   require_node
   create_install
   start_server "${SITE}"
   write_page
   local silent="agents: The monitor did not answer with this page; no picture was taken" ended="agents: The run ended without a picture"
   local -a rows=(
+    "a browser that does not start|1|${ended}|browserType.launch: Timeout|exports.chromium.launch = async () => { throw new Error('browserType.launch: Timeout\\nBrowser logs'); };"
     "no answer|5|${silent}|page.goto: Timeout|tab.goto = async () => { throw new Error('page.goto: Timeout\\nCall log'); };"
     "an answer with an error status|5|${silent}||tab.goto = async () => ({ ok: () => false });"
     "a page that does not end loading|1|${ended}|page.waitForLoadState: Timeout|tab.waitForLoadState = async () => { throw new Error('page.waitForLoadState: Timeout'); };"
@@ -286,6 +287,50 @@ check_stopped_runs() {
   check_picture_alone "two reads" "${output}"
 }
 
+@test "a request that names no address is refused, and the run goes on" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  # another program of this machine at the proxy's port; the browser itself names a full address to its proxy
+  write_package "const { goto } = tab;
+const getRefusal = (method) => new Promise((resolve) => {
+  const request = http.request(wayOut + '/act', { method, agent: false }, (response) => resolve(response.resume().statusCode));
+  request.on('error', resolve).end();
+});
+tab.goto = async (page) => {
+  require('node:fs').writeFileSync('${SITE}/refusals', [await getRefusal('GET'), await getRefusal('POST')].join(' '));
+  return goto(page);
+};"
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look architecture
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
+  [[ "$(cat "${SITE}/refusals")" == "403 403" ]] || { echo "answered: $(cat "${SITE}/refusals")"; return 1; }
+  [[ ! -e "${SITE}/changes.log" && "$(cat "${SITE}/reads.log")" == "GET /" ]] || { cat "${SITE}"/*.log; return 1; }
+  check_picture_alone "two requests by path alone" "${output}"
+}
+
+@test "a browser that does not close hides no stopped change" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  # it keeps a read open; a run that waits for the end of it is ended by the timer
+  local stays="browser.close = async () => { throw new Error('browser.close: Target closed'); };
+tab.screenshot = async () => {
+  setTimeout(() => process.exit(9), 10_000).unref();
+  getStatus('http://127.0.0.1:${SERVER_PORT}', 'GET /held');
+  while (!require('node:fs').readFileSync('${SITE}/reads.log', 'utf8').includes('/held')) await new Promise((resolve) => setTimeout(resolve, 20));
+};"
+  write_package "sends.push('POST /act'); ${stays}"
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look improvement
+  [[ ! -e "${SITE}/changes.log" ]] || { cat "${SITE}/changes.log"; return 1; }
+  check_no_picture "a change" 4 "improvement: Stopped: the page tried to change something while loading; no picture was taken" || return 1
+  write_package "${stays}"
+  : >"${SITE}/reads.log"
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look improvement
+  check_no_picture "no change" 1 "improvement: The run ended without a picture" "browser.close: Target closed"
+}
+
 @test "a run stopped in the middle leaves no process and no folder" {
   require_node
   create_install
@@ -321,12 +366,12 @@ check_stopped_runs() {
   [[ "$(tail -n 2 "${SITE}/reads.log")" == *"/drawn?page=dashboard&width=1440"* ]]
 }
 
-@test "the browser package's debug switch, set by the caller, adds no line" {
+@test "an account without the package's own browser build gets the no-browser line" {
   require_browser
-  write_page
-  start_server "${SITE}"
-  DEBUG='pw:*' ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look wiki phone
-  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} $(wc -l <<<"${stderr}") lines on stderr"; return 1; }
+  # the package looks for its build below the home folder; the words it answers with are its own
+  mkdir "${BATS_TEST_TMPDIR}/home"
+  HOME="${BATS_TEST_TMPDIR}/home" run_look wiki phone
+  check_no_picture "no build" 3 "No browser found that this command can use; no picture was taken"
 }
 
 @test "a page that tries to change something reaches nothing and gets no picture" {
