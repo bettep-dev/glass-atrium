@@ -9,8 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const SCREENS_DIR = fileURLToPath(new URL("../public/src/screens/", import.meta.url));
-const PAGE_FILES = ["queue.jsx", "queue-line.jsx"];
+import { listPageFiles } from "./lib/jsx-source.js";
+
+const PAGE_FILES = listPageFiles(fileURLToPath(new URL("../public/src/screens/queue.jsx", import.meta.url)));
 const EMBEDDING_TAGS = new Set(["iframe", "object", "embed"]);
 const RAW_HTML_NAMES = new Set(["dangerouslySetInnerHTML", "innerHTML"]);
 
@@ -18,8 +19,9 @@ test("the queue page creates no iframe, object or embed element and sets no raw 
   assert.deepEqual(PAGE_FILES.flatMap(getRawHtmlSites), []);
 });
 
-function getRawHtmlSites(fileName: string): string[] {
-  const file = ts.createSourceFile(fileName, readFileSync(path.join(SCREENS_DIR, fileName), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
+function getRawHtmlSites(filePath: string): string[] {
+  const fileName = path.basename(filePath);
+  const file = ts.createSourceFile(fileName, readFileSync(filePath, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
   const sites: string[] = [];
   const visit = (node: ts.Node): void => {
     const name = getElementName(node, file) ?? getPropertyName(node);

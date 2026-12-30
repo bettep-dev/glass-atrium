@@ -1,7 +1,8 @@
 // JSX-source probes shared by the suites that scan the client source (public/src) as text, with no browser.
 
-import { readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import ts from "typescript";
 
 /**
  * Every file under `dir`, at any depth, whose name ends in one of `extensions`, as an absolute
@@ -18,6 +19,18 @@ export function listSourceFiles(dir: string, extensions: readonly string[]): str
 /** Every .jsx file under `dir`, at any depth, as an absolute path. */
 export function listJsx(dir: string): string[] {
   return listSourceFiles(dir, [".jsx"]);
+}
+
+/** The files that make up one page, as absolute paths: `entry`, then every file of its own folder that it imports, directly or through another. */
+export function listPageFiles(entry: string): string[] {
+  const files = new Set([entry]);
+  // a set hands out what is added while it is walked
+  for (const file of files) {
+    for (const { fileName } of ts.preProcessFile(readFileSync(file, "utf8")).importedFiles) {
+      if (fileName.startsWith("./")) files.add(resolve(dirname(file), fileName.replace(/\.js$/, ".jsx")));
+    }
+  }
+  return [...files];
 }
 
 /** The opening tag that starts at `from` — up to the first `>` outside a {…} expression and outside a quoted string. */
