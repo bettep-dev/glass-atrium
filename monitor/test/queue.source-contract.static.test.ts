@@ -4,12 +4,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { listPageFiles } from "./lib/jsx-source.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const PAGE_FILES = listPageFiles(fileURLToPath(new URL("../public/src/screens/queue.jsx", import.meta.url)));
 const EMBEDDING_TAGS = new Set(["iframe", "object", "embed"]);
@@ -17,6 +19,26 @@ const RAW_HTML_NAMES = new Set(["dangerouslySetInnerHTML", "innerHTML"]);
 
 test("the queue page creates no iframe, object or embed element and sets no raw HTML", () => {
   assert.deepEqual(PAGE_FILES.flatMap(getRawHtmlSites), []);
+});
+
+test("a page's files are what it imports from its folder and the folders below, each path read from the file that writes it, and nothing beside them", () => {
+  const prefix = "queue-source-contract-";
+  const root = mkdtempSync(path.join(tmpdir(), prefix));
+  const sources = {
+    "page/page.jsx": 'import "./parts/part.js";',
+    "page/parts/part.jsx": 'import "../shared.js";\nimport "../../page-other/other.js";',
+    "page/shared.jsx": "",
+  };
+  try {
+    mkdirSync(path.join(root, "page/parts"), { recursive: true });
+    for (const [name, source] of Object.entries(sources)) writeFileSync(path.join(root, name), source);
+
+    const files = listPageFiles(path.join(root, "page/page.jsx"));
+
+    assert.deepEqual(files.map((file) => path.relative(root, file)), Object.keys(sources));
+  } finally {
+    deleteTempDirectory(root, prefix);
+  }
 });
 
 function getRawHtmlSites(filePath: string): string[] {
