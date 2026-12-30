@@ -9,7 +9,7 @@ import { collectText, createStatefulReact, findNodes, getHtml, loadScreenModule,
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
-const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
+const QUEUE_SRCS = ["queue.jsx", "queue-line.jsx"].map((name) => resolve(__dirname, "../public/src/screens", name));
 
 type Component = (props: Record<string, unknown>) => unknown;
 interface ProseList {
@@ -348,7 +348,7 @@ describe("hostile markup renders as text nodes only", () => {
   }
 
   test("the queue page and the ui module set no HTML from a string and parse none", () => {
-    for (const src of [UI_SRC, QUEUE_SRC]) {
+    for (const src of [UI_SRC, ...QUEUE_SRCS]) {
       const source = readFileSync(src, "utf8");
       for (const sink of ["dangerouslySetInnerHTML", "innerHTML", "DOMParser"]) assert.ok(!source.includes(sink), `${src}: ${sink}`);
     }

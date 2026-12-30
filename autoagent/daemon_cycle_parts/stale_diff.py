@@ -115,7 +115,8 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
       - target file missing → stale=True (cannot apply against absent file)
       - diff has NO context lines (pure-append at EOF) → context-drift signal
         skipped; apply-check signal still evaluated
-      - file read error → stale=True (conservative; surfaced by caller logging)
+      - file read error, or a non-UTF-8 body under a diff with context → stale=True
+        (conservative; surfaced by caller logging)
     """
     if not target_file.exists():
         return True
@@ -128,7 +129,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
                 ln.rstrip("\n")
                 for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
             }
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return True
         if any(ctx.rstrip("\n") not in file_lines for ctx in context):
             return True
@@ -148,7 +149,7 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
       - context anchor still uniquely present + added-only → anchor synthesis
       - otherwise → difflib insert before last EDITABLE:END (or EOF append)
 
-    Returns "" when the file is missing/unreadable or there are no added lines
+    Returns "" when the file is missing/unreadable/non-UTF-8 or there are no added lines
     (caller treats "" as "cannot regenerate — leave pending diff untouched").
     The output is passed through `_recount_hunk_header` defensively.
     """
@@ -156,7 +157,7 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
         return ""
     try:
         target_lines = target_file.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
 
     context_lines, added_lines, removed_lines = _split_fragment_lines(diff_text)

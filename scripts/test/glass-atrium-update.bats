@@ -750,21 +750,16 @@ seed_baseline_hashed() {
   [ -f "${WORK}/rel/agents/dev-new.md" ]
 }
 
-# Multi-leg targeting of the agent stage
-#
-# Each probe below isolates ONE leg: the name it turns on is named by that leg and
-# by no other, so the drive fails if the union collapses to any single leg. The
-# last probe is the union's complement, which is what makes the gate observable at
-# all — every other release body reaches the stage exactly as it did before.
+# Targeting of the agent stage: the release manifest's own agent rows, whatever the
+# install's registry and agents directory say about the name.
 
 @test "a registry key whose body is absent keeps the release's body a target" {
-  # The registry leg alone: dev-keyed is a live registry row with no body on disk,
-  # and the release ships the body without declaring it in the manifest.
+  # dev-keyed is a live registry row with no body on disk.
   seed_file "${INSTALL}" "agents/dev-existing.md" "x"
   seed_registry "${INSTALL}" "dev-existing" "dev-keyed"
   seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
   seed_file "${NEWSRC}" "agents/dev-keyed.md" "keyed body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md"
+  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md" "agents/dev-keyed.md"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -777,18 +772,16 @@ seed_baseline_hashed() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"agent create: installed release-only agents/dev-keyed.md"* ]]
   [[ "$(cat "${INSTALL}/agents/dev-keyed.md")" == "keyed body" ]]
-  [[ "$output" != *"agents/dev-keyed.md is on no name leg"* ]]
 }
 
 @test "a body whose registry key is absent stays a target (the surviving objection)" {
-  # The on-disk leg alone: dev-loose is a live body the registry never names and
-  # the release manifest never declares, the half-registered shape a pure registry
-  # scope would freeze forever. It must still merge.
+  # dev-loose is a live body the registry never names, the half-registered shape a
+  # pure registry scope would freeze forever. It must still merge.
   seed_file "${INSTALL}" "agents/dev-loose.md" "old agent"
   seed_registry "${INSTALL}" "dev-other"
   seed_file "${NEWSRC}" "agents/dev-loose.md" "new agent"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new tool"
-  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+  write_manifest "${WORK}/manifest.json" "agents/dev-loose.md" "scripts/tool.sh"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -801,52 +794,27 @@ seed_baseline_hashed() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"agent merged + applied: agents/dev-loose.md"* ]]
   [[ "$(cat "${INSTALL}/agents/dev-loose.md")" == "new agent" ]]
-  [[ "$output" != *"agents/dev-loose.md is on no name leg"* ]]
 }
 
-@test "a release-only name on neither live leg is a target that installs" {
-  # The release leg alone: the live registry exists and is silent about dev-new,
-  # and no body carries the name either.
-  seed_file "${INSTALL}" "agents/dev-existing.md" "x"
-  seed_registry "${INSTALL}" "dev-existing"
-  seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
-  seed_file "${NEWSRC}" "agents/dev-new.md" "new agent body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md" "agents/dev-new.md"
+@test "an agent file the release manifest does not list is neither merged nor created" {
+  # dev-loose is known here by its body, dev-keyed by its registry key, dev-stray not at all.
+  seed_file "${INSTALL}" "agents/dev-a.md" "old agent"
+  seed_file "${INSTALL}" "agents/dev-loose.md" "old loose"
+  seed_registry "${INSTALL}" "dev-a" "dev-keyed"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "new agent"
+  seed_file "${NEWSRC}" "agents/dev-loose.md" "unlisted body"
+  seed_file "${NEWSRC}" "agents/dev-keyed.md" "unlisted body"
+  seed_file "${NEWSRC}" "agents/dev-stray.md" "unlisted body"
+  write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
 
-  run env \
-    GA_ROOT="${INSTALL}" \
-    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
-    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
-    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
-    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
-    bash "${SKILL}"
+  run_update
 
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"agent create: installed release-only agents/dev-new.md"* ]]
-  [[ "$(cat "${INSTALL}/agents/dev-new.md")" == "new agent body" ]]
-  [[ "$output" != *"agents/dev-new.md is on no name leg"* ]]
-}
-
-@test "a release body no leg names is reported and not installed" {
-  # The complement: dev-stray rides in the release tree undeclared by its manifest
-  # and registry, and is unknown to the install. The create path does not reach it.
-  seed_file "${INSTALL}" "agents/dev-existing.md" "x"
-  seed_registry "${INSTALL}" "dev-existing"
-  seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
-  seed_file "${NEWSRC}" "agents/dev-stray.md" "stray body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md"
-
-  run env \
-    GA_ROOT="${INSTALL}" \
-    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
-    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
-    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
-    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
-    bash "${SKILL}"
-
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"agents/dev-stray.md is on no name leg"* ]]
-  [[ ! -f "${INSTALL}/agents/dev-stray.md" ]]
+  [ "$(cat "${INSTALL}/agents/dev-a.md")" = "new agent" ] || { echo "$output"; return 1; }
+  [ "$(cat "${INSTALL}/agents/dev-loose.md")" = "old loose" ] || { echo "$output"; return 1; }
+  local leaked
+  leaked="$(grep -rl 'unlisted body' "${INSTALL}" "${STATE}" || true)"
+  [ -z "${leaked}" ] || { echo "unlisted body written to: ${leaked}"; return 1; }
 }
 
 @test "roster gate REFUSES an update that REMOVES a VENDOR agent (registry signal)" {
@@ -885,8 +853,8 @@ seed_baseline_hashed() {
   # and flagged `remove dev-custom`, killing EVERY update on a customized install.
   # The provenance fix scopes removals to prior-vendor\release, so dev-custom — a
   # user-local agent never in the baseline — is NOT a vendor removal and the
-  # content update flows through. agent-registry.json is absent from the manifest,
-  # so the deterministic sync never clobbers the user's dev-custom registry entry.
+  # content update flows through, and the roster merge keeps the user's dev-custom
+  # registry entry.
   seed_baseline "${STATE}/update-state" "agents/dev-a.md"
   seed_file "${INSTALL}" "agents/dev-a.md" "old agent body"
   seed_file "${INSTALL}" "agents/dev-custom.md" "user added via agent_lifecycle"
@@ -895,7 +863,7 @@ seed_baseline_hashed() {
   seed_file "${NEWSRC}" "agents/dev-a.md" "new agent body"
   seed_registry "${NEWSRC}" "dev-a"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new tool"
-  write_manifest "${WORK}/manifest.json" "agents/dev-a.md" "scripts/tool.sh"
+  write_manifest "${WORK}/manifest.json" "agent-registry.json" "agents/dev-a.md" "scripts/tool.sh"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -1891,6 +1859,49 @@ MOCK
   grep -q "fr=aborted (exit=" "${WORK}/psql.log" # failure_reason carries the exit code
 }
 
+@test "headless: a stop ahead of the release download leaves one job row, closed failed" {
+  # The release seam names an absent manifest, so a run that walks past its stop ends there
+  # and reaches no network.
+  local row label path_dirs lib_dir lock tool
+  local -a rows=(
+    "a required tool is missing|${WORK}/bin|${REAL_LIB_ROOT}/scripts/lib|"
+    "the libraries do not load|${PATH}|${WORK}/no-libs|"
+    "another writer holds the apply lock|${PATH}|${REAL_LIB_ROOT}/scripts/lib|held"
+  )
+  write_mock_psql "${WORK}/psql"
+  mkdir -p "${WORK}/bin"
+  for tool in bash cat awk dirname; do
+    ln -s "$(command -v "${tool}")" "${WORK}/bin/${tool}"
+  done
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label path_dirs lib_dir lock <<<"${row}"
+    : >"${WORK}/psql.log"
+    [[ -z "${lock}" ]] || mkdir -p "${STATE}/daemon-reports/.apply-lock"
+    run env \
+      PATH="${path_dirs}" \
+      GA_ROOT="${INSTALL}" \
+      AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+      ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+      ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+      ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/absent-manifest.json" \
+      ATRIUM_UPDATE_LIB_DIR="${lib_dir}" \
+      ATRIUM_UPDATE_PSQL="${WORK}/psql" \
+      PSQL_LOG="${WORK}/psql.log" \
+      bash "${SKILL}" --headless
+    [[ "${status}" -eq 1 && "${output}" != *"test seam"* ]] || {
+      echo "${label}: status ${status}: ${output}"
+      return 1
+    }
+    [[ "$(grep -c "INSERT INTO core.update_job" "${WORK}/psql.log")" -eq 1 ]] \
+      && [[ "$(grep -c "SET status = 'failed'" "${WORK}/psql.log")" -eq 1 ]] \
+      && grep -qF -- "-v id=42 -v fr=aborted (exit=1)" "${WORK}/psql.log" || {
+      echo "${label}: no single failed row: ${output}"
+      cat "${WORK}/psql.log"
+      return 1
+    }
+  done
+}
+
 @test "P3 headless: terminal writes are WHERE-guarded (a stale-swept row is never resurrected)" {
   # complete + fail both carry `WHERE ... status = 'in-progress'`, so a P3-T3 stale
   # sweep that already flipped the row to 'failed' can never be clobbered back by a
@@ -2367,6 +2378,7 @@ seed_monitor_heal_state() {
     IFS='|' read -r label rc_env rel substep <<<"${row}"
     : >"${WORK}/calls.log"
     mkdir -p "${INSTALL}/monitor/prisma/migrations/20260101000000_probe"
+    STATE="$(mktemp -d "${WORK}/state.XXXXXX")" # a failed row leaves an unfinished update behind
     export "${rc_env}=3"
     run_cli_apply "${rel}"
     unset "${rc_env}"
@@ -2456,6 +2468,7 @@ seed_monitor_heal_state() {
   for row in "${rows[@]}"; do
     IFS='|' read -r label rel want <<<"${row}"
     mkdir -p "${INSTALL}/monitor/prisma/migrations/20260101000000_probe"
+    STATE="$(mktemp -d "${WORK}/state.XXXXXX")" # a failed row leaves an unfinished update behind
     PRISMA_RC_migrate=4 run_cli_apply "${rel}"
     [[ "${status}" -eq 15 ]] || { echo "${label}: ${output}"; return 1; }
     if [[ "${want}" == yes ]]; then
@@ -3223,6 +3236,7 @@ refused_record() {
 
 # Write ${INSTALL}/manifest.json listing $@, each hashed from its live file — the
 # installed-manifest shape install.sh persists. A key with no live file gets a zero hash.
+# INSTALLED_VERSION names its version; the default is newer than write_manifest's release.
 seed_installed_manifest() {
   local rel hash files="" hashes=""
   for rel in "$@"; do
@@ -3231,7 +3245,7 @@ seed_installed_manifest() {
     files="${files}$(printf '%s' "${rel}" | jq -R .),"
     hashes="${hashes}$(printf '%s' "${rel}" | jq -R .):\"${hash}\","
   done
-  printf '{"version":"1.1.0","files":[%s],"hashes":{%s}}\n' \
+  printf '{"version":"%s","files":[%s],"hashes":{%s}}\n' "${INSTALLED_VERSION:-1.1.0}" \
     "${files%,}" "${hashes%,}" >"${INSTALL}/manifest.json"
 }
 
@@ -3244,7 +3258,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3279,7 +3293,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3312,7 +3326,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "older"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3340,7 +3354,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3371,7 +3385,7 @@ seed_installed_manifest() {
   seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
 
-  run_update_sweep
+  GA_ALLOW_DOWNGRADE=1 run_update_sweep
 
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
@@ -3395,7 +3409,7 @@ seed_installed_manifest() {
 @test "leftover: a forward update that drops nothing prints no leftover line" {
   sweep_sandbox
   seed_file "${INSTALL}" "scripts/tool.sh" "older"
-  seed_installed_manifest "scripts/tool.sh"
+  INSTALLED_VERSION=0.9.0 seed_installed_manifest "scripts/tool.sh"
   seed_file "${NEWSRC}" "scripts/tool.sh" "newer"
   seed_file "${NEWSRC}" "scripts/added.sh" "added"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "scripts/added.sh"
@@ -3982,6 +3996,90 @@ assert_withheld_from_every_roster() {
   [[ "$output" != *"DECLINED"* ]] || return 1
 }
 
+# Integrity of the release files the two merges read. They never pass through the byte-swap's
+# staging, so a run compares them with the manifest before it writes anything.
+
+# One release changing a byte-swapped file, an agent body and all four roster files, and adding an
+# agent; the install lacks one roster file. Every release file says "vendor-new".
+seed_merge_claimed_release() {
+  seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a
+  seed_roster_quartet "${INSTALL}" "vendor-old" dev-a
+  mv -- "${INSTALL}/hooks/inject-scope-rules.sh" "${STATE}/withheld-hook"
+  seed_roster_quartet "${NEWSRC}" "vendor-new" dev-a dev-new
+  seed_file "${INSTALL}" "agents/dev-a.md" "${GOAL_LOCAL}"
+  seed_base_store "dev-a.md" "${GOAL_BASE}"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "${GOAL_RELEASE/NEW vendor rules/vendor-new rules}"
+  seed_file "${NEWSRC}" "agents/dev-new.md" "# dev-new vendor-new"
+  seed_file "${INSTALL}" "scripts/tool.sh" "tool vendor-old"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "tool vendor-new"
+  seed_baseline "${STATE}/update-state" "agents/dev-a.md"
+  # shellcheck disable=SC2046  # one word per manifest row by design
+  write_manifest "${WORK}/manifest.json" $(roster_quartet_manifest_rows) \
+    'agents/dev-a.md' 'agents/dev-new.md' 'scripts/tool.sh'
+}
+
+# Checksum and path of every file under the install and the updater's state.
+get_written_digest() {
+  find "${INSTALL}" "${STATE}" -type f -exec cksum {} + | LC_ALL=C sort
+}
+
+@test "a merge-claimed release file missing or off its manifest hash refuses the run before anything is written" {
+  # name | what is done to the release after its manifest was written | path | the byte-swap has work
+  local rows=(
+    "control: a byte-swapped file off its hash|damage|scripts/tool.sh|1"
+    "an installed agent's body off its hash|damage|agents/dev-a.md|1"
+    "an agent body off its hash in a release that swaps no file|damage|agents/dev-a.md|0"
+    "a release-only agent's body off its hash|damage|agents/dev-new.md|1"
+    "an agent body listed without a hash|unhash|agents/dev-a.md|1"
+    "an installed roster file off its hash|damage|agent-registry.json|1"
+    "a roster file the install lacks off its hash|damage|hooks/inject-scope-rules.sh|1"
+    "a roster file off its hash in a release that swaps no file|damage|scoped/scope-dev.md|0"
+    "a roster file the manifest does not list|unlist|hooks/lib/styleref-roster.sh|1"
+    "a listed release-only agent the release tree lacks|drop|agents/dev-new.md|1"
+    "a listed roster file the release tree lacks in a release that swaps no file|drop|agent-registry.json|0"
+    "an installed agent's body that is a link to nothing|dangle|agents/dev-a.md|1"
+  )
+  local top="${WORK}" row name change rel has_swap before i=0
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change rel has_swap <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    seed_merge_claimed_release
+    [[ "${has_swap}" -eq 1 ]] || cp -- "${NEWSRC}/scripts/tool.sh" "${INSTALL}/scripts/tool.sh"
+    case "${change}" in
+      damage) printf '\n' >>"${NEWSRC}/${rel}" ;;
+      unhash) jq --arg p "${rel}" 'del(.hashes[$p])' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
+      unlist) jq --arg p "${rel}" 'del(.hashes[$p]) | .files -= [$p]' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
+      drop) mv -- "${NEWSRC}/${rel}" "${WORK}/dropped" ;;
+      dangle) mv -- "${NEWSRC}/${rel}" "${WORK}/dropped" && ln -s -- "${WORK}/absent" "${NEWSRC}/${rel}" ;;
+    esac
+    before="$(get_written_digest)"
+
+    run_update
+
+    [[ "${status}" -eq 1 && "${output}" == *"FATAL: per-file hash verification failed — corrupt download, refusing to apply"* ]] \
+      || { echo "${name}: status ${status}"; echo "${output}"; return 1; }
+    [[ "$(get_written_digest)" == "${before}" ]] \
+      || { echo "${name}: files written by a refused run"; diff <(printf '%s\n' "${before}") <(get_written_digest); return 1; }
+  done
+}
+
+@test "a release at its manifest hashes still merges its agent bodies and roster files" {
+  seed_merge_claimed_release
+
+  run_update
+
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == *"local learned goal"*"vendor-new rules"* ]] || { echo "$output"; return 1; }
+  local rel
+  while IFS= read -r rel; do
+    grep -q 'vendor-new' "${INSTALL}/${rel}" || { echo "${rel} did not take the release"; echo "$output"; return 1; }
+  done < <(roster_quartet_manifest_rows; printf '%s\n' 'agents/dev-new.md' 'scripts/tool.sh')
+}
+
 # Containment precondition: a files[] entry or modes key resolving outside the install
 # root fails the WHOLE run before any staging. The root sits one level down so an
 # escaping target stays inside the per-test dir.
@@ -4258,5 +4356,121 @@ run_migration_gate_apply() {
       echo "${stderr}"
       return 1
     }
+  done
+}
+
+# One release differing from the install in a byte-swapped file and an agent body, the two merge surfaces.
+# $1 = installed version; empty → an install root without a manifest.
+seed_downgrade_pair() {
+  seed_file "${INSTALL}" "scripts/tool.sh" "installed tool"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "released tool"
+  seed_file "${INSTALL}" "agents/dev-a.md" "${GOAL_LOCAL}"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "${GOAL_RELEASE}"
+  seed_base_store "dev-a.md" "${GOAL_BASE}"
+  seed_baseline "${STATE}/update-state" "agents/dev-a.md"
+  [[ -z "$1" ]] || INSTALLED_VERSION="$1" seed_installed_manifest "scripts/tool.sh" "agents/dev-a.md"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "agents/dev-a.md"
+}
+
+# Run the updater with the given flags and ALLOW as GA_ALLOW_DOWNGRADE. Every effect past the file swap is
+# seamed, so a headless run that is not refused reaches neither launchd nor the live monitor.
+run_downgrade_update() {
+  write_mock_psql "${WORK}/psql"
+  write_mock_claude "${WORK}/claude"
+  write_mock_npm "${WORK}/npm"
+  write_mock_launchctl "${WORK}/launchctl"
+  run --separate-stderr env \
+    HOME="${WORK}/home" \
+    GA_ALLOW_DOWNGRADE="${ALLOW:-}" \
+    GA_SKIP_DB_SETUP=1 \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    AUTOAGENT_BACKUP_DIR="${STATE}/agents-bak" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    ATRIUM_UPDATE_TRASH_DIR="${WORK}/trash" \
+    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_PSQL="${WORK}/psql" \
+    PSQL_LOG="${WORK}/psql.log" \
+    ATRIUM_UPDATE_CLAUDE_BIN="${WORK}/claude" \
+    ATRIUM_UPDATE_MONITOR_PLIST="${WORK}/nonexistent-monitor.plist" \
+    ATRIUM_UPDATE_ONESHOT_PLIST="${WORK}/oneshot.plist" \
+    ATRIUM_UPDATE_MONITOR_DIR="${WORK}/nonexistent-monitor" \
+    ATRIUM_UPDATE_NPM="${WORK}/npm" \
+    ATRIUM_UPDATE_LAUNCHCTL="${WORK}/launchctl" \
+    ATRIUM_UPDATE_LAUNCH_AGENTS_DIR="${WORK}/LaunchAgents" \
+    ATRIUM_UPDATE_RENDER_LAUNCHD="${WORK}/nonexistent-render-launchd.sh" \
+    ATRIUM_UPDATE_RENDER_MONITOR_ENV="${WORK}/nonexistent-render-env.sh" \
+    bash "${SKILL}" "$@"
+}
+
+DOWNGRADE_REFUSAL='The release (1.0.0) is older than the installed version (2.0.0). No installed file was changed. To install it anyway, run "glass-atrium update --allow-downgrade" in a terminal.'
+
+@test "a release older than the install changes no file and ends with its own status, unless the run asks for it" {
+  # name | installed version | GA_ALLOW_DOWNGRADE | flag | release files differ | want status | stderr needle
+  local rows=(
+    "an older release is refused|2.0.0|||1|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "an older release that swaps no file is refused|2.0.0|||0|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "a control character in a version is printed quoted|2.0.0-\\u001b[2K|||1|21|installed version (\$'2.0.0-\\E[2K')"
+    "the variable opts in at 1 alone|2.0.0|0||1|21|FATAL: ${DOWNGRADE_REFUSAL}"
+    "the flag lets an older release through|2.0.0||--allow-downgrade|1|0|: 2.0.0 -> 1.0.0 (--allow-downgrade)."
+    "the variable lets an older release through|2.0.0|1||1|0|: 2.0.0 -> 1.0.0 (--allow-downgrade)."
+    "an equal release applies|1.0.0|||1|0|"
+    "a newer release applies|0.9.0|||1|0|"
+    "a version without an order applies with a note|nightly|||1|0|Cannot order versions 'nightly' and '1.0.0' — downgrade check skipped."
+    "an install without a manifest applies with a note||||1|0|Cannot order versions 'unknown' and '1.0.0' — downgrade check skipped."
+  )
+  local top="${WORK}" row name installed ALLOW flag differs want needle before i=0
+  # Per-row sandbox in locals: teardown keeps the whole test's WORK.
+  local WORK INSTALL NEWSRC STATE
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name installed ALLOW flag differs want needle <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    seed_downgrade_pair "${installed}"
+    [[ "${differs}" -eq 1 ]] || cp -- "${NEWSRC}/scripts/tool.sh" "${INSTALL}/scripts/tool.sh"
+    before="$(get_written_digest)"
+
+    run_downgrade_update ${flag:+"${flag}"}
+
+    [[ "${status}" -eq "${want}" && "${stderr}" == *"${needle}"* ]] \
+      || { echo "${name}: status ${status}, want ${want} with: ${needle}"; echo "${stderr}"; return 1; }
+    if [[ "${want}" -eq 21 ]]; then
+      [[ "$(get_written_digest)" == "${before}" ]] \
+        || { echo "${name}: files written by a refused run"; diff <(printf '%s\n' "${before}") <(get_written_digest); return 1; }
+      continue
+    fi
+    [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "released tool" && "$(jq -r '.version' "${INSTALL}/manifest.json")" == "1.0.0" ]] \
+      || { echo "${name}: not applied"; echo "${stderr}"; return 1; }
+    [[ -n "${needle}" || ! "${stderr}" =~ (older\ than|Downgrading|Cannot\ order) ]] \
+      || { echo "${name}: a downgrade line on a forward update"; echo "${stderr}"; return 1; }
+  done
+}
+
+@test "headless: an older release closes the job row with the refusal, and the environment's opt-in is not read" {
+  seed_downgrade_pair 2.0.0
+  local before
+  before="$(get_written_digest)"
+
+  ALLOW=1 run_downgrade_update --headless
+
+  [[ "${status}" -eq 21 ]] || { echo "status ${status}"; echo "${stderr}"; return 1; }
+  [[ "$(get_written_digest)" == "${before}" ]] || { echo "files written by a refused run"; return 1; }
+  [[ "$(grep -c "SET status = 'failed'" "${WORK}/psql.log")" -eq 1 ]] \
+    && grep -qF -- "-v fr=${DOWNGRADE_REFUSAL}" "${WORK}/psql.log" \
+    || { echo "no single failed row with the refusal"; cat "${WORK}/psql.log"; return 1; }
+}
+
+@test "usage: --allow-downgrade is refused with --headless in either order and with a mode that applies no release" {
+  seed_downgrade_pair 2.0.0
+  local row before
+  before="$(get_written_digest)"
+  for row in "--headless --allow-downgrade" "--allow-downgrade --headless" "--allow-downgrade --render-oneshot"; do
+    run_downgrade_update "${row% *}" "${row#* }"
+    [[ "${status}" -eq 2 && "${stderr}" == *"] --allow-downgrade is "* ]] \
+      || { echo "${row}: status ${status}"; echo "${stderr}"; return 1; }
+    [[ "$(get_written_digest)" == "${before}" && ! -e "${WORK}/psql.log" ]] \
+      || { echo "${row}: a refused call wrote"; return 1; }
   done
 }

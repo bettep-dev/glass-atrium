@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type QueueDeliveryAbortReason, type QueueItemStatus } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import type { EnvelopeItem, ResumableKind } from "./envelope.js";
 import { findWorktreeRoot, lockSession } from "./registry.js";
 
@@ -54,16 +55,19 @@ export const buildResumeInFlightSql = (sessionIdColumn: Prisma.Sql): Prisma.Sql 
 const CLAIMABLE_ITEM_SQL = Prisma.sql`i."status" = 'resume_pending' AND i."kind"::text <> 'relay' AND NOT EXISTS (
   SELECT 1 FROM "monitor"."queue_deliveries" d WHERE d."item_id" = i."id" AND d."route" = 'resume' AND d."attempt" = i."next_attempt")`;
 
+// A session (alias s) a resume may start; replaced → its process went on under another session id, so the old id stays ended
+const RESUMABLE_SESSION_SQL = Prisma.sql`s."state" = 'exited' AND s."exit_reason" <> 'replaced'`;
+
 /**
- * Exited sessions holding a claimable item, earliest queue position first → items that wait on the owner for good (a used
- * attempt) never crowd eligible sessions out of the batch.
+ * Resumable sessions holding a claimable item, earliest queue position first → items that wait on the owner for good (a used
+ * attempt, a replaced session) never crowd eligible sessions out of the batch.
  */
 export async function findClaimableSessionIds(scope: { sessionIds: string[] } | undefined): Promise<string[]> {
   const scopeSql = scope === undefined ? Prisma.empty : Prisma.sql`AND i."session_id" = ANY(${scope.sessionIds}::uuid[])`;
   const rows = await getPrisma().$queryRaw<Array<{ sessionId: string }>>`
     SELECT i."session_id"::text AS "sessionId" FROM "monitor"."queue_items" i
     JOIN "monitor"."queue_sessions" s ON s."session_id" = i."session_id"
-    WHERE s."state" = 'exited' AND ${CLAIMABLE_ITEM_SQL} ${scopeSql}
+    WHERE ${RESUMABLE_SESSION_SQL} AND ${CLAIMABLE_ITEM_SQL} ${scopeSql}
     GROUP BY i."session_id" ORDER BY min(i."queue_position") LIMIT ${RESUME.BATCH_LIMIT}`;
   return rows.map((row) => row.sessionId);
 }
@@ -99,10 +103,11 @@ export async function claimResume(sessionId: string, now: Date, hooks: ClaimHook
   if (target === null) return null;
   const root = await findWorktreeRoot(target.cwd);
   const configDir = target.isConfigDirSet ? target.configDir : null;
-  return getPrisma().$transaction(
+  const claim = await getPrisma().$transaction(
     async (tx) => {
       if (root !== null) await lockWorktree(tx, root);
-      if ((await lockSession(tx, sessionId))?.state !== "exited") return null;
+      await lockSession(tx, sessionId);
+      if ((await findResumableSession(tx, sessionId)) === null) return null;
       await tx.queueSession.update({ where: { sessionId }, data: { worktreeRoot: root } });
       const items = await putClaimedItems(tx, sessionId, await findEligibleItems(tx, sessionId, root), now);
       await hooks.afterClaimRead?.();
@@ -110,6 +115,8 @@ export async function claimResume(sessionId: string, now: Date, hooks: ClaimHook
     },
     { isolationLevel: "ReadCommitted", timeout: RESUME.TX_TIMEOUT_MS },
   );
+  if (claim !== null) queueChanges.publish();
+  return claim;
 }
 
 /** Text hashed into the per-worktree advisory lock id. */
@@ -117,11 +124,11 @@ export function buildWorktreeLockKey(root: string): string {
   return RESUME.LOCK_KEY_PREFIX + root;
 }
 
-/** After the claim commits, right before the spawn: a returned session or a new worktree occupant stops it. */
+/** After the claim commits, right before the spawn: a returned session, replaced since or not, or a new worktree occupant stops it. */
 export async function getRereadOutcome(claim: ResumeClaim): Promise<RereadOutcome> {
-  const row = await getPrisma().queueSession.findUnique({ where: { sessionId: claim.sessionId }, select: { state: true, worktreeRoot: true } });
-  if (row?.state !== "exited") return "session_returned";
-  if (row.worktreeRoot !== null && (await isWorktreeOccupied(getPrisma(), claim.sessionId, row.worktreeRoot))) return "shared_worktree";
+  const session = await findResumableSession(getPrisma(), claim.sessionId);
+  if (session === null) return "session_returned";
+  if (session.worktreeRoot !== null && (await isWorktreeOccupied(getPrisma(), claim.sessionId, session.worktreeRoot))) return "shared_worktree";
   return "spawn";
 }
 
@@ -143,18 +150,26 @@ export async function putSpawnFailed(claim: ResumeClaim): Promise<void> {
 
 /** The captured bg id onto every resume row of the spawn. */
 export async function putBgId(claim: ResumeClaim, bgId: string): Promise<void> {
-  await getPrisma().queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, route: "resume", bgId: null }, data: { bgId } });
+  const named = await getPrisma().queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, route: "resume", bgId: null }, data: { bgId } });
+  if (named.count > 0) queueChanges.publish();
 }
 
 // Guarded on the read cwd → a register that moved the row meanwhile keeps its own root
 async function putWorktreeRoot(row: { sessionId: string; cwd: string; worktreeRoot: string | null }): Promise<void> {
   const root = await findWorktreeRoot(row.cwd);
   if (root === row.worktreeRoot) return;
-  await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, cwd: row.cwd }, data: { worktreeRoot: root } });
+  const moved = await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, cwd: row.cwd }, data: { worktreeRoot: root } });
+  if (moved.count > 0) queueChanges.publish();
 }
 
 async function lockWorktree(tx: Prisma.TransactionClient, root: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${buildWorktreeLockKey(root)}, 0))`;
+}
+
+async function findResumableSession(reader: RawReader, sessionId: string): Promise<{ worktreeRoot: string | null } | null> {
+  const rows = await reader.$queryRaw<Array<{ worktreeRoot: string | null }>>`
+    SELECT s."worktree_root" AS "worktreeRoot" FROM "monitor"."queue_sessions" s WHERE s."session_id" = ${sessionId}::uuid AND ${RESUMABLE_SESSION_SQL}`;
+  return rows[0] ?? null;
 }
 
 // Session-wide gates first (marker, resume in flight, occupied worktree), then the per-item ones
@@ -207,6 +222,7 @@ async function putUnspawned(claim: ResumeClaim, itemStatus: QueueItemStatus, del
     await tx.queueDelivery.updateMany({ where: { msgId: { in: getMsgIds(claim) }, result: "sent" }, data: delivery });
     await clearOwnMarker(tx, claim);
   });
+  queueChanges.publish();
 }
 
 async function clearOwnMarker(tx: Prisma.TransactionClient, claim: ResumeClaim): Promise<void> {

@@ -10,6 +10,8 @@
 #   git_txn_apply  — run one before-image -> apply -> verify -> (leave | restore)
 #                    transaction, reporting the structured outcome in GIT_TXN_RC
 #                    and the captured before-image path in GIT_TXN_BEFORE_IMAGE.
+#   git_txn_restore — the transaction's atomic restore on its own, for a caller that
+#                    repairs an apply cut off before its own restore could run.
 #   GIT_TXN_OK / GIT_TXN_BACKUP_CAPTURE_FAIL / GIT_TXN_APPLY_REGEN /
 #   GIT_TXN_APPLY_FAIL / GIT_TXN_VERIFY_FAIL / GIT_TXN_RESTORE_FAIL — the
 #   GIT_TXN_RC outcome constants.
@@ -17,9 +19,10 @@
 # WHY this is git-free (the linchpin refactor): the transaction no longer relies
 # on a git worktree. Instead of a WIP snapshot commit + soft-reset/checkout
 # rollback, it captures a BEFORE-IMAGE copy of the single target into a
-# caller-provided backup dir, runs apply, runs verify, and on verify failure
-# ATOMICALLY restores the target from that before-image (sibling temp + rename,
-# same-FS, no EXDEV). No commit/checkout/reset/stash/rev-parse anywhere. The
+# caller-provided backup dir, runs apply, runs verify, and on a failed verify, or
+# an apply that failed after it changed the target, ATOMICALLY restores the target
+# from that before-image (sibling temp + rename, same-FS, no EXDEV).
+# No commit/checkout/reset/stash/rev-parse anywhere. The
 # patch-application mechanism itself lives in the injected apply callback (the
 # daemon's apply_diff still uses `git apply --recount`, which works outside a git
 # repo) — this lib invokes NO git subcommand of any kind.
@@ -28,7 +31,8 @@
 # and the outcome bucketing are the HARDENED, reusable scaffold. The two variable
 # steps — APPLY and VERIFY — are injected as callback function NAMES so the SAME
 # transaction serves two callers with different apply/verify implementations:
-#   * daemon-apply.sh  passes  apply_diff  +  verify_patched  (unified-diff apply).
+#   * daemon-apply.sh  passes  apply_journaled_diff  +  verify_patched  (unified-diff
+#     apply behind the unfinished-apply journal).
 #   * the updater (scripts/update.sh) E4 agent-merge path passes its own EDITABLE-
 #     region merge + verify callbacks.
 # Because this lib is SOURCED (not a subprocess), the injected callbacks resolve
@@ -75,7 +79,7 @@ if [[ -n "${_GIT_TXN_SH_LOADED:-}" ]]; then
   return 0
 fi
 
-# ga_guard_path gates the stray-temp removal in _git_txn_restore; a missing guard fails this source,
+# ga_guard_path gates the stray-temp removal in git_txn_restore; a missing guard fails this source,
 # never a delete. Found through this file's real path: the updater's merge-lib seam may symlink it.
 _git_txn_source_path_guard() {
   local self="${BASH_SOURCE[0]}" guard=""
@@ -105,19 +109,21 @@ readonly GIT_TXN_OK=0
 # captured copy failed its post-write existence/readability check). Hard
 # pre-apply abort: NOTHING was applied, so there is nothing to restore.
 readonly GIT_TXN_BACKUP_CAPTURE_FAIL=10
-# apply callback returned 3 (a located diff that will not land, no bytes written).
+# apply callback returned 3 (a located diff that will not land). The target is the
+# caller's to check: daemon-apply.sh undoes a write cut short from its own journal.
 readonly GIT_TXN_APPLY_REGEN=11
-# apply callback returned non-0/non-3 (malformed, no bytes written), OR the diff
-# spanned more than one file (rejected by the single-file scope guard).
+# apply callback returned non-0/non-3, OR a guard refused the diff before any apply
+# (more than one file, another file, an orphan header). The target holds its pre-apply
+# bytes: untouched, or restored when the callback changed it before it failed.
 readonly GIT_TXN_APPLY_FAIL=12
 # verify callback failed AND the atomic restore SUCCEEDED — the target is back to
 # its pristine pre-apply bytes via the sibling-temp + rename swap.
 readonly GIT_TXN_VERIFY_FAIL=13
-# verify callback failed AND the atomic restore ALSO failed — the target may still
-# hold the applied bytes (unrecovered in place). Distinct from GIT_TXN_VERIFY_FAIL
-# so the RC value itself discriminates restore-succeeded from restore-failed on a
-# verify failure, and the caller can route this escalated outcome; the before-image
-# stays in the backup dir as the recovery anchor.
+# apply or verify callback failed AND the atomic restore ALSO failed — the target may
+# still hold applied bytes, whole or cut short (unrecovered in place). Distinct from
+# GIT_TXN_APPLY_FAIL and GIT_TXN_VERIFY_FAIL so the RC value itself discriminates
+# restore-succeeded from restore-failed, and the caller can route this escalated
+# outcome; the before-image stays in the backup dir as the recovery anchor.
 readonly GIT_TXN_RESTORE_FAIL=14
 
 # _git_txn_valid_callback — assert an injected callback name is a defined function.
@@ -212,9 +218,11 @@ _git_txn_count_orphan_headers() {
 
 # _git_txn_capture_before_image — copy the single real target into the
 # caller-provided backup dir and verify the copy exists + is readable BEFORE any
-# apply touches the live file. Args: $1 real_target, $2 backup_dir, $3
-# install_root (diagnostic context). Echoes the before-image path on success;
-# loud-fails to stderr and returns 1 on any capture failure.
+# apply touches the live file. A before-image an earlier transaction left there is
+# never copied over: the same bytes are used again, other bytes are first set aside.
+# Args: $1 real_target, $2 backup_dir, $3 install_root (diagnostic context). Echoes
+# the before-image path on success; loud-fails to stderr and returns 1 on any
+# capture failure.
 _git_txn_capture_before_image() {
   local real_target="$1" backup_dir="$2" install_root="$3"
   local before_image
@@ -226,6 +234,16 @@ _git_txn_capture_before_image() {
   # Bash parameter expansion basename (no subshell): strip the longest leading
   # path so the before-image sits beside its peers as <agent>.md.bak.
   before_image="${backup_dir}/${real_target##*/}.bak"
+  if [[ -e "${before_image}" ]]; then
+    if cmp -s -- "${real_target}" "${before_image}"; then
+      printf '%s\n' "${before_image}"
+      return 0
+    fi
+    # shellcheck disable=SC2310  # the rc IS the branch; the helper reports its own failure
+    if ! _git_txn_set_aside_before_image "${before_image}" "${install_root}"; then
+      return 1
+    fi
+  fi
   if ! cp -p -- "${real_target}" "${before_image}"; then
     printf 'git-txn: before-image capture FAILED (real_target=%s backup=%s install_root=%s)\n' \
       "${real_target}" "${before_image}" "${install_root}" >&2
@@ -239,7 +257,22 @@ _git_txn_capture_before_image() {
   printf '%s\n' "${before_image}"
 }
 
-# _git_txn_restore — ATOMICALLY restore the target from its before-image. Copy
+# _git_txn_set_aside_before_image — rename an earlier before-image to the first free
+# `<name>.bak.<n>`, a name no `*.bak` reader takes for the current image. Args: $1
+# before_image, $2 install_root (diagnostic context). Loud-fails and returns 1.
+_git_txn_set_aside_before_image() {
+  local before_image="$1" install_root="$2" n=1
+  while [[ -e "${before_image}.${n}" ]]; do
+    n=$((n + 1))
+  done
+  if ! mv -- "${before_image}" "${before_image}.${n}"; then
+    printf 'git-txn: earlier before-image could not be set aside (before_image=%s install_root=%s)\n' \
+      "${before_image}" "${install_root}" >&2
+    return 1
+  fi
+}
+
+# git_txn_restore — ATOMICALLY restore the target from its before-image. Copy
 # the before-image to a sibling temp NEXT TO the target (same directory -> same
 # filesystem -> no EXDEV), then `mv -f` rename it over the target. A crash
 # between the cp and the rename leaves the target UNTOUCHED (it still holds the
@@ -249,14 +282,14 @@ _git_txn_capture_before_image() {
 # $1 real_target, $2 before_image, $3 install_root. Returns 0 on success; loud-
 # fails to stderr and returns 1 if either step fails (target may hold applied
 # bytes — recover from the persistent agents-bak before-image).
-_git_txn_restore() {
+git_txn_restore() {
   local real_target="$1" before_image="$2" install_root="$3"
   local tmp="${real_target}.rollback.$$"
   if ! cp -p -- "${before_image}" "${tmp}"; then
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${tmp}"; then
       rm -f -- "${tmp:?}"
-    fi || true # GA-ABSORB[handled@_git_txn_restore-cp-branch-stderr+return-1]: stray-temp cleanup only; the branch loud-fails to stderr and returns 1
+    fi || true # GA-ABSORB[handled@git_txn_restore-cp-branch-stderr+return-1]: stray-temp cleanup only; the branch loud-fails to stderr and returns 1
     printf 'git-txn: rollback stage FAILED (before_image=%s target=%s install_root=%s) — target NOT restored; recover from agents-bak\n' \
       "${before_image}" "${real_target}" "${install_root}" >&2
     return 1
@@ -265,7 +298,7 @@ _git_txn_restore() {
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${tmp}"; then
       rm -f -- "${tmp:?}"
-    fi || true # GA-ABSORB[handled@_git_txn_restore-mv-branch-stderr+return-1]: stray-temp cleanup only; the branch loud-fails to stderr and returns 1
+    fi || true # GA-ABSORB[handled@git_txn_restore-mv-branch-stderr+return-1]: stray-temp cleanup only; the branch loud-fails to stderr and returns 1
     printf 'git-txn: rollback rename FAILED (target=%s install_root=%s) — target may hold applied bytes; recover from agents-bak\n' \
       "${real_target}" "${install_root}" >&2
     return 1
@@ -291,7 +324,8 @@ _git_txn_restore() {
 #                     lib only receives + uses it; retention/prune is the caller's.
 #   $6 apply_fn     — apply callback NAME. Called: apply_fn target diff label
 #                     diff_target. Return contract (mirrors apply_diff): 0=applied,
-#                     3=located-diff-won't-land (no bytes written), other=malformed.
+#                     3=located-diff-won't-land (target left as it is), other=failed
+#                     (target restored when it changed).
 #   $7 verify_fn    — verify callback NAME. Called: verify_fn target. 0=ok, non-0=fail.
 #   $8 label        — OPTIONAL, attribution passed through to apply_fn (3rd arg).
 #   $9 diff_target  — OPTIONAL, attribution passed through to apply_fn (4th arg).
@@ -388,9 +422,9 @@ git_txn_apply() {
   GIT_TXN_BEFORE_IMAGE="${before_image}"
 
   # -- Apply. Branch on the callback's rc: 0=applied · 3=located diff rejected
-  #    (kept pending, no bytes) · other=malformed (no bytes). On 3 and other the
-  #    callback wrote NO bytes, so the live file is untouched — no restore needed;
-  #    the before-image simply stays in the backup dir (caller retention prunes).
+  #    (kept pending) · other=failed. A callback can fail after it wrote — a copy that
+  #    runs out of space leaves the target cut short — so on other the target is
+  #    compared with its before-image, and restored unless the two are equal.
   local apply_rc=0
   "${apply_fn}" "${target}" "${diff}" "${label}" "${diff_target}" || apply_rc=$?
   if [[ "${apply_rc}" -eq 3 ]]; then
@@ -399,6 +433,11 @@ git_txn_apply() {
   fi
   if [[ "${apply_rc}" -ne 0 ]]; then
     GIT_TXN_RC="${GIT_TXN_APPLY_FAIL}"
+    # shellcheck disable=SC2310  # the rc IS the branch; the restore reports its own failure
+    if ! cmp -s -- "${real_target}" "${before_image}" \
+      && ! git_txn_restore "${real_target}" "${before_image}" "${install_root}"; then
+      GIT_TXN_RC="${GIT_TXN_RESTORE_FAIL}"
+    fi
     return 0
   fi
 
@@ -409,13 +448,13 @@ git_txn_apply() {
   #    (target may still hold applied bytes) — the RC value itself discriminates the
   #    two so the caller can route the escalated outcome. Either way the persistent
   #    agents-bak before-image stays as the recovery anchor; a failed restore is
-  #    LOUD via _git_txn_restore's own stderr line.
+  #    LOUD via git_txn_restore's own stderr line.
   # shellcheck disable=SC2310
   #   Invoked in an `if !` so set -e is intentionally suppressed — a failed
   #   verify is the expected branch that triggers the restore below.
   if ! "${verify_fn}" "${target}"; then
     local restore_rc=0
-    _git_txn_restore "${real_target}" "${before_image}" "${install_root}" || restore_rc=$?
+    git_txn_restore "${real_target}" "${before_image}" "${install_root}" || restore_rc=$?
     if [[ "${restore_rc}" -ne 0 ]]; then
       GIT_TXN_RC="${GIT_TXN_RESTORE_FAIL}"
     else

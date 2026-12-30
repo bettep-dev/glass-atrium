@@ -154,7 +154,7 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "$(printf '%s\n' advisory-egress-secret.sh advisory-raw-store-read.sh \
     advisory-subagent-budget.sh block-dangerous-commands.sh block-owner-impersonation.sh enforce-commit-guard.sh \
-    validate-secret-scan.sh)" ]] || {
+    enforce-heavy-command.sh validate-secret-scan.sh)" ]] || {
     echo "got: ${output}"
     return 1
   }
@@ -780,8 +780,9 @@ dispatch_stubs_limit() {
 # someone decides which it is.
 @test "fail-closed gate: every bound PreToolUse hook that can block is listed or named as fail-open" {
   source "${HOOKS}/lib/hook-dispatch.sh"
-  # fail-open on purpose: a stuck-loop brake, a lint, and a gate whose only exit 2 is its --lint CLI
-  local fail_open=" advisory-subagent-budget.sh lint-workflow-template-literal.sh enforce-workflow-verify-stage.sh "
+  # fail-open on purpose: a stuck-loop brake, two gates on this machine's load, a lint, and a gate whose only exit 2
+  # is its --lint CLI
+  local fail_open=" advisory-subagent-budget.sh enforce-heavy-command.sh enforce-machine-load.sh lint-workflow-template-literal.sh enforce-workflow-verify-stage.sh "
   local listed bound base bad=""
   listed="$(hook_dispatch_fail_closed_gates "${SOT}")"
   [[ "$(printf '%s\n' "${listed}" | grep -c .)" -ge 1 ]] || {
@@ -890,12 +891,12 @@ fresh_sandbox() {
   mkdir -p "${box}/home" "${box}/data/logs" "${box}/data/data" "${box}/tmp" "${box}/cwd"
 }
 
-# env for a hook run inside sandbox $1
+# env for a hook run inside sandbox $1; the machine gate is off, since the load of this machine would decide a row
 in_sandbox() {
   local box="$1"
   shift
   (cd "${box}/cwd" && env HOME="${box}/home" GA_DATA_ROOT="${box}/data" TMPDIR="${box}/tmp" \
-    PGHOST="${box}/no-pg-socket" "$@")
+    PGHOST="${box}/no-pg-socket" GA_MACHINE_GATE_OFF=1 "$@")
 }
 
 # $1=event $2=payload JSON $3=expected decision. Runs every row the host would start one by one

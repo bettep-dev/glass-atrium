@@ -10,10 +10,12 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
 import {
-  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
+  buildSentCopies, BUSY_LINE, EMPTY_LINE, FIXTURE_NOW, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
   getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
+import { CHANGE_STREAM, STREAM_MARK } from "../src/server/queue/change-stream.js";
+import type { LineEntry } from "../src/server/queue/waiting-line.js";
 
 type PageWindow = Window & typeof globalThis;
 interface Root {
@@ -45,9 +47,15 @@ Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
 const CHECK_MS = 15_000;
+// the page's step once several of its checks in a row have failed
+const SLOW_CHECK_MS = 60_000;
 const DEFAULT_ZONE = "UTC";
-const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
-const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
+const getRestPage = () => ({ check: async () => undefined, cadence: null, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null, timers: new Map(), stream: () => answer({}) });
+const page: {
+  check: () => Promise<void>; cadence: number | null; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null;
+  timers: Map<number, { run: () => unknown; at: number }>; stream: (signal: AbortSignal) => Response | Promise<Response>;
+} = getRestPage();
+let lastTimer = 0;
 
 // the screen's clock: the time a test set (page.now), else the machine's
 class PageDate extends Date {
@@ -66,20 +74,27 @@ const env = {
   URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
   // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
   setTimeout: (run: () => Promise<void>, delay: number) => {
-    if (delay === CHECK_MS) page.check = run;
-    return 0;
+    if (delay === CHECK_MS || delay === SLOW_CHECK_MS) Object.assign(page, { check: run, cadence: delay });
+    lastTimer += 1;
+    page.timers.set(lastTimer, { run, at: PageDate.now() + delay });
+    return lastTimer;
   },
-  clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
-  fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
+  clearTimeout: (timer: number) => { page.timers.delete(timer); }, TextDecoder, setInterval: () => 0, clearInterval: () => undefined,
+  fetch: async (url: string, init?: { method?: string; body?: unknown; signal?: AbortSignal }) => {
     const target = new URL(url, ORIGIN);
-    if (init?.method !== "POST") return answer(await page.read(target));
+    if (getPath(target) === "/changes") return page.stream(init!.signal!);
+    if (init?.method !== "POST") {
+      const read = await page.read(target);
+      return read instanceof Response ? read : answer(read);
+    }
     const post = { path: getPath(target), body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
     page.posts.push(post);
     return page.reply(post);
   },
 };
 const { setDisplayTimezone } = (await loadScreenModule(resolve(SRC, "ui.jsx"), env)) as { setDisplayTimezone: (zone: string) => void };
-const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
+const loadScreen = async () => (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env, [resolve(SRC, "screens/queue-line.jsx")])).ScreenQueue as React.FunctionComponent;
+const ScreenQueue = await loadScreen();
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());
@@ -107,14 +122,16 @@ function getPath(url: URL): string {
 }
 
 function getRead(url: URL): unknown {
-  const { items, sessions, orders, resumes } = page.fixture;
+  const { items, sessions, orders, resumes, relays, line = EMPTY_LINE } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
+  if (path === "/orders" && kind === "relay") return { ...relays, nextCursor: null };
   if (path === "/orders") {
     const ids = url.searchParams.get("sessionIds")?.split(",");
     return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
   }
+  if (path === "/line") return line;
   return path === "/resumes" ? { resumes } : {};
 }
 
@@ -149,10 +166,10 @@ function holdReads(isHeld: (url: URL) => boolean, read: Read = getRead): () => P
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
 const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 
-async function openPage(hash = "#queue"): Promise<void> {
+async function openPage(hash = "#queue", Screen = ScreenQueue): Promise<void> {
   window.history.replaceState(null, "", hash);
   page.root = createRoot(document.getElementById("root"));
-  await React.act(async () => page.root?.render(React.createElement(ScreenQueue)));
+  await React.act(async () => page.root?.render(React.createElement(Screen)));
   await settle();
 }
 
@@ -359,6 +376,125 @@ describe("Show more on a slow link, with the page's own check answered first", (
     await land();
 
     assert.equal(getRefused().length, 2);
+  });
+});
+
+describe("a relay to three sessions, received by some of them", () => {
+  const RELAY = /Relay from harbor/;
+  const firstId = RELAY_ROW_IDS.several;
+  const ALL_THREE = (["meadow", "atrium", "quartz"] as const).map((name, index) => `${FIXTURE_SESSION_IDS[name].slice(0, 8)} #${firstId + index}`);
+  // each To line of the open sheet: the session's id and its copy's number
+  const getRecipients = () => document.body.textContent!.match(/[0-9a-f]{8} #\d+/g);
+
+  test("its row counts every session it went to and how many received it, and its sheet has a To line for each, one received, one lapsed and one still on its way", async () => {
+    page.fixture = getRelayRowFixture(["received", "lapsed"]);
+    await openPage();
+    const row = getName(getControl(RELAY));
+
+    await press(RELAY);
+
+    assert.match(row, /to 3 sessions: .*, 1 of 3, /);
+    assert.deepEqual(getRecipients(), ALL_THREE);
+  });
+
+  type Ends = Parameters<typeof getRelayRowFixture>[0];
+  const isListRead = (url: URL) => getPath(url) === "/items";
+  const isRelayRead = (url: URL) => url.searchParams.get("kind") === "relay";
+  const checks: Array<{ name: string; from: Ends; to: Ends; isLate: (url: URL) => boolean }> = [
+    { name: "its first session has received it, the list read landing first", from: [], to: ["received"], isLate: isRelayRead },
+    { name: "its first session has received it, the relay read landing first", from: [], to: ["received"], isLate: isListRead },
+    { name: "its last two sessions have received it, the relay read landing first", from: ["received"], to: ["received", "received", "received"], isLate: isListRead },
+  ];
+  for (const check of checks) {
+    test(`its open sheet stays and names all three throughout a check that finds ${check.name}`, async () => {
+      page.fixture = getRelayRowFixture(check.from);
+      await openPage(`#queue?item=${firstId}`);
+      const getDrawn = watchText();
+      page.fixture = getRelayRowFixture(check.to);
+      const land = holdReads(check.isLate);
+      await checkPage();
+      const whileLate = getRecipients();
+
+      await land();
+
+      assert.deepEqual({ whileLate, landed: getRecipients() }, { whileLate: ALL_THREE, landed: ALL_THREE });
+      assert.doesNotMatch(getDrawn(), /This relay left the list|to 2 sessions/);
+    });
+  }
+
+  // the first page of a relay history whose newer sends push this one behind it → the open list's copies are all the page holds
+  const getReadShort: Read = (url) => {
+    const { items, refusals } = page.fixture.relays;
+    const newer = items.filter((copy) => copy.id < firstId);
+    return isRelayRead(url) ? { items: newer, refusals, nextCursor: `${Date.parse(newer[0]!.askedAt) * 1000}:${newer[0]!.id}` } : getRead(url);
+  };
+  // each opens the sheet and hands back what then changes the copies the page holds, and with them the first one it knows
+  const moves = [
+    {
+      name: "a tick reads a relay page that does not reach it", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage();
+        await press(RELAY);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that does not reach it, the sheet opened by the address of its first copy", shown: ALL_THREE.slice(1),
+      open: async () => {
+        await openPage(`#queue?item=${firstId}`);
+        page.read = getReadShort;
+        return () => press("Select harbor");
+      },
+    },
+    {
+      name: "a tick reads a relay page that reaches it, the page it was opened under having missed it", shown: ALL_THREE,
+      open: async () => {
+        page.read = getReadShort;
+        await openPage();
+        await press(RELAY);
+        page.read = getRead;
+        return () => press("Select harbor");
+      },
+    },
+  ];
+  for (const move of moves) {
+    test(`its open sheet stays, with its focus and as the list's current row, when ${move.name}`, async () => {
+      page.fixture = getRelayRowFixture();
+      const change = await move.open();
+      const focused = document.activeElement;
+      const getDrawn = watchText();
+
+      await change();
+
+      assert.deepEqual(getRecipients(), move.shown);
+      assert.doesNotMatch(getDrawn(), /This relay left the list/);
+      assert.equal(document.activeElement, focused);
+      assert.equal(getControl(RELAY).getAttribute("aria-selected"), "true");
+    });
+  }
+
+  test("a reload opens its sheet again when the relay page read then does not reach it", async () => {
+    page.fixture = getRelayRowFixture();
+    await openPage();
+    await press(RELAY);
+    const { hash } = window.location;
+    await React.act(async () => page.root?.unmount());
+    page.read = getReadShort;
+
+    await openPage(hash);
+
+    assert.deepEqual(getRecipients(), ALL_THREE.slice(1));
+  });
+
+  test("the number of its last copy in the address opens its sheet", async () => {
+    page.fixture = getRelayRowFixture();
+    const land = holdReads(isListRead);
+    await openPage(`#queue?item=${firstId + 2}`);
+
+    await land();
+
+    assert.deepEqual(getRecipients(), ALL_THREE);
   });
 });
 
@@ -788,6 +924,27 @@ describe("an act on one item beside an act on another", () => {
   });
 });
 
+describe("an item's confirm while its act is on its way", () => {
+  test("its close button is marked unavailable, and live again once a refusal is told", async () => {
+    const getClose = () => document.querySelector('[role="dialog"] [aria-label="Close details"]');
+    const { held, land } = hold<Response>();
+    page.fixture.items = page.fixture.items.map((item) => (item.id === decision.id ? { ...item, canRemove: true } : item));
+    page.reply = () => held;
+    await openPage();
+    await press(decision.title);
+    await press(/^Remove$/);
+    const asked = getClose()?.getAttribute("aria-disabled");
+
+    const commit = getControls(/^Remove$/).find((one) => one.closest('[role="dialog"]'));
+    await React.act(async () => commit?.click());
+    await settle();
+    const sending = getClose()?.getAttribute("aria-disabled");
+    await land(answer({ error: "refused", reason: "it was answered" }, 422));
+
+    assert.deepEqual([asked, sending, getClose()?.getAttribute("aria-disabled")], [null, "true", null]);
+  });
+});
+
 describe("the day an order's band names", () => {
   // each order by its send time, with the band it stands under
   const rows = [
@@ -974,5 +1131,608 @@ describe("an act the server took, pressed again before the page has read the ite
     await markRead(pastCap.title);
 
     assert.deepEqual(page.posts.map((post) => post.path), [`${pastCap.path}/later`, `${pastCap.path}/seen`]);
+  });
+});
+
+describe("the machine's waiting line above the desk", () => {
+  const SINCE = "2026-11-13T05:02:11Z";
+  const LINE_WORDS = /this machine|the waiting line/;
+  const BUSY_WORDS = "1 running · 3 waiting for this machine";
+  const [running] = BUSY_LINE.holders;
+  const getFold = () => getControls(/ this machine$/)[0];
+  const getRows = () => Array.from(document.querySelectorAll('ol[aria-label^="Running"] > li')).map((row) => row.textContent);
+  const isShown = (text: string) => document.body.textContent?.includes(text) === true;
+
+  async function openLine(line: QueueFixture["line"]): Promise<void> {
+    page.now = new Date(FIXTURE_NOW).toISOString();
+    page.fixture.line = line;
+    await openPage();
+  }
+
+  test("draws nothing while nobody runs and nobody waits", async () => {
+    await openLine(EMPTY_LINE);
+
+    assert.doesNotMatch(document.body.textContent ?? "", LINE_WORDS);
+  });
+
+  const lines = [
+    {
+      name: "one running", line: { holders: [running!], waiting: [] }, fold: "1 running on this machine",
+      rows: ["atrium · heavy command · running since 05:02"],
+    },
+    {
+      name: "one running and three waiting", line: BUSY_LINE, fold: BUSY_WORDS,
+      rows: [
+        "atrium · heavy command · running since 05:02",
+        "harbor · heavy command · waiting 4m · place 1",
+        "atrium · heavy command · waiting 1h · place 2 Move to front",
+        "meadow · heavy command · waiting now · place 3 Move to front",
+      ],
+    },
+    {
+      name: "calls that wait for two locks while nothing runs", fold: "2 waiting for this machine",
+      line: { holders: [], waiting: [{ lock: "release-notes", place: 1, project: null, since: SINCE }, { lock: "heavy", place: 1, project: "quartz", since: SINCE }] },
+      rows: ["Unknown project · lock release-notes · waiting 58m · place 1", "quartz · heavy command · waiting 58m · place 1"],
+    },
+    {
+      name: "a holder of another day and one whose process cannot be told", fold: "2 running on this machine",
+      line: { holders: [{ ...running!, since: "2026-11-12T23:10:00Z" }, { ...running!, state: "uncertain" as const, since: SINCE }], waiting: [] },
+      rows: ["atrium · heavy command · running since 11-12 23:10", "atrium · heavy command · since 05:02 ⚠ May have ended"],
+    },
+  ];
+  for (const row of lines) {
+    test(`folded it counts them, opened it lists them in the server's order: ${row.name}`, async () => {
+      await openLine(row.line);
+      const folded = { words: getFold()?.textContent, isOpen: getFold()?.getAttribute("aria-expanded"), rows: getRows() };
+
+      await press(row.fold);
+
+      assert.deepEqual(folded, { words: row.fold, isOpen: "false", rows: [] });
+      assert.deepEqual(getRows(), row.rows);
+    });
+  }
+
+  test("opens by itself on a record that cannot be read", async () => {
+    await openLine({ holders: [{ state: "damaged", lock: "release-notes", project: null, since: null }], waiting: [] });
+
+    assert.deepEqual(getRows(), ["Unknown project · lock release-notes ⚠ Record unreadable"]);
+  });
+
+  const failures = [
+    { name: "the server's error", read: () => answer({ error: "queue_environment_failure" }, 500) },
+    { name: "an answer of another shape", read: () => ({}) },
+    { name: "no answer at all", read: () => { throw new TypeError("Failed to fetch"); } },
+  ];
+  for (const failure of failures) {
+    test(`a failed read says so in place of the counts, slows no check down, and Retry brings the line back: ${failure.name}`, async () => {
+      await openLine(BUSY_LINE);
+      page.read = (url) => (getPath(url) === "/line" ? failure.read() : getRead(url));
+
+      for (let checks = 0; checks < 4; checks += 1) await checkPage();
+      const failed = { isSaid: isShown("Couldn't load the waiting line."), isFoldShown: getFold() !== undefined, cadence: page.cadence };
+      page.read = getRead;
+      await press("Retry");
+
+      assert.deepEqual(failed, { isSaid: true, isFoldShown: false, cadence: CHECK_MS });
+      assert.equal(getFold()?.textContent, BUSY_WORDS);
+    });
+  }
+
+  test("each check brings the line as it stands then", async () => {
+    await openLine(BUSY_LINE);
+    page.fixture.line = { holders: BUSY_LINE.holders, waiting: BUSY_LINE.waiting.slice(1) };
+
+    await checkPage();
+
+    assert.equal(getFold()?.textContent, "1 running · 2 waiting for this machine");
+  });
+
+  test("a line slow to answer holds up neither a check's other news nor the next check, and is asked for once", async () => {
+    await openLine(EMPTY_LINE);
+    const land = holdReads((url) => getPath(url) === "/line");
+    const held = page.read;
+    const asked: string[] = [];
+    page.read = (url) => { asked.push(getPath(url)); return held(url); };
+    const getAsked = (path: string) => asked.filter((one) => one === path).length;
+
+    page.fixture.items = [...restItems, { ...report, id: 1001, queuePosition: 900, title: "Report 1." }];
+    await checkPage();
+    const isNewsSaid = isShown("Report 1.");
+    await checkPage();
+    const reads = { items: getAsked("/items"), line: getAsked("/line") };
+    await land();
+
+    assert.deepEqual({ isNewsSaid, ...reads }, { isNewsSaid: true, items: 2, line: 1 });
+  });
+
+  describe("moving a waiting call to the front", () => {
+    const [harbor, atrium, meadow] = BUSY_LINE.waiting as [LineEntry, LineEntry, LineEntry];
+    const MEADOW = /^(Move to front|Moving…): meadow$/;
+    const GONE = "This entry is no longer waiting.";
+    const getLine = (...waiting: LineEntry[]) => ({ ...BUSY_LINE, waiting: waiting.map((entry, index) => ({ ...entry, place: index + 1 })) });
+    const getProjects = () => getRows().slice(BUSY_LINE.holders.length).map((words) => words?.split(" · ")[0]);
+    // the server's answer to a press, and the line it lists from then on
+    const setReply = (line: QueueFixture["line"], body: unknown = { ok: true }, status = 200) => {
+      page.reply = () => {
+        page.fixture.line = line;
+        return answer(body, status);
+      };
+    };
+
+    async function openRows(line: QueueFixture["line"] = BUSY_LINE): Promise<void> {
+      await openLine(line);
+      await press(/ this machine$/);
+    }
+
+    test("a press sends the three values the row shows of the call, and the next read lists it first and says so", async () => {
+      setReply(getLine(meadow, harbor, atrium));
+      await openRows();
+
+      await press(MEADOW);
+
+      assert.deepEqual(page.posts, [{ path: "/line/raise", body: { lock: "heavy", project: "meadow", since: meadow.since } }]);
+      assert.deepEqual(getProjects(), ["meadow", "harbor", "atrium"]);
+      assert.deepEqual({ isSaid: isShown("✓ Moved to front"), front: getControls(MEADOW).length }, { isSaid: true, front: 0 });
+    });
+
+    const refusals = [
+      { name: "the call no longer waits", reply: () => answer({ error: "not_waiting", reason: "this entry is no longer waiting" }, 409), says: GONE },
+      { name: "no audit row could be written", reply: () => answer({ error: "audit_unavailable" }, 503), says: "The server hit an error. Retry in a moment." },
+      { name: "the server takes no such act from here", reply: () => answer({ error: "forbidden" }, 403), says: "The monitor refused this action. Try again." },
+      { name: "no answer at all", reply: () => { throw new TypeError("Failed to fetch"); }, says: "The monitor server did not answer. Check that it is running, then retry." },
+    ];
+    for (const refusal of refusals) {
+      test(`a refused press says why, and the call can be pressed again: ${refusal.name}`, async () => {
+        page.reply = refusal.reply;
+        await openRows();
+
+        await press(MEADOW);
+
+        assert.deepEqual({ isSaid: isShown(`✕ ${refusal.says}`), isMoved: isShown("Moved to front") }, { isSaid: true, isMoved: false });
+        assert.equal(getName(getControl(MEADOW)), "Move to front: meadow");
+      });
+    }
+
+    test("pressed twice, it is sent once, and says that it is under way until the new order shows", async () => {
+      const { held, land } = hold<Response>();
+      page.reply = () => held;
+      await openRows();
+
+      await press(MEADOW);
+      await press(MEADOW);
+      const during = { name: getName(getControl(MEADOW)), isSaid: isShown("Moved to front") };
+      page.fixture.line = getLine(meadow, harbor, atrium);
+      await land(answer({ ok: true }));
+
+      assert.deepEqual(during, { name: "Moving…: meadow", isSaid: false });
+      assert.deepEqual({ posts: page.posts.length, projects: getProjects() }, { posts: 1, projects: ["meadow", "harbor", "atrium"] });
+    });
+
+    test("a read asked before the press brings the old order; the line is read again behind it", async () => {
+      await openRows();
+      const land = holdReads((url) => getPath(url) === "/line");
+      await checkPage();
+      setReply(getLine(meadow, harbor, atrium));
+
+      await press(MEADOW);
+      const isSaidEarly = isShown("Moved to front");
+      await land();
+
+      assert.deepEqual({ isSaidEarly, projects: getProjects() }, { isSaidEarly: false, projects: ["meadow", "harbor", "atrium"] });
+    });
+
+    test("the answer still shows when the refused call was the last one there, and leaves with a later check", async () => {
+      setReply(EMPTY_LINE, { error: "not_waiting" }, 409);
+      await openRows();
+
+      await press(MEADOW);
+      const isSaid = isShown(GONE);
+      page.now = new Date(FIXTURE_NOW + CHECK_MS).toISOString();
+      await checkPage();
+
+      assert.equal(isSaid, true);
+      assert.doesNotMatch(document.body.textContent ?? "", new RegExp(`${LINE_WORDS.source}|${GONE}`));
+    });
+
+    test("the focus stays on the pressed call when one before it leaves, and goes to the list once the call is first", async () => {
+      setReply(getLine(harbor, meadow), { error: "forbidden" }, 403);
+      await openRows();
+      getControl(MEADOW).focus();
+
+      await press(MEADOW);
+      const refused = getName(document.activeElement!);
+      setReply(getLine(meadow, harbor));
+      await press(MEADOW);
+
+      assert.deepEqual([refused, getName(document.activeElement!)], ["Move to front: meadow", "Running, then waiting in the order they start"]);
+    });
+
+    test("of two calls that show the same values one moves, and each stays listed once", async () => {
+      setReply(getLine(meadow, harbor, meadow));
+      await openRows(getLine(harbor, meadow, meadow));
+      const acts = getControls(MEADOW).length;
+
+      await press(MEADOW);
+
+      assert.deepEqual({ acts, projects: getProjects() }, { acts: 2, projects: ["meadow", "harbor", "meadow"] });
+    });
+  });
+});
+
+describe("how the page hears of a change", () => {
+  const OPEN_WORDS = "Shows changes at once";
+  const TIMER_WORDS = "Checks every 15s";
+  // the read an opened stream causes, and the rest behind it
+  const REST_MS = 3_000;
+  const MINUTE_MS = 60_000;
+  const encoder = new TextEncoder();
+  const getLine = () => document.querySelector(".queue-cadence")?.textContent;
+  const isListed = (number: number) => getListed().includes(number);
+  const addReport = (number: number) => { page.fixture.items = [...page.fixture.items, { ...report, id: 1000 + number, queuePosition: 900 + number, title: `Report ${number}.` }]; };
+
+  afterEach(() => { Reflect.deleteProperty(document, "visibilityState"); });
+
+  // the monitor's side: the asks it met, the streams it holds open, and its answer while it gives none
+  function createServer(refuse: (() => Response) | null = null) {
+    const open = new Set<ReadableStreamDefaultController<Uint8Array>>();
+    const server = {
+      asks: 0, open, refuse,
+      send: (mark: string) => { for (const stream of open) stream.enqueue(encoder.encode(mark)); },
+      end: () => { for (const stream of open) stream.close(); open.clear(); },
+      answer: (signal: AbortSignal): Response => {
+        server.asks += 1;
+        if (server.refuse !== null) return server.refuse();
+        const body = new ReadableStream<Uint8Array>({
+          start: (stream) => {
+            open.add(stream);
+            stream.enqueue(encoder.encode(STREAM_MARK.HEARTBEAT));
+            signal.addEventListener("abort", () => { if (open.delete(stream)) stream.error(signal.reason); });
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+      },
+    };
+    return server;
+  }
+  type StreamServer = ReturnType<typeof createServer>;
+
+  async function setTab(state: "visible" | "hidden"): Promise<void> {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    await React.act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+    await settle();
+  }
+
+  // the relay to one session once redacted: the open list leaves its copy out, the relay read holds it without its text
+  function getRedactedFixture(): QueueFixture {
+    const { items, relays, ...rest } = getRelayRowFixture();
+    const text = "[relay text redacted by the owner]";
+    const redact = (copy: (typeof items)[number]) => ({ ...copy, title: text, body: text, relay: { ...copy.relay!, redaction: { at: new Date(FIXTURE_NOW).toISOString(), length: 64 } } });
+    const isRedacted = (copy: (typeof items)[number]) => copy.id === RELAY_ROW_IDS.one;
+    return { ...rest, items: items.filter((copy) => !isRedacted(copy)), relays: { ...relays, items: relays.items.map((copy) => (isRedacted(copy) ? redact(copy) : copy)) } };
+  }
+
+  // the page's timers in their order on its own clock; an open stream's heartbeat comes with them unless it is silent
+  async function passTime(ms: number, server?: StreamServer): Promise<void> {
+    const until = PageDate.now() + ms;
+    for (;;) {
+      const [next] = [...page.timers].filter(([, timer]) => timer.at <= until).sort(([, left], [, right]) => left.at - right.at);
+      if (next === undefined) break;
+      const [id, { run, at }] = next;
+      page.timers.delete(id);
+      page.now = new Date(Math.max(at, PageDate.now())).toISOString();
+      server?.send(STREAM_MARK.HEARTBEAT);
+      await React.act(async () => { void run(); });
+      await settle();
+    }
+    page.now = new Date(until).toISOString();
+  }
+
+  async function openLive(server: StreamServer, Screen = ScreenQueue): Promise<void> {
+    page.now = new Date(FIXTURE_NOW).toISOString();
+    page.stream = server.answer;
+    await setTab("visible");
+    await openPage("#queue", Screen);
+    await passTime(REST_MS, server);
+  }
+
+  function countReads(path: string): () => number {
+    let count = 0;
+    const { read } = page;
+    page.read = (url) => { if (getPath(url) === path) count += 1; return read(url); };
+    return () => count;
+  }
+
+  test("a change shows within a second, long before the next check is due", async () => {
+    const server = createServer();
+    await openLive(server);
+    addReport(1);
+
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+
+    assert.deepEqual([isListed(1), server.asks], [true, 1]);
+  });
+
+  test("a mark cut in two by the network still counts as one change", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    for (const part of [STREAM_MARK.CHANGE.slice(0, 7), STREAM_MARK.CHANGE.slice(7)]) {
+      server.send(part);
+      await settle();
+    }
+    await passTime(REST_MS);
+
+    assert.equal(getReads(), 1);
+  });
+
+  test("a heartbeat asks for no read", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    server.send(STREAM_MARK.HEARTBEAT);
+    await settle();
+    await passTime(1_000);
+
+    assert.equal(getReads(), 0);
+  });
+
+  test("a change that lands during a check causes one more read after it, which brings it", async () => {
+    const server = createServer();
+    await openLive(server);
+    const land = holdReads((url) => getPath(url) === "/items");
+    const getReads = countReads("/items");
+    await checkPage();
+
+    addReport(1);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+    const during = { reads: getReads(), isShown: isListed(1) };
+    await land();
+    await passTime(1_000, server);
+
+    assert.deepEqual([during, { reads: getReads(), isShown: isListed(1) }], [{ reads: 1, isShown: false }, { reads: 2, isShown: true }]);
+  });
+
+  test("a change while the list is read behind an owner's act is not taken for part of that read", async () => {
+    const server = createServer();
+    page.fixture.items = buildReports(1);
+    await openLive(server);
+    await press("Report 1.");
+    const land = holdReads((url) => getPath(url) === "/items");
+    await press("Mark as read");
+
+    addReport(2);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(1_000, server);
+    page.read = getRead;
+    await land();
+
+    assert.equal(isListed(2), true);
+  });
+
+  test("a relay being redacted keeps its row and its open sheet when the change is read before the act is answered and the relay read is late", async () => {
+    const RELAY = /Relay from .* to meadow/;
+    const server = createServer();
+    page.fixture = getRelayRowFixture();
+    await openLive(server);
+    await press(RELAY);
+    const getShown = () => ({ rows: getControls(RELAY).length, isRedacted: document.body.textContent!.includes("Text redacted") });
+    const posted = hold<Response>();
+    let landRelays = async (): Promise<void> => undefined;
+    page.reply = () => {
+      page.fixture = getRedactedFixture();
+      landRelays = holdReads((url) => url.searchParams.get("kind") === "relay");
+      server.send(STREAM_MARK.CHANGE);
+      return posted.held;
+    };
+    const getDrawn = watchText();
+
+    await press("Redact text");
+    // the dialog's own button stands after the one that opened it
+    await React.act(async () => getControls(/^Redact text$/).at(-1)!.click());
+    await passTime(1_000, server);
+    const whileLate = getShown();
+    await posted.land(answer({ ok: true }));
+    await landRelays();
+
+    assert.deepEqual([whileLate, getShown()], [{ rows: 1, isRedacted: false }, { rows: 1, isRedacted: true }]);
+    assert.doesNotMatch(getDrawn(), /This relay left the list/);
+  });
+
+  const unanswered = [
+    { name: "the Done read", kind: "item" },
+    { name: "the relay read", kind: "relay" },
+  ];
+  for (const late of unanswered) {
+    test(`with ${late.name} never answered, a check still brings the open list, and a report marked as read still leaves it`, async () => {
+      const server = createServer();
+      page.fixture.items = buildReports(2);
+      await openLive(server);
+      page.read = (url) => (url.searchParams.get("kind") === late.kind ? neverAnswer() : getRead(url));
+      page.reply = () => {
+        page.fixture.items = page.fixture.items.filter((item) => item.id !== 1001);
+        return answer({ ok: true });
+      };
+
+      addReport(3);
+      server.send(STREAM_MARK.CHANGE);
+      await settle();
+      await passTime(1_000, server);
+      const checked = getListed();
+      await press("Report 1.");
+      await press("Mark as read");
+
+      assert.deepEqual({ checked, acted: getListed() }, { checked: [1, 2, 3], acted: [2, 3] });
+    });
+  }
+
+  test("fifty changes in five seconds cost at most four reads of the list, and the last one shows", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/items");
+
+    for (let number = 1; number <= 50; number += 1) {
+      addReport(number);
+      server.send(STREAM_MARK.CHANGE);
+      await settle();
+      await passTime(100, server);
+    }
+    await passTime(REST_MS, server);
+
+    assert.equal(isListed(50), true);
+    assert.ok(getReads() >= 2 && getReads() <= 4, `reads of the list: ${getReads()}`);
+  });
+
+  test("beside an open stream the page still checks every 15 seconds, for what no change is sent for", async () => {
+    const server = createServer();
+    await openLive(server);
+    const getReads = countReads("/sessions");
+
+    await passTime(MINUTE_MS, server);
+
+    assert.equal(getReads(), 4);
+  });
+
+  const refuse = (status: number, error: string) => () => answer({ error }, status);
+  const failures = [
+    { name: "a monitor with no place left", setUp: (server: StreamServer) => { server.refuse = refuse(429, "too_many_streams"); } },
+    { name: "a stopping monitor", setUp: (server: StreamServer) => { server.refuse = refuse(503, "monitor_stopping"); } },
+    { name: "a page session not renewed yet", setUp: (server: StreamServer) => { server.refuse = refuse(403, "owner_session"); } },
+    { name: "no answer at all", setUp: (server: StreamServer) => { server.refuse = () => { throw new TypeError("Failed to fetch"); }; } },
+    { name: "a stream cut at once each time", setUp: (server: StreamServer) => { const { answer: open } = server; page.stream = (signal) => { const response = open(signal); server.end(); return response; }; } },
+  ];
+  for (const failure of failures) {
+    test(`with ${failure.name} the page reads on its timer, says so, and asks for a stream at growing pauses`, async () => {
+      const server = createServer();
+      await openLive(server);
+      failure.setUp(server);
+      server.end();
+      await settle();
+      const asked = server.asks;
+
+      addReport(1);
+      await passTime(CHECK_MS + REST_MS);
+      const shown = { isShown: isListed(1), line: getLine() };
+      await passTime(10 * MINUTE_MS);
+      const asks = server.asks - asked;
+
+      assert.deepEqual(shown, { isShown: true, line: TIMER_WORDS });
+      assert.ok(asks >= 3 && asks <= 7, `asks in ten minutes: ${asks}`);
+    });
+  }
+
+  test("a silent stream is given up after two missed heartbeats, and the page reads on its timer meanwhile", async () => {
+    const server = createServer();
+    await openLive(server);
+    addReport(1);
+
+    await passTime(CHECK_MS);
+    const shown = { isShown: isListed(1), streams: server.open.size, asks: server.asks };
+    server.refuse = refuse(503, "monitor_stopping");
+    await passTime(3 * CHANGE_STREAM.HEARTBEAT_MS);
+
+    assert.deepEqual(shown, { isShown: true, streams: 1, asks: 1 });
+    assert.deepEqual({ streams: server.open.size, line: getLine() }, { streams: 0, line: TIMER_WORDS });
+  });
+
+  test("a monitor that stops and starts again meets the timer's reads alone, then gets its stream back with the first good one", async () => {
+    const server = createServer();
+    await openLive(server);
+    await passTime(2 * MINUTE_MS, server);
+    server.refuse = () => { throw new TypeError("Failed to fetch"); };
+    page.read = () => { throw new TypeError("Failed to fetch"); };
+    server.end();
+    await settle();
+
+    await passTime(10 * MINUTE_MS);
+    const down = { asks: server.asks, cadence: page.cadence };
+    server.refuse = null;
+    page.read = getRead;
+    await passTime(MINUTE_MS + REST_MS, server);
+
+    assert.deepEqual(down, { asks: 2, cadence: SLOW_CHECK_MS });
+    assert.deepEqual({ asks: server.asks, line: getLine(), cadence: page.cadence }, { asks: 3, line: OPEN_WORDS, cadence: CHECK_MS });
+  });
+
+  test("a hidden tab holds no stream; shown again it opens one and reads what changed meanwhile", async () => {
+    const server = createServer();
+    await openLive(server);
+
+    await setTab("hidden");
+    const hidden = { streams: server.open.size, asks: server.asks };
+    addReport(1);
+    await setTab("visible");
+    await passTime(1_000, server);
+
+    assert.deepEqual(hidden, { streams: 0, asks: 1 });
+    assert.deepEqual({ streams: server.open.size, asks: server.asks, isShown: isListed(1) }, { streams: 1, asks: 2, isShown: true });
+  });
+
+  test("a page left for another screen closes its stream", async () => {
+    const server = createServer();
+    await openLive(server);
+
+    await React.act(async () => page.root?.unmount());
+    // read before any time passes → the bound on a silent stream has closed nothing yet
+    const openOnceLeft = server.open.size;
+    await passTime(MINUTE_MS);
+
+    assert.deepEqual([openOnceLeft, server.asks], [0, 1]);
+  });
+
+  const standing = [
+    { name: "a device whose route is closed", refuse: refuse(403, "route_not_available") },
+    { name: "a device removed on the Mac", refuse: refuse(401, "not_registered") },
+    { name: "a monitor without the route", refuse: refuse(404, "not_found") },
+    { name: "a browser that hands out no readable body", refuse: () => Object.defineProperty(new Response("", { headers: { "content-type": "text/event-stream" } }), "body", { value: null }) },
+  ];
+  for (const row of standing) {
+    test(`${row.name} asks for a stream once for each page load, through hiding, showing, leaving and coming back`, async () => {
+      const server = createServer(row.refuse);
+      const Screen = await loadScreen();
+      await openLive(server, Screen);
+      const getReads = countReads("/items");
+
+      await passTime(10 * MINUTE_MS);
+      const reads = getReads();
+      await setTab("hidden");
+      await setTab("visible");
+      await React.act(async () => page.root?.unmount());
+      await openPage("#queue", Screen);
+      const line = getLine();
+      await React.act(async () => page.root?.unmount());
+      const { asks } = server;
+      await openPage("#queue", await loadScreen());
+
+      assert.deepEqual({ reads, asks, line, asksAfterLoad: server.asks }, { reads: 40, asks: 1, line: TIMER_WORDS, asksAfterLoad: 2 });
+    });
+  }
+
+  test("a stream that misses every other heartbeat is kept to the end of its life, then renewed at once, and the line never leaves its words", async () => {
+    const server = createServer();
+    await openLive(server);
+    for (let ms = 0; ms < CHANGE_STREAM.LIFE_MS; ms += 2 * CHANGE_STREAM.HEARTBEAT_MS) {
+      await passTime(2 * CHANGE_STREAM.HEARTBEAT_MS);
+      server.send(STREAM_MARK.HEARTBEAT);
+      await settle();
+    }
+    const opened = { line: getLine(), asks: server.asks };
+    const getDrawn = watchText();
+    const { held, land } = hold<void>();
+    page.stream = async (signal) => { await held; return server.answer(signal); };
+
+    server.end();
+    await settle();
+    await land();
+    await passTime(REST_MS, server);
+
+    assert.deepEqual([opened, { line: getLine(), asks: server.asks }], [{ line: OPEN_WORDS, asks: 1 }, { line: OPEN_WORDS, asks: 2 }]);
+    assert.doesNotMatch(getDrawn(), new RegExp(TIMER_WORDS));
   });
 });

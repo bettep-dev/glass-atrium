@@ -52,7 +52,7 @@ async function getScreenHeader(id: string): Promise<Record<string, unknown>> {
     location: { hash: `#${id}` },
     history: { replaceState: () => {} },
     URLSearchParams,
-  });
+  }, id === "queue" ? [resolve(SRC, "screens", "queue-line.jsx")] : []);
   const name = Object.keys(screen).find((key) => /^Screen[A-Z]/.test(key) && typeof screen[key] === "function");
   assert.ok(name, `${id}.jsx defines a Screen component`);
   const React = screen.React as { createElement: (t: unknown, p: unknown) => unknown };

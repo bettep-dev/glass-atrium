@@ -1,6 +1,7 @@
-"""What the post-apply regression watch reads on disk about one applied proposal: the directory
-its before-image was kept in, whether any line the applied diff added is still in the target, and
-the WARN tail that names the restore path while the before-image exists.
+"""What the daemon reads on disk about an apply: the directory a proposal's before-image was kept
+in, whether an apply of a target is unfinished, whether any line an applied diff added is still in
+the target, and the regression watch's WARN tail that names the restore path while the before-image
+exists.
 
 daemon_cycle.py imports the names it calls from here. The before-image root is read at call time:
 the environment's value, else the `agents-bak` directory under `install_tree._INSTALL_ROOT`. The
@@ -23,16 +24,38 @@ from daemon_cycle_parts.diff_scans import _added_content_lines
 from daemon_cycle_parts.diff_text import _get_diff_lines
 
 
+def _get_backup_root() -> Path:
+    """daemon-apply.sh's BACKUP_DIR: ${AUTOAGENT_BACKUP_DIR:-<root>/agents-bak}."""
+    default_root = install_tree._INSTALL_ROOT / "agents-bak"
+    return Path(os.environ.get("AUTOAGENT_BACKUP_DIR") or default_root)
+
+
 def _backup_subdir_path(cycle_date: object, proposal_id: object) -> Path:
     """Per-proposal agents-bak before-image dir for an applied proposal.
 
-    Derivation parity with daemon-apply.sh: BACKUP_DIR
-    (${AUTOAGENT_BACKUP_DIR:-<root>/agents-bak}) + '<cycle>_p<id>'. Existence
+    Derivation parity with daemon-apply.sh: backup root + '<cycle>_p<id>'. Existence
     is the caller's check — retention prune may already have dropped the subdir.
     """
-    default_root = install_tree._INSTALL_ROOT / "agents-bak"
-    backup_root = os.environ.get("AUTOAGENT_BACKUP_DIR") or default_root
-    return Path(backup_root) / f"{cycle_date}_p{proposal_id}"
+    return _get_backup_root() / f"{cycle_date}_p{proposal_id}"
+
+
+def _has_unfinished_apply(target_file: Path) -> bool:
+    """True iff an apply that writes this target has begun and is not settled.
+
+    - evidence = its journal, `<backup root>/<subdir>/apply.journal`, six lines, the second =
+      the target's real path; daemon-apply.sh removes it once the apply has its status or is undone
+    - matched by target, not by proposal → text another proposal's cut-off apply left counts too
+    - a journal that cannot be read, or is cut short, may name any target → True
+    """
+    real_target = os.fsencode(os.path.realpath(target_file))
+    for journal in _get_backup_root().glob("*/apply.journal"):
+        try:
+            *lines, _rest = journal.read_bytes().split(b"\n")
+        except OSError:
+            return True
+        if len(lines) < 6 or lines[1] == real_target:
+            return True
+    return False
 
 
 def _is_applied_edit_gone(proposed_diff: str | None, target_file: str) -> bool:
