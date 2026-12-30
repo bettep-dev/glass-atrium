@@ -144,13 +144,13 @@ readonly POLL_SIGNATURE="poll"
 readonly SIGNATURE_PY='
 import sys, json, hashlib, os, re, shlex
 
-READS = re.compile(r"(\S*/)?(cat|head|tail|ls|wc|stat|[ef]?grep|find|jq|ps|pgrep|top|uptime|df|du|date|kill -0"
+READS = re.compile(r"(\S*/)?(cat|head|tail|cut|ls|wc|stat|test|\[\[?|[ef]?grep|find|jq|ps|pgrep|top|uptime|df|du|date|kill -0"
                    r"|git( -C \S+)? (status|log|diff|show)|gh (pr (checks|view|list)|run (view|list|watch))"
-                   r"|ga-wait\.sh (pid|ask))( |$)")
+                   r"|ga-wait\.sh (pid|ask|wait|list))( |$)")
 CURL = re.compile(r"curl( -[sSfLIk]+| (-m|--max-time) \d+| -o /dev/null| -w \S+| https?://\S+)+$")
-WAITS = re.compile(r"(sleep|cd|pwd|echo|printf|test|\[\[?|true|for|done|fi)( |$)")
+WAITS = re.compile(r"(sleep|cd|pwd|echo|printf|true|for|done|fi)( |$)")
 ACTS = re.compile(r" (-(delete|exec|ok|fprint|fls)|--output)")
-KEYWORDS = re.compile(r"^((until|while|do|if|then|elif|else|!)( |$))+")
+LEADS = re.compile(r"^((until|while|do|if|then|elif|else|!|\w+=\S*)( |$))+")
 NO_FILE = re.compile(r"[\d&]?>\s*(/dev/null|&\d)(?=[\s;|&)]|$)")
 OPERATORS = set(";|&()<>\n")
 
@@ -168,7 +168,7 @@ def is_reading(command):
             return False
         else:
             parts.append([])
-    texts = [text for text in (KEYWORDS.sub("", " ".join(part)) for part in parts) if text]
+    texts = [text for text in (LEADS.sub("", " ".join(part)) for part in parts) if text]
     reads = [bool(READS.match(text) or CURL.match(text)) and not ACTS.search(text) for text in texts]
     return any(reads) and all(read or WAITS.match(text) for read, text in zip(reads, texts))
 
