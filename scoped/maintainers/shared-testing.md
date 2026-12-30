@@ -28,10 +28,9 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
 | **Authoring scope** | glass-atrium-qa-code-reviewer grading a change's tests | `agents/glass-atrium-qa-code-reviewer.md` → `### Testing Checks` |
 | `## Rationalization Rejection (Testing)` | every agent — the charter's excuse→rebuttal home-file list, cited by the domain word `testing` only | `GLASS_ATRIUM_GLOBAL_RULES.md` → Rationalization Rejection |
 | **Qualifier on the last row (the deliberate-break exception)** | every agent — the `feature` bar's exception | `core-outcome-record.md` → the `feature` note |
-| **Incremental commits** | every agent — the commit rule's which-tests-when half; index owners reach it through **Who commits** | `core-git-workflow.md` → `## Commits` |
 | `## 3-Tier Test Hierarchy` · **Incremental commits** | glass-atrium-dev-shell — which tests each commit needs | `agents/glass-atrium-dev-shell.md` → `### Bats + test-run discipline` |
 | **Verification scope** | every agent — the scope of the `feature` and `refactor` bars | `core-outcome-record.md` → the `feature` · `refactor` verification-scope note |
-| **Verification scope** | every agent — job and final gate behind the commit rule | `core-git-workflow.md` → `## Commits` |
+| **Verification scope** | every agent — which tests a commit needs and when the whole suite runs, behind the commit rule | `core-git-workflow.md` → `## Commits` |
 | **Verification scope** | any agent running `/verify` — the `changed` scope's affected set | `skills/glass-atrium-ops-verify-gate/SKILL.md` → `### Scope argument` |
 | **Verification scope** | glass-atrium-dev-node — the tests a spawn's end needs | `agents/glass-atrium-dev-node.md` → **Local test pass** |
 | **Verification scope** | glass-atrium-dev-react — the post-refactor test set | `agents/glass-atrium-dev-react.md` → **Post-refactor gate** |
@@ -70,6 +69,8 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
   - `## Test Depth and Upkeep` is its own H2: depth also governs a behavior's first test, which `### Decision procedure` excludes, and a numbered lead step there would renumber steps other text cites.
   - `### Legitimate example tests` sits under it for the same byte reason; its in-file pointer is the change-detector carve-out.
   - **Coupled-test check** sits in `## Agent Injection Core`: it fires on every change, and only the grep it demands shows whether a test reads the change — so no action announces it and the default delivery keeps it in print. Every other section fires on an action the index line names.
+  - **Verification scope** sits in `## Agent Injection Core` too: it binds after every change, with or without a brief, so the default delivery keeps it in print.
+    - `core-git-workflow.md` → `## Commits` carries its lead for agents that are not members of this file; change the two together.
   - **One-off disposition** sits under that table as the last row's keep criterion, so the row and the criterion are stated once each.
   - The scope bound sits in the file lead because it governs every H2 it names.
 - **The file-lead Authoring scope bullet** exists because the home-file and fold-back rules otherwise collide with `scoped/scope-dev.md` → **Everything outside that set is surfaced, never performed**. Change the two together.
