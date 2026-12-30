@@ -623,6 +623,8 @@ describe("the words of a relay that the list was read without", () => {
     await checkPage();
 
     assert.deepEqual(getShown(several), { rows: 1, lines: getRelayLines(several) });
+    // the row's title is the relay's first line
+    assert.ok(getName(getControl(ROWS[several]!)).includes(getRelayLines(several)[0]!));
   });
 });
 

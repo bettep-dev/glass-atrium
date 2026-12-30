@@ -499,9 +499,9 @@ function getListGroupsQ(items, reads, filter, ids) {
 // ponytail: a send older than the loaded relay pages shows the list's copies alone until Show more reads it; upgrade = the list read answers each send whole
 /**
  * The open list with every relay on its way whole: the list leaves out a send's received, lapsed and redacted copies → the relay read brings them (layout §1).
- * A send the list holds no copy of is added while the relay read shows a copy on its way that is redacted, or that the loaded list would hold:
- * that one has ended or was redacted since the relay read → its row stays until the relay read says which, without its words: a redacted text
- * leaves the page with this list read.
+ * A send the list holds no copy of is added while the relay read shows a copy on its way that is redacted, or that the loaded list would hold.
+ * That one has ended or was redacted since the relay read, or was sent after the list read → its row stands without its words: a redacted text
+ * leaves the page with this list read. The next good relay read tells the first two apart, the next good list read brings the words of the third.
  */
 function getOpenItemsQ(items, { relays, listEnd }) {
 	const ids = new Set(items.map((item) => item.id));
