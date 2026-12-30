@@ -558,7 +558,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   long the session had run.
 - A queue session the monitor resumed that never registers holds back the other
   sessions of its worktree for 30 minutes, counted from its start or from the
-  last answer it took. After that the monitor can start one of them.
+  last answer it took. After that the monitor can start one of them, or that
+  session again.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
