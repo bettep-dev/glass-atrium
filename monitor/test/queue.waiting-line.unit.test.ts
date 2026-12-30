@@ -378,6 +378,16 @@ describe("a raise", () => {
       assert.deepEqual([getRaise().start, warned.mock.callCount()], ["Tue_Dec_29_14:09:00_2026", 1]);
     });
 
+    test("one that both listeners of a monitor clear at once is no warning", async (t) => {
+      const warned = t.mock.method(logger, "warn", () => undefined);
+      const providers = [1, 2].map(() => new WaitingLineProvider(writeScript(getListingBody(WAITING)), { keptMs: 60_000 }));
+      for (let round = 1; round <= 40; round += 1) {
+        writeFileSync(path.join(entriesPath, LEFT_DRAFT), "");
+        await Promise.all(providers.map((provider) => provider.putRaise(RAISED)));
+      }
+      assert.deepEqual([warned.mock.callCount(), readdirSync(entriesPath)], [0, [RAISE_FILE]]);
+    });
+
     test("a draft another listener of this monitor still writes is left alone", async () => {
       // each listener has its own provider, and neither waits for the other's writes
       const providers = [1, 2].map(() => new WaitingLineProvider(writeScript(getListingBody(WAITING)), { keptMs: 60_000 }));

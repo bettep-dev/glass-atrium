@@ -218,9 +218,18 @@ async function deleteLeftDrafts(entriesPath: string): Promise<void> {
   try {
     const names = await readdir(entriesPath);
     const left = names.filter((name) => name.startsWith(DRAFT_PREFIX.ANY) && !name.startsWith(DRAFT_PREFIX.OWN));
-    await Promise.all(left.map((name) => unlink(path.join(entriesPath, name))));
+    await Promise.all(left.map((name) => deleteDraftOrThrow(path.join(entriesPath, name))));
   } catch (error) {
     logger.warn({ err: error }, "a draft left by an earlier raise could not be removed");
+  }
+}
+
+// gone meanwhile → another listener's raise removed it
+async function deleteDraftOrThrow(draftPath: string): Promise<void> {
+  try {
+    await unlink(draftPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
