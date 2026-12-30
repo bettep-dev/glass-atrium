@@ -5,8 +5,9 @@ Every simple command of the text has to read, or to wait or go along with one th
 is not plainly such a one is none: a tool that is not listed or stands behind a path of its own, an argument by which a
 listed one writes, runs or opens something or that a variable helps to spell, a redirect that writes, a here-document, a
 substitution, a function, arithmetic, an assignment that can reach a program, a text that is too long or cannot be read.
-A heuristic over the text alone, read with process_listing.py → Scanner: the value of a variable is seen only where the
-text sets it, and what the settings of a tool start is not seen.
+A heuristic over the text alone, read with process_listing.py → Scanner: the value of a variable is seen only where an
+assignment or a loop of the text sets it, not where a number does (zsh: printf %d 'X=5'), and what the settings of a tool
+start is not seen.
 """
 
 import os
@@ -15,11 +16,14 @@ import sys
 
 # -I drops the script dir from sys.path → the sibling module is loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from process_listing import MARK, SCAN, WORD, Scanner  # noqa: E402
+from process_listing import MARK, SCAN, WORD, Scanner, Word  # noqa: E402
 
 # TUNE: a longer text is not judged: the scanner's time grows faster than the text, and a hook that the host cuts off
 # counts nothing. 4000 characters take a few milliseconds.
 MAX_LENGTH = 4000
+# a substitution or old arithmetic wherever it stands; a $ whose line goes on, which the scanner takes for text; a
+# carriage return, which the scanner takes for a blank and the shells for a part of the word
+UNREAD = re.compile(r"\$(\(|\[|\\\n)|[`\r]")
 
 # go along with a command that reads, and look at nothing that can change
 COMPANIONS = frozenset("sleep cd pwd true echo printf basename dirname".split())
@@ -28,6 +32,8 @@ READERS = frozenset("[[ ps pgrep top uptime df du sort".split())
 
 # The arguments of a call are judged as one text: each behind a MARK, a run of expansions written as one VALUE.
 VALUE = "\x01"
+# an unquoted glob or brace: the shell can make a second word of the argument, by which a tool of FORMS writes
+LIST = "\x02"
 # an option that a variable helps to spell: -$X, $X-delete
 BUILT_OPTION = re.compile(r"\0(\x01-|-[^\0]*\x01)")
 # a test of numbers, or of a name with -v: bash reads these as arithmetic, where a substitution in a subscript runs,
@@ -44,15 +50,16 @@ ACTS = {
     "rg": re.compile(r"\0--(pre|hostname-bin)(=|\0|$)"),
     "sort": re.compile(r"\0-(\w*o|-o|-co)"),
     "file": re.compile(r"\0-(\w*C|-co)"),
-    "printf": re.compile(r"\0-v"),
+    "printf": re.compile(r"\0-v|%[^A-Za-z%\\\0]*[hjlLtz]*n"),
 }
-ADDRESS = r"(\d+|\$|/(\\.|[^\\/\0\x01])*/)"
+ADDRESS = r"(\d+|\$|/(\\.|[^\\/\0\x01\x02])*/)"
 # the whole arguments with which a tool of many uses reads
 FORMS = {
-    "kill": re.compile(r"\0-0(\0[^\0]+)+"),
-    "date": re.compile(r"(\0\+[^\0\x01]*|\0-[uR]|\0-I\w*|\0-[rdv]\0?[^\0\x01]+)*"),
+    # bash takes a second signal by -s or -n
+    "kill": re.compile(r"\0-0(\0(?!-[A-Za-z])[^\0]+)+"),
+    "date": re.compile(r"(\0\+[^\0\x01]*|\0-[uR]|\0-I\w*|\0-[rdv]\0?[^\0\x01\x02]+)*"),
     # a second file is the one it writes; behind -- a file can look like an option
-    "uniq": re.compile(r"(\0-(?!-(\0|$))[^\0\x01]+)*(\0[^\0\x01]+)?"),
+    "uniq": re.compile(r"(\0-(?!-(\0|$))[^\0\x01]+)*(\0[^\0\x01\x02]+)?"),
     # a script of line numbers or patterns with p, q or =
     "sed": re.compile(rf"(\0-[nEr]+)+(\0-e)?\0({ADDRESS}(,{ADDRESS})?!?[pq=];?)+(\0[^-\0][^\0]*)*"),
     # a -w text can name a file to write, one that starts with @ is read from a file
@@ -75,10 +82,16 @@ WAIT_HELPER = re.compile(r"(?:(?:\$HOME|\$\{HOME\})?[^$]*/)?(ga-wait\.sh)")
 # set for one call, these change what it prints and nothing that it starts
 DISPLAY = re.compile(r"LC_\w+|LANG|TZ|COLUMNS|NO_COLOR")
 # names with a meaning to the shell or to a tool of the lists, also where this process does not see them set: a hook drops
-# what a project's settings export. zsh ties path to PATH
-OWN_NAME = re.compile(r"IFS|\w*(PATH|PAGER)|(GIT|GH|RIPGREP|CURL|(DY)?LD|XDG)_\w*|PERL5\w*|BASH_ENV", re.I)
-# in an assigned value: an option, or a blank at the end, behind which the word it is put into can go on with one
-OPTION = re.compile(r"(^|\s)\x01?-|\s$")
+# what a project's settings export. zsh ties path to PATH, and starts the program of NULLCMD for a lone redirect
+OWN_NAME = re.compile(
+    r"IFS|\w*(PATH|PAGER)|(GIT|GH|RIPGREP|CURL|(DY)?LD|XDG)_\w*|PERL5\w*|BASH_ENV|(READ)?NULLCMD", re.I
+)
+# in an assigned value: an option; a blank at the end, behind which the word it is put into can go on with one; a $ or %
+# that is text there, and in a number or a format opens a substitution or names a variable to write
+UNSAFE = re.compile(r"(^|\s)\x01?-|\s$|[$%]")
+# a $ that is text and can open an expansion where the shell takes the word as a number, as zsh does for printf %d and
+# test -t; behind a , or a } the word goes on after a brace list
+HIDDEN = re.compile(r"\$[({,}\x01]")
 # names that the shell fills from earlier words of the text
 FILLED = re.compile(r"_|MATCH|match|(BASH|ZSH)_\w+")
 # zsh takes a part of a value without braces: $X[2,-1], $X:t
@@ -97,6 +110,12 @@ class Reader(Scanner):
     def __init__(self, text):
         super().__init__(text, 0)
         self.is_plain = True
+
+    def read_word(self):
+        """Judges every word, also those the scanner does not keep: of a [[ ]], of a case, behind a redirect."""
+        word = super().read_word()
+        self.is_plain &= word.text == "{" or is_as_written(word)
+        return word
 
     def read_redirect(self, operator):
         super().read_redirect(operator)
@@ -126,7 +145,7 @@ class Reader(Scanner):
 
 def is_reading(text, tools):
     """Whether a command only reads. tools: the caller's list of tools that read, judged by ACTS where they can do more."""
-    if len(text) > MAX_LENGTH or "$(" in text or "`" in text or "$[" in text:
+    if len(text) > MAX_LENGTH or UNREAD.search(text):
         return False
     reader = Reader(text)
     try:
@@ -136,7 +155,8 @@ def is_reading(text, tools):
     lines = [split_words(command.words) for command in reader.commands]
     if (
         not reader.is_plain
-        or not all(is_as_written(word) for command in reader.commands for word in command.words)
+        # zsh closes a case with a } as well, and the scanner reads what follows as a pattern
+        or reader.open_cases
         or not all(is_harmless(name, value, bool(words)) for assigned, words in lines for name, value in assigned)
     ):
         return False
@@ -147,12 +167,13 @@ def is_reading(text, tools):
 
 def split_words(words):
     """The (name, value) pairs that a simple command assigns, and the words of its call; a loop assigns each value."""
-    if words and words[0].is_plain() and words[0].text == "for":
+    if len(words) > 2 and words[0].is_plain() and words[0].text == "for" and words[2].text == "in":
         return [(words[1].text, get_shape(word)) for word in words[2:]], []
     assigned = []
     for index, word in enumerate(words):
         match = WORD.ASSIGNMENT.match(word.text)
-        if not match or set(word.kinds[: match.end()]) != {"u"}:
+        # a subscript is arithmetic in bash; in zsh functions[tail]=make makes tail another program
+        if not match or "[" in match.group() or set(word.kinds[: match.end()]) != {"u"}:
             return assigned, words[index:]
         value = word.get_tail(len(word.text) - match.end())
         assigned.append((re.match(r"\w+", word.text).group(), get_shape(value)))
@@ -166,18 +187,19 @@ def get_shape(word):
 
 
 def is_as_written(word):
-    """Whether the text shows what the shell makes of a word: no substitution or array, no part of a value or value from
-    earlier words, no brace list that can bring an option."""
+    """Whether the text shows what the shell makes of a word: no substitution or array, open or HIDDEN, no part of a
+    value or value from earlier words, no brace list that can bring an option."""
     if MARK in word.text or any(map(FILLED.fullmatch, word.names)):
         return False
     shape = get_shape(word)
     has_brace = any(char == "{" and kind == "u" for char, kind in zip(word.text, word.kinds))
-    return not PART_OF_VALUE.search(shape) and not (has_brace and shape.lstrip(VALUE).startswith(("-", "{")))
+    can_bring_option = has_brace and shape.lstrip(VALUE).startswith(("-", "{"))
+    return not (can_bring_option or PART_OF_VALUE.search(shape) or HIDDEN.search(shape))
 
 
 def is_harmless(name, value, is_for_call):
     """Whether an assignment brings no option and changes no program that the command starts."""
-    if OPTION.search(value):
+    if UNSAFE.search(value):
         return False
     # a name of the environment reaches every program, a new one none
     is_new = not is_for_call and name not in os.environ and not OWN_NAME.fullmatch(name)
@@ -189,7 +211,13 @@ def get_call(words):
     if len(words) > 1 and words[0].text in ("bash", "/bin/bash") and WAIT_HELPER.fullmatch(words[1].text):
         words = words[1:]
     match = WAIT_HELPER.fullmatch(words[0].text) or TOOL.fullmatch(words[0].text)
-    return match.group(1) if match else "", "".join(MARK + get_shape(word) for word in words[1:])
+    return match.group(1) if match else "", "".join(map(get_argument, words[1:]))
+
+
+def get_argument(word):
+    """The shape of an argument behind a MARK, each unquoted glob or brace in it written as LIST."""
+    chars = (LIST if kind == "u" and char in "*?[{" else char for char, kind in zip(word.text, word.kinds))
+    return MARK + get_shape(Word("".join(chars), word.kinds))
 
 
 def is_reader(name, arguments, tools):

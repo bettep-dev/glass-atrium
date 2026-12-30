@@ -131,7 +131,7 @@ print(json.dumps({
 # failure (absent python3 / malformed input / non-object root) → the caller then skips the brake (fail-open).
 # A read-only poll echoes POLL_SIGNATURE instead: what it reads may have changed since the last look. A poll is
 #   · a Grep, Glob, WebFetch or WebSearch call
-#   · a Read of a file that is there — a missing one answers nothing, so asking again is the stuck loop
+#   · a Read of a file that is there — a missing one and a folder answer nothing, so asking again is the stuck loop
 #   · a shell command that only reads, by lib/reading_command.py and hook-utils.sh → READ_ONLY_TOOLS; one that cannot be
 #     judged is none and counts, so without the module every one does, and without the list most
 # Args: $1=json_input.
@@ -146,7 +146,7 @@ import sys, json, hashlib, os
 
 def is_poll(tool, ti):
     if tool == "Read":
-        return os.path.exists(ti["file_path"])
+        return os.path.isfile(ti["file_path"])
     if tool == "Bash":
         sys.path.insert(0, sys.argv[2])
         from reading_command import is_reading
