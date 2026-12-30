@@ -83,7 +83,7 @@ class SharedAddressTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.wiki = Path(tmp.name) / "wiki"
         (self.wiki / "raw").mkdir(parents=True)
-        self.record = self.wiki / wdc.COLLISION_RECORD_RELPATH
+        self.record = self.wiki / wdc.RECORD_RELPATH.COLLISION
 
     def _put_raws(self, address: str, *names: str) -> None:
         for name in names:

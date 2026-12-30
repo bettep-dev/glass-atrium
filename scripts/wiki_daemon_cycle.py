@@ -33,6 +33,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 # -- Constants --------------------------------------------------------------
@@ -50,14 +51,22 @@ DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
 # is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed and makes
 # the run row partial.
 EXIT_SYNC_FAILED = 4
-# wiki-sync.sh → EXIT_MIRROR_SKIPPED: local index current, nothing mirrored to the database
-SYNC_MIRROR_SKIPPED = 5
 
-# Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is
-# out of the backlog; test_wiki_source_raw.py binds the two paths.
-SKIP_RECORD_RELPATH = "index/compile-skips.tsv"
-# Told source_url clashes — one record, one line format with wiki-daily-compile.sh (COLLISION_RECORD)
-COLLISION_RECORD_RELPATH = "index/collisions-told.tsv"
+SYNC = SimpleNamespace(
+    # wiki-sync.sh → EXIT_MIRROR_SKIPPED: local index current, nothing mirrored to the database
+    MIRROR_SKIPPED=5,
+    # empirically <5s for typical 50-note vaults
+    TIMEOUT_SEC=60,
+)
+
+# Records under the wiki root shared with wiki-daily-compile.sh
+RECORD_RELPATH = SimpleNamespace(
+    # Batch skip record (SKIP_RECORD) — a listed raw with no note is out of the backlog;
+    # test_wiki_source_raw.py binds the two paths.
+    SKIP="index/compile-skips.tsv",
+    # Told source_url clashes (COLLISION_RECORD) — one line format in both scripts
+    COLLISION="index/collisions-told.tsv",
+)
 # hooks/ is not on this module's sys.path — self-locate it from THIS file (store:
 # ~/.glass-atrium/{scripts,hooks} siblings; CI checkout: repo/{scripts,hooks}).
 # ~/.claude/hooks is no longer farmed, so a HOME-anchored insert breaks fresh installs.
@@ -70,9 +79,6 @@ import ga_paths  # noqa: E402 — sys.path insert immediately above
 # GA_DATA_ROOT-overridable) — daemon-reports moved in the .claude→.glass-atrium
 # data migration; matches the autoagent daemon_cycle.py DEFAULT_REPORTS_DIR.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
-
-# wiki-sync.sh timeout — empirically <5s for typical 50-note vaults.
-SYNC_TIMEOUT_SEC = 60
 
 # Type aliases (assignment form — the PEP 695 `type` statement is 3.12+ syntax and
 # the CI unittest matrix floor is Python 3.11).
@@ -274,7 +280,7 @@ def _collect_note_source_raws(notes_dir: Path) -> set[str]:
 def _collect_skipped_raws(wiki_root: Path) -> set[str]:
     """Raw basenames in the skip record (first tab field per line); absent record → empty set."""
     try:
-        text = (wiki_root / SKIP_RECORD_RELPATH).read_text(encoding="utf-8", errors="replace")
+        text = (wiki_root / RECORD_RELPATH.SKIP).read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return set()
     return {first for line in text.splitlines() if (first := line.split("\t", 1)[0])}
@@ -328,7 +334,7 @@ def tell_new_collisions(wiki_root: Path, *, is_dry_run: bool) -> None:
     run warns and records nothing. A record that cannot be written costs a repeated warning, never
     the cycle.
     """
-    record = wiki_root / COLLISION_RECORD_RELPATH
+    record = wiki_root / RECORD_RELPATH.COLLISION
     told = _collect_told_collisions(record)
     clashes = _collect_collision_source_urls(wiki_root / "raw")
     url_by_pair = {f"{raw}\t{url}": url for url, raws in clashes.items() for raw in raws}
@@ -368,7 +374,7 @@ def detect_unprocessed_raw(wiki_root: Path) -> set[str]:
        is NOT in the collision set.
 
     A raw matching none of them but listed in the batch skip record
-    (``SKIP_RECORD_RELPATH``) is skipped, not returned.
+    (``RECORD_RELPATH.SKIP``) is skipped, not returned.
 
     Collision-set guard (source_url path only): a source_url shared across MORE
     THAN ONE raw is unsafe — raw-alpha's compiled (slug-renamed) note carries
@@ -435,7 +441,7 @@ def run_force_index_sync(
     *,
     sync_script: Path = DEFAULT_SYNC_SCRIPT,
     dry_run: bool = False,
-    timeout_sec: int = SYNC_TIMEOUT_SEC,
+    timeout_sec: int = SYNC.TIMEOUT_SEC,
 ) -> SyncResult:
     """Run ``wiki-sync.sh --force-index`` exactly once per cycle.
 
@@ -494,7 +500,7 @@ def describe_sync_shortfall(result: SyncResult | None) -> str:
     """Say how the forced index sync fell short, 'partial' or 'failed'; empty when it did not.
 
     - exited 0, or left out on request ('dry-run') → empty
-    - exited SYNC_MIRROR_SKIPPED → partial: the local index is current
+    - exited SYNC.MIRROR_SKIPPED → partial: the local index is current
     - script missing or not executable ('skipped'), timed out, any other status → failed: the index
       was due and is not known to be current
     """
@@ -502,7 +508,7 @@ def describe_sync_shortfall(result: SyncResult | None) -> str:
         return ""
     if result.mode == "real" and result.exit_code == 0:
         return ""
-    verdict = "partial" if result.exit_code == SYNC_MIRROR_SKIPPED else "failed"
+    verdict = "partial" if result.exit_code == SYNC.MIRROR_SKIPPED else "failed"
     return f"{verdict}: mode={result.mode} exit_code={result.exit_code}: {result.stderr_tail.strip()}"
 
 
