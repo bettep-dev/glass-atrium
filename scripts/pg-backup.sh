@@ -6,9 +6,10 @@
 # Storage:   <atrium_backup_dir>/glass_atrium-YYYYMMDD-HHMMSS.dump (custom -F c) — the
 #            directory is resolved by the shared ADR-6 resolver, never derived here.
 #            A dump gets this name only once pg_dump has finished; until then it ends in .partial.
-# Retention: keep 14 newest dumps and always the one this run made; older ones moved to
-#            ~/.Trash/, or deleted for good on Linux when the home has no such folder.
-#            That delete takes only a name of exactly the form above; any other dump stays.
+# Retention: keep the 14 newest dumps with a name of exactly the form above, by stamp and by file time,
+#            and always the one this run made; older ones moved to ~/.Trash/, or deleted for good
+#            on Linux when the home has no such folder.
+#            A dump under any other name takes none of the 14 places and is never deleted for good.
 #            The .partial file of a failed run holds no usable dump and is deleted.
 # Auth:      peer authentication via Unix socket (/tmp). Socket-only absolute —
 #            NEVER use -h, -p, or any TCP form. listen_addresses='' by design.
@@ -96,6 +97,19 @@ is_own_name() {
   [[ "${1//[0-9]/0}" == "${FILENAME//[0-9]/0}" ]]
 }
 
+# is_past_window <dump> — RETAIN_COUNT of the script's own dumps are newer by the stamp in the name, and as many by file time.
+# A stamp later than this run's own says that a clock was wrong → it takes no place of the stamps up to now.
+is_past_window() {
+  local dump="$1" other newer_stamps=0 newer_files=0
+  for other in "${own_dumps[@]}"; do
+    if [[ "${other}" > "${dump}" && ("${dump}" > "${DUMP_PATH}" || ! "${other}" > "${DUMP_PATH}") ]]; then
+      ((newer_stamps += 1))
+    fi
+    if [[ "${other}" -nt "${dump}" ]]; then ((newer_files += 1)); fi
+  done
+  ((newer_stamps >= RETAIN_COUNT && newer_files >= RETAIN_COUNT))
+}
+
 # rotate_dump <dump> — deleted for good where the trash folder is known to be missing, else moved there.
 # A move that fails is a failure, never a reason to delete. Under any other name than the script's own a dump
 # is never deleted for good: someone put it there by hand.
@@ -167,18 +181,17 @@ umask "${PRIOR_UMASK}"
 dump_bytes="$(wc -c <"${DUMP_PATH}" | tr -d '[:space:]')"
 log "dump complete: ${DUMP_PATH} (${dump_bytes} bytes)"
 
-# 4. Rotation: keep ${RETAIN_COUNT} newest dumps; rotate_dump takes the rest.
-#    Ordering is by filename (timestamp embedded), which equals mtime order
-#    by construction. macOS-safe: sort -r + awk 'NR>RETAIN' (no GNU head -n -N).
+# 4. Rotation: is_past_window picks the dumps, rotate_dump takes them.
 #    Candidate glob is the DATED nightly form `glass_atrium-[0-9]*.dump` ONLY:
 #    keep-forever pre-uninstall dumps (`glass_atrium-pre-uninstall-*.dump`, set
-#    by lib/ga-db.sh drop_databases) begin with `p`, so they are excluded and
-#    never consume a rotation slot — else each would permanently shrink the
-#    nightly retention depth below ${RETAIN_COUNT}.
+#    by lib/ga-db.sh drop_databases) begin with `p`, so they are never rotated.
 shopt -s nullglob
 all_dumps=()
+own_dumps=()
 for dump_file in "${BACKUP_DIR}"/glass_atrium-[0-9]*.dump; do
   all_dumps+=("${dump_file}")
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if is_own_name "${dump_file##*/}"; then own_dumps+=("${dump_file}"); fi
 done
 shopt -u nullglob
 
@@ -186,18 +199,16 @@ dump_total="${#all_dumps[@]}"
 log "found ${dump_total} dump(s) in ${BACKUP_DIR}"
 
 if ((dump_total > RETAIN_COUNT)); then
-  # newest first, minus the first RETAIN_COUNT; a list that cannot be made ends the run here
-  rotation_targets="$(printf '%s\n' "${all_dumps[@]}" | sort -r | awk -v keep="${RETAIN_COUNT}" 'NR>keep')"
   failed_count=0
-  while IFS= read -r old_path; do
-    # a clock set back stamps this run's dump older than the window
-    [[ "${old_path}" != "${DUMP_PATH}" ]] || continue
+  for old_path in "${all_dumps[@]}"; do
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    is_past_window "${old_path}" || continue
     # shellcheck disable=SC2310  # each step inside checks its own status
     if ! rotate_dump "${old_path}"; then
       log "WARN: failed to rotate ${old_path} (continuing)"
       ((failed_count += 1))
     fi
-  done <<<"${rotation_targets}"
+  done
   if ((failed_count > 0)); then
     die "the new dump is stored, but ${failed_count} older dump(s) could not be rotated and stay in ${BACKUP_DIR}"
   fi
