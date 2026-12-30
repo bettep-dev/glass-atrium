@@ -375,7 +375,8 @@ _collect_collision_source_urls() {
   # uniq -d keeps lines occurring 2+ times → the collision set (grep -v drops the
   # trailing blank). The 0-url case: grep -v matches nothing (exit 1) → under pipefail
   # + set -e the assignment would abort, but an empty collision set is correct → suppress.
-  printf '%s' "${_all}" | grep -v '^$' | sort | uniq -d || true # GA-ABSORB[benign]: uniq -d exits 1 with no duplicates — an empty collision set is the correct result
+  # LC_ALL=C: compare bytes, as wiki_daemon_cycle.py does — a locale can rank two different ones as equal.
+  printf '%s' "${_all}" | grep -v '^$' | LC_ALL=C sort | LC_ALL=C uniq -d || true # GA-ABSORB[benign]: uniq -d exits 1 with no duplicates — an empty collision set is the correct result
 }
 
 # Whole-line fixed match of $2 in the newline-separated set $1 — in-shell, so no early-exit reader races the writer.

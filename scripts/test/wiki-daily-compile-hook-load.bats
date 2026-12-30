@@ -1305,3 +1305,17 @@ run_second_step() {
   run_night
   [ -z "${NIGHT_LINES}" ] || { echo "first step after the second: ${NIGHT_LINES}"; return 1; }
 }
+
+@test "raws clash on the very same address only, also in a locale that ranks two addresses as equal" {
+  make_sandbox
+  # macOS ranks all Hangul syllables as equal under en_US.UTF-8; the lone address is read first
+  seed_shared_raws '가' lone.md
+  seed_shared_raws '나' pair-a.md pair-b.md
+  LC_ALL=en_US.UTF-8 run_night
+  [ "${NIGHT_LINES}" = "$(collision_line '나' 'pair-a.md, pair-b.md')" ] || { echo "first night: ${NIGHT_LINES}"; return 1; }
+
+  run_second_step
+  [ -z "${SECOND_STEP_LINES}" ] || { echo "second step: ${SECOND_STEP_LINES}"; return 1; }
+  LC_ALL=en_US.UTF-8 run_night
+  [ -z "${NIGHT_LINES}" ] || { echo "next night: ${NIGHT_LINES}"; return 1; }
+}
