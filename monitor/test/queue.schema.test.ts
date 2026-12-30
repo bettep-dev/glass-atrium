@@ -741,7 +741,7 @@ describe("a migration adding columns to a queue in use", () => {
     },
     {
       name: "leaves every stored item as it stands with its act columns empty",
-      migration: "20261230000000_add_act_records_and_document_streams",
+      migration: "20261230000000_add_queue_act_records",
       added: { act_outcome: null, act_reason: null, act_ended_at: null, act_condition: null, act_condition_at: null },
     },
   ];

@@ -181,8 +181,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   logs an error and runs on without it.
 - The monitor's database can keep what became of an act the owner approved on the
   Queue page, and which pull request or commit landed each stream of a plan; no
-  page or command uses either yet. This change carries a database migration that
-  changes no stored row.
+  page or command uses either yet. This change carries two database migrations
+  that change no stored row.
 
 ### Changed
 

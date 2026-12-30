@@ -1205,7 +1205,7 @@ enum DocStreamState {
 }
 
 /// One named stream of a plan and what landed it; goes with its document.
-/// CHECKs (migration 20261230000000_add_act_records_and_document_streams, raw SQL only → a squash MUST carry it):
+/// CHECKs (migration 20261230000001_add_document_streams, raw SQL only → a squash MUST carry it):
 ///   - name and reference, when present: non-blank · reference_state only beside looked_at, looked_at only beside a reference
 model ClaudedDocStream {
   id             BigInt          @id @default(autoincrement())
