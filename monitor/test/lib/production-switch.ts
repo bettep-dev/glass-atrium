@@ -39,6 +39,7 @@ const PORT = { MONITOR: 16145, REMOTE: 16146 } as const;
 const ADDRESS = "192.168.0.24";
 const HOST = `${ADDRESS}:${PORT.REMOTE}`;
 const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "a4:2b:b0:11:22:33", interface: "en0" };
+const CAFE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "3c:22:fb:9a:01:7e", interface: "en0" };
 /** what the on step renders: on, with the home network trusted */
 const RENDERED = { FILE: ".env", TEXT: `ATRIUM_REMOTE_ACCESS=on\nATRIUM_REMOTE_PORT=${PORT.REMOTE}\nATRIUM_REMOTE_TRUSTED_NETWORKS=${HOME.gateway}@${HOME.hardwareAddress}\n` } as const;
 
@@ -49,6 +50,8 @@ interface Listener {
 
 /** oldest first, of the switch booted last */
 let listeners: Listener[] = [];
+/** what this Mac is connected to now */
+let network = HOME;
 
 // what start.ts gets in place of its own imports
 
@@ -67,7 +70,7 @@ export function readFile(file: string, encoding?: "utf8"): Promise<string | Buff
 }
 
 export const networkInterfaces = (): object => ({ [HOME.interface]: [{ address: ADDRESS, family: "IPv4", internal: false }] });
-export const getNetworkIdentity = async (): Promise<NetworkIdentity> => HOME;
+export const getNetworkIdentity = async (): Promise<NetworkIdentity> => network;
 export const getNetworkLink = async (): Promise<NetworkLink> => "wifi";
 export const getLocalHostName = async (): Promise<string> => "owner-mac.local";
 export const readRemoteTls = async (): Promise<RemoteTls> => ({ key: Buffer.alloc(0), cert: Buffer.alloc(0) });
@@ -92,11 +95,13 @@ const store = {
 };
 
 /**
- * Boots main.ts's switch, at home, with settings that say on or off.
+ * Boots main.ts's switch with settings that say on or off.
  * @param input.dataDir - holds the access-state file
+ * @param input.isAway - this Mac is not on the network the settings trust
  */
-export async function bootSwitch(input: { readonly isOn: boolean; readonly dataDir: string }): Promise<RemoteAccessSwitch> {
+export async function bootSwitch(input: { readonly isOn: boolean; readonly dataDir: string; readonly isAway?: boolean }): Promise<RemoteAccessSwitch> {
   listeners = [];
+  network = input.isAway === true ? CAFE : HOME;
   const { buildRemoteAccessSwitch } = await import("../../src/server/remote/start.js");
   const missed = REPLACED.filter((specifier) => !replaced.has(specifier));
   // before any act → the real write step never runs
@@ -119,6 +124,15 @@ export async function turnOn(access: RemoteAccessSwitch): Promise<void> {
   const { confirm } = await access.getConfirmFacts();
   const { outcome } = await access.turnOn(confirm);
   if (outcome !== "written") throw new Error(`the on did not work: ${outcome}`);
+}
+
+/** This Mac joins another network. Resolves once a check of the network watch has closed the listener. */
+export async function leaveTrustedNetwork(runChecks: () => void): Promise<void> {
+  const listener = listeners.at(-1);
+  if (listener === undefined) throw new Error("no listener has opened");
+  network = CAFE;
+  runChecks();
+  await listener.closed;
 }
 
 /** The registered device's off, asked of the listener that opened last. Resolves once that listener is closed. */

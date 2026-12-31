@@ -698,6 +698,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
   });
 });
 
+// a listener that closes, or never opens, away from the trusted network → queue.push-sender.unit.test.ts, on the real controller
 describe("whether remote access is off, as this process knows it", () => {
   const dirs: string[] = [];
   after(() => {
@@ -734,12 +735,6 @@ describe("whether remote access is off, as this process knows it", () => {
     { name: "a start whose access-state file cannot be read", input: { booted: ON }, marker: null, expected: "unknown" },
     { name: "a start whose access-state file holds neither word", input: { booted: ON }, marker: "", expected: "unknown" },
     { name: "a start that threw", input: { booted: ON, isBootFailing: true }, expected: "unknown" },
-    {
-      name: "a listener closed because the Mac left the trusted Wi-Fi",
-      input: { booted: ON },
-      act: async ({ opened }) => Object.assign(opened[0] ?? {}, { isOpen: false, isListening: false }),
-      expected: "on",
-    },
     { name: "an off whose listener never finishes closing", input: { booted: ON, bootedClose: "hangs" }, act: async ({ access }) => void access.close(), expected: "off" },
     { name: "an on after an off", input: { booted: ON, written: ON }, act: offThen(turnOn), expected: "on" },
     { name: "an on after an off that could not open the listener", input: { isOpenFailing: true }, act: offThen(turnOn), expected: "off" },

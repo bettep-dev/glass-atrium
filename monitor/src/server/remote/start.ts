@@ -69,12 +69,17 @@ export const CONFIRM_TTL_MS = 120_000;
 // unguessable by another page → an act names the read it showed, never a read it did not
 const CONFIRM_VALUE_BYTES = 16;
 
-/** `unknown`: nothing has settled it, or the last start or act failed → neither deletes what an off deletes nor allows what an on allows. */
+/**
+ * `unknown`: no start has settled it (a start that failed does not, nor one that finds an access-state file it cannot read or that
+ * holds neither word), or an on or a trust that could not be applied ended a mark of on. Such a failure leaves a mark of off as it is.
+ * → Neither deletes what an off deletes nor allows what an on allows.
+ */
 export type AccessState = "on" | "off" | "unknown";
 
 /**
  * Whether remote access is off, in this process. An off counts from the moment it is asked for, whatever fails after it, and only
- * an on ends it. A Mac away from its trusted network is still on: its listener is closed, nobody turned access off.
+ * an on ends it. On says that the network watch was started, not that the listener is open: away from the trusted network, or with
+ * a certificate or a port the listener cannot use, it is closed and nobody turned access off.
  */
 export class AccessFlag {
   #state: AccessState = "unknown";
@@ -97,7 +102,7 @@ export class AccessFlag {
     };
   }
 
-  /** The listener could not be opened again; an off holds. */
+  /** An on or a trust wrote its step and could not be applied: ends a mark of on; an off holds. */
   setFailed(): void {
     if (this.#state === "on") this.#state = "unknown";
   }

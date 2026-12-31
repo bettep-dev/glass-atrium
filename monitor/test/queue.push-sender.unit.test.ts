@@ -21,7 +21,7 @@ import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/s
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import type { AccessState, RemoteAccessSwitch } from "../src/server/remote/start.js";
-import { DEVICE_ID, bootSwitch, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
+import { DEVICE_ID, bootSwitch, leaveTrustedNetwork, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
 import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -320,6 +320,7 @@ describe("a registered device's browser beside one of this computer", () => {
   test("once remote access is known to be on, the device is told what it has missed", async () => {
     const world = buildBoth("unknown");
     await world.pass(HOUR_MS);
+    assert.deepEqual(world.calls.map((call) => call.browser), [COMPUTER]);
     world.remoteState = "on";
     await world.pass(PUSH_PACE.TICK_MS);
     assert.deepEqual([world.calls.map((call) => call.browser), world.getAnnounced(PHONE)], [[COMPUTER, PHONE], 41]);
@@ -408,15 +409,27 @@ describe("a registered device's browser, by what the production switch says of r
     /** what the settings say at the start */
     readonly isOn: boolean;
     readonly isMarkerUnreadable?: boolean;
-    readonly act?: (access: RemoteAccessSwitch) => Promise<void>;
+    /** the network the settings trust is not there at the start */
+    readonly isAway?: boolean;
+    readonly act?: (access: RemoteAccessSwitch, t: TestContext) => Promise<void>;
+    /** the listener, as the sender's passes begin */
+    readonly isListenerOpen: boolean;
     readonly isTold: boolean;
   }
   const rows: readonly SwitchCase[] = [
-    { name: "a start that is on", isOn: true, isTold: true },
-    { name: "a start whose access-state file cannot be read", isOn: true, isMarkerUnreadable: true, isTold: false },
-    { name: "a start that is off", isOn: false, isTold: false },
-    { name: "an on that worked", isOn: false, act: turnOn, isTold: true },
-    { name: "the device's off through the listener that a start opened", isOn: true, act: turnOffFromDevice, isTold: false },
+    { name: "a start that is on", isOn: true, isListenerOpen: true, isTold: true },
+    { name: "a start whose access-state file cannot be read", isOn: true, isMarkerUnreadable: true, isListenerOpen: true, isTold: false },
+    { name: "a start that is off", isOn: false, isListenerOpen: false, isTold: false },
+    { name: "a start away from the trusted network", isOn: true, isAway: true, isListenerOpen: false, isTold: true },
+    { name: "an on that worked", isOn: false, act: turnOn, isListenerOpen: true, isTold: true },
+    {
+      name: "this Mac has left the trusted network",
+      isOn: true,
+      act: (_access, t) => leaveTrustedNetwork(() => t.mock.timers.tick(MINUTE_MS)),
+      isListenerOpen: false,
+      isTold: true,
+    },
+    { name: "the device's off through the listener that a start opened", isOn: true, act: turnOffFromDevice, isListenerOpen: false, isTold: false },
     {
       name: "the device's off through the listener that an on opened",
       isOn: false,
@@ -424,14 +437,18 @@ describe("a registered device's browser, by what the production switch says of r
         await turnOn(access);
         await turnOffFromDevice();
       },
+      isListenerOpen: false,
       isTold: false,
     },
   ];
-  for (const { name, isOn, isMarkerUnreadable = false, act, isTold } of rows) {
-    test(`after ${name} it is ${isTold ? "told" : "not told"}`, { timeout: 10_000 }, async (t) => {
-      const access = await bootSwitch({ isOn, dataDir: await createDataDir(isMarkerUnreadable) });
+  for (const { name, isOn, isMarkerUnreadable = false, isAway = false, act, isListenerOpen, isTold } of rows) {
+    test(`after ${name} it is ${isTold ? "told" : "not told"}, the listener being ${isListenerOpen ? "open" : "closed"}`, { timeout: 10_000 }, async (t) => {
+      // the network watch's clock
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const access = await bootSwitch({ isOn, isAway, dataDir: await createDataDir(isMarkerUnreadable) });
       t.after(() => access.stop());
-      await act?.(access);
+      await act?.(access, t);
+      assert.equal((await access.getSetupFacts()).isAnswering, isListenerOpen);
       const world = new World();
       world.rows.set(BigInt(PHONE), buildTarget(PHONE, { remoteDeviceId: DEVICE_ID }));
       world.sender = new PushSender({ ...world.deps, getRemoteState: () => access.state });
