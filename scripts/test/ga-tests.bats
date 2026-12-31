@@ -539,8 +539,10 @@ keeps_all_but() {
 }
 
 @test "a test that cannot be judged, or that uses what no digest covers, by itself or in a helper, runs each time" {
-  local outward='it uses the network, a database, other processes or the clock'
+  local outward='it uses the network, a database, other processes or the clock' unread='a file it reads was not found'
   set_run_form
+  put test/fine.bash 'x=1'
+  put test/fine.bats 'load fine || exit 1'
   put test/net.bash 'fetch() { curl "$1"; }'
   put test/outer.bash 'source "${BATS_TEST_DIRNAME}/net.bash"'
   put test/deep/conftest.py 'import socket'
@@ -553,10 +555,25 @@ keeps_all_but() {
   put test/lost.bats 'run bash gone/lost.sh'
   put test/net.bats 'fetch https://example.invalid'
   put test/others.bats 'pgrep -f name'
+  put test/unfound.bats 'load not-there'
+  ln -s clock.bats "${REPO}/test/linked.bats"
   run_form 0
   keeps_all_but "test/base.bats: ${outward}" "test/clock.bats: ${outward}" "test/deep/test_shared.py: ${outward}" \
     "test/helped-twice.bats: ${outward}" "test/helped.bats: ${outward}" "test/job.bats: ${outward}" \
-    'test/lost.bats: a file it reads was not found' "test/net.bats: ${outward}" "test/others.bats: ${outward}"
+    "test/linked.bats: ${unread}" "test/lost.bats: ${unread}" "test/net.bats: ${outward}" "test/others.bats: ${outward}" \
+    "test/unfound.bats: ${unread}"
+}
+
+@test "a variable with the name of a secret makes a test that names it run each time, by itself or in a helper, and its value stays out" {
+  local reason='a variable it names can hold a secret'
+  set_run_form
+  export DEPLOY_TOKEN=only-the-test-reads-it
+  put test/keys.bash 'show() { echo "${DEPLOY_TOKEN}"; }'
+  put test/direct.bats 'run bash tool.sh "${DEPLOY_TOKEN}"'
+  put test/helped.bats 'load keys'
+  run_form 0
+  ! grep -rF only-the-test-reads-it "${GA_DATA_ROOT}" - <<<"${output}${stderr}" || return 1
+  keeps_all_but "test/direct.bats: ${reason}" "test/helped.bats: ${reason}"
 }
 
 @test "only an output that tells of passed tests and of nothing else keeps a pass" {

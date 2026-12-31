@@ -238,21 +238,35 @@ relate() {
       tokens[kept_count] = token
     }
 
-    function read_line(line,    count, i, token, name, words, is_load) {
+    function read_line(line,    count, i, token, name, words, is_load, loaded) {
+      is_read[file]
       if (line ~ /^[ \t]*#/) return
       if (exported != "") read_needs(line)
       if (statement != "" || line ~ /import/) read_imports(line)
       is_load = file ~ /\.(bats|bash)$/ && line ~ /(^|[ \t;{])load[ \t]/
       if (!is_load && line !~ /\.[a-z]|\//) return
+      loaded = is_load ? get_loaded(line) : ""
       count = split(line, words, /[][ \t"\047`$(){}<>|&;,=:*?!#%^+~\\]+/)
       for (i = 1; i <= count; i++) {
         token = words[i]
         sub(/\.+$/, "", token)
         name = get_name(token)
-        if (is_load && name !~ /\.(sh|bash)$/) keep("name", token ".bash")
-        else if (has_ending(name) || (token ~ /\// && name in script_name)) keep("name", token)
-        else if (token ~ /[.\/]/ && name in by_other) keep("other", token)
+        if (is_load && name !~ /\.(sh|bash)$/) {
+          # any other word of the line only may be a helper
+          if (token == loaded) is_named[file, token ".bash"]
+          keep("name", token ".bash")
+        } else if (has_ending(name) || (token ~ /\// && name in script_name)) {
+          is_named[file, token]
+          keep("name", token)
+        } else if (token ~ /[.\/]/ && name in by_other) keep("other", token)
       }
+    }
+
+    # the last word of what a load command of the line loads
+    function get_loaded(line,    count, words) {
+      if (!match(line, /(^|[;{])[ \t]*load[ \t]+[^ \t;|&]+/)) return ""
+      count = split(substr(line, RSTART, RLENGTH), words, /[^A-Za-z0-9_.\/-]+/)
+      return words[count] == "" ? words[count - 1] : words[count]
     }
 
     # what no digest covers, by its words, and the exported variables a line names
@@ -354,8 +368,8 @@ relate() {
       }
       list = way == "other" ? by_other[get_name(token)] : by_name[get_name(token)]
       meant = get_meant(from, list, token, way == "import" ? split(token, path_parts, "/") : 1)
-      # a module that is not found is mostly one of the language, and a load line gives every word of it an ending
-      if (meant == "" && way == "name" && token !~ /\.bash$/) names_unknown[from]
+      # a module that is not found is mostly one of the language
+      if (meant == "" && way == "name" && (from, token) in is_named) names_unknown[from]
       join(way, from, meant)
     }
 
@@ -423,7 +437,8 @@ relate() {
       for (nth = 1; nth <= exported_count; nth++)
         for (i = 1; i <= count; i++) if ((own[i], exported_names[nth]) in names_variable) { names = names " " exported_names[nth]; break }
       for (i = 1; i <= count; i++) {
-        if (own[i] in names_unknown && reason == "") reason = "a file it reads was not found"
+        # a link or an empty file has no line to read
+        if ((own[i] in names_unknown || !(own[i] in is_read)) && reason == "") reason = "a file it reads was not found"
         if (own[i] in uses_outward) reason = "it uses the network, a database, other processes or the clock"
       }
       return "\t" (reason == "" ? "-" : reason) "\t" (names == "" ? "-" : substr(names, 2)) ties
