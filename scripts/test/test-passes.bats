@@ -52,11 +52,15 @@ print_digest() (
     'the time limit|SECONDS_ALLOWED=61'
     'the value of a variable|GA_MODE=off'
     'an empty variable|GA_MODE=""'
-    'a variable that is not set|unset -v GA_MODE'
+    'a runner of CI|export CI=true'
   )
+  unset -v CI
   base="$(print_digest "${BATS_TEST_TMPDIR}/base" :)"
   got="$(print_digest "${BATS_TEST_TMPDIR}/same" :)"
   [[ "${base}" =~ ^[0-9a-f]{40,64}$ && "${got}" == "${base}" ]] || { echo "same content: ${base} ${got}"; return 1; }
+  # a test gets exported variables alone
+  got="$(print_digest "${BATS_TEST_TMPDIR}/unset" 'unset -v GA_MODE')"
+  [[ "${got}" == "$(print_digest "${BATS_TEST_TMPDIR}/kept" 'export -n GA_MODE')" ]] || { echo "not set: ${got}"; return 1; }
   seen=" ${base} "
   for row in "${rows[@]}"; do
     name="${row%%|*}" number=$((number + 1))
@@ -161,14 +165,15 @@ print_digest() (
   [[ "$(LC_ALL=C ls -A "${STORE}")" == "${want}" ]] || { ls -A "${STORE}"; return 1; }
 }
 
-@test "a save over the limit of 5000 clears the oldest pass" {
+@test "a save over the limit of 5000 clears the oldest pass, and files of others count for nothing" {
   local new="${ONE/%1/f}" count
   passes_save "${ONE}" a.bats 1
+  touch "${STORE}"/{archive,notes}.txt
   backdate 7200 "${STORE}/${ONE}"
   (cd "${STORE}" && printf '%040d\n' {2..5000} | xargs touch)
   backdate 3600 "${STORE}/${TWO}"
   passes_save "${new}" b.bats 2
-  count="$(find "${STORE}" -type f | wc -l)"
+  count="$(find "${STORE}" -type f ! -name '*.txt' | wc -l)"
   [[ "${count}" -eq 5000 && ! -e "${STORE}/${ONE}" && -e "${STORE}/${TWO}" && -e "${STORE}/${new}" ]] || {
     echo "${count} files"
     ls -l "${STORE}/${ONE}" "${STORE}/${TWO}" "${STORE}/${new}"
