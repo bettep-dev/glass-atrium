@@ -201,6 +201,8 @@ class Config:
         # Config and never resolves gets the default delivery.
         self.mode = MODE_DEFAULT
         self.mode_fault = ""
+        # The name of a spawn whose registered type is unknown: a name, never looked up as a type.
+        self.name_only = None
 
     @property
     def budget(self):
@@ -339,7 +341,8 @@ def get_spawn_agent(cfg, agent, envelope_text):
     A registered agent started as a named teammate carries the teammate's name as its agent type.
     spawn_type.py is the one derivation of the registered type; it names one only when the
     registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
-    is planned under its envelope name, and the reason joins its NOMEMBERSHIP row.
+    is planned under its envelope name as an agent without an entry, also when the registry lists a
+    type of that name, and the reason joins its NOMEMBERSHIP row.
     """
     try:
         # -I drops the script dir from sys.path → the owner is loaded from it explicitly
@@ -353,6 +356,7 @@ def get_spawn_agent(cfg, agent, envelope_text):
         return agent, ""
     if found.agent_type:
         return found.agent_type, ""
+    cfg.name_only = agent
     return agent, found.reason
 
 
@@ -369,7 +373,7 @@ def get_membership(cfg, agent):
         return [], [], "registry unreadable: %s (%s)" % (cfg.registry, exc)
 
     entry = (data.get("agents") or {}).get(agent)
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or agent == cfg.name_only:
         return [], [], NO_ENTRY_FAULT
     rules = entry.get("rules")
     if not isinstance(rules, dict) or not rules:
