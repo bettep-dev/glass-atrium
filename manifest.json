@@ -2891,7 +2891,7 @@
     "scripts/test/doctrine-budget-parity.bats": "90d317fa1a5ad435ad39eee01b755e2eb8a3d1b60d4bc12f8e3a0a293a58d018",
     "scripts/test/ga-agent-note.bats": "3bfa92a2fd2aedf0bfdfe23598befa92848b0f3848d89243f0548e9fcc2da7fc",
     "scripts/test/ga-bundle.bats": "943845fa3ea0d871f7c660a15e7a71ed9e547ac06b81cdd3925f11ac941d518a",
-    "scripts/test/ga-page-look.bats": "a9746cdc326ca79306e7418eb8b2ca51884c9d9c7b7864e709225e8fcedfe9c1",
+    "scripts/test/ga-page-look.bats": "8c9a8b25dd8713ed3ed8fae24b1c71c83b3f083d667920d2568c661687785061",
     "scripts/test/ga-tests.bats": "09f4901e148c8c1efac6f31fc9f35e5037c7aeb9b353eb3fba1cf18684d1f2f0",
     "scripts/test/ga-trash-purge.bats": "fbc82b824d4d7e71c25df4e1308956bfaf549e36dcabadd1306d7325d4dcf0df",
     "scripts/test/generate-manifest.bats": "481c662ac588a60f43c4b27def0fd62cc200f420605a264962024f2b4d3d0dfe",
