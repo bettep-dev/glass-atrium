@@ -1,7 +1,8 @@
-// A registered device's own notifications: what its page may know of them, turn on, turn off. Registered by the remote app alone, behind the gate
-// (routes.ts → registerRemoteDeviceRoutes) → the loopback listener has none of these routes.
-// SECURITY: the device is the one the gate admitted, never a value of the request → nothing here reaches another device's
-// subscription or one of this computer. A reply holds a digest, a fixed word or a fixed code, never an address or a browser's key.
+// A registered device's own notifications: what its page may know of them, turn on, turn off. Registered by the remote app
+// alone, behind the gate (routes.ts → registerRemoteDeviceRoutes) → the loopback listener has none of these routes.
+// The body limit, the refusal codes and the audit row's shape are this computer's routes' own (routes/queue-push.ts).
+// SECURITY: the device is the one the gate admitted, never a value of the request → no answer tells of another device's
+// subscription or one of this computer, and no address or browser's key is in a reply, an audit row or a log line.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
