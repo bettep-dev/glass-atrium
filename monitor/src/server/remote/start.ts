@@ -378,7 +378,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   #putDeviceOff(): void {
     this.close().catch((error: unknown) => this.deps.log.error({ err: error }, "remote off by a registered device: the listener close failed"));
     this.#runStep(() => this.deps.setDeviceOff()).catch((error: unknown) =>
-      this.deps.log.error({ err: error }, "remote off by a registered device: its marker was not written behind the last step"),
+      this.deps.log.error({ err: error }, "remote off by a registered device: its marker was not written behind the last step; a restart may reopen"),
     );
   }
 
@@ -456,12 +456,15 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       if (landed !== null) this.#closeLate(landed);
       return null;
     }
+    const replaced = this.#controller;
     this.#controller = landed;
+    // a start and an act may each bring a listener → the earlier one is closed, counted while it still listens
+    if (replaced !== null) this.#closeLate(replaced);
     return landed;
   }
 
   #closeLate(late: SwitchedController): void {
-    this.#turnOff(late).catch((error: unknown) => this.deps.log.error({ err: error }, "remote access: a listener opened past its bound or the off did not close"));
+    this.#turnOff(late).catch((error: unknown) => this.deps.log.error({ err: error }, "remote access: a listener opened past its bound or the off, or replaced by a later one, did not close"));
   }
 
   async #closeCurrent(): Promise<void> {
