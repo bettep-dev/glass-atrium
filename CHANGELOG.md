@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- A session can leave a note for one of its running agents:
+  `scripts/ga-agent-note.sh <agent id> <text>`. The agent sees it once, at its
+  next tool call and not only after its turn, as information that approves
+  nothing and changes none of its tools or permissions.
 - `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
   and prints the call that runs them; it runs nothing itself. It names what it
   left out, what no test covers and what it could not judge; `--help` says how it
