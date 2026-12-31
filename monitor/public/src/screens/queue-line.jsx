@@ -2,7 +2,7 @@
 // queue.jsx draws the part and reads it on its own tick; nobody there → nothing drawn.
 import {
   Badge, Disclosure, INITIAL_REGION_STATE, MachineString, NoWrap, RegionUnavailable, TONE_GLYPH, formatKstDateTime,
-  formatKstFull, formatKstTimeOnDay, getFetchError, putRegionData, putRegionFailure, putRegionRequest,
+  formatKstFull, formatKstTimeOnDay, getFetchError, getLimitedAnswer, putRegionData, putRegionFailure, putRegionRequest,
 } from "../ui.js";
 
 const {
@@ -57,15 +57,15 @@ async function updateLineQL(setRegion) {
 	const request = {};
 	setRegion((state) => putRegionRequest(state, LINE_QL.SOURCE, request));
 	try {
-		const line = await getLineOrThrowQL();
+		const line = await getLimitedAnswer(getLineOrThrowQL);
 		setRegion((state) => putRegionData(state, request, line));
 	} catch (error) {
 		setRegion((state) => putRegionFailure(state, request, error));
 	}
 }
 
-async function getLineOrThrowQL() {
-	const response = await fetch(LINE_QL.URL, { headers: { Accept: "application/json" } });
+async function getLineOrThrowQL(signal) {
+	const response = await fetch(LINE_QL.URL, { headers: { Accept: "application/json" }, signal });
 	if (!response.ok) throw await getFetchError(response);
 	const line = await response.json();
 	// another shape → a failed read, never an empty line

@@ -1,7 +1,7 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
   Badge, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK,
-  TONE_GLYPH, getBadgeCount, getDisplayTimezone, getPhoneViewport, installOwnerFetch, installRemoteFetch,
+  TONE_GLYPH, getBadgeCount, getDisplayTimezone, getLimitedAnswer, getPhoneViewport, installOwnerFetch, installRemoteFetch,
   isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
 import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
@@ -16,7 +16,7 @@ import { ScreenImprovement } from "./screens/improvement.js";
 import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
-import { ScreenQueue, QueueNav, createReadOrder, getLimitedAnswer } from "./screens/queue.js";
+import { ScreenQueue, QueueNav, createReadOrder } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
@@ -201,7 +201,7 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
-// fetch helper — turns non-2xx, and no answer within the page's read limit, into a reject (Promise.allSettled status='rejected')
+// fetch helper — turns non-2xx, and no answer within the read limit, into a reject (Promise.allSettled status='rejected')
 function fetchJson(url) {
 	return getLimitedAnswer((signal) =>
 		fetch(url, { headers: { Accept: "application/json" }, signal }).then((r) =>

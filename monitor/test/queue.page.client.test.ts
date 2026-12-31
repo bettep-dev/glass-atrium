@@ -1997,6 +1997,63 @@ describe("how the page hears of a change", () => {
       assert.match(document.body.textContent ?? "", /This file's text could not be loaded; download it instead\./);
     });
 
+    describe("for the machine's waiting line", () => {
+      const LIMIT_MS = 20_000;
+      const COUNTS = / this machine$/;
+      const isLineRead = (url: URL) => getPath(url) === "/line";
+      const getDrawnLine = () => ({
+        isFailed: document.body.textContent!.includes("Couldn't load the waiting line."),
+        counts: getControls(COUNTS).filter(isDrawn).map(getName),
+      });
+      const FAILED = { isFailed: true, counts: [] };
+      const NOW_READ = { isFailed: false, counts: ["1 running · 2 waiting for this machine"] };
+
+      // the line a later read brings differs from the one the page opened with
+      async function hangLine(): Promise<Array<AbortSignal | undefined>> {
+        page.fixture.line = BUSY_LINE;
+        const hung = await hangCheck({ isIt: isLineRead });
+        page.fixture.line = { ...BUSY_LINE, waiting: BUSY_LINE.waiting.slice(1) };
+        return hung;
+      }
+
+      test("is ended as failed, and the next check reads the line again", async () => {
+        const hung = await hangLine();
+
+        await passTime(LIMIT_MS);
+        const ended = { ...getDrawnLine(), isEnded: hung.map((signal) => signal?.aborted === true) };
+        await passTime(CHECK_MS);
+
+        assert.deepEqual({ ended, checked: getDrawnLine() }, { ended: { ...FAILED, isEnded: [true] }, checked: NOW_READ });
+      });
+
+      test("is ended as failed, and a return to the tab reads the line at once", async () => {
+        await hangLine();
+        await setTab("hidden");
+        await passTime(LIMIT_MS);
+        const ended = getDrawnLine();
+
+        await setTab("visible");
+
+        assert.deepEqual({ ended, returned: getDrawnLine() }, { ended: FAILED, returned: NOW_READ });
+      });
+
+      test("holds the word of a press beside it no longer than that", async () => {
+        const meadow = BUSY_LINE.waiting.find((entry) => entry.project === "meadow")!;
+        const getPress = () => getControls(/: meadow$/).map(getName);
+        await hangLine();
+        page.reply = () => {
+          page.fixture.line = { ...BUSY_LINE, waiting: [{ ...meadow, place: 1 }] };
+          return answer({ ok: true });
+        };
+        await press(COUNTS);
+        await press("Move to front: meadow");
+        const during = getPress();
+
+        await passTime(LIMIT_MS);
+
+        assert.deepEqual({ during, after: getPress(), isSaid: document.body.textContent!.includes("✓ Moved to front") }, { during: ["Moving…: meadow"], after: [], isSaid: true });
+      });
+    });
   });
 
   describe("reads of one part asked beside each other", () => {
@@ -2118,6 +2175,18 @@ describe("how the page hears of a change", () => {
     await passTime(10 * MINUTE_MS);
 
     assert.deepEqual({ posts: page.posts.length, isOnItsWay: getControl(/^(Mark as read|Sending…)$/).getAttribute("aria-disabled") }, { posts: 1, isOnItsWay: "true" });
+  });
+
+  test("a press of Move to front that is not answered is never cut off: ten minutes later it is still on its way, sent once", async () => {
+    page.fixture.line = BUSY_LINE;
+    await openTimed();
+    await press(/ this machine$/);
+    page.reply = neverAnswer;
+    await press("Move to front: meadow");
+
+    await passTime(10 * MINUTE_MS);
+
+    assert.deepEqual({ posts: page.posts.length, press: getControls(/: meadow$/).map(getName) }, { posts: 1, press: ["Moving…: meadow"] });
   });
 
   describe("a new item while the page is not in front", () => {

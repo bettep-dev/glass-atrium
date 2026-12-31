@@ -9,7 +9,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { IDLE_QUEUE_NAV, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
+import { IDLE_QUEUE_NAV, IDLE_READ_LIMIT, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import {
   collectText,
   createStatefulReact,
@@ -60,7 +60,9 @@ const readyOnceAnswered = (stores: Record<string, { status: string }>) =>
     ? { status: "loading" }
     : { status: "ready", downNames: [], failCount1h: 0 };
 
-async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC" }: {
+async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC", readLimit = IDLE_READ_LIMIT }: {
+  /** the window's names behind the shipped read limit; at rest it never passes */
+  readLimit?: Record<keyof typeof IDLE_READ_LIMIT, unknown>;
   /** the zone the page starts in: what the shell document brought, UTC when it brought none */
   shellZone?: string;
   fetch?: (url: string, init?: RequestInit) => Promise<unknown>;
@@ -77,7 +79,7 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
   const location = { hash: "#dashboard" };
   const screen = (label: string) => () => react.createElement("h1", null, label);
   // the shipped ui.jsx atoms, sharing the shell's hook slots; the stubs below override the few the shell test pins
-  const ui = (await loadScreenModule(UI_SRC, { React: react, setInterval: () => 0, clearInterval: () => undefined })).UI as Record<string, unknown>;
+  const ui = (await loadScreenModule(UI_SRC, { React: react, setInterval: () => 0, clearInterval: () => undefined, ...readLimit })).UI as Record<string, unknown>;
 
   const mod = await loadScreenModule(APP_SRC, {
     React: react,
@@ -371,14 +373,13 @@ describe("a shell read that never answers", () => {
   ] as const;
   for (const row of rows) {
     test(`${row.name} ends at the page's read limit with its requests, and the next one asks again`, async () => {
-      const timers = new Map<number, () => void>();
       // the shipped limit, on timers this test runs
-      const { getLimitedAnswer } = await loadScreenModule(QUEUE_SRC, {
-        UI: {},
+      const timers = new Map<number, () => void>();
+      const readLimit = {
         AbortController,
         setTimeout: (run: () => void) => timers.set(timers.size + 1, run).size,
         clearTimeout: (timer: number) => { timers.delete(timer); },
-      });
+      };
       const counts: Array<AbortSignal | null | undefined> = [];
       let page: Partial<Record<(typeof rows)[number]["prop"], PageRead>> = {};
       const { render } = await mountShell({
@@ -386,7 +387,8 @@ describe("a shell read that never answers", () => {
           if (url === "/api/queue/count") counts.push(init?.signal);
           return new Promise(() => undefined);
         },
-        screens: () => ({ getLimitedAnswer, ScreenDashboard: (props: typeof page) => { page = props; return null; } }),
+        readLimit,
+        screens: () => ({ ScreenDashboard: (props: typeof page) => { page = props; return null; } }),
       });
       render();
       let isEnded = false;

@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
+import { IDLE_READ_LIMIT, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 // jsdom ships no types → the one constructor used here, typed by hand
@@ -41,7 +41,7 @@ async function mountShell(screens: Record<string, () => unknown>) {
   document.body.innerHTML = '<div id="root"></div>';
   const listeners: Record<string, () => void> = {};
   const location = { hash: "#dashboard", reload: test.mock.fn() };
-  const ui = (await loadScreenModule(UI_SRC, { React, document, setInterval: () => 0, clearInterval: () => undefined })).UI as Record<string, unknown>;
+  const ui = (await loadScreenModule(UI_SRC, { React, document, setInterval: () => 0, clearInterval: () => undefined, ...IDLE_READ_LIMIT })).UI as Record<string, unknown>;
   await React.act(async () => {
     await loadScreenModule(APP_SRC, {
       React,

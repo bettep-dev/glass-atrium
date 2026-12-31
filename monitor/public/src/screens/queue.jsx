@@ -7,7 +7,7 @@ import {
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
   formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatKstTimeOnDay, formatRelativeTime, getDayBefore,
-  getErrorCopy, getProseBlocks, getRegionView, isSessionRefusal,
+  getErrorCopy, getLimitedAnswer, getProseBlocks, getRegionView, isSessionRefusal,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 import { WaitingLine, useWaitingLine } from "./queue-line.js";
@@ -26,8 +26,8 @@ const LIST_Q = { LIMIT: 100, MAX: 200, SOURCE: "the queue" };
 const EMPTY_LIST_Q = Object.freeze({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
 // the page's own re-read (spec §4.4): 15 s after the last read settles, 60 s once three in a row have failed
 const POLL_Q = { MS: 15_000, SLOW_MS: 60_000, SLOW_AFTER: 3 };
-// LIMIT_MS = a read with no whole answer by then has failed; the change stream keeps its own bounds (STREAM_Q) · RETURN_MS = events this close are one return to the page
-const READ_Q = { LIMIT_MS: 20_000, RETURN_MS: 1_000 };
+// events this close are one return to the page
+const RETURN_GAP_MS_Q = 1_000;
 // the change stream (server: queue/change-stream.ts): it says that something changed, the page reads what
 // GAP_MS = rest between two reads that changes caused · OPEN_MS = wait for an answer · SILENT_MS = two heartbeats missed
 // STEADY_MS = a stream this long is renewed at once · WAIT_MAX = most good reads of the page before a failed one is asked for again
@@ -302,29 +302,6 @@ async function getAnswerQ(response) {
 		return null;
 	});
 	return { status: response.status, data, error: null };
-}
-
-/**
- * A read's answer, its body included, within the page's one read limit (READ_Q.LIMIT_MS); past it the request is ended.
- * The limit holds beside the signal: what the window's fetch does around a request (ui.jsx → installOwnerFetch) hears no signal.
- * @param ask - makes the request with the signal it gets, and reads the answer
- * @returns what `ask` resolves with; rejects as it does, and at the limit as a request that no server answered
- */
-async function getLimitedAnswer(ask) {
-	const request = new AbortController();
-	let timer;
-	const limit = new Promise((_, reject) => {
-		timer = setTimeout(() => {
-			// a browser's own words for no answer → the shared failure copy words it as one (ui.jsx → getErrorCopy)
-			reject(new TypeError("Failed to fetch"));
-			request.abort();
-		}, READ_Q.LIMIT_MS);
-	});
-	try {
-		return await Promise.race([ask(request.signal), limit]);
-	} finally {
-		clearTimeout(timer);
-	}
 }
 
 /**
@@ -1102,7 +1079,7 @@ function createReadClockQ(tick, onSettle) {
 		putReturn: () => {
 			const sinceLast = Date.now() - clock.returnedAt;
 			// below zero → the machine's clock was set back since the last one: a return of its own
-			if (sinceLast >= 0 && sinceLast < READ_Q.RETURN_MS) return;
+			if (sinceLast >= 0 && sinceLast < RETURN_GAP_MS_Q) return;
 			clock.returnedAt = Date.now();
 			putTickQ(clock, true);
 		},
@@ -5480,5 +5457,5 @@ export { ScreenQueue };
 // shell reads the nav slot
 const QueueNav = { getQueueNavBadge, getQueueTitle };
 export { QueueNav };
-// the shell's reads end by the same limit and land in the same order
-export { createReadOrder, getLimitedAnswer };
+// the shell's count reads and the page's checks land in one order
+export { createReadOrder };
