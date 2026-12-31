@@ -412,12 +412,20 @@ for line in text.split("\n"):
 ' "${1}" "${NOTE_LIMIT}" "${2}" "${3}" "${4}" 2>/dev/null
 }
 
+# is_own_note_dir — the folder is there, is no link and belongs to this account, as the command keeps it. Behind any other
+# one nothing is moved, read or removed: its files are not known to be notes.
+is_own_note_dir() {
+  [[ -d "${NOTE_DIR}" && ! -L "${NOTE_DIR}" && -O "${NOTE_DIR}" ]]
+}
+
 # show_agent_note — the note waiting for this agent, on the model's channel alone. Taken out of the store before it is
 # read, so that of two calls at once only one shows it. An id that hook_path_safe_key changed gets none: two such ids can
 # share a key.
 show_agent_note() {
   local claim="${NOTE_DIR}/${agent_key}.$$" session started lines note
   [[ "${agent_id}" == "${agent_key}" && -e "${NOTE_DIR}/${agent_key}" ]] || return 0
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the no-note branch
+  is_own_note_dir || return 0
   mv -- "${NOTE_DIR}/${agent_key}" "${claim}" 2>/dev/null || return 0
   session="$(hook_get_field "${input}" "session_id")"
   started="$(sed -n 's/^started=//p' "${LIVE_CHILD_DIR}/${agent_key}" 2>/dev/null || true)"
@@ -434,15 +442,20 @@ show_agent_note() {
   delete_note_file "${claim}"
 }
 
-# delete_ended_notes — main-session branch: removes each note, and what a cut-off call left of one, whose agent no longer
-# runs or that waits longer than an agent counts as running.
+# delete_ended_notes — main-session branch: removes each note (<agent id>), and what a cut-off call left of one
+# (<agent id>.<suffix>), whose agent no longer runs or that waits longer than an agent counts as running.
 delete_ended_notes() {
   local old file key
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the nothing-to-clear branch
+  is_own_note_dir || return 0
   compgen -G "${NOTE_DIR}/*" >/dev/null || return 0
   old="$(find "${NOTE_DIR}" -maxdepth 1 -type f -mmin "+${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true)"
   for file in "${NOTE_DIR}"/*; do
     key="${file##*/}"
-    if [[ ! -e "${LIVE_CHILD_DIR}/${key%%.*}" || $'\n'"${old}"$'\n' == *$'\n'"${file}"$'\n'* ]]; then
+    key="${key%%.*}"
+    # shellcheck disable=SC2310  # a predicate — its status 1 is the skip branch
+    is_open_stop_key "${key}" || continue
+    if [[ ! -e "${LIVE_CHILD_DIR}/${key}" || $'\n'"${old}"$'\n' == *$'\n'"${file}"$'\n'* ]]; then
       delete_note_file "${file}"
     fi
   done
