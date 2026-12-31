@@ -14,14 +14,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Added
 
 - `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
-  and prints the call that runs them; it runs nothing itself. It names what it
-  left out, what no test covers and what it could not judge; `--help` says how it
-  finds them.
+  and prints the call that runs them; without `run` it runs nothing itself. It
+  names what it left out, what no test covers and what it could not judge;
+  `--help` says how it finds them.
+- `scripts/ga-tests.sh run` runs these tests, 20 files at most, except those that
+  passed before on the same content, and says which it left out and since when
+  they pass. Passes are reused only in a project whose `.ga-tests` says at which
+  step its whole suite runs; `GA_TESTS_REUSE=off` in front of the command runs
+  every test.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
   of the install's data folder, the oldest cleared first. A failure takes the
-  pass away. No command uses it yet.
+  pass away. Passes of a CI runner and of a local run are kept apart.
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
   line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.

@@ -1,13 +1,18 @@
 #!/usr/bin/env bats
-# ga-tests.bats — which tests ga-tests.sh names for a change, and what it says where it has no test to name. Scratch
-# repositories only; every runner on the path is a stand-in that leaves a mark when it is called.
-# shellcheck disable=SC2016,SC2154,SC2312  # fixture lines are literal; bats sets output, stderr and status; the compared text shows a failed command
+# ga-tests.bats — which tests ga-tests.sh names for a change, what it says where it has no test to name, and which ones
+# its run form runs, reuses and keeps. Scratch repositories only; every runner on the path is a stand-in.
+# fixture lines are literal; bats sets output, stderr and status, which a helper reads in the test's own shell; the compared
+# text shows a failed command
+# shellcheck disable=SC2016,SC2030,SC2031,SC2154,SC2312
 
 bats_require_minimum_version 1.5.0
 
 setup() {
   REPO="${BATS_TEST_TMPDIR}/repo" CALLED="${BATS_TEST_TMPDIR}/called" BIN="${BATS_TEST_TMPDIR}/bin"
   local runner
+  # with the marks of a session the store of passes lies in the account's own folder, whatever HOME says
+  unset -v CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR GA_ROOT ATRIUM_CONFIG_TOML GA_TESTS_REUSE GA_WIDE_TESTS CI
+  export HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/root"
   mkdir -p "${BIN}"
   for runner in bats python3 pytest npx; do
     printf '#!/bin/sh\n: >"%s"\n' "${CALLED}" >"${BIN}/${runner}"
@@ -261,6 +266,7 @@ put_odd_tests() {
   put lonely.sh 'echo'
   run_refused 64 'unknown option' --all
   run_refused 64 'a base and a head at most' main main main
+  run_refused 64 'run takes no head' 'run' main main
 }
 
 # put_git FIRST LAST — git on the path from here on: a search runs FIRST, then the real git, then LAST.
@@ -339,4 +345,304 @@ put_git() {
   bats() { printf '<%s>\n' "$@"; }
   run eval "$(awk '/^  bats / { print; exit }' <<<"${output}")"
   [[ "$(sort <<<"${output}")" == "$(printf '<%s>\n' "./${names[0]}" "${names[@]:1}" | sort)" ]]
+}
+
+# set_run_form — a project that reuses passes, with tool.sh and its test. The command lies in a tree of its own, where the
+# heavy slot is a stand-in that notes its process and runs the text of WAITING first. The runners note each test file they
+# start, run the text of DURING and print the lines of the file behind "#> ", else one passed test.
+set_run_form() {
+  local checkout="${BATS_TEST_DIRNAME}/../.."
+  TREE="${BATS_TEST_TMPDIR}/tree" RAN="${BATS_TEST_TMPDIR}/ran"
+  export SLOTS="${BATS_TEST_TMPDIR}/slots"
+  mkdir -p "${TREE}/scripts"
+  ln -s "${checkout}/hooks" "${TREE}/hooks"
+  ln -s "${checkout}"/scripts/{lib,ga-tests.sh} "${TREE}/scripts/"
+  cat >"${TREE}/scripts/ga-wait.sh" <<'SLOT'
+#!/bin/sh
+[ "$1 $2 $3" = "run heavy --" ] || exit 64
+echo "$$" >>"${SLOTS}"
+shift 3
+eval "${WAITING:-:}"
+exec "$@"
+SLOT
+  cat >"${BIN}/bats" <<RUNNER
+#!/bin/sh
+for test do :; done
+case "\$0 \$*" in
+  *--version) echo "version \${RUNNER_VERSION:-1}" && exit ;;
+  *"/bats --tap "* | *"/python3 -m pytest "*) ;;
+  *) exec "$(command -v python3)" "\$@" ;;
+esac
+echo "\${test}" >>"${RAN}"
+eval "\${DURING:-:}"
+grep '^#> ' "\${test}" | cut -c 4- | grep . || echo "ok 1 a"
+RUNNER
+  cp -- "${BIN}/bats" "${BIN}/python3"
+  chmod +x "${TREE}/scripts/ga-wait.sh"
+  put .ga-tests 'whole_suite = "before main"'
+  put tool.sh 'echo'
+  put test/tool.bats 'run bash tool.sh'
+}
+
+# run_form STATUS ARGUMENT... — starts the run form; fails on another status.
+run_form() {
+  : >"${RAN}"
+  : >"${SLOTS}"
+  run --separate-stderr env "PATH=${BIN}:${PATH}" bash -c 'cd -- "$1" && "${@:2}"' _ "${FROM:-${REPO}}" \
+    "${TREE}/scripts/ga-tests.sh" run "${@:2}"
+  [[ "${status}" -eq "$1" ]] || tell "status ${status}, wanted $1"
+}
+
+tell() {
+  printf '%s\n' "$1" "started: $(tr '\n' ' ' <"${RAN}")" "${output}" "${stderr}"
+  return 1
+}
+
+# ran [TEST]... — the last run form started exactly these test files, all in one heavy slot, and took no slot for none.
+ran() {
+  [[ "$(<"${RAN}")" == "$(printf '%s\n' "$@")" && "$(wc -l <"${SLOTS}")" -eq "$(($# > 0))" ]] || tell "to start: $*"
+}
+
+# says LINE... — the answer holds each of these lines.
+says() {
+  local line
+  for line in "$@"; do grep -qxF -- "${line}" <<<"${output}" || tell "no line: ${line}" || return 1; done
+}
+
+# keeps_all_but [TEST: REASON]... — the answer names exactly these as passed and not kept, and a second run starts exactly
+# them again.
+keeps_all_but() {
+  local row
+  local -a wanted=() tests=()
+  for row in "$@"; do
+    wanted+=("Passed, not kept for reuse: ${row%%: *}, because ${row#*: }")
+    tests+=("${row%%: *}")
+  done
+  [[ "$(grep '^Passed, not kept' <<<"${output}")" == "$(printf '%s\n' "${wanted[@]}")" ]] || tell "wanted: ${wanted[*]}" || return 1
+  run_form 0 && ran "${tests[@]}"
+}
+
+@test "a test that passed is not run again on the same content, in a second worktree either, and the answer says since when" {
+  local second="${BATS_TEST_TMPDIR}/second" line='Passed before on the same content, not run again: '
+  set_run_form
+  save
+  run_form 0 HEAD~1
+  ran test/tool.bats
+  says 'Running: test/tool.bats' 'Result: 1 passed now, 0 passed before, 0 failed.'
+  git -C "${REPO}" worktree add -q "${second}"
+  FROM="${second}" run_form 0 HEAD~1
+  ran
+  says 'Result: 0 passed now, 1 passed before, 0 failed.'
+  grep -qE "^${line}test/tool\.bats \([0-9]{4}(-[0-9]{2}){2}T([0-9]{2}:){2}[0-9]{2}Z\)\$" <<<"${output}" || tell "no line: ${line}"
+}
+
+@test "a change of whatever a run is tied to starts the test again, and no value of a variable is kept or printed" {
+  local row name number=0 folder
+  local rows=(
+    'a byte of the test|printf "#" >>test/tool.bats'
+    'a byte of a helper|printf "#" >>test/helper.bash'
+    'a byte of a script behind another one|printf "#" >>lib/deep.sh'
+    'a byte of a file of another kind|printf "#" >>notes.txt'
+    'the value of a variable it names|export GA_FIXTURE_MODE=other'
+    'the version of a runner|export RUNNER_VERSION=2'
+  )
+  set_run_form
+  export GA_FIXTURE_MODE=only-in-the-digest
+  put lib/deep.sh 'echo'
+  put tool.sh 'bash lib/deep.sh'
+  put notes.txt 'notes'
+  put test/helper.bash 'x=1'
+  put test/tool.bats 'load helper\nrun bash tool.sh "${GA_FIXTURE_MODE}" ./notes.txt'
+  run_form 0
+  ! grep -rF only-in-the-digest "${GA_DATA_ROOT}" - <<<"${output}${stderr}" || return 1
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" number=$((number + 1)) folder="${BATS_TEST_TMPDIR}/${number}"
+    cp -R "${REPO}" "${folder}"
+    (cd "${folder}" && eval "${row#*|}" && FROM="${folder}" run_form 0 && ran test/tool.bats) || {
+      echo "${name}"
+      return 1
+    }
+  done
+  run_form 0
+  ran
+}
+
+@test "a data root that the project's own settings name leads the run form to no pass" {
+  set_run_form
+  run_form 0
+  run_form 0
+  ran
+  put .claude/settings.json "{\"env\":{\"GA_DATA_ROOT\":\"${GA_DATA_ROOT}\"}}"
+  run_form 0
+  ran test/tool.bats
+}
+
+@test "a file that changes while the test runs keeps no pass, of its old content or of its new one" {
+  set_run_form
+  cp "${REPO}/tool.sh" "${BATS_TEST_TMPDIR}/old"
+  DURING='echo "# more" >>tool.sh' run_form 0
+  says 'Passed, not kept for reuse: test/tool.bats, because a file changed while it ran'
+  run_form 0
+  ran test/tool.bats
+  cp "${BATS_TEST_TMPDIR}/old" "${REPO}/tool.sh"
+  run_form 0
+  ran test/tool.bats
+}
+
+@test "in the step before main, known by GA_WIDE_TESTS, and with the reuse off a kept pass is not asked for" {
+  local word
+  set_run_form
+  run_form 0
+  for word in 'GA_WIDE_TESTS=before main' GA_WIDE_TESTS= GA_TESTS_REUSE=off; do
+    (export "${word?}" && run_form 0 && ran test/tool.bats) || {
+      echo "${word}"
+      return 1
+    }
+  done
+  run_form 0
+  ran
+}
+
+@test "a failure that cannot take an earlier pass away says so, and a store that cannot be used keeps none" {
+  local unused='because the store of passes cannot be used'
+  set_run_form
+  put test/clock.bats 'date; bash tool.sh'
+  run_form 0
+  # without an absolute root the store ends with status 1 and says nothing; the other test has no digest to ask with
+  DURING='exit 1' GA_DATA_ROOT=relative run_form 1
+  says 'Failed: test/clock.bats' 'Failed: test/tool.bats' 'Result: 0 passed now, 0 passed before, 2 failed.'
+  [[ -z "${stderr}" ]] || tell 'an error'
+  [[ "$(grep 'earlier pass' <<<"${output}")" == "Failed, but an earlier pass may still be kept for reuse: test/tool.bats, ${unused}" ]] \
+    || tell 'the earlier pass'
+  GA_DATA_ROOT=relative run_form 0
+  says "Passed, not kept for reuse: test/tool.bats, ${unused}"
+}
+
+@test "a run that fails, is cut off or skips a test keeps no pass and takes the earlier one away" {
+  local row name code during line
+  local rows=(
+    'a failure|1|echo "not ok 1 a"; exit 1|Failed: test/tool.bats'
+    'a time-out|1|exit 124|Failed: test/tool.bats'
+    'a runner that a signal ends|1|kill -9 $$|Failed: test/tool.bats'
+    'a run cut off|137|kill -9 "$(cat "${SLOTS}")"|Running: test/tool.bats'
+    'a skipped test|0|echo "ok 1 a # skip no tool"; exit|Passed, not kept for reuse: test/tool.bats, because it skipped a test'
+  )
+  set_run_form
+  run_form 0
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name code during line <<<"${row}"
+    DURING="${during}" GA_TESTS_REUSE=off run_form "${code}" && says "${line}" && run_form 0 && ran test/tool.bats || {
+      echo "${name}"
+      return 1
+    }
+  done
+}
+
+@test "a test that cannot be judged, or that uses what no digest covers, by itself or in a helper, runs each time" {
+  local outward='it uses the network, a database, other processes or the clock'
+  set_run_form
+  put test/net.bash 'fetch() { curl "$1"; }'
+  put test/outer.bash 'source "${BATS_TEST_DIRNAME}/net.bash"'
+  put test/deep/conftest.py 'import socket'
+  put test/deep/test_shared.py 'x = 1\n#> 1 passed in 0.01s'
+  put test/base.bats 'psql -c "select 1"'
+  put test/clock.bats 'date +%s'
+  put test/helped.bats 'load net'
+  put test/helped-twice.bats 'load outer'
+  put test/job.bats 'bash tool.sh &'
+  put test/lost.bats 'run bash gone/lost.sh'
+  put test/net.bats 'fetch https://example.invalid'
+  put test/others.bats 'pgrep -f name'
+  run_form 0
+  keeps_all_but "test/base.bats: ${outward}" "test/clock.bats: ${outward}" "test/deep/test_shared.py: ${outward}" \
+    "test/helped-twice.bats: ${outward}" "test/helped.bats: ${outward}" "test/job.bats: ${outward}" \
+    'test/lost.bats: a file it reads was not found' "test/net.bats: ${outward}" "test/others.bats: ${outward}"
+}
+
+@test "only an output that tells of passed tests and of nothing else keeps a pass" {
+  local skipped='it skipped a test' silent='its output does not say that every test passed'
+  set_run_form
+  put a.bats '#> 1..2\n#> ok 1 a\n#> ok 2 nothing to skip'
+  put b.bats '#> 1..0'
+  put c.bats '#> ok 1 a\n#> ok 2 b # skip'
+  put test_a.py '#> 3 passed in 0.02s'
+  put test_b.py '#> ===== 3 passed, 1 warning in 0.02s ====='
+  put test_c.py '#> 2 passed, 1 skipped in 0.02s'
+  put test_d.py '#> 1 skipped in 0.02s'
+  put test_e.py '#> 2 passed, 1 xfailed in 0.02s'
+  run_form 0
+  keeps_all_but "b.bats: ${silent}" "c.bats: ${skipped}" "test_c.py: ${skipped}" "test_d.py: ${skipped}" "test_e.py: ${silent}"
+}
+
+@test "what the real bats prints for a passed and for a skipped test is read the same way" {
+  set_run_form
+  rm -- "${BIN}/bats"
+  put test/a.bats '@test "a" { true; }'
+  put test/b.bats '@test "b" { skip "no tool"; }'
+  put test/tool.bats '@test "tool" { true; }'
+  run_form 0
+  says 'Passed, not kept for reuse: test/b.bats, because it skipped a test'
+  run_form 0
+  says 'Running: test/b.bats' 'Result: 1 passed now, 2 passed before, 0 failed.'
+}
+
+@test "a project that names no step of its whole suite reuses nothing, and its list names the calls of the runners" {
+  local text
+  set_run_form
+  save
+  run_tests 0 HEAD~1
+  has_lines 'The call:' "$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)/ga-tests.sh run 'HEAD~1'"
+  for text in '' '# whole_suite = "before main"' 'whole_suite = ""'; do
+    put .ga-tests 'whole_suite = "before main"'
+    run_form 0 HEAD~1
+    put .ga-tests "${text}"
+    [[ -n "${text}" ]] || rm -- "${REPO}/.ga-tests"
+    run_form 0 HEAD~1 && ran test/tool.bats \
+      && says 'Nothing is reused here: .ga-tests does not say at which step the whole suite runs.' || {
+      echo "${text:-no file}"
+      return 1
+    }
+  done
+  run_tests 0 HEAD~1
+  has_lines 'The call, from the top of the repository:' 'bats test/tool.bats'
+}
+
+@test "the run form starts 20 test files one by one in one slot, and none of more, with the word of the width guard too" {
+  local n
+  set_run_form
+  for n in {10..28}; do put "t${n}.bats" 'date'; done
+  run_form 0
+  ran t{10..28}.bats test/tool.bats
+  put t29.bats 'date'
+  for n in '' 'before main'; do
+    GA_WIDE_TESTS="${n}" run_form 69
+    ran
+    [[ -z "${output}" && "${stderr}" == *'more than 20 test files'*'nothing was run'* ]] || tell "with the word '${n}'" || return 1
+  done
+}
+
+@test "a test file with a name that git puts in quotes is not started, and no other one with it" {
+  set_run_form
+  put $'line\nbreak.bats' 'true'
+  run_form 69
+  ran
+  [[ -z "${output}" && "${stderr}" == *'a name git puts in quotes'* ]]
+}
+
+@test "what another session ran while the call waited for its slot is not run again" {
+  set_run_form
+  WAITING='env -u WAITING "$@" >/dev/null' run_form 0
+  ran test/tool.bats
+  says 'Result: 0 passed now, 1 passed before, 0 failed.'
+}
+
+@test "a test gets the caller's variables and locale, and no value of the command's own" {
+  local got="${BATS_TEST_TMPDIR}/got"
+  set_run_form
+  export DURING="printf '%s|' \"\${LC_ALL-none}\" \"\${GA_FIXTURE_MODE-none}\" \"\${OLD-none}\" \"\${LIMIT-none}\" >'${got}'"
+  unset -v LC_ALL
+  GA_FIXTURE_MODE=mine OLD=mine LIMIT=mine run_form 0
+  [[ "$(<"${got}")" == 'none|mine|none|none|' ]] || tell "$(<"${got}")"
+  LC_ALL=POSIX GA_TESTS_REUSE=off run_form 0
+  [[ "$(<"${got}")" == 'POSIX|none|none|none|' ]] || tell "$(<"${got}")"
 }
