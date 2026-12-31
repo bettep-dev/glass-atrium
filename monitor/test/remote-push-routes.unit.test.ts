@@ -21,6 +21,8 @@ import { getRouteClass } from "../src/server/remote/route-classes.js";
 import { registerRemoteDeviceRoutes } from "../src/server/remote/routes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import type { AccessState } from "../src/server/remote/start.js";
+import { PUSH_PATH } from "../src/server/routes/queue-push.js";
+import { registerIdlePushRoutes } from "./lib/live-routes.js";
 import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
 
 const HOST = "owner-mac.local:16146";
@@ -172,6 +174,33 @@ function assertNotShown(harness: Harness, replies: readonly { readonly body: str
   const shown = [...replies.map(({ body }) => body), inspect(harness.audits, { depth: null }), harness.getLog()].join("\n");
   assert.deepEqual(secrets.map((secret) => shown.includes(secret)), secrets.map(() => false));
 }
+
+/** What each page asks of its own three routes: the read, the turning on, the turning off. */
+const REQUESTS = {
+  device: [["GET", READ], ["POST", SUBSCRIBE], ["POST", UNSUBSCRIBE]],
+  computer: [["GET", PUSH_PATH.STATE], ["POST", PUSH_PATH.SUBSCRIBE], ["POST", PUSH_PATH.UNSUBSCRIBE]],
+} as const;
+
+describe("each listener's notification routes stay its own", () => {
+  /** The statuses of a page's three requests, in their order; no body → a turning on that is let through answers 400. */
+  function getStatuses(app: FastifyInstance, page: keyof typeof REQUESTS, headers: Record<string, string> = {}): Promise<number[]> {
+    return Promise.all(REQUESTS[page].map(async ([method, url]) => (await app.inject({ method, url, headers, remoteAddress: SOURCE })).statusCode));
+  }
+
+  test("a device's listener refuses this computer's three to a registered device, and answers the device's own", async (t) => {
+    const { app } = await buildHarness(t, { rows });
+    assert.deepEqual(await getStatuses(app, "computer", getPageHeaders(PHONE)), [403, 403, 403]);
+    assert.deepEqual(await getStatuses(app, "device", getPageHeaders(PHONE)), [200, 400, 200]);
+  });
+
+  test("this computer's registration has none of a device's three; its own are there and refuse a caller that is not the page", async (t) => {
+    const app = Fastify();
+    t.after(() => app.close());
+    await registerIdlePushRoutes(app);
+    assert.deepEqual(await getStatuses(app, "device"), [404, 404, 404]);
+    assert.deepEqual(await getStatuses(app, "computer"), [403, 403, 403]);
+  });
+});
 
 /** A subscription of each device. */
 const rows = [
