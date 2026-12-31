@@ -3,7 +3,7 @@
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,6 @@ import {
   probeBrowserLaunch,
   resetBrowserForTests,
 } from "../src/server/clauded-docs/browser-pool.js";
-import { errnoCode } from "../src/server/errno.js";
 
 after(async () => {
   await resetBrowserForTests();
@@ -27,10 +26,7 @@ test("acquireBrowser: returns a connected browser", async () => {
   assert.ok(browser.isConnected(), "acquired browser is connected");
 });
 
-test("acquireBrowser: the browser runs with its sandbox on", async (t) => {
-  // a stock Ubuntu 24.04 has 1 here → a pass at another value says nothing about it
-  const usernsLimit = await readFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").catch(errnoCode);
-  t.diagnostic(`kernel.apparmor_restrict_unprivileged_userns: ${usernsLimit?.trim()}`);
+test("acquireBrowser: the browser runs with its sandbox on", async () => {
   const browser = await acquireBrowser();
   const session = await browser.newBrowserCDPSession();
   const { commandLine } = await session.send("SystemInfo.getInfo");
