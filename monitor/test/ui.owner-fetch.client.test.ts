@@ -16,16 +16,24 @@ interface SentRequest {
   readonly method: string;
   readonly cache: string | undefined;
   readonly body: string | null;
+  readonly signal: AbortSignal | null | undefined;
 }
 
-type Answer = (request: SentRequest) => Response;
+type Answer = (request: SentRequest) => Response | Promise<Response>;
 
 interface FakeWindow {
   location: { protocol: string; origin: string };
   fetch: (input: string | Request, init?: RequestInit) => Promise<Response>;
 }
 
-const ui = await loadScreenModule(UI_SRC, { Headers, URL, Request, Response });
+// the page's timers, run when a test says so
+const timers = new Map<number, () => void>();
+let lastTimer = 0;
+const ui = await loadScreenModule(UI_SRC, {
+  Headers, URL, Request, Response, AbortController,
+  setTimeout: (run: () => void) => { lastTimer += 1; timers.set(lastTimer, run); return lastTimer; },
+  clearTimeout: (timer: number) => { timers.delete(timer); },
+});
 const installOwnerFetch = ui.installOwnerFetch as (win: FakeWindow) => void;
 
 const refuseSession = (): Response => new Response(JSON.stringify({ error: "owner_session" }), { status: 403 });
@@ -43,6 +51,7 @@ function createWindow(answer: Answer, protocol = "http:"): { win: FakeWindow; se
         method: (init.method ?? (isRequest ? input.method : "GET")).toUpperCase(),
         cache: init.cache,
         body: isRequest ? await input.text() : typeof init.body === "string" ? init.body : null,
+        signal: init.signal,
       };
       sent.push(request);
       return answer(request);
@@ -146,6 +155,31 @@ test("a failed shell re-read hands the first answer back", async () => {
     assert.deepEqual(await response.json(), { error: "owner_session" }, `${row.name}: the body is still readable`);
     assert.equal(sent.filter((entry) => entry.url === "/api/model-config").length, 1, row.name);
   }
+});
+
+test("a shell re-read that never answers ends at the read limit: requests refused together share it, and the next refused one starts another", async () => {
+  const NO_ANSWER = "no answer";
+  // long past every stubbed answer → a request still waiting then waits for good
+  const getStatuses = (requests: Array<Promise<Response>>) =>
+    Promise.race([Promise.all(requests).then((responses) => responses.map((response) => response.status)), new Promise((done) => setTimeout(done, 100, NO_ANSWER))]);
+  const monitor = createRestartedMonitor();
+  let isShellSilent = true;
+  const { win, sent } = createWindow((request) => (request.url === SHELL_URL && isShellSilent ? new Promise<Response>(() => undefined) : monitor(request)));
+  installOwnerFetch(win);
+  const getShellReads = () => sent.filter((entry) => entry.url === SHELL_URL);
+
+  const refused = [win.fetch("/api/queue/items"), win.fetch("/api/queue/count")];
+  const before = { statuses: await getStatuses(refused), shellReads: getShellReads().length };
+  for (const run of [...timers.values()]) run();
+  const after = { statuses: await getStatuses(refused), isEnded: getShellReads()[0]?.signal?.aborted };
+  isShellSilent = false;
+  const next = { statuses: await getStatuses([win.fetch("/api/queue/items")]), shellReads: getShellReads().length };
+
+  assert.deepEqual({ before, after, next }, {
+    before: { statuses: NO_ANSWER, shellReads: 1 },
+    after: { statuses: [403, 403], isEnded: true },
+    next: { statuses: [200], shellReads: 2 },
+  });
 });
 
 test("every other answer is handed back as it came, with no shell re-read", async () => {

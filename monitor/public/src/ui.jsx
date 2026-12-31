@@ -2800,14 +2800,14 @@ const OWNER_PAGE = {
 /**
  * Loopback page only: wraps the window's fetch so a same-origin request refused for its page session is sent once more
  * after one shell re-read, which sets the session again → a tab left open across a monitor restart keeps working, no screen handles it.
- * Re-reads in flight are joined; a failed re-read hands the first answer back.
+ * Re-reads in flight are joined; a failed re-read, one unanswered at the read limit too, hands the first answer back → the next refused request starts another.
  */
 function installOwnerFetch(win = window) {
   if (isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
   let renewal = null;
   const renewSession = () => {
-    renewal ??= browserFetch(OWNER_PAGE.SHELL_URL, { cache: "no-store" })
+    renewal ??= getLimitedAnswer((signal) => browserFetch(OWNER_PAGE.SHELL_URL, { cache: "no-store", signal }))
       .then((res) => res.ok)
       .catch(() => false)
       .finally(() => {
