@@ -31,6 +31,7 @@ import {
   findSubscription,
   findSubscriptions,
   getSubscriptionOverview,
+  putDeviceSubscription,
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
@@ -247,6 +248,99 @@ describe("subscribing a browser of this computer", () => {
     for (let seed = 1; seed < PUSH.BROWSERS_MAX; seed += 1) await putSubscription(getPrisma(), buildPushInput(seed));
     const raced = await Promise.all([101, 102].map((seed) => putSubscription(getPrisma(), buildPushInput(seed))));
     assert.deepEqual(raced.map((result) => result.outcome).sort(), ["list_full", "stored"]);
+  });
+});
+
+describe("subscribing a registered device", () => {
+  const readRows = async (tx: Tx) => (await findSubscriptions(tx)).map(({ id, remoteDeviceId, address, lastAnnouncedItemId }) => ({ id, remoteDeviceId, address, lastAnnouncedItemId }));
+
+  async function putDeviceOrFail(tx: Tx, deviceId: bigint, seed: number): Promise<bigint> {
+    const stored = await putDeviceSubscription(within(tx), deviceId, buildPushInput(seed));
+    if (stored.outcome !== "stored") throw new Error(`browser ${seed} was not stored for the device: ${stored.outcome}`);
+    return stored.id;
+  }
+
+  test("a new device starts at the newest item of that moment, also beside a full list of this computer's browsers", async () => {
+    await runRolledBack(async (tx) => {
+      for (let seed = 1; seed <= PUSH.BROWSERS_MAX; seed += 1) await putOrFail(tx, seed);
+      const sessionId = await createSession(tx);
+      const earlier = await createReport(tx, sessionId);
+      const deviceId = await createDevice(tx, 1);
+      const id = await putDeviceOrFail(tx, deviceId, 101);
+      const later = await createReport(tx, sessionId);
+      const row = (await readRows(tx)).at(-1);
+      assert.deepEqual([row?.id, row?.remoteDeviceId, row?.address], [id, deviceId, buildPushAddress(101)]);
+      // other suites commit items meanwhile → a range, not one number
+      assert.ok(row !== undefined && row.lastAnnouncedItemId >= earlier && row.lastAnnouncedItemId < later);
+    });
+  });
+
+  test("the same browser again keeps its row and its last announced item", async () => {
+    await runRolledBack(async (tx) => {
+      const { id, deviceId } = await createDeviceRow(tx, 1);
+      await setLastAnnouncedItem(tx, id, 7n);
+      const before = await readRows(tx);
+      assert.equal(await putDeviceOrFail(tx, deviceId, 1), id);
+      assert.deepEqual(await readRows(tx), before);
+    });
+  });
+
+  test("another address replaces the device's own: one row under a new number, which goes on from the last announced item; no other row changes", async () => {
+    await runRolledBack(async (tx) => {
+      await putOrFail(tx, 1);
+      await createDeviceRow(tx, 2);
+      const others = await readRows(tx);
+      const { id, deviceId } = await createDeviceRow(tx, 3);
+      await setLastAnnouncedItem(tx, id, 7n);
+      const replacing = await putDeviceOrFail(tx, deviceId, 4);
+      assert.notEqual(replacing, id);
+      assert.deepEqual(await readRows(tx), [...others, { id: replacing, remoteDeviceId: deviceId, address: buildPushAddress(4), lastAnnouncedItemId: 7n }]);
+    });
+  });
+
+  test("an address of another device moves with the same two keys: it keeps its last announced item, and the caller's old row goes", async () => {
+    await runRolledBack(async (tx) => {
+      const other = await createDeviceRow(tx, 1);
+      await setLastAnnouncedItem(tx, other.id, 7n);
+      const caller = await createDeviceRow(tx, 2);
+      assert.equal(await putDeviceOrFail(tx, caller.deviceId, 1), other.id);
+      assert.deepEqual(await readRows(tx), [{ id: other.id, remoteDeviceId: caller.deviceId, address: buildPushAddress(1), lastAnnouncedItemId: 7n }]);
+    });
+  });
+
+  const keys = { own: buildBrowserKeys(1), other: buildBrowserKeys(9) };
+  const changedKeys = [
+    { part: "another shared secret", keys: { ...keys.own, auth: keys.other.auth } },
+    { part: "another public key", keys: { ...keys.own, p256dh: keys.other.p256dh } },
+  ];
+  const holders: readonly { holder: string; create: (tx: Tx, callerId: bigint) => Promise<unknown>; keys: typeof keys.own }[] = [
+    { holder: "this computer's address, with the same two keys", create: (tx) => putOrFail(tx, 1), keys: keys.own },
+    ...changedKeys.flatMap((changed) => [
+      { holder: `another device's address with ${changed.part}`, create: (tx: Tx) => createDeviceRow(tx, 1), keys: changed.keys },
+      { holder: `its own address with ${changed.part}`, create: (tx: Tx, callerId: bigint) => tx.queuePushSubscription.create({ data: buildRow(1, callerId) }), keys: changed.keys },
+    ]),
+  ];
+  for (const row of holders) {
+    test(`${row.holder} is refused and changes nothing`, async () => {
+      await runRolledBack(async (tx) => {
+        const callerId = await createDevice(tx, 2);
+        await row.create(tx, callerId);
+        const before = await findSubscriptions(tx);
+        assert.deepEqual(await putDeviceSubscription(within(tx), callerId, { address: buildPushAddress(1), keys: row.keys }), { outcome: "address_conflict" });
+        assert.deepEqual(await findSubscriptions(tx), before);
+      });
+    });
+  }
+
+  test("a removed device and an unknown one store nothing", async () => {
+    await runRolledBack(async (tx) => {
+      const removed = await createDevice(tx, 1);
+      await tx.remoteDevice.update({ where: { id: removed }, data: { revokedAt: new Date() } });
+      for (const deviceId of [removed, removed + 1_000_000n]) {
+        assert.deepEqual(await putDeviceSubscription(within(tx), deviceId, buildPushInput(1)), { outcome: "device_removed" });
+      }
+      assert.deepEqual(await getStoredIds(tx), []);
+    });
   });
 });
 

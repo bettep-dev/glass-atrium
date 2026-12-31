@@ -17,10 +17,11 @@ import {
   findSubscriptions,
   getAddressRefusal,
   getSubscriptionOverview,
+  putDeviceSubscription,
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
-import { COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+import { APPLE_PUSH_HOST, COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
 
 /** A client whose every call fails with `error` → a function that answers all the same never reached the database. */
 function buildFailingDb(error: Error): PrismaClient {
@@ -29,6 +30,12 @@ function buildFailingDb(error: Error): PrismaClient {
   // the store reaches a client through its models, its raw queries and $transaction alone; each of them fails here
   return new Proxy({}, { get: (_, name) => (String(name).startsWith("$") ? fail : model) }) as PrismaClient;
 }
+
+/** Whose row a door writes → each door judges an address by its own host. */
+const DOORS = [
+  { door: "this computer's", remoteDeviceId: null },
+  { door: "a registered device's", remoteDeviceId: 4n },
+] as const;
 
 function buildAddressOfLength(length: number): string {
   const start = buildPushAddress(1);
@@ -46,6 +53,9 @@ describe("the address a row may hold", () => {
     { name: "a name below the ruled host", address: buildPushAddress(1, `x.${COMPUTER_PUSH_HOST}`), refusal: "host_refused" },
     { name: "a host that starts with the ruled one", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}.example`), refusal: "host_refused" },
     { name: "the ruled host with a trailing dot", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}.`), refusal: "host_refused" },
+    { name: "Apple's push host", address: buildPushAddress(1, APPLE_PUSH_HOST), refusal: "host_refused" },
+    { name: "a name below Apple's push host", address: buildPushAddress(1, `x.${APPLE_PUSH_HOST}`), refusal: "host_refused" },
+    { name: "a host that starts with Apple's", address: buildPushAddress(1, `${APPLE_PUSH_HOST}.example`), refusal: "host_refused" },
     { name: "an IP literal", address: buildPushAddress(1, "127.0.0.1"), refusal: "host_refused" },
     { name: "the ruled host as a user part", address: buildPushAddress(1, `${COMPUTER_PUSH_HOST}@example.org`), refusal: "address_invalid" },
     { name: "a user part before the ruled host", address: buildPushAddress(1, `user@${COMPUTER_PUSH_HOST}`), refusal: "address_invalid" },
@@ -61,15 +71,13 @@ describe("the address a row may hold", () => {
     { name: "a second spelling of the ruled host", address: own.replace("fcm.g", "FCM.G"), refusal: "address_invalid" },
     { name: "no text", address: "", refusal: "address_invalid" },
   ];
-  for (const row of rows) {
-    test(`${row.name} → ${row.refusal ?? "allowed"}`, () => {
-      assert.equal(getAddressRefusal(row.address, null), row.refusal);
-    });
+  for (const { door, remoteDeviceId } of DOORS) {
+    for (const row of rows) {
+      test(`${door} door: ${row.name} → ${row.refusal ?? "allowed"}`, () => {
+        assert.equal(getAddressRefusal(row.address, remoteDeviceId), row.refusal);
+      });
+    }
   }
-
-  test("a registered device's row takes no host: this computer's is not on its list", () => {
-    assert.equal(getAddressRefusal(own, 4n), "host_refused");
-  });
 });
 
 describe("a refused subscribe", () => {
@@ -88,11 +96,14 @@ describe("a refused subscribe", () => {
     { name: "a padded key", keys: { auth: `${good.auth}==` }, outcome: "keys_invalid" },
     { name: "an empty key", keys: { p256dh: "" }, outcome: "keys_invalid" },
   ];
-  for (const row of rows) {
-    test(`${row.name} → ${row.outcome}, without a database call`, async () => {
-      const input = { address: row.address ?? buildPushAddress(1), keys: { ...good, ...row.keys } };
-      assert.deepEqual(await putSubscription(untouched, input), { outcome: row.outcome });
-    });
+  for (const { door, remoteDeviceId } of DOORS) {
+    for (const row of rows) {
+      test(`${door} door: ${row.name} → ${row.outcome}, without a database call`, async () => {
+        const input = { address: row.address ?? buildPushAddress(1), keys: { ...good, ...row.keys } };
+        const stored = remoteDeviceId === null ? putSubscription(untouched, input) : putDeviceSubscription(untouched, remoteDeviceId, input);
+        assert.deepEqual(await stored, { outcome: row.outcome });
+      });
+    }
   }
 });
 
@@ -107,6 +118,7 @@ describe("a failed database call", () => {
   const db = buildFailingDb(cause);
   const calls: Readonly<Record<string, () => Promise<unknown>>> = {
     putSubscription: () => putSubscription(db, input),
+    putDeviceSubscription: () => putDeviceSubscription(db, 4n, input),
     findSubscriptions: () => findSubscriptions(db),
     findSubscription: () => findSubscription(db, 7n),
     getSubscriptionOverview: () => getSubscriptionOverview(db),

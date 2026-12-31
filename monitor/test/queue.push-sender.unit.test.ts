@@ -16,7 +16,7 @@ import { type PushMessage, buildPushMessage, buildPushRequest } from "../src/ser
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
-import { buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
+import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 
 const START = Date.parse("2026-12-27T09:30:15.250Z");
 const MINUTE_MS = 60_000;
@@ -375,7 +375,7 @@ describe("what never leads to a call", () => {
   const altered: readonly { name: string; change: Partial<PushTarget> }[] = [
     { name: "a row whose host was altered in the database", change: { address: buildPushAddress(1, "push.example.org") } },
     { name: "a row whose address was turned to plain http", change: { address: buildPushAddress(1).replace("https:", "http:") } },
-    { name: "a row of a registered device, whose door names no host", change: { remoteDeviceId: 4n } },
+    { name: "a registered device's row whose host was altered in the database", change: { remoteDeviceId: 4n, address: buildPushAddress(1, APPLE_PUSH_HOST) } },
     { name: "a row whose key is no point of the curve", change: { p256dh: new Uint8Array(65).fill(4) } },
   ];
   for (const { name, change } of altered) {
@@ -464,7 +464,7 @@ describe("a log line holds a row number and fixed codes alone", () => {
     },
     {
       name: "a row the address check refuses",
-      arrange: (world) => world.rows.set(1n, buildTarget(1, { remoteDeviceId: 4n })),
+      arrange: (world) => world.rows.set(1n, buildTarget(1, { address: buildPushAddress(1, APPLE_PUSH_HOST) })),
       lines: [[{ subscriptionId, reason: "host_refused" }, "push_stopped"]],
     },
     {

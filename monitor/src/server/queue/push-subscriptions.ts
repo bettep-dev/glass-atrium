@@ -15,10 +15,10 @@ export const PUSH = {
   ADDRESS_LENGTH_MAX: 1024,
   KEY_BYTES: { p256dh: 65, auth: 16 },
   /**
-   * The exact push host each kind of row may name; `null` → none, every address of that kind is refused.
-   * SECURITY: fixed here → never read from a request, a config file or the environment.
+   * The exact push host each kind of row may name: one a browser of that kind has reported itself, on the owner's own device.
+   * SECURITY: fixed here → never read from a request, a config file or the environment. One list for both kinds would let an untried browser in.
    */
-  HOST: { computer: "fcm.googleapis.com", device: null },
+  HOST: { computer: "fcm.googleapis.com", device: "fcm.googleapis.com" },
   /** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
   POINT: { CURVE: "prime256v1", UNCOMPRESSED: 4 },
 } as const;
@@ -38,10 +38,18 @@ export interface PushSubscriptionInput {
 
 export type AddressRefusal = "address_invalid" | "host_refused";
 
+interface PushStored {
+  readonly outcome: "stored";
+  readonly id: bigint;
+}
+
+type InputRefusal = AddressRefusal | "keys_invalid";
+
 /** `address_conflict`: the address is stored for a device or with other keys · `list_full`: this computer's browsers are at their limit. */
-export type PushStoring =
-  | { readonly outcome: "stored"; readonly id: bigint }
-  | { readonly outcome: AddressRefusal | "keys_invalid" | "address_conflict" | "list_full" };
+export type PushStoring = PushStored | { readonly outcome: InputRefusal | "address_conflict" | "list_full" };
+
+/** `address_conflict`: the address is stored for this computer or with other keys · `device_removed`: the device is not registered any more. */
+export type DevicePushStoring = PushStored | { readonly outcome: InputRefusal | "address_conflict" | "device_removed" };
 
 export interface BrowserKeys {
   readonly p256dh: Uint8Array<ArrayBuffer>;
@@ -82,12 +90,30 @@ export class PushStoreError extends Error {
  * Subscribes a browser of this computer. A repeat of a stored browser keeps its row and its last announced item; a new one
  * starts at the newest item of this moment → it is told about later items only.
  */
-export async function putSubscription(db: PushTransactions, input: PushSubscriptionInput): Promise<PushStoring> {
-  const refusal = getAddressRefusal(input.address, null);
+export function putSubscription(db: PushTransactions, input: PushSubscriptionInput): Promise<PushStoring> {
+  return putChecked(db, { input, remoteDeviceId: null }, putBrowser);
+}
+
+/**
+ * Subscribes the browser of a registered device: one row per device, the new one in place of the old. An address stored for another
+ * device moves here only with the same two keys → the same browser, registered again; a row of this computer never moves.
+ * @param remoteDeviceId - from the caller's session, never from its request
+ */
+export function putDeviceSubscription(db: PushTransactions, remoteDeviceId: bigint, input: PushSubscriptionInput): Promise<DevicePushStoring> {
+  return putChecked(db, { input, remoteDeviceId }, (tx, browser) => putDeviceBrowser(tx, remoteDeviceId, browser));
+}
+
+/** Address and keys are judged before the database is asked; `put` runs in one transaction. */
+async function putChecked<R>(
+  db: PushTransactions,
+  { input, remoteDeviceId }: { readonly input: PushSubscriptionInput; readonly remoteDeviceId: bigint | null },
+  put: (tx: PushDb, browser: ReportedBrowser) => Promise<R>,
+): Promise<R | { readonly outcome: InputRefusal }> {
+  const refusal = getAddressRefusal(input.address, remoteDeviceId);
   if (refusal !== null) return { outcome: refusal };
   const keys = getBrowserKeys(input.keys);
   if (keys === null) return { outcome: "keys_invalid" };
-  return runInStore(() => db.$transaction((tx) => putBrowser(tx, input.address, keys)));
+  return runInStore(() => db.$transaction((tx) => put(tx, { address: input.address, ...keys })));
 }
 
 /**
@@ -131,17 +157,64 @@ function isCurvePoint(point: Uint8Array): boolean {
   }
 }
 
-async function putBrowser(tx: PushDb, address: string, keys: BrowserKeys): Promise<PushStoring> {
-  // one subscribe at a time → neither the limit nor an address is raced; a unique violation would print the address in the database's log
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('monitor.queue_push_subscriptions.put', 0))`;
-  const stored = await findStored(tx, address);
-  if (stored !== null) return isSameBrowser(stored, keys) ? { outcome: "stored", id: stored.id } : { outcome: "address_conflict" };
+/** A checked address with its two keys as bytes. */
+type ReportedBrowser = BrowserKeys & Pick<PushTarget, "address">;
+
+async function putBrowser(tx: PushDb, browser: ReportedBrowser): Promise<PushStoring> {
+  await lockStoring(tx);
+  const stored = await findStored(tx, browser.address);
+  if (stored !== null) {
+    return stored.remoteDeviceId === null && hasSameKeys(stored, browser) ? { outcome: "stored", id: stored.id } : { outcome: "address_conflict" };
+  }
   if ((await tx.queuePushSubscription.count({ where: { remoteDeviceId: null } })) >= PUSH.BROWSERS_MAX) return { outcome: "list_full" };
+  return createRow(tx, { ...browser, remoteDeviceId: null, lastAnnouncedItemId: await getNewestItemId(tx) });
+}
+
+/** Locks in the order a removal takes them, the device first → one under way ends before this and nothing is stored; a later one finds the row. */
+async function putDeviceBrowser(tx: PushDb, remoteDeviceId: bigint, browser: ReportedBrowser): Promise<DevicePushStoring> {
+  if (!(await lockDevice(tx, remoteDeviceId))) return { outcome: "device_removed" };
+  await lockStoring(tx);
+  const stored = await findStored(tx, browser.address);
+  if (stored !== null && (stored.remoteDeviceId === null || !hasSameKeys(stored, browser))) return { outcome: "address_conflict" };
+  if (stored?.remoteDeviceId === remoteDeviceId) return { outcome: "stored", id: stored.id };
+  const replacedItemId = await deleteReplaced(tx, remoteDeviceId);
+  if (stored === null) {
+    // the replaced row's number goes on → an item that waits unannounced is not passed over; a new row's id is not the old one's
+    // → an answer still under way for the old address changes nothing here
+    return createRow(tx, { ...browser, remoteDeviceId, lastAnnouncedItemId: replacedItemId ?? (await getNewestItemId(tx)) });
+  }
+  // moved with its own number → what this browser was told already
+  await tx.queuePushSubscription.update({ where: { id: stored.id }, data: { remoteDeviceId }, select: { id: true } });
+  return { outcome: "stored", id: stored.id };
+}
+
+/** One subscribe at a time → neither the limit nor an address is raced; a unique violation would print the address in the database's log. */
+async function lockStoring(tx: PushDb): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('monitor.queue_push_subscriptions.put', 0))`;
+}
+
+/** @returns false when the device is unknown or removed, a removal that ended while this waited included */
+async function lockDevice(tx: PushDb, id: bigint): Promise<boolean> {
+  const rows = await tx.$queryRaw<unknown[]>`
+    SELECT "id" FROM "monitor"."remote_devices" WHERE "id" = ${id} AND "revoked_at" IS NULL FOR UPDATE`;
+  return rows.length > 0;
+}
+
+/** Deletes the row a device had. @returns its last announced item, null when it had none */
+async function deleteReplaced(tx: PushDb, remoteDeviceId: bigint): Promise<bigint | null> {
+  const [replaced] = await tx.$queryRaw<Array<Pick<PushTarget, "lastAnnouncedItemId">>>`
+    DELETE FROM "monitor"."queue_push_subscriptions" WHERE "remote_device_id" = ${remoteDeviceId}
+    RETURNING "last_announced_item_id" AS "lastAnnouncedItemId"`;
+  return replaced?.lastAnnouncedItemId ?? null;
+}
+
+async function getNewestItemId(tx: PushDb): Promise<bigint> {
   const newest = await tx.queueItem.aggregate({ _max: { id: true } });
-  const created = await tx.queuePushSubscription.create({
-    data: { address, ...keys, lastAnnouncedItemId: newest._max.id ?? 0n },
-    select: { id: true },
-  });
+  return newest._max.id ?? 0n;
+}
+
+async function createRow(tx: PushDb, data: Omit<PushTarget, "id">): Promise<PushStored> {
+  const created = await tx.queuePushSubscription.create({ data, select: { id: true } });
   return { outcome: "stored", id: created.id };
 }
 
@@ -156,8 +229,8 @@ async function findStored(tx: PushDb, address: string): Promise<StoredBrowser | 
 }
 
 /** An address alone proves nothing: it can leak, the keys never leave the browser and this table. */
-function isSameBrowser(stored: StoredBrowser, keys: BrowserKeys): boolean {
-  return stored.remoteDeviceId === null && Buffer.compare(stored.p256dh, keys.p256dh) === 0 && Buffer.compare(stored.auth, keys.auth) === 0;
+function hasSameKeys(stored: BrowserKeys, keys: BrowserKeys): boolean {
+  return Buffer.compare(stored.p256dh, keys.p256dh) === 0 && Buffer.compare(stored.auth, keys.auth) === 0;
 }
 
 /** A browser to send to: one of this computer, or of a device that is not removed. */

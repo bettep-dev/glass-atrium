@@ -6,8 +6,10 @@ import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKe
 import type { Prisma } from "../../src/generated/prisma/client.js";
 import type { PushTarget, PushTransactions } from "../../src/server/queue/push-subscriptions.js";
 
-/** The push host this computer's browser reports. */
+/** The push host the browsers served today report: this computer's and an Android phone's. */
 export const COMPUTER_PUSH_HOST = "fcm.googleapis.com";
+/** The host an iPhone would report; no door takes it. */
+export const APPLE_PUSH_HOST = "web.push.apple.com";
 
 export function buildPushAddress(seed: number, host: string = COMPUTER_PUSH_HOST): string {
   return `https://${host}/fcm/send/${Buffer.alloc(12, seed).toString("hex")}`;
