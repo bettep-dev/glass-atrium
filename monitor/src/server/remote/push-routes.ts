@@ -70,7 +70,7 @@ export function getRemotePushParts(sender: RemotePushDeps["sender"], keyDir: str
 }
 
 export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushDeps, now: () => number): void {
-  // one window of each device for on and off, asked before the body, the audit row and the database → a refused press holds no connection
+  // one window of each device for on and off, counted once the gate has looked the device up and before the body, the audit row and the store
   const limitPresses = buildWindowLimitHook(new WindowLimiter(PUSH_SWITCH.LIMIT, now), (request) => String(getAdmittedDeviceOrThrow(request).id));
   app.get(REMOTE_PUSH_PATH.STATE, { onRequest: refuseOtherOrigin }, (request, reply) =>
     handleQueueRequest(request, reply, { route: REMOTE_PUSH_PATH.STATE, work: () => getState(deps, getAdmittedDeviceOrThrow(request).id) }),
