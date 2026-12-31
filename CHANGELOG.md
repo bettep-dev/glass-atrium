@@ -188,9 +188,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
-- Agents run the tests that belong to a change and then end — also at a job's
-  last step, before a push and before a pull request into any branch but main.
-  The whole suite runs once, right before a merge into main.
+- Agents run the tests that belong to a change and no others — also at a job's
+  last step, before a push and before a pull request. The whole suite runs
+  once, right before a merge into main. Lint, structure guards, the secret
+  scan and reviews stay owed as before.
 - The test runner `scripts/run-bats-parallel.sh` waits for a heavy slot of
   `scripts/ga-wait.sh`, an hour at most, and runs as many jobs side by side as
   `GA_HEAVY_JOBS` says, so the other cores stay free. When no slot comes free it
