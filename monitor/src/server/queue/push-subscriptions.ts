@@ -6,6 +6,7 @@
 import { ECDH, createHash } from "node:crypto";
 
 import type { Prisma } from "../../generated/prisma/client.js";
+import { type TransactionOpener, runWithPoolLimits } from "../db.js";
 import { getErrorFacts } from "../errno.js";
 import { AUDIT_ACTOR, buildRemoteAuditWriter } from "../middleware/audit-log.js";
 
@@ -19,8 +20,6 @@ export const PUSH = {
    * SECURITY: fixed here → never read from a request, a config file or the environment. One list for both kinds would let an untried browser in.
    */
   HOST: { computer: "fcm.googleapis.com", device: "fcm.googleapis.com" },
-  /** How long a deletion of many rows may wait for a connection and then run: what one statement of the pool has, never the client's shorter defaults. */
-  DELETION_MS: { CONNECTION_WAIT: 5_000, TIMEOUT: 30_000 },
   /** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
   POINT: { CURVE: "prime256v1", UNCOMPRESSED: 4 },
 } as const;
@@ -28,9 +27,7 @@ export const PUSH = {
 type PushDb = Prisma.TransactionClient;
 
 /** What a subscribe and a new key pair need of their client: each opens its own transaction. */
-export interface PushTransactions {
-  $transaction<R>(work: (tx: PushDb) => Promise<R>): Promise<R>;
-}
+export type PushTransactions = TransactionOpener;
 
 /** A browser's subscription as its page reports it, both keys in base64url. */
 export interface PushSubscriptionInput {
@@ -291,7 +288,7 @@ export async function deleteBrowserSubscription(db: PushDb, address: string): Pr
 
 /** @returns how many went, the registered devices' among them; their registrations stay */
 export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
-  return runInStore(() => runDeletion(db, deleteEveryRow));
+  return runInStore(() => runWithPoolLimits(db, deleteEveryRow));
 }
 
 /**
@@ -300,18 +297,13 @@ export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
  */
 export function deleteForNewKey(db: PushTransactions): Promise<PushCount> {
   return runInStore(() =>
-    db.$transaction(async (tx) => {
+    runWithPoolLimits(db, async (tx) => {
       const deleted = await deleteEveryRow(tx);
       const payload = { count: deleted.all, deviceCount: deleted.device };
       await buildRemoteAuditWriter(tx).insertEvent({ actor: AUDIT_ACTOR, actionKind: "queue-push.make-key", result: "success", payload });
       return deleted;
     }),
   );
-}
-
-function runDeletion<R>(db: PushDb, work: (tx: PushDb) => Promise<R>): Promise<R> {
-  // built per call → the client writes the outer transaction's id into the object it is handed
-  return db.$transaction(work, { maxWait: PUSH.DELETION_MS.CONNECTION_WAIT, timeout: PUSH.DELETION_MS.TIMEOUT });
 }
 
 async function deleteEveryRow(tx: PushDb): Promise<PushCount> {
@@ -329,7 +321,7 @@ export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: rea
 /** While remote access is off: every registered device's, whether or not it was removed; this computer's stay. */
 export async function deleteEveryDeviceSubscription(db: PushDb): Promise<void> {
   await runInStore(() =>
-    runDeletion(db, async (tx) => {
+    runWithPoolLimits(db, async (tx) => {
       await lockStoring(tx);
       await tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { not: null } } });
     }),

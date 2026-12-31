@@ -4,7 +4,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 
-import { PrismaClient } from "../generated/prisma/client.js";
+import { type Prisma, PrismaClient } from "../generated/prisma/client.js";
 import { logger } from "./logger.js";
 import { PageReadPool, isPageRead } from "./page-reads.js";
 import { assertTestDatabaseSelected } from "./test-db-guard.js";
@@ -37,7 +37,7 @@ const POOL_STARTUP_OPTIONS = [
   // Server-side bounds, set the same way so every pooled connection carries them.
   // A runaway query is cancelled after 30s instead of holding a pooled connection (and
   // with it the owner queue) indefinitely; a transaction left open and idle is ended after 60s.
-  // Both sit well above the slowest route query and the interactive-transaction timeouts.
+  // Both sit well above the slowest route query and the client's own limit on a transaction, 5s; runWithPoolLimits allows one the 30s.
   `-c statement_timeout=${STATEMENT_TIMEOUT_MS}`,
   `-c idle_in_transaction_session_timeout=${IDLE_IN_TRANSACTION_TIMEOUT_MS}`,
 ].join(" ");
@@ -56,6 +56,23 @@ const POOL_WARM_CONFIG = {
   // the pg default, written down: the most connections this process opens
   max: POOL_MAX_CONNECTIONS,
 } as const;
+
+/** Longest a statement may wait for a connection of the pool (ms). */
+export const CONNECTION_TIMEOUT_MS = POOL_WARM_CONFIG.connectionTimeoutMillis;
+
+/** What opens a transaction: a client, or a transaction, in which it is a savepoint. */
+export interface TransactionOpener {
+  $transaction<R>(work: (tx: Prisma.TransactionClient) => Promise<R>, limits?: { maxWait?: number; timeout?: number }): Promise<R>;
+}
+
+/**
+ * Runs `work` in a transaction that may wait for a connection, and then run, as long as one statement of the pool may.
+ * For work that must not be given up on a busy pool: the client's defaults, 2 s and 5 s, end it earlier.
+ */
+export function runWithPoolLimits<R>(db: TransactionOpener, work: (tx: Prisma.TransactionClient) => Promise<R>): Promise<R> {
+  // built per call → the client writes the outer transaction's id into the object it is handed
+  return db.$transaction(work, { maxWait: CONNECTION_TIMEOUT_MS, timeout: STATEMENT_TIMEOUT_MS });
+}
 
 /**
  * Logs an error raised by an idle pooled connection, for example when the server ends it.

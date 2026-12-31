@@ -6,11 +6,8 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 
 import type { Prisma } from "../src/generated/prisma/client.js";
-import { STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
+import { CONNECTION_TIMEOUT_MS, STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
 import { revokeAllDevices, revokeDevice } from "../src/server/remote/devices.js";
-
-/** db.ts → POOL_WARM_CONFIG.connectionTimeoutMillis */
-const CONNECTION_TIMEOUT_MS = 5_000;
 
 interface Rows {
   /** the registered devices */
@@ -69,16 +66,15 @@ describe("removing a device", () => {
       assert.deepEqual(rows, buildRows());
     });
 
-    test(`${name}: has at least as long for a connection and for its work as one statement of the pool has`, async () => {
-      const limits: { maxWait?: number; timeout?: number }[] = [];
+    test(`${name}: has as long for a connection and for its work as one statement of the pool has`, async () => {
+      const limits: unknown[] = [];
       const db = buildDb(buildRows(), false);
-      const $transaction = (work: () => Promise<unknown>, given: (typeof limits)[number] = {}) => {
+      const $transaction = (work: () => Promise<unknown>, given: unknown) => {
         limits.push(given);
         return db.$transaction(work);
       };
       await remove({ ...db, $transaction } as unknown as Prisma.TransactionClient);
-      const [{ maxWait = 0, timeout = 0 } = {}] = limits;
-      assert.ok(maxWait >= CONNECTION_TIMEOUT_MS && timeout >= STATEMENT_TIMEOUT_MS, `the removal has ${maxWait} ms and ${timeout} ms`);
+      assert.deepEqual(limits, [{ maxWait: CONNECTION_TIMEOUT_MS, timeout: STATEMENT_TIMEOUT_MS }]);
     });
   }
 

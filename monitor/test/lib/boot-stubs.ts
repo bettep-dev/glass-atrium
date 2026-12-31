@@ -44,6 +44,9 @@ export const assertSessionTimezoneIsUtc = async (): Promise<void> => undefined;
 export const disconnectPrisma = async (): Promise<void> => undefined;
 // raw reads answer with no rows → the pre-warm goes on to its in-process requests, which start the app before it listens
 export const getPrisma = (): { $queryRaw: () => Promise<unknown[]> } => ({ $queryRaw: async () => [] });
+export const runWithPoolLimits = async (): Promise<never> => {
+  throw new Error("a boot deletes nothing");
+};
 export const probeBrowserLaunch = async (): Promise<{ status: "ok" }> => ({ status: "ok" });
 export const auditHtmlRootAtBoot = async (): Promise<void> => undefined;
 export const clearRefusedNames = async (): Promise<number> => 0;

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 
 import type { PrismaClient } from "../src/generated/prisma/client.js";
-import { STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
+import { CONNECTION_TIMEOUT_MS, STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
 import {
   PUSH,
   deleteAllSubscriptions,
@@ -25,9 +25,6 @@ import {
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
 import { APPLE_PUSH_HOST, COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
-
-/** db.ts → POOL_WARM_CONFIG.connectionTimeoutMillis */
-const CONNECTION_TIMEOUT_MS = 5_000;
 
 /** A client whose every call fails with `error` → a function that answers all the same never reached the database. */
 function buildFailingDb(error: Error): PrismaClient {
@@ -154,10 +151,9 @@ describe("a deletion of many rows beside a subscribe", () => {
     });
   }
 
-  for (const [name, remove] of Object.entries({ deleteAllSubscriptions, deleteEveryDeviceSubscription })) {
-    test(`${name} has at least as long for a connection and for its work as one statement of the pool has`, async () => {
-      const [{ maxWait = 0, timeout = 0 } = {}] = (await see(remove)).limits;
-      assert.ok(maxWait >= CONNECTION_TIMEOUT_MS && timeout >= STATEMENT_TIMEOUT_MS, `the deletion has ${maxWait} ms and ${timeout} ms`);
+  for (const [name, remove] of Object.entries(deletions)) {
+    test(`${name} has as long for a connection and for its work as one statement of the pool has`, async () => {
+      assert.deepEqual((await see(remove)).limits, [{ maxWait: CONNECTION_TIMEOUT_MS, timeout: STATEMENT_TIMEOUT_MS }]);
     });
   }
 });

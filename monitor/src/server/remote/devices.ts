@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { Prisma } from "../../generated/prisma/client.js";
+import { runWithPoolLimits } from "../db.js";
 import { deleteDeviceSubscriptions } from "../queue/push-subscriptions.js";
 
 export const DEVICE = {
@@ -14,12 +15,6 @@ export const DEVICE = {
   // 256 bits from the system CSPRNG
   TOKEN_BYTES: 32,
 } as const;
-
-/**
- * How long a removal may wait for a connection and then run: what one statement of the pool has (db.ts → connectionTimeoutMillis,
- * STATEMENT_TIMEOUT_MS). The client's defaults, 2 s and 5 s, would give up earlier on a busy pool and leave the device registered.
- */
-const REMOVAL = { CONNECTION_WAIT_MS: 5_000, TIMEOUT_MS: 30_000 } as const;
 
 type DeviceDb = Prisma.TransactionClient;
 
@@ -75,7 +70,8 @@ export async function findActiveDevice(db: DeviceDb, presented: string): Promise
  * @returns false when the device was unknown or already revoked
  */
 export function revokeDevice(db: DeviceDb, id: bigint): Promise<boolean> {
-  return runRemoval(db, async (tx) => {
+  // a removal given up on a busy pool would leave the device registered
+  return runWithPoolLimits(db, async (tx) => {
     const { count } = await tx.remoteDevice.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } });
     if (count > 0) await deleteDeviceSubscriptions(tx, [id]);
     return count > 0;
@@ -87,7 +83,7 @@ export function revokeDevice(db: DeviceDb, id: bigint): Promise<boolean> {
  * @returns the ids revoked by this call → the caller closes their open connections
  */
 export function revokeAllDevices(db: DeviceDb): Promise<bigint[]> {
-  return runRemoval(db, async (tx) => {
+  return runWithPoolLimits(db, async (tx) => {
     const revoked = await tx.remoteDevice.updateManyAndReturn({
       where: { revokedAt: null },
       data: { revokedAt: new Date() },
@@ -97,11 +93,6 @@ export function revokeAllDevices(db: DeviceDb): Promise<bigint[]> {
     await deleteDeviceSubscriptions(tx, ids);
     return ids;
   });
-}
-
-function runRemoval<R>(db: DeviceDb, work: (tx: DeviceDb) => Promise<R>): Promise<R> {
-  // built per call → the client writes the outer transaction's id into the object it is handed
-  return db.$transaction(work, { maxWait: REMOVAL.CONNECTION_WAIT_MS, timeout: REMOVAL.TIMEOUT_MS });
 }
 
 export function listActiveDevices(db: DeviceDb): Promise<DeviceListing[]> {
