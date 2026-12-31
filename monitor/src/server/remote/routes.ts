@@ -28,6 +28,8 @@ export interface RemoteRegistrationDeps {
 export interface RemoteDeviceDeps {
   readonly revoke: (id: bigint) => Promise<boolean>;
   readonly revokeAll: () => Promise<bigint[]>;
+  /** tells this process that access is off, before any device is removed → known also when the removal or the persist fails */
+  readonly markOff: () => void;
   /** closes the remote listener and keeps it closed while the process lives */
   readonly turnOff: () => void;
 }
@@ -170,6 +172,7 @@ async function logout(request: FastifyRequest, reply: FastifyReply, deps: Remote
 async function turnOff(request: FastifyRequest, reply: FastifyReply, deps: RemoteRoutesDeps): Promise<FastifyReply> {
   const device = getAdmittedDeviceOrThrow(request);
   OFF_REQUESTS.add(request);
+  deps.device.markOff();
   reply.clearCookie(DEVICE_COOKIE.NAME, DEVICE_COOKIE_OPTIONS);
   try {
     const revoked = await deps.device.revokeAll();

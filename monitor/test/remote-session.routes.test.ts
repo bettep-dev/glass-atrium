@@ -69,6 +69,8 @@ before(async () => {
     device: {
       revoke: (id) => revokeDevice(db, id),
       revokeAll: () => (failures.isRevokeDown ? Promise.reject(new Error("device store unavailable")) : revokeAllDevices(db)),
+      // told before the removal → remote-access-state.unit.test.ts
+      markOff: () => undefined,
       turnOff: () => {
         turnOffCount += 1;
       },

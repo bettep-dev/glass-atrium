@@ -19,7 +19,7 @@ import { DeviceConnections } from "../src/server/remote/connections.js";
 import { createDevice, listActiveDevices, revokeAllDevices } from "../src/server/remote/devices.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRemoteSettings } from "../src/server/remote/settings.js";
-import { isDeviceOff, putBootAccessState, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
+import { type RemoteAccessInput, AccessFlag, putBootAccessState, readDeviceOff, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
 import { shareDeviceRows } from "./lib/device-rows-lock.js";
 import { subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -51,6 +51,10 @@ function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): P
   );
 }
 
+function buildInput(tx: Prisma.TransactionClient): RemoteAccessInput {
+  return { flag: new AccessFlag(), connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx };
+}
+
 async function addDevices(tx: Prisma.TransactionClient, labels: string[]): Promise<void> {
   for (const label of labels) {
     const creation = await createDevice(tx, label);
@@ -68,7 +72,7 @@ describe("booting with remote access off", () => {
     await runRolledBack(async (tx) => {
       await addDevices(tx, ["Owner iPhone", "Owner iPad"]);
       const readSubscribed = await subscribeDevices(tx, (await listActiveDevices(tx)).map((device) => device.id));
-      const controller = await startRemoteAccess({ settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx });
+      const controller = await startRemoteAccess({ ...buildInput(tx), settings: OFF });
       assert.deepEqual(
         [controller, await listActiveDevices(tx), await getBootRows(tx), await readSubscribed()],
         [null, [], [["remote.revoke", "success", { count: 2 }]], [null]],
@@ -78,7 +82,7 @@ describe("booting with remote access off", () => {
 
   test("with no active device writes no row", async () => {
     await runRolledBack(async (tx) => {
-      await startRemoteAccess({ settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx });
+      await startRemoteAccess({ ...buildInput(tx), settings: OFF });
       assert.deepEqual(await getBootRows(tx), []);
     });
   });
@@ -114,7 +118,7 @@ describe("a device's off across a restart", () => {
       await setDeviceOff(dataDir);
       await runRolledBack(async (tx) => {
         await addDevices(tx, ["Owner iPhone"]);
-        const controller = await startRemoteAccess({ settings: ON, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx, dataDir });
+        const controller = await startRemoteAccess({ ...buildInput(tx), settings: ON, dataDir });
         assert.deepEqual([controller, await listActiveDevices(tx)], [null, []]);
       });
     } finally {
@@ -127,14 +131,14 @@ describe("a device's off across a restart", () => {
     const rows = [
       { name: "a device turned access off", content: "off\n", expected: true },
       { name: "the CLI turned access on again", content: "on\n", expected: false },
-      { name: "unexpected text", content: "OFF please\n", expected: false },
+      { name: "unexpected text", content: "OFF please\n", expected: null },
       { name: "no state file", content: null, expected: false },
     ];
     try {
       for (const row of rows) {
         const rowDir = await mkdtemp(path.join(dataDir, "row-"));
         if (row.content !== null) await writeFile(path.join(rowDir, "access-state"), row.content);
-        assert.equal(await isDeviceOff(rowDir), row.expected, row.name);
+        assert.equal(await readDeviceOff(rowDir), row.expected, row.name);
       }
     } finally {
       deleteDirectory(dataDir);

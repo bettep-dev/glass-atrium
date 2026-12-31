@@ -43,7 +43,7 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
   await registerRemoteDeviceRoutes(app, {
     preAuthRoutes: REMOTE_PRE_AUTH_ROUTES,
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
     connections: new DeviceConnections(),
     audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
   });

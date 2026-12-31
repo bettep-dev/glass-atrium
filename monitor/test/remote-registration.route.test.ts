@@ -96,7 +96,7 @@ async function buildStandIn(tls: Awaited<ReturnType<typeof createStandInTls>>, p
         return isStoreDown ? Promise.reject(new Error("device store unavailable")) : createDevice(db, label);
       },
     },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
   });
   await standIn.ready();
   return standIn;

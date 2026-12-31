@@ -80,7 +80,7 @@ async function openStandIn(
       audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
     },
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
   });
   await app.listen({ host: STAND_IN, port: 0 });
   port = (app.server.address() as AddressInfo).port;
@@ -261,7 +261,7 @@ test("the opener admits only the bound address and the .local name at the remote
       connections: new DeviceConnections(),
     },
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
   });
   const first = await open(STAND_IN, "owner-mac.local", tls);
   const rows = [
@@ -309,7 +309,7 @@ test("closing the opened listener ends every held connection within the bound, f
       connections: new DeviceConnections(),
     },
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
   });
   const handle = await open(STAND_IN, null, tls);
   const { active, silent } = await holdConnections(port, tls.cert);
