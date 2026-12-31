@@ -158,28 +158,30 @@ test("a failed shell re-read hands the first answer back", async () => {
 });
 
 test("a shell re-read that never answers ends at the read limit: requests refused together share it, and the next refused one starts another", async () => {
-  const NO_ANSWER = "no answer";
-  // long past every stubbed answer → a request still waiting then waits for good
-  const getStatuses = (requests: Array<Promise<Response>>) =>
-    Promise.race([Promise.all(requests).then((responses) => responses.map((response) => response.status)), new Promise((done) => setTimeout(done, 100, NO_ANSWER))]);
   const monitor = createRestartedMonitor();
   let isShellSilent = true;
   const { win, sent } = createWindow((request) => (request.url === SHELL_URL && isShellSilent ? new Promise<Response>(() => undefined) : monitor(request)));
   installOwnerFetch(win);
   const getShellReads = () => sent.filter((entry) => entry.url === SHELL_URL);
 
-  const refused = [win.fetch("/api/queue/items"), win.fetch("/api/queue/count")];
-  const before = { statuses: await getStatuses(refused), shellReads: getShellReads().length };
-  for (const run of [...timers.values()]) run();
-  const after = { statuses: await getStatuses(refused), isEnded: getShellReads()[0]?.signal?.aborted };
-  isShellSilent = false;
-  const next = { statuses: await getStatuses([win.fetch("/api/queue/items")]), shellReads: getShellReads().length };
+  // every stubbed answer settles in microtasks → what is not settled after one turn waits for good, and is asserted before it is awaited
+  const passTurn = () => new Promise((turn) => setImmediate(turn));
+  let isSettled = false;
+  const refused = Promise.all([win.fetch("/api/queue/items"), win.fetch("/api/queue/count")]).finally(() => { isSettled = true; });
 
-  assert.deepEqual({ before, after, next }, {
-    before: { statuses: NO_ANSWER, shellReads: 1 },
-    after: { statuses: [403, 403], isEnded: true },
-    next: { statuses: [200], shellReads: 2 },
-  });
+  await passTurn();
+  assert.deepEqual({ isSettled, shellReads: getShellReads().length }, { isSettled: false, shellReads: 1 });
+
+  for (const run of [...timers.values()]) run();
+  await passTurn();
+  assert.deepEqual({ isSettled, isEnded: getShellReads()[0]?.signal?.aborted }, { isSettled: true, isEnded: true });
+  assert.deepEqual((await refused).map((response) => response.status), [403, 403]);
+
+  isShellSilent = false;
+  const next = win.fetch("/api/queue/items");
+  await passTurn();
+  assert.equal(getShellReads().length, 2);
+  assert.equal((await next).status, 200);
 });
 
 test("every other answer is handed back as it came, with no shell re-read", async () => {
