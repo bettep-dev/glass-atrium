@@ -76,14 +76,11 @@ fail() {
 fail_unanswered() { fail "${EXIT_NO_ANSWER}" "$1"; }
 
 main() {
-  local argument facts most=2
-  case "${1-}" in
-    run | run-in-slot)
-      FORM="$1" most=1
-      shift
-      ;;
-    *) ;;
-  esac
+  local argument facts
+  if [[ "${1-}" == run || "${1-}" == run-in-slot ]]; then
+    FORM="$1"
+    shift
+  fi
   for argument in "$@"; do
     case "${argument}" in
       -h | --help) usage && return ;;
@@ -92,7 +89,8 @@ main() {
     esac
   done
   (($# <= 2)) || fail "${EXIT_USAGE}" "a base and a head at most (see --help)"
-  (($# <= most)) || fail "${EXIT_USAGE}" "run takes no head, since the tests run on the working tree (see --help)"
+  [[ "${FORM}" == list ]] || (($# <= 1)) \
+    || fail "${EXIT_USAGE}" "run takes no head, since the tests run on the working tree (see --help)"
   enter_top
   load_change "$@"
   # some awks end a line at a zero byte
@@ -178,8 +176,8 @@ search() {
 }
 
 # Turns the sources into the facts of the answer, a line each: test, distance and path · uncovered or unjudged, 0, path.
-# For the run form a test's line goes on: why its pass is not kept, the exported variables that it and the files tied to
-# it name, - for none of either, and these files, itself first.
+# For the run form a test's line goes on: why its pass is not kept, the exported variables that it and its helpers name, -
+# for none of either, and the files tied to it, itself first.
 relate() {
   local exported=""
   [[ "${FORM}" == list ]] || exported="$(compgen -e | tr '\n' ' ')"
@@ -353,12 +351,8 @@ relate() {
         if (paths[i] == from) continue
         users[way, paths[i]] = users[way, paths[i]] from "\n"
         used[way, from] = used[way, from] paths[i] "\n"
-        if (way == "name" && is_helper(paths[i])) used["load", from] = used["load", from] paths[i] "\n"
       }
     }
-
-    # setup_suite.bash is none: it names variables to set them for every test alike
-    function is_helper(path) { return path ~ /(\.bash|(^|\/)conftest\.py)$/ && path !~ /(^|\/)setup_suite\.bash$/ }
 
     function join_token(way, from, token,    path, list, meant) {
       if (token ~ /^=/) {
@@ -417,13 +411,43 @@ relate() {
       }
     }
 
-    # the files whose change brings the test, found by walk() from its other end, and those of another kind they name;
-    # the words and the variables that count are those of the test and of the helpers it loads, directly or through another
-    function get_needs(test,    i, nth, count, own, is_own, reason, names) {
+    # the words and the variables that count are those of the test and of its helpers
+    function get_needs(test,    i, nth, count, own, reason, names) {
+      count = get_own(test, own)
+      for (nth = 1; nth <= exported_count; nth++)
+        for (i = 1; i <= count; i++) if ((own[i], exported_names[nth]) in names_variable) { names = names " " exported_names[nth]; break }
+      for (i = 1; i <= count; i++) {
+        # a link or an empty file has no line to read
+        if ((own[i] in names_unknown || !(own[i] in is_read)) && reason == "") reason = "a file it reads was not found"
+        if (own[i] in uses_outward) reason = "it uses the network, a database, other processes or the clock"
+      }
+      set_ties(test)
+      return "\t" (reason == "" ? "-" : reason) "\t" (names == "" ? "-" : substr(names, 2)) ties
+    }
+
+    # lists in own the test and the helpers it loads, directly or through another, and returns how many they are
+    function get_own(test, own,    i, nth, count, total, paths, is_own) {
+      own[count = 1] = test
+      for (i = 1; i <= count; i++) {
+        total = split(used["name", own[i]], paths, "\n")
+        for (nth = 1; nth < total; nth++) {
+          if (!is_helper(paths[nth]) || paths[nth] in is_own) continue
+          is_own[paths[nth]]
+          own[++count] = paths[nth]
+        }
+      }
+      return count
+    }
+
+    # setup_suite.bash is none: it names variables to set them for every test alike
+    function is_helper(path) { return path ~ /(\.bash|(^|\/)conftest\.py)$/ && path !~ /(^|\/)setup_suite\.bash$/ }
+
+    # the files whose change brings the test, found by walk() from its other end, and those of another kind they name
+    function set_ties(test,    i) {
       split("", fewest)
       split("", is_tied)
       queued = 0
-      reason = names = ties = ""
+      ties = ""
       tie(test, 0, 1)
       tie_all(used["stem", test], 0, "never")
       for (i = 1; i <= queued; i++) {
@@ -432,27 +456,6 @@ relate() {
         tie_all(used["name", queue[i]], queue_names[i] + 1, "no test")
         tie_all(used["other", queue[i]], queue_names[i] + 1, "never")
       }
-      count = add_own(test "\n", own, is_own, 0)
-      for (i = 1; i <= count; i++) count = add_own(used["load", own[i]], own, is_own, count)
-      for (nth = 1; nth <= exported_count; nth++)
-        for (i = 1; i <= count; i++) if ((own[i], exported_names[nth]) in names_variable) { names = names " " exported_names[nth]; break }
-      for (i = 1; i <= count; i++) {
-        # a link or an empty file has no line to read
-        if ((own[i] in names_unknown || !(own[i] in is_read)) && reason == "") reason = "a file it reads was not found"
-        if (own[i] in uses_outward) reason = "it uses the network, a database, other processes or the clock"
-      }
-      return "\t" (reason == "" ? "-" : reason) "\t" (names == "" ? "-" : substr(names, 2)) ties
-    }
-
-    # adds the listed paths that are not yet among the first ones of own, and returns how many it holds then
-    function add_own(list, own, is_own, count,    paths, total, i) {
-      total = split(list, paths, "\n")
-      for (i = 1; i < total; i++) {
-        if (paths[i] in is_own) continue
-        is_own[paths[i]]
-        own[++count] = paths[i]
-      }
-      return count
     }
 
     function tie(path, names, is_open) {
