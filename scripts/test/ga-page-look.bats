@@ -374,7 +374,7 @@ browser.close = async () => stream.on('error', () => {}).destroy();"
   create_install
   start_server "${SITE}"
   write_page
-  local row name folder left finished link empty root="${BATS_TEST_TMPDIR}"
+  local row name folder left finished link empty
   export ATRIUM_MONITOR_PORT="${SERVER_PORT}"
   write_package
   run_look wiki
@@ -397,28 +397,27 @@ browser.close = async () => stream.on('error', () => {}).destroy();"
   [[ -d "${left}/work" ]] || { echo "a folder of just now is gone"; return 1; }
 
   local -a stays=(
-    "a finished run's picture|${finished}"
     "another command's folder|${LOOKS}/ga-page-looks.${HELD_PID}.abcdef"
     "a name without a run's number|${LOOKS}/ga-page-look.abcdef"
     "a longer name|${LOOKS}/ga-page-look.${HELD_PID}.abcdef.kept"
     "a run's name in another folder|${LOOKS}/other/ga-page-look.${HELD_PID}.abcdef"
-    "a run's name above the root|${root}/ga-page-look.${HELD_PID}.abcdef"
-    "a link's target|${root}/target"
+    "a run's name above the root|${BATS_TEST_TMPDIR}/ga-page-look.${HELD_PID}.abcdef"
+    "a link's target|${BATS_TEST_TMPDIR}/target"
   )
-  for row in "${stays[@]:1}"; do
-    mkdir -p "${row#*|}/work"
+  for folder in "${stays[@]#*|}"; do
+    mkdir -p "${folder}/work"
   done
   link="${LOOKS}/ga-page-look.${HELD_PID}.linked"
-  ln -s "${root}/target" "${link}"
+  ln -s "${BATS_TEST_TMPDIR}/target" "${link}"
   # a run killed before it made anything in its folder
   empty="${LOOKS}/ga-page-look.${HELD_PID}.before"
   mkdir "${empty}"
-  touch -h -t 202001010000 "${left}" "${empty}" "${link}" "${stays[@]#*|}"
+  touch -h -t 202001010000 "${left}" "${finished}" "${empty}" "${link}" "${stays[@]#*|}"
   run_look wiki
   [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
   [[ ! -e "${left}" && ! -e "${empty}" ]] || { echo "left: $(get_left_behind)"; return 1; }
   [[ -s "${finished}/wiki-desktop.png" && -L "${link}" ]] || { echo "gone: a picture or a link"; return 1; }
-  for row in "${stays[@]:1}"; do
+  for row in "${stays[@]}"; do
     IFS='|' read -r name folder <<<"${row}"
     [[ -d "${folder}/work" ]] || { echo "gone: ${name}"; return 1; }
   done

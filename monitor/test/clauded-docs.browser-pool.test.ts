@@ -1,5 +1,5 @@
 // Shared chromium browser pool regression test — PDF + HTML export share a single chromium, relaunch on reset.
-// real chromium (Playwright, a boundary, so no mocking) → requires `npx playwright install chromium` first.
+// real chromium in every case but the start that fails → requires `npx playwright install chromium` first.
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
