@@ -100,17 +100,15 @@ require_text() {
 
 # Makes the folder where it is missing; status 1 = it cannot be kept closed to other accounts.
 open_note_dir() {
-  [[ -e "${NOTE_DIR}" || -L "${NOTE_DIR}" ]] || mkdir -m 700 -- "${NOTE_DIR}" || return 1
-  [[ -d "${NOTE_DIR}" && ! -L "${NOTE_DIR}" && -O "${NOTE_DIR}" ]] && chmod 700 "${NOTE_DIR}"
+  mkdir -p -- "${NOTE_DIR}" && [[ ! -L "${NOTE_DIR}" && -O "${NOTE_DIR}" ]] && chmod 700 "${NOTE_DIR}"
 }
 
 # Saves text $2 as the note of agent $1, whole by a rename. The head names the run it is for: the hook compares it.
 save_note() {
-  local draft session started
-  session="$(get_marker_value "$1" session)"
+  local draft started
   started="$(get_marker_value "$1" started)"
   open_note_dir && draft="$(mktemp "${NOTE_DIR}/$1.XXXXXX")" || return 1
-  if printf 'agent=%s\nsession=%s\nstarted=%s\n\n%s\n' "$1" "${session}" "${started}" "$2" >"${draft}" \
+  if printf 'agent=%s\nsession=%s\nstarted=%s\n\n%s\n' "$1" "${CLAUDE_CODE_SESSION_ID}" "${started}" "$2" >"${draft}" \
     && mv -f -- "${draft}" "${NOTE_DIR}/$1"; then
     return 0
   fi

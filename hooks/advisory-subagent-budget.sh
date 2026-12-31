@@ -407,8 +407,7 @@ text = text.replace("<", "\u2039").replace(">", "\u203a").strip("\n")
 if not raw.startswith(head) or not text or len(raw) > most or len(text) > limit:
     sys.exit(1)
 for line in text.split("\n"):
-    kinds = [unicodedata.category(char) for char in line]
-    seen = "".join(" " if kind[0] == "C" or kind in ("Zl", "Zp") else char for char, kind in zip(line, kinds))
+    seen = "".join(" " if unicodedata.category(char).startswith(("C", "Zl", "Zp")) else char for char in line)
     sys.stdout.buffer.write(("| " + seen.rstrip()).encode() + b"\n")
 ' "${1}" "${NOTE_LIMIT}" "${2}" "${3}" "${4}" 2>/dev/null
 }

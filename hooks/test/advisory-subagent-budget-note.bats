@@ -26,7 +26,7 @@ setup() {
 
 # <command>... → it runs in the sandbox
 in_sandbox() {
-  env -u SUBAGENT_TOOL_BUDGET_OFF -u SUBAGENT_TOOL_BUDGET -u GA_ROOT HOME="${BATS_TEST_TMPDIR}/home" \
+  env -u GA_ROOT HOME="${BATS_TEST_TMPDIR}/home" \
     CLAUDE_CONFIG_DIR="${BATS_TEST_TMPDIR}/home/.claude" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/root" \
     SUBAGENT_TOOL_BUDGET_DIR="${BATS_TEST_TMPDIR}/counters" CLAUDE_CODE_SESSION_ID="${SESSION}" \
     PGHOST=/nonexistent-socket-xyzzy "$@"
@@ -43,14 +43,16 @@ leave_note() {
   in_sandbox bash "${NOTE_SH}" "$@" >/dev/null
 }
 
-# <agent id, empty for the main session> [command] → its next tool call; sets status, output and stderr
+# <agent id, empty for the main session> [command] → its next tool call through the hook
+call_hook() {
+  jq -nc --arg a "$1" --arg s "${SESSION}" --arg c "${2:-make test}" \
+    '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}} + (if $a == "" then {} else {agent_id: $a} end)' \
+    | in_sandbox bash "${HOOKS}/advisory-subagent-budget.sh"
+}
+
+# the same; sets status, output and stderr
 call() {
-  local envelope
-  envelope="$(jq -nc --arg a "$1" --arg s "${SESSION}" --arg c "${2:-make test}" \
-    '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}} + (if $a == "" then {} else {agent_id: $a} end)')"
-  # shellcheck disable=SC2016  # expanded by the inner shell
-  run --separate-stderr in_sandbox bash -c 'printf "%s" "$1" | bash "$2"' _ "${envelope}" \
-    "${HOOKS}/advisory-subagent-budget.sh"
+  run --separate-stderr call_hook "$@"
 }
 
 # → what the model reads of the last call; nothing for an empty answer
@@ -104,11 +106,10 @@ get_longest_text() {
 }
 
 @test "of two calls at once one shows the note" {
-  local envelope one="${BATS_TEST_TMPDIR}/one" two="${BATS_TEST_TMPDIR}/two" pids=() pid
-  envelope="$(jq -nc --arg a "${AGENT}" --arg s "${SESSION}" '{session_id: $s, agent_id: $a, tool_name: "Bash", tool_input: {command: "ls"}}')"
+  local file one="${BATS_TEST_TMPDIR}/one" two="${BATS_TEST_TMPDIR}/two" pids=() pid
   leave_note "${AGENT}" "Stop."
   for file in "${one}" "${two}"; do
-    in_sandbox bash "${HOOKS}/advisory-subagent-budget.sh" <<<"${envelope}" >"${file}" 2>&1 &
+    call_hook "${AGENT}" >"${file}" 2>&1 &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do wait "${pid}"; done

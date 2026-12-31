@@ -25,7 +25,7 @@ setup() {
 
 # [NAME=value]... <command>... → it runs in the sandbox, in the session that started AGENT unless told otherwise
 in_sandbox() {
-  env -u SUBAGENT_TOOL_BUDGET_OFF -u GA_ROOT HOME="${BATS_TEST_TMPDIR}/home" \
+  env -u GA_ROOT HOME="${BATS_TEST_TMPDIR}/home" \
     CLAUDE_CONFIG_DIR="${BATS_TEST_TMPDIR}/home/.claude" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/root" \
     CLAUDE_CODE_SESSION_ID="${SESSION}" PGHOST=/nonexistent-socket-xyzzy "$@"
 }
@@ -56,7 +56,7 @@ assert_no_note() {
 }
 
 @test "a call that names no plain agent id or no usable text is refused" {
-  local id text
+  local id text name
   run in_sandbox bash "${NOTE_SH}"
   assert_no_note 64 "nothing named"
   run in_sandbox bash "${NOTE_SH}" "${AGENT}" "Stop" "the build."
@@ -88,10 +88,11 @@ assert_no_note() {
 
 @test "a note is kept in one file that this account alone can open, whatever the umask and an open folder" {
   local modes
+  load '../../test/lib/stat-mode'
   mkdir -m 755 "${NOTES}"
   # shellcheck disable=SC2016  # expanded by the inner shell
   run in_sandbox bash -c 'umask 000; bash "$@"' _ "${NOTE_SH}" "${AGENT}" "Stop."
-  modes="$(python3 -c 'import os, sys; print(*("%o" % (os.stat(path).st_mode & 0o777) for path in sys.argv[1:]))' "${NOTES}" "${NOTES}/${AGENT}")"
+  modes="$(mode_of "${NOTES}") $(mode_of "${NOTES}/${AGENT}")"
   [[ "${status}" -eq 0 && "${modes}" == "700 600" && "$(ls -A "${NOTES}")" == "${AGENT}" ]] || {
     echo "status ${status}, modes ${modes}, files $(ls -A "${NOTES}"), ${output}"
     return 1
