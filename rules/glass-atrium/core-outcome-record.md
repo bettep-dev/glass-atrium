@@ -170,7 +170,7 @@ Field rules: `#### Self-assessment fields` · `### Correction fields` · `### Co
 | task_type | Bar for `metric_pass=true` |
 |-----------|----------------------------|
 | `bug-fix` | failing test → passing test, exit code 0 required |
-| `feature` | a test observed to fail before the implementation existed now passes, and the suite its verification scope names passes |
+| `feature` | a test observed to fail before the implementation existed now passes, and the tests its verification scope names pass |
 | `refactor` | behavior unchanged + the existing tests its verification scope names pass |
 | `research` | 3+ sources cited with cross-verification |
 | `plan` | goal + chosen direction and why + work streams in execution order, each naming its files + an Open Questions section |

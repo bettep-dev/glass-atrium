@@ -76,7 +76,8 @@ Applies to all agents.
     - All CI checks green — a failed check stops the merge.
     - No `--admin` / branch-protection bypass of any kind.
     - Merge-commit method (`--merge`) unless the user asks otherwise.
-    - For a merge into main: the whole suite passed once on what is merged, and a fix made after that run passed its own tests.
+    - For a merge into main: the `[VERIFY] scope=main` step passed on what is merged — whole suite, every structure guard, lint; no such pass, or one cut short, stops the merge.
+      - A fix made after that run passed its own tests.
 
 ## Dangerous Commands
 
