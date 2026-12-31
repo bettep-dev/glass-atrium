@@ -3,7 +3,7 @@
 // The switch, its flag, the listener controller, the gate and the device routes are the real ones.
 
 import * as files from "node:fs/promises";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import path from "node:path";
 
 import Fastify, { type FastifyInstance } from "fastify";
@@ -22,11 +22,27 @@ import type { RemoteAccessSwitch } from "../../src/server/remote/start.js";
 
 const START_URL = new URL("../../src/server/remote/start.ts", import.meta.url).href;
 const REPLACED = ["node:child_process", "node:fs/promises", "node:os", "../app.js", "./listener.js", "./network.js"];
+/** What start.ts may load as it is: none of it reaches the network, a file or a process but through REPLACED, and db.js opens nothing beside a store handed in. */
+const HARMLESS = [
+  "node:crypto",
+  "node:path",
+  "node:url",
+  "node:util",
+  "dotenv",
+  "../db.js",
+  "../middleware/audit-log.js",
+  "../wait.js",
+  "./controller.js",
+  "./devices.js",
+  "./route-classes.js",
+  "./settings.js",
+];
 const replaced = new Set<string>();
 
 registerHooks({
   resolve: (specifier, context, nextResolve) => {
-    if (context.parentURL !== START_URL || !REPLACED.includes(specifier)) return nextResolve(specifier, context);
+    if (context.parentURL !== START_URL || HARMLESS.includes(specifier)) return nextResolve(specifier, context);
+    if (!REPLACED.includes(specifier)) throw new Error(`start.ts imports ${specifier}: give it a stand-in here, or name it harmless`);
     replaced.add(specifier);
     return { url: import.meta.url, shortCircuit: true };
   },
@@ -118,6 +134,11 @@ export async function bootSwitch(input: { readonly isOn: boolean; readonly dataD
   });
   await access.boot();
   return access;
+}
+
+/** Asks for a module as an import in start.ts does, and loads nothing. */
+export function resolveForSwitch(specifier: string): string {
+  return createRequire(START_URL).resolve(specifier);
 }
 
 /** The Mac page's on, confirmed for the network it showed. */

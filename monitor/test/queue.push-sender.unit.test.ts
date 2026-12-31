@@ -21,7 +21,7 @@ import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/s
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import type { AccessState, RemoteAccessSwitch } from "../src/server/remote/start.js";
-import { DEVICE_ID, bootSwitch, leaveTrustedNetwork, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
+import { DEVICE_ID, bootSwitch, leaveTrustedNetwork, resolveForSwitch, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
 import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -470,6 +470,10 @@ describe("a registered device's browser, by what the production switch says of r
       assert.deepEqual([world.calls.map((call) => call.browser), world.rows.size], [isTold ? [PHONE] : [], Number(isKept)]);
     });
   }
+
+  test("a new import of the switch's own module is refused until its stand-in knows it → none reaches this Mac unnoticed", () => {
+    assert.throws(() => resolveForSwitch("node:fs"), /start\.ts imports node:fs/);
+  });
 });
 
 describe("what the push service answers", () => {
