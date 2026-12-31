@@ -12,6 +12,9 @@ import { errnoCode } from "../errno.js";
 // Browser launch timeout (ms) — Playwright's documented default, explicit for review.
 export const BROWSER_LAUNCH_TIMEOUT_MS = 30_000;
 
+// Playwright's wording, its error has no code of its own for this case.
+const PLAYWRIGHT_SANDBOX_FAILURE = "Chromium sandboxing failed!";
+
 /**
  * Thrown when Playwright cannot launch chromium. Callers map to a 503 envelope
  * so the daemon stays alive. Stage is always "launch" — render-stage failures
@@ -138,7 +141,10 @@ export async function resetBrowserForTests(): Promise<void> {
  */
 export function buildLaunchFailReason(error: unknown): string {
   const code = errnoCode(error);
-  return code !== undefined ? `launch error (${code})` : "chromium launch failed";
+  if (code !== undefined) return `launch error (${code})`;
+  // named apart: the system stops this start → installing the browser again does not mend it
+  const isSandboxFailure = error instanceof Error && error.message.includes(PLAYWRIGHT_SANDBOX_FAILURE);
+  return isSandboxFailure ? "chromium could not start with its sandbox" : "chromium launch failed";
 }
 
 async function launchBrowser(): Promise<Browser> {
