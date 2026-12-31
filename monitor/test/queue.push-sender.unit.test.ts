@@ -1,10 +1,14 @@
 // The sender of the browser notifications on a hand-moved clock: what is announced and when, what a push service's answer
-// changes, and what never leads to a call. Database, key file and push service are stand-ins in memory.
+// changes, what the production switch of remote access says to it, and what never leads to a call. Database, key file, push service
+// and this Mac's network are stand-ins in memory.
 // Runner: npx tsx --test test/queue.push-sender.unit.test.ts
 
-import test, { type TestContext, describe } from "node:test";
+import test, { type TestContext, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { inspect } from "node:util";
 
@@ -16,8 +20,10 @@ import { type PushMessage, buildPushMessage, buildPushRequest } from "../src/ser
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
-import type { AccessState } from "../src/server/remote/start.js";
+import type { AccessState, RemoteAccessSwitch } from "../src/server/remote/start.js";
+import { DEVICE_ID, bootSwitch, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
 import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
+import { deleteDirectory } from "./lib/remove-dir.js";
 
 const START = Date.parse("2026-12-27T09:30:15.250Z");
 const MINUTE_MS = 60_000;
@@ -380,6 +386,60 @@ describe("a registered device's browser beside one of this computer", () => {
     await world.pass(MINUTE_MS);
     assert.deepEqual([world.calls.map((call) => call.browser), world.getGaps()], [[2, 3], [MINUTE_MS]]);
   });
+});
+
+describe("a registered device's browser, by what the production switch says of remote access", () => {
+  const PHONE = 2;
+  const dirs: string[] = [];
+  after(() => {
+    for (const dir of dirs) deleteDirectory(dir);
+  });
+
+  async function createDataDir(isMarkerUnreadable: boolean): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), "push-access-"));
+    dirs.push(dir);
+    // a directory in the file's place → no read succeeds
+    if (isMarkerUnreadable) await mkdir(path.join(dir, "access-state"));
+    return dir;
+  }
+
+  interface SwitchCase {
+    readonly name: string;
+    /** what the settings say at the start */
+    readonly isOn: boolean;
+    readonly isMarkerUnreadable?: boolean;
+    readonly act?: (access: RemoteAccessSwitch) => Promise<void>;
+    readonly isTold: boolean;
+  }
+  const rows: readonly SwitchCase[] = [
+    { name: "a start that is on", isOn: true, isTold: true },
+    { name: "a start whose access-state file cannot be read", isOn: true, isMarkerUnreadable: true, isTold: false },
+    { name: "a start that is off", isOn: false, isTold: false },
+    { name: "an on that worked", isOn: false, act: turnOn, isTold: true },
+    { name: "the device's off through the listener that a start opened", isOn: true, act: turnOffFromDevice, isTold: false },
+    {
+      name: "the device's off through the listener that an on opened",
+      isOn: false,
+      act: async (access) => {
+        await turnOn(access);
+        await turnOffFromDevice();
+      },
+      isTold: false,
+    },
+  ];
+  for (const { name, isOn, isMarkerUnreadable = false, act, isTold } of rows) {
+    test(`after ${name} it is ${isTold ? "told" : "not told"}`, { timeout: 10_000 }, async (t) => {
+      const access = await bootSwitch({ isOn, dataDir: await createDataDir(isMarkerUnreadable) });
+      t.after(() => access.stop());
+      await act?.(access);
+      const world = new World();
+      world.rows.set(BigInt(PHONE), buildTarget(PHONE, { remoteDeviceId: DEVICE_ID }));
+      world.sender = new PushSender({ ...world.deps, getRemoteState: () => access.state });
+      world.add("approval", 41);
+      await world.pass(HOUR_MS);
+      assert.deepEqual(world.calls.map((call) => call.browser), isTold ? [PHONE] : []);
+    });
+  }
 });
 
 describe("what the push service answers", () => {

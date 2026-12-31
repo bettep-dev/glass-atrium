@@ -1,0 +1,141 @@
+// The production switch of remote access without this Mac: what start.ts imports for the write step, the rendered settings, the
+// network, the TLS files and the HTTPS app resolves to this module → no step runs, no key file is read and no socket opens.
+// The switch, its flag, the listener controller, the gate and the device routes are the real ones.
+
+import * as files from "node:fs/promises";
+import { registerHooks } from "node:module";
+import path from "node:path";
+
+import Fastify, { type FastifyInstance } from "fastify";
+import pino from "pino";
+
+import type { Prisma } from "../../src/generated/prisma/client.js";
+import type { RemoteAppOptions } from "../../src/server/app.js";
+import { DeviceConnections } from "../../src/server/remote/connections.js";
+import { registerRemoteGate } from "../../src/server/remote/gate.js";
+import type { RemoteTls } from "../../src/server/remote/listener.js";
+import type { NetworkIdentity, NetworkLink } from "../../src/server/remote/network.js";
+import { RegistrationCodes } from "../../src/server/remote/registration-code.js";
+import { REMOTE_DEVICE_PATH, registerRemoteDeviceRoutes } from "../../src/server/remote/routes.js";
+import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../../src/server/remote/session.js";
+import type { RemoteAccessSwitch } from "../../src/server/remote/start.js";
+
+const START_URL = new URL("../../src/server/remote/start.ts", import.meta.url).href;
+const REPLACED = ["node:child_process", "node:fs/promises", "node:os", "../app.js", "./listener.js", "./network.js"];
+const replaced = new Set<string>();
+
+registerHooks({
+  resolve: (specifier, context, nextResolve) => {
+    if (context.parentURL !== START_URL || !REPLACED.includes(specifier)) return nextResolve(specifier, context);
+    replaced.add(specifier);
+    return { url: import.meta.url, shortCircuit: true };
+  },
+});
+
+/** The one registered device the store knows. */
+export const DEVICE_ID = 4n;
+const PRESENTED = "a-registered-device";
+const PORT = { MONITOR: 16145, REMOTE: 16146 } as const;
+const ADDRESS = "192.168.0.24";
+const HOST = `${ADDRESS}:${PORT.REMOTE}`;
+const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "a4:2b:b0:11:22:33", interface: "en0" };
+/** what the on step renders: on, with the home network trusted */
+const RENDERED = { FILE: ".env", TEXT: `ATRIUM_REMOTE_ACCESS=on\nATRIUM_REMOTE_PORT=${PORT.REMOTE}\nATRIUM_REMOTE_TRUSTED_NETWORKS=${HOME.gateway}@${HOME.hardwareAddress}\n` } as const;
+
+interface Listener {
+  readonly app: FastifyInstance;
+  readonly closed: Promise<void>;
+}
+
+/** oldest first, of the switch booted last */
+let listeners: Listener[] = [];
+
+// what start.ts gets in place of its own imports
+
+export { writeFile } from "node:fs/promises";
+export { closeRemoteApp, setRemoteCertificate } from "../../src/server/remote/listener.js";
+export { getListenDecision, isTrustedNetwork } from "../../src/server/remote/network.js";
+
+/** The write step: it says it wrote, and nothing ran. */
+export function execFile(_file: string, _args: readonly string[], _options: object, done: (error: null, stdout: string) => void): void {
+  done(null, "");
+}
+
+/** The access-state file is read from the case's own directory. */
+export function readFile(file: string, encoding?: "utf8"): Promise<string | Buffer> {
+  return path.basename(file) === RENDERED.FILE ? Promise.resolve(Buffer.from(RENDERED.TEXT)) : files.readFile(file, encoding);
+}
+
+export const networkInterfaces = (): object => ({ [HOME.interface]: [{ address: ADDRESS, family: "IPv4", internal: false }] });
+export const getNetworkIdentity = async (): Promise<NetworkIdentity> => HOME;
+export const getNetworkLink = async (): Promise<NetworkLink> => "wifi";
+export const getLocalHostName = async (): Promise<string> => "owner-mac.local";
+export const readRemoteTls = async (): Promise<RemoteTls> => ({ key: Buffer.alloc(0), cert: Buffer.alloc(0) });
+export const isLeafDue = (): boolean => false;
+
+/** The remote app without TLS and the page's own routes; it is asked in process and never listens. */
+export async function buildRemoteApp({ gate, registration, device }: RemoteAppOptions): Promise<FastifyInstance> {
+  const app = Fastify();
+  await registerRemoteGate(app, gate);
+  await registerRemoteDeviceRoutes(app, { preAuthRoutes: gate.preAuthRoutes, registration, device, connections: gate.connections, audit: gate.audit });
+  const closed = new Promise<void>((resolve) => app.addHook("onClose", async () => resolve()));
+  listeners.push({ app, closed });
+  return Object.assign(app, { listen: async () => "" });
+}
+
+/** The device and audit rows the gate and a removal ask for. */
+const store = {
+  auditLog: { create: async () => ({ id: 1n }), update: async () => ({}) },
+  remoteDevice: { updateManyAndReturn: async () => [{ id: DEVICE_ID, label: "Owner phone" }] },
+  queuePushSubscription: { deleteMany: async () => ({ count: 0 }) },
+  $transaction: (work: (tx: unknown) => Promise<unknown>) => work(store),
+};
+
+/**
+ * Boots main.ts's switch, at home, with settings that say on or off.
+ * @param input.dataDir - holds the access-state file
+ */
+export async function bootSwitch(input: { readonly isOn: boolean; readonly dataDir: string }): Promise<RemoteAccessSwitch> {
+  listeners = [];
+  const { buildRemoteAccessSwitch } = await import("../../src/server/remote/start.js");
+  const missed = REPLACED.filter((specifier) => !replaced.has(specifier));
+  // before any act → the real write step never runs
+  if (missed.length > 0) throw new Error(`start.ts holds imports of its own: ${missed.join(", ")}`);
+  const access = buildRemoteAccessSwitch({
+    settings: { enabled: input.isOn, port: PORT.REMOTE, trusted: [HOME] },
+    monitorPort: PORT.MONITOR,
+    connections: new DeviceConnections(),
+    codes: new RegistrationCodes(),
+    log: pino({ level: "silent" }),
+    db: store as unknown as Prisma.TransactionClient,
+    dataDir: input.dataDir,
+  });
+  await access.boot();
+  return access;
+}
+
+/** The Mac page's on, confirmed for the network it showed. */
+export async function turnOn(access: RemoteAccessSwitch): Promise<void> {
+  const { confirm } = await access.getConfirmFacts();
+  const { outcome } = await access.turnOn(confirm);
+  if (outcome !== "written") throw new Error(`the on did not work: ${outcome}`);
+}
+
+/** The registered device's off, asked of the listener that opened last. Resolves once that listener is closed. */
+export async function turnOffFromDevice(): Promise<void> {
+  const listener = listeners.at(-1);
+  if (listener === undefined) throw new Error("no listener has opened");
+  const response = await listener.app.inject({
+    method: "POST",
+    url: REMOTE_DEVICE_PATH.OFF,
+    headers: {
+      host: HOST,
+      origin: `https://${HOST}`,
+      cookie: `${DEVICE_COOKIE.NAME}=${PRESENTED}`,
+      "sec-fetch-site": "same-origin",
+      [CSRF_HEADER]: getCsrfToken(PRESENTED),
+    },
+  });
+  if (response.statusCode !== 200) throw new Error(`the off was refused: ${response.statusCode} ${response.body}`);
+  await listener.closed;
+}
