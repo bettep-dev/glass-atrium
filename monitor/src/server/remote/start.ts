@@ -158,7 +158,7 @@ export function buildDeviceActs(input: RemoteStartInput, closeListener: () => Pr
       void closeListener();
       input.onDeviceOff();
       setDeviceOff(input.dataDir ?? REMOTE_DATA_DIR).catch((error: unknown) =>
-        input.log.error({ err: error }, "remote off not persisted: the listener reopens at the next restart"),
+        input.log.error({ err: error }, "remote off not persisted: the listener may reopen at the next restart"),
       );
     },
   };
