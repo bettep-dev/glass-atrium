@@ -90,7 +90,7 @@ interface Notice {
   readonly lastItemId: bigint | null;
 }
 
-/** The lines about a whole pass, not about one subscription, each with the one that says it no longer holds. */
+/** The lines about a whole pass, not about one subscription, each with the one for a pass that did not meet the problem; its cause may still be there. */
 const PROBLEM_OVER = { push_not_sending: "push_not_sending_over", push_devices_not_deleted: "push_devices_not_deleted_over" } as const;
 type ProblemLine = keyof typeof PROBLEM_OVER;
 
@@ -107,7 +107,7 @@ export class PushSender {
   readonly #attemptedAt = new Map<string, number>();
   readonly #trouble = new Map<bigint, Trouble>();
   readonly #tests = new Set<bigint>();
-  /** what each line said last; null → its cause is gone */
+  /** what each line said last; null → the last pass did not meet the problem */
   readonly #loggedProblem: Record<ProblemLine, string | null> = { push_not_sending: null, push_devices_not_deleted: null };
 
   constructor(private readonly deps: PushSenderDeps) {}
