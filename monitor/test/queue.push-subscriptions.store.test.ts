@@ -1,6 +1,6 @@
 // Browser push subscriptions against the migrated test database: one row per address and per device, the limit of this
 // computer's browsers, the last announced item, which rows a read and a delete reach, and the page's routes and the sender on the stored rows.
-// Cases run in a transaction that never commits; only the two races commit rows, and delete them.
+// Cases run in a transaction that never commits; only the races, and the removals on the monitor's own client, commit rows, and delete them.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.push-subscriptions.store.test.ts
 
 import test, { type TestContext, after, describe } from "node:test";
@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import "dotenv/config";
 
@@ -26,7 +27,7 @@ import {
   type PushTransactions,
   deleteAllSubscriptions,
   deleteBrowserSubscription,
-  deleteDeviceSubscription,
+  deleteDeviceSubscriptions,
   deleteSubscription,
   findSubscription,
   findSubscriptions,
@@ -36,7 +37,9 @@ import {
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
 import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
+import { revokeAllDevices, revokeDevice } from "../src/server/remote/devices.js";
 import { PUSH_PATH, registerPushRoutes } from "../src/server/routes/queue-push.js";
+import { withDeviceRowsAlone } from "./lib/device-rows-lock.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { buildBrowserKeys, buildPushAddress, buildPushInput, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
@@ -417,11 +420,13 @@ describe("deleting subscriptions", () => {
     });
   });
 
-  test("a device's: its own row alone, whether or not the device is removed yet", async () => {
+  test("those of the devices named: their rows alone, whether or not a device is removed yet", async () => {
     await runRolledBack(async (tx) => {
       const { browser, device } = await createFour(tx);
       await tx.remoteDevice.update({ where: { id: device.first.deviceId }, data: { revokedAt: new Date() } });
-      assert.deepEqual([await deleteDeviceSubscription(tx, device.first.deviceId), await deleteDeviceSubscription(tx, device.first.deviceId)], [true, false]);
+      await deleteDeviceSubscriptions(tx, [device.first.deviceId]);
+      assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second, device.second.id]);
+      await deleteDeviceSubscriptions(tx, []);
       assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second, device.second.id]);
     });
   });
@@ -453,6 +458,106 @@ describe("deleting subscriptions", () => {
       assert.deepEqual(audits, [{ actor: "monitor-web", resultCode: "success", payload: { count: 4, deviceCount: 2 } }]);
     });
   });
+});
+
+describe("removing a device on the monitor's own client", () => {
+  const removals: readonly { name: string; remove: (db: Tx, id: bigint) => Promise<unknown>; answer: (id: bigint) => unknown }[] = [
+    { name: "one device", remove: revokeDevice, answer: () => true },
+    { name: "every device", remove: (db) => revokeAllDevices(db), answer: (id) => [id] },
+  ];
+
+  /** Commits a device beside a browser of this computer, and deletes both after `work`. */
+  function runCommitted(work: (deviceId: bigint) => Promise<void>): Promise<void> {
+    return withDeviceRowsAlone(async () => {
+      const deviceId = await createDevice(getPrisma(), 2);
+      try {
+        await putSubscription(getPrisma(), buildPushInput(1));
+        await work(deviceId);
+      } finally {
+        await getPrisma().remoteDevice.delete({ where: { id: deviceId } });
+        await deleteAllSubscriptions(getPrisma());
+      }
+    });
+  }
+
+  /** Whether the device is still registered, and whose subscriptions are stored, this computer's as null. */
+  async function readLeft(deviceId: bigint): Promise<{ isRegistered: boolean; subscribed: (bigint | null)[] }> {
+    const { revokedAt } = await getPrisma().remoteDevice.findUniqueOrThrow({ where: { id: deviceId } });
+    const rows = await getPrisma().queuePushSubscription.findMany({ orderBy: { id: "asc" }, select: { remoteDeviceId: true } });
+    return { isRegistered: revokedAt === null, subscribed: rows.map((row) => row.remoteDeviceId) };
+  }
+
+  /** Runs `work` in a transaction that stays open until `commit`. */
+  async function openTransaction(work: (tx: Tx) => Promise<unknown>): Promise<{ commit: () => Promise<void> }> {
+    let markWorked = () => undefined as void;
+    let release = () => undefined as void;
+    const worked = new Promise<void>((resolve) => (markWorked = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const ended = getPrisma().$transaction(async (tx) => {
+      await work(tx);
+      markWorked();
+      await released;
+    });
+    // work that fails ends the transaction → its error is thrown here, never waited for
+    await Promise.race([worked, ended]);
+    return {
+      commit: async () => {
+        release();
+        await ended;
+      },
+    };
+  }
+
+  /** Until another connection waits for a lock on the devices. */
+  async function waitForWaiter(): Promise<void> {
+    for (let turn = 0; turn < 200; turn += 1) {
+      const waiting = await getPrisma().$queryRaw<unknown[]>`
+        SELECT 1 AS "one" FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event <> 'advisory' AND query LIKE ${'%"remote_devices"%'}`;
+      if (waiting.length > 0) return;
+      await delay(10);
+    }
+    throw new Error("nothing waits for the device's row");
+  }
+
+  for (const { name, remove, answer } of removals) {
+    test(`${name}: gone with its subscription, this computer's stays`, async () => {
+      await runCommitted(async (deviceId) => {
+        await putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
+        assert.deepEqual([await remove(getPrisma(), deviceId), await readLeft(deviceId)], [answer(deviceId), { isRegistered: false, subscribed: [null] }]);
+      });
+    });
+
+    test(`${name}: a subscription that cannot be deleted fails the removal, and the device keeps both`, async () => {
+      await runCommitted(async (deviceId) => {
+        await putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
+        const failing = getPrisma().$extends({ query: { queuePushSubscription: { deleteMany: () => Promise.reject(new Error("down")) } } });
+        // an extended client is no TransactionClient by type; the removal calls the same two models on it
+        await assert.rejects(remove(failing as unknown as Tx, deviceId), /push subscription store failed/);
+        assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: [null, deviceId] });
+      });
+    });
+
+    test(`${name}: a turning on that waits for the removal stores nothing`, async () => {
+      await runCommitted(async (deviceId) => {
+        const removal = await openTransaction((tx) => remove(tx, deviceId));
+        const turningOn = putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
+        await waitForWaiter();
+        await removal.commit();
+        assert.deepEqual([await turningOn, await readLeft(deviceId)], [{ outcome: "device_removed" }, { isRegistered: false, subscribed: [null] }]);
+      });
+    });
+
+    test(`${name}: a removal that waits for a turning on deletes the row it stored`, async () => {
+      await runCommitted(async (deviceId) => {
+        const turningOn = await openTransaction((tx) => putDeviceSubscription(tx, deviceId, buildPushInput(2)));
+        const removal = remove(getPrisma(), deviceId);
+        await waitForWaiter();
+        await turningOn.commit();
+        assert.deepEqual([await removal, await readLeft(deviceId)], [answer(deviceId), { isRegistered: false, subscribed: [null] }]);
+      });
+    });
+  }
 });
 
 describe("the page's routes on the stored rows", () => {

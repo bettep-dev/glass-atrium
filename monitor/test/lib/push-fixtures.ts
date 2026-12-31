@@ -1,7 +1,7 @@
 // What a browser reports when it subscribes, built from fixed bytes at run time; no push service ever issued any of it.
 // And that browser's own reading of a message and of the monitor's public key, written from RFC 8188, 8291 and 8292 alone.
 
-import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKey, hkdfSync } from "node:crypto";
+import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKey, hkdfSync, randomUUID } from "node:crypto";
 
 import type { Prisma } from "../../src/generated/prisma/client.js";
 import type { PushTarget, PushTransactions } from "../../src/server/queue/push-subscriptions.js";
@@ -35,6 +35,22 @@ export function buildPushRow(seed: number): Omit<PushTarget, "id"> {
   const { p256dh, auth } = buildBrowserKeys(seed);
   const read = (text: string) => Uint8Array.from(Buffer.from(text, "base64url"));
   return { remoteDeviceId: null, address: buildPushAddress(seed), p256dh: read(p256dh), auth: read(auth), lastAnnouncedItemId: 0n };
+}
+
+/**
+ * Stores one browser of this computer and one of each device, at addresses no other suite uses.
+ * @returns a read of whose of them are left, this computer's as null
+ */
+export async function subscribeDevices(tx: Prisma.TransactionClient, deviceIds: readonly bigint[]): Promise<() => Promise<(bigint | null)[]>> {
+  const ids: bigint[] = [];
+  for (const remoteDeviceId of [null, ...deviceIds]) {
+    const data = { ...buildPushRow(1), address: `https://${COMPUTER_PUSH_HOST}/fcm/send/${randomUUID()}`, remoteDeviceId };
+    ids.push((await tx.queuePushSubscription.create({ data, select: { id: true } })).id);
+  }
+  return async () => {
+    const left = await tx.queuePushSubscription.findMany({ where: { id: { in: ids } }, orderBy: { id: "asc" }, select: { remoteDeviceId: true } });
+    return left.map((row) => row.remoteDeviceId);
+  };
 }
 
 interface PushKeyDbSetup {

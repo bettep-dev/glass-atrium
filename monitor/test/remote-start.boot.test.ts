@@ -20,6 +20,8 @@ import { createDevice, listActiveDevices, revokeAllDevices } from "../src/server
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRemoteSettings } from "../src/server/remote/settings.js";
 import { isDeviceOff, putBootAccessState, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
+import { subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
 const MONITOR_PORT = 16145;
@@ -38,6 +40,7 @@ function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): P
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         await work(tx);
         throw new Rollback();
@@ -61,13 +64,14 @@ async function getBootRows(tx: Prisma.TransactionClient): Promise<unknown[][]> {
 }
 
 describe("booting with remote access off", () => {
-  test("revokes every active device, writes one audit row with the count and opens nothing", async () => {
+  test("revokes every active device with its notifications, writes one audit row with the count and opens nothing", async () => {
     await runRolledBack(async (tx) => {
       await addDevices(tx, ["Owner iPhone", "Owner iPad"]);
+      const readSubscribed = await subscribeDevices(tx, (await listActiveDevices(tx)).map((device) => device.id));
       const controller = await startRemoteAccess({ settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx });
       assert.deepEqual(
-        [controller, await listActiveDevices(tx), await getBootRows(tx)],
-        [null, [], [["remote.revoke", "success", { count: 2 }]]],
+        [controller, await listActiveDevices(tx), await getBootRows(tx), await readSubscribed()],
+        [null, [], [["remote.revoke", "success", { count: 2 }]], [null]],
       );
     });
   });

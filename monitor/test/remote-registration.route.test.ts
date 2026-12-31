@@ -19,6 +19,7 @@ import { REGISTRATION_CODE, RegistrationCodes } from "../src/server/remote/regis
 import { REMOTE_LIMITS } from "../src/server/remote/limits.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { DEVICE_COOKIE } from "../src/server/remote/session.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 
@@ -121,6 +122,7 @@ function runRolledBack(work: () => Promise<void>): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         db = tx;
         try {

@@ -310,10 +310,9 @@ async function deleteEveryRow(db: PushDb): Promise<PushCount> {
   return { all: deleted.length, device: deleted.filter((row) => row.remoteDeviceId !== null).length };
 }
 
-/** For the transaction that removes the device, after its row is written. @returns false when the device had no subscription */
-export async function deleteDeviceSubscription(tx: PushDb, remoteDeviceId: bigint): Promise<boolean> {
-  const { count } = await runInStore(() => tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId } }));
-  return count > 0;
+/** For the transaction that removes these devices, after their rows are written → a turning on waits there, then finds its device removed. */
+export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: readonly bigint[]): Promise<void> {
+  await runInStore(() => tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { in: [...remoteDeviceIds] } } }));
 }
 
 async function runInStore<R>(work: () => Promise<R>): Promise<R> {

@@ -1,9 +1,11 @@
 // Registered remote devices: issue a device's cookie value, look it up per request, revoke.
+// A device's push subscription ends in the transaction that revokes it → every way of removing a device covers it from here.
 // No server-side expiry and no rotation → a device stays registered until revoked.
 
 import { createHash, randomBytes } from "node:crypto";
 
 import type { Prisma } from "../../generated/prisma/client.js";
+import { deleteDeviceSubscriptions } from "../queue/push-subscriptions.js";
 
 export const DEVICE = {
   MAX_ACTIVE: 10,
@@ -60,20 +62,35 @@ export async function findActiveDevice(db: DeviceDb, presented: string): Promise
   return device ?? null;
 }
 
-/** @returns false when the device was unknown or already revoked */
-export async function revokeDevice(db: DeviceDb, id: bigint): Promise<boolean> {
-  const { count } = await db.remoteDevice.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } });
-  return count > 0;
+/**
+ * Two statements in one transaction, the device's row locked first: a subscription stored while the first one waited for that row is
+ * seen by the second, never by one combined statement. A deletion that fails fails the revoke.
+ * @param db - the shared client, or a transaction's → its own commit is then the caller's
+ * @returns false when the device was unknown or already revoked
+ */
+export function revokeDevice(db: DeviceDb, id: bigint): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const { count } = await tx.remoteDevice.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } });
+    if (count > 0) await deleteDeviceSubscriptions(tx, [id]);
+    return count > 0;
+  });
 }
 
-/** @returns the ids revoked by this call → the caller closes their open connections */
-export async function revokeAllDevices(db: DeviceDb): Promise<bigint[]> {
-  const revoked = await db.remoteDevice.updateManyAndReturn({
-    where: { revokedAt: null },
-    data: { revokedAt: new Date() },
-    select: { id: true },
+/**
+ * Every active device, as revokeDevice does one; this computer's subscriptions stay.
+ * @returns the ids revoked by this call → the caller closes their open connections
+ */
+export function revokeAllDevices(db: DeviceDb): Promise<bigint[]> {
+  return db.$transaction(async (tx) => {
+    const revoked = await tx.remoteDevice.updateManyAndReturn({
+      where: { revokedAt: null },
+      data: { revokedAt: new Date() },
+      select: { id: true },
+    });
+    const ids = revoked.map((device) => device.id).sort((left, right) => (left < right ? -1 : 1));
+    await deleteDeviceSubscriptions(tx, ids);
+    return ids;
   });
-  return revoked.map((device) => device.id).sort((left, right) => (left < right ? -1 : 1));
 }
 
 export function listActiveDevices(db: DeviceDb): Promise<DeviceListing[]> {
