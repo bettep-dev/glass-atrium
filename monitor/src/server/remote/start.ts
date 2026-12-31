@@ -206,6 +206,10 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   #controller: SwitchedController | null = null;
   // turned off and still listening at the last off → counted as listening; one that stopped leaves at the next off
   readonly #closing = new Set<SwitchedController>();
+  // the start and the opens not landed yet, one past its bound included → each can still bring a listener, so it counts as listening
+  readonly #openings = new Set<Promise<SwitchedController | null>>();
+  // the one opening whose listener stays as it lands; an off, the next act or a failed apply lets go of it
+  #awaited: Promise<SwitchedController | null> | null = null;
   // the page's off in this process → no open starts until an on has written its step
   #isTurnedOff = false;
   // offs so far → an act's step finding a later off than its start is dropped, so the off's step stays the last write
@@ -226,8 +230,9 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     this.#settings = settings;
   }
 
+  /** true also while a start or an open still runs → an off never answers success before what it brings has landed and closed */
   get isListening(): boolean {
-    return [this.#controller, ...this.#closing].some((controller) => controller?.isListening === true);
+    return this.#openings.size > 0 || [this.#controller, ...this.#closing].some((controller) => controller?.isListening === true);
   }
 
   get pendingStage(): ActStage | null {
@@ -235,7 +240,8 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   async boot(): Promise<void> {
-    this.#controller = await this.deps.boot(this.#settings);
+    // an off may come before the start → the start then finds access off, whatever config says
+    await this.#land(this.deps.boot(this.#isTurnedOff ? { ...this.#settings, enabled: false } : this.#settings));
   }
 
   async getConfirmFacts(): Promise<ConfirmFacts> {
@@ -373,9 +379,11 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       const settings = await this.deps.readSettings();
       this.#settings = this.#isTurnedOff ? { ...settings, enabled: false } : settings;
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
-      if (!this.#isTurnedOff && (await getEffectiveSettings(settings, this.deps.isDeviceOff)).enabled) {
+      const { enabled } = await getEffectiveSettings(settings, this.deps.isDeviceOff);
+      // the mark last, no await between it and the open → an off during the reads above opens nothing
+      if (enabled && !this.#isTurnedOff) {
         this.#stage = "open";
-        this.#controller = await this.#openWithin(settings);
+        await this.#openWithin(settings);
       }
       return { outcome: "written", trustedCount: settings.trusted.length };
     } catch (error) {
@@ -387,29 +395,41 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     }
   }
 
-  // an open past the bound, or landing after the off → the listener it opens is closed at once, never left unowned
-  async #openWithin(settings: RemoteSettings): Promise<SwitchedController | null> {
-    const opening = this.deps.open(settings);
-    try {
-      const opened = await getWithin(opening, this.deps);
-      if (!this.#isTurnedOff) return opened;
-    } catch (error) {
-      this.#closeLate(opening);
-      throw error;
-    }
-    this.#closeLate(opening);
-    return null;
+  // an open past the bound throws → the failed apply lets go of it, and its listener closes as it lands
+  #openWithin(settings: RemoteSettings): Promise<SwitchedController | null> {
+    return getWithin(this.#land(this.deps.open(settings)), this.deps);
   }
 
-  #closeLate(opening: Promise<SwitchedController>): void {
-    opening
-      .then((late) => this.#turnOff(late), () => undefined)
-      .catch((lateError: unknown) => this.deps.log.error({ err: lateError }, "remote access: a listener opened past its bound or the off did not close"));
+  /**
+   * Keeps the listener a start or an open brings, or closes it as it lands once an off, a later act or a failed apply let go of it.
+   * Landing and the keep or close are one step without an await → no off falls between them.
+   * @returns the kept listener; null when there is none
+   */
+  async #land(opening: Promise<SwitchedController | null>): Promise<SwitchedController | null> {
+    this.#awaited = opening;
+    this.#openings.add(opening);
+    let landed: SwitchedController | null;
+    try {
+      landed = await opening;
+    } finally {
+      this.#openings.delete(opening);
+    }
+    if (this.#awaited !== opening) {
+      if (landed !== null) this.#closeLate(landed);
+      return null;
+    }
+    this.#controller = landed;
+    return landed;
+  }
+
+  #closeLate(late: SwitchedController): void {
+    this.#turnOff(late).catch((error: unknown) => this.deps.log.error({ err: error }, "remote access: a listener opened past its bound or the off did not close"));
   }
 
   async #closeCurrent(): Promise<void> {
     const controller = this.#controller;
     this.#controller = null;
+    this.#awaited = null;
     if (controller !== null) await this.#turnOff(controller);
   }
 
