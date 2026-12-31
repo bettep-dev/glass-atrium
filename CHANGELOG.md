@@ -507,6 +507,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   installed file changes (exit 21) and names both versions; `--allow-downgrade` or
   `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
   opt in to an older release, and its job row carries the reason.
+- The browser that draws an HTML export runs with its sandbox on. Where it cannot
+  start that way, the export fails and the monitor's health answer says so.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - A subagent that polls by reading, such as a repeated `tail` of a log or a
