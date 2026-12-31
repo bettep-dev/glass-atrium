@@ -28,7 +28,7 @@ test("acquireBrowser: the browser runs with its sandbox on", async () => {
   const session = await browser.newBrowserCDPSession();
   const { commandLine } = await session.send("SystemInfo.getInfo");
   await session.detach();
-  const switches = commandLine.match(/--[a-z][a-z-]*/g) ?? [];
+  const switches: string[] = commandLine.match(/--[a-z][a-z-]*/g) ?? [];
   assert.ok(switches.includes("--headless"), "the browser tells the switches it was started with");
   assert.deepEqual(switches.filter((name) => name.includes("sandbox")), [], "no switch turns a sandbox off");
 });
