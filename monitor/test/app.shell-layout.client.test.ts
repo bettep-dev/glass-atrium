@@ -9,7 +9,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
+import { IDLE_QUEUE_NAV, IDLE_READ_LIMIT, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import {
   collectText,
   createStatefulReact,
@@ -22,6 +22,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_SRC = resolve(__dirname, "../public/src/app.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
+const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
 
 interface FakeElement {
   tag: string;
@@ -59,10 +60,12 @@ const readyOnceAnswered = (stores: Record<string, { status: string }>) =>
     ? { status: "loading" }
     : { status: "ready", downNames: [], failCount1h: 0 };
 
-async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC" }: {
+async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC", readLimit = IDLE_READ_LIMIT }: {
+  /** the window's names behind the shipped read limit; at rest it never passes */
+  readLimit?: Record<keyof typeof IDLE_READ_LIMIT, unknown>;
   /** the zone the page starts in: what the shell document brought, UTC when it brought none */
   shellZone?: string;
-  fetch?: (url: string) => Promise<unknown>;
+  fetch?: (url: string, init?: RequestInit) => Promise<unknown>;
   createRoot?: () => { render: (node: unknown) => void };
   screens?: ScreenFactory;
   foldHarness?: (stores: Record<string, { status: string; error?: string | null }>) => unknown;
@@ -76,7 +79,7 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
   const location = { hash: "#dashboard" };
   const screen = (label: string) => () => react.createElement("h1", null, label);
   // the shipped ui.jsx atoms, sharing the shell's hook slots; the stubs below override the few the shell test pins
-  const ui = (await loadScreenModule(UI_SRC, { React: react, setInterval: () => 0, clearInterval: () => undefined })).UI as Record<string, unknown>;
+  const ui = (await loadScreenModule(UI_SRC, { React: react, setInterval: () => 0, clearInterval: () => undefined, ...readLimit })).UI as Record<string, unknown>;
 
   const mod = await loadScreenModule(APP_SRC, {
     React: react,
@@ -105,7 +108,7 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
     },
     ScreenDashboard: function ScreenDashboard() { return react.createElement("time", null, displayTimezone); },
     ScreenCost: screen("Cost & usage"),
-    QueueNav: IDLE_QUEUE_NAV,
+    ...QUEUE_PAGE_NAMES,
     TweaksPanel,
     ...screens?.(react, ui),
   });
@@ -360,6 +363,93 @@ test("a page Retry also re-reads the harness, so a recovered harness reaches the
 
   assert.equal(harnessFetch.state.kpiReads - readsBefore, 1, "the Retry starts one harness read");
   assert.deepEqual(findNavBadges(render()), [], "the recovered harness clears the nav badge");
+});
+
+describe("a shell read that never answers", () => {
+  type PageRead = () => Promise<unknown>;
+  const rows = [
+    { name: "the shell's own poll", prop: "onRetryHarness" },
+    { name: "the count read each check of the Queue page waits for", prop: "onReadQueueCount" },
+  ] as const;
+  for (const row of rows) {
+    test(`${row.name} ends at the page's read limit with its requests, and the next one asks again`, async () => {
+      // the shipped limit, on timers this test runs
+      const timers = new Map<number, () => void>();
+      const readLimit = {
+        AbortController,
+        setTimeout: (run: () => void) => timers.set(timers.size + 1, run).size,
+        clearTimeout: (timer: number) => { timers.delete(timer); },
+      };
+      const counts: Array<AbortSignal | null | undefined> = [];
+      let page: Partial<Record<(typeof rows)[number]["prop"], PageRead>> = {};
+      const { render } = await mountShell({
+        fetch: (url, init) => {
+          if (url === "/api/queue/count") counts.push(init?.signal);
+          return new Promise(() => undefined);
+        },
+        readLimit,
+        screens: () => ({ ScreenDashboard: (props: typeof page) => { page = props; return null; } }),
+      });
+      render();
+      let isEnded = false;
+      void page[row.prop]!().then(() => { isEnded = true; });
+      const asked = [...counts];
+
+      for (const run of [...timers.values()]) run();
+      await new Promise((settle) => setImmediate(settle));
+      void page[row.prop]!();
+
+      const isEachRequestEnded = asked.every((signal) => signal?.aborted === true);
+      assert.deepEqual({ isEnded, isEachRequestEnded, asksAgain: counts.length - asked.length }, { isEnded: true, isEachRequestEnded: true, asksAgain: 1 });
+    });
+  }
+});
+
+describe("the queue count read twice beside each other", () => {
+  type Settle = (count: number | null) => Promise<void>;
+  // the count reads in the order they were asked for, each answered when the test says so (null → refused); the harness sources answer at once
+  async function mountCount() {
+    const asked: Settle[] = [];
+    let page: { onReadQueueCount?: () => Promise<unknown> } = {};
+    let shown: unknown;
+    const { createReadOrder } = await loadScreenModule(QUEUE_SRC, { UI: {} });
+    const { render } = await mountShell({
+      fetch: (url) => (url === "/api/queue/count" ? new Promise((answer) => {
+        asked.push(async (count) => {
+          answer({ ok: count !== null, status: count === null ? 503 : 200, json: async () => count });
+          await new Promise((settle) => setImmediate(settle));
+        });
+      }) : Promise.resolve({ ok: true, json: async () => ({}) })),
+      screens: () => ({
+        createReadOrder,
+        QueueNav: { ...IDLE_QUEUE_NAV, getQueueNavBadge: (state: { data: unknown }) => { shown = state.data; return {}; } },
+        ScreenDashboard: (props: typeof page) => { page = props; return null; },
+      }),
+    });
+    render();
+    void page.onReadQueueCount!();
+    // `shell` = the shell's own poll, asked for first · `check` = a check of the Queue page
+    const [shell, check] = asked as [Settle, Settle];
+    return { shell, check, getShown: () => { render(); return shown; } };
+  }
+
+  test("an earlier answer never takes the place of a later one, however late it comes", async () => {
+    const { shell, check, getShown } = await mountCount();
+
+    await check(7);
+    await shell(3);
+
+    assert.equal(getShown(), 7);
+  });
+
+  test("an earlier answer shows when the later read has brought none", async () => {
+    const { shell, check, getShown } = await mountCount();
+
+    await check(null);
+    await shell(3);
+
+    assert.equal(getShown(), 3);
+  });
 });
 
 describe("the Queue nav item", () => {

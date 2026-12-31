@@ -7,7 +7,7 @@ import {
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
   formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatKstTimeOnDay, formatRelativeTime, getDayBefore,
-  getErrorCopy, getProseBlocks, getRegionView, isSessionRefusal,
+  getErrorCopy, getLimitedAnswer, getProseBlocks, getRegionView, isSessionRefusal,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 import { WaitingLine, useWaitingLine } from "./queue-line.js";
@@ -26,6 +26,8 @@ const LIST_Q = { LIMIT: 100, MAX: 200, SOURCE: "the queue" };
 const EMPTY_LIST_Q = Object.freeze({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
 // the page's own re-read (spec §4.4): 15 s after the last read settles, 60 s once three in a row have failed
 const POLL_Q = { MS: 15_000, SLOW_MS: 60_000, SLOW_AFTER: 3 };
+// events this close are one return to the page
+const RETURN_GAP_MS_Q = 1_000;
 // the change stream (server: queue/change-stream.ts): it says that something changed, the page reads what
 // GAP_MS = rest between two reads that changes caused · OPEN_MS = wait for an answer · SILENT_MS = two heartbeats missed
 // STEADY_MS = a stream this long is renewed at once · WAIT_MAX = most good reads of the page before a failed one is asked for again
@@ -278,24 +280,48 @@ function getCountBadgesQ(countState) {
 /**
  * One owner request; never rejects on an HTTP status.
  * A 2xx whose body breaks off reads as no answer (status 0) → a cut send is never taken for a sent one.
+ * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
 async function sendOwnerRequestQ(path, body) {
 	const init = body === undefined
 		? { headers: { Accept: "application/json" } }
 		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+	const ask = async (signal) => getAnswerQ(await fetch(`${OWNER_API_Q}${path}`, { ...init, signal }));
 	try {
-		const response = await fetch(`${OWNER_API_Q}${path}`, init);
-		const isOk = isOkAnswerQ(response);
-		const data = await response.json().catch((error) => {
-			if (isOk) throw error;
-			return null;
-		});
-		return { status: response.status, data, error: null };
+		return await (body === undefined ? getLimitedAnswer(ask) : ask());
 	} catch (error) {
 		return { status: 0, data: null, error };
 	}
 }
+
+async function getAnswerQ(response) {
+	const isOk = isOkAnswerQ(response);
+	const data = await response.json().catch((error) => {
+		if (isOk) throw error;
+		return null;
+	});
+	return { status: response.status, data, error: null };
+}
+
+/**
+ * The order of reads of one thing that may be asked for beside each other: a read is left out once a later one has landed, never for a later
+ * one still on its way, which may hear nothing.
+ * Counted, not timed → a clock set back shuts no later answer out.
+ * @returns the call that starts a read `{ isPassed, hasLanded, putLanded }`: whether a later one has landed · whether any one has · says that this one has
+ */
+function createReadOrder() {
+	let asked = 0;
+	let landed = 0;
+	return () => {
+		asked += 1;
+		const own = asked;
+		return { isPassed: () => own < landed, hasLanded: () => landed > 0, putLanded: () => { landed = own; } };
+	};
+}
+
+// a read that stands in no order → it joins what is held
+const LONE_READ_Q = Object.freeze({ isPassed: () => false, hasLanded: () => true, putLanded: () => undefined });
 
 // a read of items, it and each item stamped with when it was asked for → an act taken after that is not in it (getItemBusyQ)
 async function getStampedItemsQ(path) {
@@ -940,19 +966,26 @@ function setStoredQ(storage, key, value) {
 	}
 }
 
-// one list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands
+/**
+ * One list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands.
+ * @returns the read; `isReturn` → it waits for none asked before it, which may never answer, and those land as long as none asked later has
+ */
 function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
-	const flight = useRefQ(null);
-	return useCallbackQ(() => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current })), [setList]);
+	const latestFlight = useRefQ({ current: null });
+	const [startRead] = useStateQ(createReadOrder);
+	return useCallbackQ((isReturn = false) => {
+		if (isReturn) latestFlight.current = { current: null };
+		return getQueuedReadQ(latestFlight.current, () => getListQ({ setList, getList: () => latestList.current, read: startRead() }));
+	}, [setList, startRead]);
 }
 
 /** The page's own tick (getPageReadQ) at each change and on its cadence · what the header line words: the checks failed in a row, the stream open or not. */
 function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
+		(isReturn) => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isReturn }),
 		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
 	const isStreamOpen = useAutoReadQ(tick, setFailedChecks);
@@ -964,11 +997,13 @@ function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatu
  * record, whose foot button has no other read to keep it current. Each lands as it answers → a slow one holds the open list back by nothing.
  * An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
+ * @param isReturn - the owner came back to the page → its list read waits for no earlier one (useListReadQ); the waiting line joins a read
+ * under way and is read at once only after that one has ended
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
+async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isReturn = false }) {
 	line.read();
-	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
+	const [read] = await Promise.all([readList(isReturn), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
 }
@@ -987,16 +1022,16 @@ function getNotReceivedNoteQ(turned) {
 }
 
 /**
- * Re-runs `tick` at each change and on the page's cadence while the page is mounted. A hidden tab holds no stream and keeps its timer at the
- * browser's own throttle; a tab shown again asks for its stream and ticks at once when its last read is older than the step.
- * @param tick - resolves true when the list read landed
+ * Re-runs `tick` at each change, on the page's cadence and at each return to the page while the page is mounted. A hidden tab holds no stream and
+ * keeps its timer at the browser's own throttle; a page come back to asks for its stream and ticks at once, however short the absence.
+ * @param tick - resolves true when the list read landed; its argument is true for a return's tick
  * @returns true while the page hears of changes
  */
 function useAutoReadQ(tick, onSettle) {
 	const [isStreamOpen, setStreamOpen] = useStateQ(false);
 	const latestTick = useRefQ(tick);
 	latestTick.current = tick;
-	useEffectQ(() => startAutoReadQ({ tick: () => latestTick.current(), onSettle, onOpen: setStreamOpen }), []);
+	useEffectQ(() => startAutoReadQ({ tick: (isReturn) => latestTick.current(isReturn), onSettle, onOpen: setStreamOpen }), []);
 	return isStreamOpen;
 }
 
@@ -1009,32 +1044,50 @@ function startAutoReadQ({ tick, onSettle, onOpen }) {
 	const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen });
 	const putShown = () => {
 		const isShown = document.visibilityState === "visible";
-		if (isShown) clock.runIfStale();
+		if (isShown) clock.putReturn();
 		stream.setShown(isShown);
 	};
 	putShown();
-	document.addEventListener("visibilitychange", putShown);
+	const stopWatch = watchPageShownQ(putShown);
 	return () => {
 		clock.stop();
 		stream.setShown(false);
-		document.removeEventListener("visibilitychange", putShown);
+		stopWatch();
 	};
+}
+
+// calls `onTurn` each time the page may have been left or come back to · @returns the call that ends it
+function watchPageShownQ(onTurn) {
+	// the pageshow that ends a load is no return: the mount's own reads are under way
+	const putTurn = (event) => { if (event.persisted !== false) onTurn(); };
+	// a page behind another window stays visible → its focus · one the browser had put aside whole → pageshow
+	const turns = [[document, "visibilitychange"], [window, "focus"], [window, "pageshow"]];
+	for (const [target, name] of turns) target.addEventListener(name, putTurn);
+	return () => { for (const [target, name] of turns) target.removeEventListener(name, putTurn); };
 }
 
 /**
  * A timer chain → each tick schedules the next once it settles, and never two run at once. A change calls the next tick forward:
  * at once, or once GAP_MS has passed since the last tick a change caused; changes meanwhile share it, one during a tick gets a tick after it.
+ * A return to the page alone waits for no tick under way, which may hang on a read: its own tick takes that one's place.
  * @param onSettle - told the failures in a row after each tick
  */
 function createReadClockQ(tick, onSettle) {
-	const clock = { tick, onSettle, timer: null, settledAt: Date.now(), fails: 0, isBusy: false, isLive: true, change: { isDue: false, settledAt: -Infinity } };
+	// returnedAt starts at the mount, whose own reads are under way
+	const clock = { tick, onSettle, timer: null, run: null, fails: 0, returnedAt: Date.now(), isLive: true, change: { isDue: false, settledAt: -Infinity } };
 	putNextTickQ(clock);
 	return {
-		runIfStale: () => { if (isReadStaleQ(clock.settledAt, Date.now())) runTickQ(clock); },
+		putReturn: () => {
+			const sinceLast = Date.now() - clock.returnedAt;
+			// below zero → the machine's clock was set back since the last one: a return of its own
+			if (sinceLast >= 0 && sinceLast < RETURN_GAP_MS_Q) return;
+			clock.returnedAt = Date.now();
+			putTickQ(clock, true);
+		},
 		putChange: () => {
 			if (clock.change.isDue) return;
 			clock.change.isDue = true;
-			if (!clock.isBusy) putNextTickQ(clock);
+			if (clock.run === null) putNextTickQ(clock);
 		},
 		stop: () => {
 			clock.isLive = false;
@@ -1047,34 +1100,35 @@ function putNextTickQ(clock) {
 	if (!clock.isLive) return;
 	clearTimeout(clock.timer);
 	const { isDue, settledAt } = clock.change;
-	const delay = isDue ? Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now()) : getPollDelayQ(clock.fails);
-	clock.timer = setTimeout(() => runTickQ(clock), delay);
+	// never longer than the rest itself → a machine's clock set back holds no check up until it has caught up
+	const delay = isDue ? Math.min(STREAM_Q.GAP_MS, Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now())) : getPollDelayQ(clock.fails);
+	clock.timer = setTimeout(() => putTickQ(clock, false), delay);
 }
 
-async function runTickQ(clock) {
-	if (clock.isBusy) return;
+async function putTickQ(clock, isReturn) {
 	clearTimeout(clock.timer);
-	const { isDue: isChangeDue } = clock.change;
-	clock.isBusy = true;
+	const run = { isChangeDue: clock.change.isDue };
+	clock.run = run;
 	clock.change.isDue = false;
 	let isGood = false;
 	// a throw → a failed read for the backoff, the chain kept; the error still reaches the browser as an unhandled rejection
 	try {
-		isGood = await clock.tick();
+		isGood = await clock.tick(isReturn);
 	} finally {
-		Object.assign(clock, { isBusy: false, settledAt: Date.now(), fails: isGood ? 0 : clock.fails + 1 });
-		if (isChangeDue) clock.change.settledAt = clock.settledAt;
-		clock.onSettle?.(clock.fails);
-		putNextTickQ(clock);
+		// another tick took this one's place → that one's end alone counts
+		if (clock.run === run) putTickEndQ(clock, run, isGood);
 	}
+}
+
+function putTickEndQ(clock, { isChangeDue }, isGood) {
+	Object.assign(clock, { run: null, fails: isGood ? 0 : clock.fails + 1 });
+	if (isChangeDue) clock.change.settledAt = Date.now();
+	clock.onSettle?.(clock.fails);
+	putNextTickQ(clock);
 }
 
 function getPollDelayQ(fails) {
 	return fails >= POLL_Q.SLOW_AFTER ? POLL_Q.SLOW_MS : POLL_Q.MS;
-}
-
-function isReadStaleQ(settledAt, now) {
-	return now - settledAt > POLL_Q.MS;
 }
 
 /**
@@ -1336,8 +1390,13 @@ function useSessionsStateQ(profile, onDropped) {
 	latestIds.current = selectedIds;
 	useEffectQ(() => { setHashStateQ({ to: selectedIds.join(",") }); }, [selectedIds]);
 	const [isEndedShown, setEndedShown] = useStateQ(false);
-	const latestRequest = useRefQ(null);
-	const read = useCallbackQ(() => getSessionsQ({ profile, latestRequest, setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }), [profile, onDropped]);
+	const latestProfile = useRefQ(profile);
+	latestProfile.current = profile;
+	const [startRead] = useStateQ(createReadOrder);
+	const read = useCallbackQ(
+		() => getSessionsQ({ profile, isLeft: () => latestProfile.current !== profile, read: startRead(), setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }),
+		[profile, startRead, onDropped],
+	);
 	const toggle = useCallbackQ((id) => setSelectedIds((ids) => putToggledIdQ(ids, id)), []);
 	const clear = useCallbackQ(() => setSelectedIds([]), []);
 	return { region, read, selectedIds, setSelectedIds, toggle, clear, isEndedShown, setEndedShown };
@@ -1350,22 +1409,29 @@ function getTicksFromHashQ() {
 
 /**
  * A read drops the ticks on rows it no longer lists or that turned unselectable; a listed one that stopped taking orders is said.
- * @param latestRequest - ref holding the newest read: an older one's answer, for an account left since, touches neither the list nor the ticks
+ * @param isLeft - true once the page shows another account → the answer touches neither the list nor the ticks
+ * @param read - its place among the reads of the sessions (createReadOrder) → passed, it touches neither of them either
  */
-async function getSessionsQ({ profile, latestRequest = { current: null }, setRegion, getIds, setSelectedIds, onDropped }) {
+async function getSessionsQ({ profile, isLeft = () => false, read = LONE_READ_Q, setRegion, getIds, setSelectedIds, onDropped }) {
 	const request = {};
-	latestRequest.current = request;
 	setRegion((state) => putRegionRequest(state, profile, request));
 	const query = profile ? `?${new URLSearchParams({ profile })}` : "";
 	const answer = await sendOwnerRequestQ(`/sessions${query}`);
-	if (latestRequest.current !== request) return;
+	if (isLeft() || read.isPassed()) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.sessions)) {
+		read.putLanded();
 		const dropped = getDroppedNoteQ(getIds(), answer.data.sessions);
 		if (dropped !== null) onDropped(dropped);
 		setSelectedIds((ids) => getKeptSelectionQ(ids, answer.data.sessions));
-		return setRegion((state) => putRegionData(state, request, answer.data));
+		return setRegion((state) => putSessionsQ(state, { profile, request, data: answer.data }));
 	}
 	setRegion((state) => putRegionFailure(state, request, answer.status === 0 ? answer.error : new Error(getAnswerDetailQ(answer))));
+}
+
+// the region lands the newest request alone (putRegionData) → an earlier one's answer is set beside it, and the newest stays awaited
+function putSessionsQ(state, { profile, request, data }) {
+	if (state.pendingRequest === request) return putRegionData(state, request, data);
+	return { ...state, status: "ready", data, error: null, key: profile };
 }
 
 function getKeptSelectionQ(ids, sessions) {
@@ -1580,43 +1646,50 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
 	const [held, setHeld] = useStateQ(EMPTY_THREAD_Q);
 	const ticks = selectedIds.join(",");
 	const key = `${ticks}|${profile}`;
-	const latest = useRefQ(key);
-	latest.current = key;
+	const latest = useRefQ({ key: null });
+	// each stay in a scope has its own order of reads → a read for ticks since changed lands nothing, not even once they are back
+	if (latest.current.key !== key) latest.current = { key, startRead: createReadOrder() };
+	const stay = latest.current;
 	// a status is true only for the scope it was read for → another scope reads as loading from its first render
 	const thread = held.key === key ? held : { ...held, status: "loading" };
-	const setThread = (update) => { if (latest.current === key) setHeld((prev) => ({ ...update(prev), key })); };
+	const setThread = (update) => { if (latest.current === stay) setHeld((prev) => ({ ...update(prev), key })); };
 	const latestThread = useRefQ(thread);
 	latestThread.current = thread;
 	const scope = { ids: ticks ? ticks.split(",") : [], kind, profile, setThread };
-	const read = useCallbackQ(() => getThreadQ({ ...scope, before: null }), [key]);
+	const read = useCallbackQ(() => getThreadQ({ ...scope, before: null, read: stay.startRead() }), [key]);
 	useEffectQ(() => { read(); }, [read]);
 	const showEarlier = useCallbackQ(() => getThreadQ({ ...scope, before: thread.nextCursor }), [key, thread.nextCursor]);
-	const reread = useCallbackQ(() => getThreadQ({ ...scope, before: null, limit: getReadLimitQ(getFoldedRowsQ(latestThread.current.items).length, ORDERS_Q.PAGE, ORDERS_Q.MAX), isQuiet: true }), [key]);
+	const reread = useCallbackQ(() => getThreadQ({ ...scope, before: null, read: stay.startRead(), limit: getReadLimitQ(getFoldedRowsQ(latestThread.current.items).length, ORDERS_Q.PAGE, ORDERS_Q.MAX), isQuiet: true }), [key]);
 	return { thread, read, showEarlier, reread };
 }
 
 /**
  * One page of the history read (getReadThreadQ says how it joins the thread).
- * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no loaded order leaves
+ * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no order loaded in this scope leaves
+ * @param read - its place among the reads of the newest page (createReadOrder) → passed, it is left out; an earlier page stands in no order, since it only adds rows
  */
-async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "" }) {
+async function getThreadQ({ ids, before, setThread, read = LONE_READ_Q, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "" }) {
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "loading" }));
 	const answer = await getStampedItemsQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
+	if (read.isPassed()) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
-		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
+		// nothing landed in this scope yet → the thread still holds another scope's rows, which a merge would keep
+		const isMerged = isQuiet && read.hasLanded();
+		read.putLanded();
+		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isMerged), error: null }));
 	}
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "error", error: getReadFailureQ(answer) }));
 }
 
-// an earlier page joins the thread, the page's own re-read merges into it, any other first page replaces it · the relay
+// an earlier page joins the thread, a merged re-read of the page's own keeps what lies past it, any other first page replaces it · the relay
 // thread's refusals (its page's time span) join, merge or replace the same way, and the newest cut page's hole is kept (getRefusalCutAtQ)
 // ponytail: a re-read sets no cut of its own — the span below its cut was listed by the pages that loaded it; upgrade = refusals by their own cursor
-function getReadThreadQ(prev, page, before, isQuiet) {
+function getReadThreadQ(prev, page, before, isMerged) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
 		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: putNextPageQ(refusals, prev.refusals ?? [], getRefusalIdQ), refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
-	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
+	if (isMerged) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
 }
 
@@ -1684,14 +1757,17 @@ function useFilterQ() {
  * One read of the list, merged by item id into the list as it stands when the answer lands (getMergedDataQ).
  * A failure with rows loaded keeps them and their read time; with none loaded it is the list's error state.
  * @param getList - the list now; absent → nothing loaded
+ * @param read - its place among the list's reads (createReadOrder) → passed, its answer or its failure is left out
  * @returns `{ isGood, arrived, turned }` — `arrived` the items this read tracks as arrivals, in server order; `turned` as getMergedDataQ
  */
-async function getListQ({ setList, getList = () => EMPTY_LIST_Q }) {
+async function getListQ({ setList, getList = () => EMPTY_LIST_Q, read = LONE_READ_Q }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
 	const answers = await getListAnswersQ(getList().data);
+	if (read.isPassed()) return { isGood: false, arrived: [], turned: [] };
 	const prev = getList();
 	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
 	if (failed === undefined) {
+		read.putLanded();
 		const { data, arrived, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
 		const kept = (prev.newIds ?? []).filter((id) => data.items.some((item) => item.id === id));
 		setList({ status: "ready", data, error: null, readAt: new Date().toISOString(), newIds: [...kept, ...arrived.map((item) => item.id)] });
@@ -3310,8 +3386,8 @@ function FileTextQ({ id, name }) {
 	const [shown, setShown] = useStateQ(null);
 	useEffectQ(() => {
 		let isLive = true;
-		fetch(`${getImageUrlQ(id)}?download=1`)
-			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
+		getLimitedAnswer((signal) => fetch(`${getImageUrlQ(id)}?download=1`, { signal })
+			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status))))))
 			.then((text) => isLive && setShown(getShownTextQ(text)))
 			.catch(() => isLive && setShown({ error: FILES_Q.TEXT_UNREADABLE }));
 		return () => {
@@ -5383,3 +5459,5 @@ export { ScreenQueue };
 // shell reads the nav slot
 const QueueNav = { getQueueNavBadge, getQueueTitle };
 export { QueueNav };
+// the shell's count reads and the page's checks land in one order
+export { createReadOrder };

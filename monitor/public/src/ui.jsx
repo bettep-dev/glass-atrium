@@ -2764,6 +2764,33 @@ function readRemoteSession() {
   return remoteSession === null ? Promise.resolve(null) : remoteSession.read();
 }
 
+// a read with no whole answer by then has failed
+const READ_LIMIT_MS = 20_000;
+
+/**
+ * A read's answer, its body included, within the one read limit (READ_LIMIT_MS); past it the request is ended.
+ * Never for a send: one cut off may have arrived and would be sent twice.
+ * The limit holds beside the signal: what the window's fetch does around a request (installOwnerFetch) hears no signal.
+ * @param ask - makes the request with the signal it gets, and reads the answer
+ * @returns what `ask` resolves with; rejects as it does, and at the limit as a request that no server answered
+ */
+async function getLimitedAnswer(ask) {
+  const request = new AbortController();
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      // a browser's own words for no answer → the shared failure copy words it as one (getErrorCopy)
+      reject(new TypeError("Failed to fetch"));
+      request.abort();
+    }, READ_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([ask(request.signal), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // loopback page (the Mac's own) — an owner route answers this when the page's session is absent or from an earlier monitor start
 const OWNER_PAGE = {
   SHELL_URL: "/",
@@ -2773,14 +2800,14 @@ const OWNER_PAGE = {
 /**
  * Loopback page only: wraps the window's fetch so a same-origin request refused for its page session is sent once more
  * after one shell re-read, which sets the session again → a tab left open across a monitor restart keeps working, no screen handles it.
- * Re-reads in flight are joined; a failed re-read hands the first answer back.
+ * Re-reads in flight are joined; a failed re-read, one unanswered at the read limit too, hands the first answer back → the next refused request starts another.
  */
 function installOwnerFetch(win = window) {
   if (isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
   let renewal = null;
   const renewSession = () => {
-    renewal ??= browserFetch(OWNER_PAGE.SHELL_URL, { cache: "no-store" })
+    renewal ??= getLimitedAnswer((signal) => browserFetch(OWNER_PAGE.SHELL_URL, { cache: "no-store", signal }))
       .then((res) => res.ok)
       .catch(() => false)
       .finally(() => {
@@ -3735,7 +3762,7 @@ window.UI = {
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
-  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal,
+  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal, getLimitedAnswer,
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
@@ -3765,7 +3792,7 @@ export {
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
-  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal,
+  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch, isSessionRefusal, getLimitedAnswer,
   getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,

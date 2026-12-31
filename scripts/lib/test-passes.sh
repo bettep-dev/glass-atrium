@@ -20,6 +20,7 @@
 readonly _GA_PASSES_DAYS=7
 readonly _GA_PASSES_LIMIT=5000
 readonly _GA_PASSES_RECORD_LIMIT=8192
+readonly _GA_PASSES_DIGEST='^([0-9a-f]{40}|[0-9a-f]{64})$'
 
 _GA_PASSES_LIB_DIR="$(cd -- "${BASH_SOURCE[0]%/*}" && pwd -P)"
 readonly _GA_PASSES_LIB_DIR
@@ -36,13 +37,14 @@ passes_get_dir() {
 
 # Prints the digest that names a run. $2 holds the versions of runner, interpreter and system; the variables are those
 # the test names, the files are named from the top of the repository, always in the same order. A value goes into the
-# digest and nowhere else.
+# digest and nowhere else. The writer is in it too: a pass of a runner of CI, known by its variable CI, and one of a
+# local run are never taken for each other.
 # Status 1 = no digest: an argument is missing or a file cannot be read · 2 = a variable is secret-named, or the judge
 # of names did not answer. Either way the run cannot be reused.
 passes_get_digest() (
   set -o pipefail
   (($# > 4)) && [[ -n "$1" && -n "$2" && -n "$3" ]] || exit 1
-  _passes_facts=("$1" "$2" "$3") _passes_names=()
+  _passes_facts=("$1" "$2" "$3" "${CI:+runner}") _passes_names=()
   shift 3
   while (($# > 0)) && [[ "$1" != -- ]]; do
     _passes_names+=("$1")
@@ -60,7 +62,8 @@ passes_get_digest() (
   printf '%s\0' "${_passes_facts[@]}" -- "${modes}" "${contents}" "$@" | git hash-object --stdin
 )
 
-# Adds of each variable $1... its name, whether it is set and its value to _passes_facts. Status as passes_get_digest.
+# Adds of each variable $1... its name, whether it is set and its value to _passes_facts, one that is not exported as not
+# set: a test gets exported ones alone. Status as passes_get_digest.
 # Whatever is set before the values are read has a prefix: it would stand in for the test's variable of that name.
 _passes_add_variables() {
   for _passes_name in "$@"; do
@@ -68,8 +71,13 @@ _passes_add_variables() {
     [[ "${_passes_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
   done
   _passes_are_public "$@" || return 2
+  _passes_exported=$'\n'"$(compgen -e)"$'\n'
   for _passes_name in "$@"; do
-    _passes_facts+=("${_passes_name}" "${!_passes_name+set}" "${!_passes_name-}")
+    if [[ "${_passes_exported}" == *$'\n'"${_passes_name}"$'\n'* ]]; then
+      _passes_facts+=("${_passes_name}" "${!_passes_name+set}" "${!_passes_name-}")
+    else
+      _passes_facts+=("${_passes_name}" "" "")
+    fi
   done
 }
 
@@ -124,7 +132,7 @@ passes_delete() (
   exit 1
 )
 
-_passes_is_digest() { [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
+_passes_is_digest() { [[ "$1" =~ ${_GA_PASSES_DIGEST} ]]; }
 
 _passes_is_usable() { [[ -d "$1" && ! -L "$1" && -O "$1" && -r "$1" && -w "$1" && -x "$1" ]]; }
 
@@ -153,9 +161,9 @@ _passes_clear() {
     if _passes_is_digest "${name}" || [[ "${name}" == .draft.* ]]; then _passes_delete_file "${file}"; fi
   done <<<"${files}"
   files="$(ls -tr -- "$1")" || return 1
+  files="$(grep -E "${_GA_PASSES_DIGEST}" <<<"${files}")" || return 1
   surplus=$(($(wc -l <<<"${files}") - _GA_PASSES_LIMIT))
   while ((surplus > 0)) && IFS= read -r name; do
-    _passes_is_digest "${name}" || continue
     _passes_delete_file "$1/${name}"
     surplus=$((surplus - 1))
   done <<<"${files}"
