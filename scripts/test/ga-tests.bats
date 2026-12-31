@@ -500,18 +500,20 @@ run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt'
   ran test/tool.bats
 }
 
-@test "in the step before main, known by GA_WIDE_TESTS, and with the reuse off a kept pass is not asked for" {
+@test "in the step before main, known by GA_WIDE_TESTS, and with any word for the reuse but on a kept pass is not asked for" {
   local word
   set_run_form
   run_form 0
-  for word in 'GA_WIDE_TESTS=before main' GA_WIDE_TESTS= GA_TESTS_REUSE=off; do
+  for word in 'GA_WIDE_TESTS=before main' GA_WIDE_TESTS= GA_TESTS_REUSE={off,OFF,0,no,onn,' on'}; do
     (export "${word?}" && run_form 0 && ran test/tool.bats) || {
       echo "${word}"
       return 1
     }
   done
-  run_form 0
-  ran
+  for word in '' on; do
+    GA_TESTS_REUSE="${word}" run_form 0
+    ran
+  done
 }
 
 @test "a failure that cannot take an earlier pass away says so, and a store that cannot be used keeps none" {

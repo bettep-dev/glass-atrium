@@ -41,8 +41,8 @@ Usage, inside a repository: ga-tests.sh [<base> [<head>]] or ga-tests.sh run [<b
 
 Lists the tests that belong to a change and prints the call that runs them. Without "run" it runs nothing. With "run" it
 runs them, except a test that passed before on the same content. GA_TESTS_REUSE=off in front of the command runs all of
-them. Without a base it reads the working tree, with one the branch since that base. The branch ends with what is not
-committed yet; with a head it ends there, and only commits are read.
+them, as any value but "on" does. Without a base it reads the working tree, with one the branch since that base. The
+branch ends with what is not committed yet; with a head it ends there, and only commits are read.
 
 These tests belong to a changed shell or Python file, the nearest first:
   the file itself, where it is a test, and the tests of the same name
@@ -660,7 +660,7 @@ load_pass() {
     ((_ga_state != 3)) || _ga_reason="${NO_STORE}"
   fi
   REASONS[_ga_nth]="${_ga_reason}"
-  [[ -n "${DIGESTS[_ga_nth]}" && "${GA_TESTS_REUSE:-}" != off && -z "${GA_WIDE_TESTS+set}" ]] && is_reused_here || return 0
+  [[ -n "${DIGESTS[_ga_nth]}" && "${GA_TESTS_REUSE:-on}" == on && -z "${GA_WIDE_TESTS+set}" ]] && is_reused_here || return 0
   FOUND[_ga_nth]="$(use_store passes_find "${DIGESTS[_ga_nth]}")" || return 0
   FOUND[_ga_nth]="${FOUND[_ga_nth]% *}"
 }
