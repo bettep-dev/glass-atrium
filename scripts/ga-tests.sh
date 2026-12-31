@@ -202,6 +202,9 @@ relate() {
   awk -v old="${OLD}" -v new="${NEW}" -v endings="${ENDINGS}" -v exported="${exported}" '
     function get_name(path) { sub(/.*\//, "", path); return path }
     function get_folder(path) { return substr(path, 1, length(path) - length(get_name(path))) }
+    # the list under a key, empty where there is none: the gawk of Ubuntu 24.04 can crash when an entry that is not there
+    # is handed to a function
+    function get_list(lists, key) { return key in lists ? lists[key] : "" }
     function has_ending(path) { return path ~ ending }
     function is_code(path) { return has_ending(path) || path in script }
     function is_test(path) { return path ~ /\.bats"?$/ || path ~ /(^"?|\/)test_[^\/]*\.py"?$/ || path ~ /_test\.py"?$/ }
@@ -419,7 +422,7 @@ relate() {
         if (way == "other" ? path in is_listed : path in known) join(way, from, path "\n")
         return
       }
-      list = way == "other" ? by_other[get_name(token)] : by_name[get_name(token)]
+      list = way == "other" ? get_list(by_other, get_name(token)) : get_list(by_name, get_name(token))
       # a word without a dot or a slash tells no folder: it can mean each file of its name
       meant = token !~ /[.\/]/ ? list : get_meant(from, list, token, way == "import" ? split(token, path_parts, "/") : 1)
       # a module that is not found is mostly one of the language
@@ -462,13 +465,13 @@ relate() {
     function walk(start,    i, paths, count) {
       split("", fewest)
       queued = is_covered = 0
-      count = split(users["stem", start], paths, "\n")
+      count = split(get_list(users, "stem" SUBSEP start), paths, "\n")
       for (i = 1; i < count; i++) take(paths[i], 0)
       reach(start, 0, 0)
       for (i = 1; i <= queued; i++) {
-        reach_all(users["import", queue[i]], queue_names[i], queue_far[i] + 1)
+        reach_all(get_list(users, "import" SUBSEP queue[i]), queue_names[i], queue_far[i] + 1)
         if (queue_names[i] < 2 && (i == 1 || !is_test(queue[i])))
-          reach_all(users["name", queue[i]], queue_names[i] + 1, queue_far[i] + 1)
+          reach_all(get_list(users, "name" SUBSEP queue[i]), queue_names[i] + 1, queue_far[i] + 1)
       }
     }
 
@@ -496,7 +499,7 @@ relate() {
     # true when a word of the file can lead to files of the repository that it does not name
     function leads_on(path,    count, i, words) {
       if (path in searches || path in names_folder) return 1
-      count = split(open_names[path], words, "\n")
+      count = split(get_list(open_names, path), words, "\n")
       for (i = 1; i < count; i++) if (is_met(words[i])) return 1
       return 0
     }
@@ -516,7 +519,7 @@ relate() {
       own[count = 1] = test
       is_own[test]
       for (i = 1; i <= count; i++) {
-        total = split(used["name", own[i]] used["import", own[i]], paths, "\n")
+        total = split(get_list(used, "name" SUBSEP own[i]) get_list(used, "import" SUBSEP own[i]), paths, "\n")
         for (nth = 1; nth < total; nth++) {
           if (!is_helper(paths[nth]) || paths[nth] in is_own) continue
           is_own[paths[nth]]
@@ -547,12 +550,12 @@ relate() {
       queued = 0
       ties = ""
       tie(test, 0, 1)
-      tie_all(used["stem", test], 0, "never")
+      tie_all(get_list(used, "stem" SUBSEP test), 0, "never")
       for (i = 1; i <= queued; i++) {
-        tie_all(used["import", queue[i]], queue_names[i], "always")
+        tie_all(get_list(used, "import" SUBSEP queue[i]), queue_names[i], "always")
         if (queue_names[i] > 1) continue
-        tie_all(used["name", queue[i]], queue_names[i] + 1, "no test")
-        tie_all(used["other", queue[i]], queue_names[i] + 1, "never")
+        tie_all(get_list(used, "name" SUBSEP queue[i]), queue_names[i] + 1, "no test")
+        tie_all(get_list(used, "other" SUBSEP queue[i]), queue_names[i] + 1, "never")
       }
     }
 
@@ -614,7 +617,7 @@ relate() {
       for (i = 1; i <= kept_count; i++) join_token(ways[i], reader[i], tokens[i])
       for (i = 1; i <= file_count; i++) {
         if (!is_test(files[i]) || files[i] in gone) continue
-        join("stem", files[i], get_meant(files[i], by_stem[get_stem(files[i])], "", 0))
+        join("stem", files[i], get_meant(files[i], get_list(by_stem, get_stem(files[i])), "", 0))
         join_place(files[i])
       }
       for (i = 1; i <= change_count; i++) {
