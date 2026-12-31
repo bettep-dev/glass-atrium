@@ -80,12 +80,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   try again; an agent that only reads still starts, and a missing reading refuses
   nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
   turns this off.
-- An agent that starts a test suite or a build directly is told the
-  `scripts/ga-wait.sh run heavy` call to use, and refused on a machine that
-  refuses a new agent that builds; a command that runs through that call always
-  passes, and a missing reading refuses nothing. `heavy_commands` of
-  `[load_limit]` lists the commands that count, and `GA_MACHINE_GATE_OFF=1` turns
-  this off too.
+- An agent that starts a test suite or a build directly is refused on any machine
+  and told the `scripts/ga-wait.sh run heavy` call to use instead, so that every
+  heavy run holds a slot and is counted; a command that runs through that call
+  passes. `heavy_commands` of `[load_limit]` lists the commands that count, and
+  `GA_MACHINE_GATE_OFF=1` turns this off too.
 - A shell or Python test run of an agent that takes a whole suite, a folder or a
   pattern of tests, or more than 20 test files, is not started in a repository
   with a `.ga-tests` file where the command's text shows it; in any other
