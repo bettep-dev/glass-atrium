@@ -1037,6 +1037,11 @@ print("\n".join(seen))
   compare_real PostToolUse '{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Read","cwd":"/","tool_input":{"file_path":"/etc/hosts"},"tool_response":{"file":{"content":"127.0.0.1 localhost"}}}' none
 }
 
+@test "real hooks: a browser tool's call that names the monitor's page is denied with the same reason either way" {
+  export ATRIUM_MONITOR_PORT=4823
+  compare_real PreToolUse '{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"mcp__browser__navigate","cwd":"/","tool_input":{"url":"http://localhost:4823/"}}' deny
+}
+
 @test "real hooks: every bound PreToolUse and PostToolUse hook is run by at least one comparison above" {
   # the tool each compare_real row sends, read from this file (plain and backslash-quoted payloads)
   local event tool missed="" base tools
