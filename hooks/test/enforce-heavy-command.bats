@@ -346,6 +346,7 @@ answers_width() {
     "more files than the cap, over two calls@@bats $(suites 20); python3 -m pytest tests/test_a.py" \
     'a filter alone@@pytest -k price' 'a folder behind options@@python3 -m pytest -q -n 4 tests/' \
     'modules it looks for itself@@python3 -m unittest discover -s tests' 'no module@@python -m unittest' \
+    'one name to look for in a folder@@python3 -m unittest discover -s tests -p test_a.py' \
     'an interpreter with its version@@.venv/bin/python3.12 -m pytest' \
     'inside a heavy slot@@scripts/ga-wait.sh run heavy -- bats test' 'behind a change of folder@@cd test && bats .' \
     'in the text of a shell@@bash -c "cd tests && pytest"' 'behind a narrow one@@bats test/a.bats && bats test' \
@@ -366,6 +367,7 @@ answers_width() {
     'a module by name@@python3 -m unittest tests.test_a' 'a file below a variable@@bats "${ROOT}/test/a.bats"' \
     'a file from a variable@@for f in test/*.bats; do bats "$f"; done' 'files from the input@@git diff --name-only | xargs bats' \
     'a file from the input, at its place@@ls test | xargs -I{} bats {}' 'only a count@@bats --count test' \
+    'a file from the input, below a variable@@ls test | xargs -I{} bats "${ROOT}/test/{}"' \
     'only a list@@pytest --collect-only' 'a script of the project@@bash scripts/run-bats-parallel.sh' \
     'no test@@npm run build' 'a test only named@@git commit -m "bats test"'; do
     answers_width "${row%%@@*}" "${SHOP}" "${row#*@@}" passed || return 1
@@ -374,7 +376,7 @@ answers_width() {
 }
 
 @test "the project of a test run is the repository its tests stand in" {
-  local linked="${BATS_TEST_TMPDIR}/shop-linked"
+  local row name folder command answer linked="${BATS_TEST_TMPDIR}/shop-linked"
   set_projects
   mkdir -p "${linked}/test" "${BATS_TEST_TMPDIR}/loose/test"
   printf 'gitdir: %s/.git/worktrees/shop-linked\n' "${SHOP}" >"${linked}/.git"
@@ -391,6 +393,21 @@ answers_width() {
   answers_width "a folder from a variable" "${SHOP}" 'cd "${ELSEWHERE}" && bats test' advised || return 1
   answers_width "a folder from a command" "${SHOP}" 'bats "$(pwd)/"' advised || return 1
   answers_width "no repository" "${BATS_TEST_TMPDIR}/loose" "bats test" advised || return 1
+  for row in "env, out of it|${SHOP}|env -u CI -C ../blog CI=1 bats test|advised" \
+    "env, into it|${BLOG}|env --chdir=../shop bash -c 'bats test'|refused" \
+    "env, to a folder from a variable|${SHOP}|env -C \"\${ELSEWHERE}\" bats test|advised" \
+    "sudo, out of it|${SHOP}|sudo -u build -D ../blog bats test|advised" \
+    "the builtin itself, out of it|${SHOP}|builtin cd ../blog && bats test|advised" \
+    "the builtin itself, into it|${BLOG}|command -p cd ../shop && bats test|refused" \
+    "unittest, out of it|${SHOP}|python3 -m unittest discover -s ../blog/tests|advised" \
+    "unittest, out of it, without the option|${SHOP}|python3 -m unittest discover ../blog/tests|advised" \
+    "unittest, into it|${BLOG}|python3 -m unittest discover -v --start-directory=../shop/tests|refused" \
+    "unittest, a folder from a variable|${SHOP}|python3 -m unittest discover -s \"\${ELSEWHERE}\"|advised" \
+    "a folder below a variable|${SHOP}|bats \"\${ELSEWHERE}/test\"|advised" \
+    "a folder below a command|${SHOP}|pytest -q \"\$(pwd)/tests/unit\"|advised"; do
+    IFS='|' read -r name folder command answer <<<"${row}"
+    answers_width "${name}" "${folder}" "${command}" "${answer}" || return 1
+  done
   answers "a call that names no folder" "$(bash_call "bats ${SHOP}/test")" silent
 }
 
@@ -451,6 +468,7 @@ answers_width() {
     "shop|GA_WIDE_TESTS= bats test|verdict=refused kind=shell width=whole word=empty project=shop" \
     'shop|bats "$secret_price"|verdict=passed kind=shell width=unknown word=none project=shop' \
     "shop|npm test|verdict=advised kind=node width=whole word=none project=shop" \
+    "shop|env -C ../blog bats test|verdict=advised kind=shell width=whole word=none project=blog" \
     'shop|cd "$secret_price" && bats test|verdict=advised kind=shell width=whole word=none project=-'; do
     run "${GUARD}" <<<"$(call_in "${BATS_TEST_TMPDIR}/${row%%|*}" "$(cut -d'|' -f2 <<<"${row}")")"
     wanted+="${row##*|}"$'\n'

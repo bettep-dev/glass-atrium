@@ -9,8 +9,9 @@ Wide is a call that names no test file, a folder or a pattern, with a filter or 
 those of all calls taken together. A call with WIDE_WORD and a reason in front of it is let through at any width.
 A wide run is refused where its tests stand in a repository with SETTING_FILE and are of a kind that scripts/ga-tests.sh
 lists; elsewhere it is advised against.
-A heuristic over the text alone, read with process_listing.py. Without a verdict: tests inside a script, a file named by
-a variable or by the input of xargs. Advised against at most: tests in a folder that a variable or a substitution names.
+A heuristic over the text alone, read with process_listing.py. Without a verdict: tests inside a script, and a word that
+ends in a variable, in a substitution or in the input of xargs. Advised against at most: tests in a folder that a
+variable or a substitution leads to; below one, a last name without an ending counts as a folder's.
 """
 
 import itertools
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from heavy_command import get_call_length, get_commands, get_entries  # noqa: E402
 from process_listing import (  # noqa: E402
     MARK,
+    PREFIXES,
     WORD,
     Prefix,
     Scanner,
@@ -36,9 +38,14 @@ from process_listing import (  # noqa: E402
 
 SETTING_FILE = ".ga-tests"
 WIDE_WORD = "GA_WIDE_TESTS="
-# the verb with which unittest looks for its modules itself
+# the verb with which unittest looks for its modules itself, and the options that name the folder it looks in
 DISCOVER = "discover"
+START_OPTIONS = ("-s", "--start-directory")
+# the starters that can change the folder of what they start, with the options that name it
+FOLDER_OPTIONS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 BRACE_LIST = re.compile(r"\{.*(,|\.\.).*\}")
+# a last name that the text gives whole, without an ending
+FOLDER_NAME = re.compile(r"/[\w-]+$")
 # the list of test calls names the interpreter without a version
 PYTHON = re.compile(r"^python[\d.]+$")
 
@@ -123,6 +130,8 @@ class FolderScanner(Scanner):
     def set_folder(self, command):
         self.folders[id(command)] = self.folder
         words = get_call_words(command.words)
+        while words and words[0].text in ("builtin", "command"):
+            words = get_child(words[0].text, words[1:], ()).words
         program = get_program(words[0]) if words else ""
         if program in ("cd", "pushd"):
             self.folder = get_changed_folder(words[1:], self.folder)
@@ -135,6 +144,19 @@ def get_changed_folder(words, folder):
     if len(texts) > 1 or texts == ["-"]:
         return ""
     return get_path(texts[0] if texts else "~", folder)
+
+
+def get_started_folder(program, words, child, folder):
+    """The folder of what a starter starts, given the words behind the starter's name."""
+    if program not in FOLDER_OPTIONS:
+        return folder
+    options, _ = split_words(words[: len(words) - len(child.words)], PREFIXES[program])
+    return get_option_folder(options, FOLDER_OPTIONS[program], folder)
+
+
+def get_option_folder(options, names, folder):
+    """The folder that one of the named options gives, else the folder of the call."""
+    return get_path(next((options[name] for name in names if name in options), ""), folder)
 
 
 def get_path(text, folder):
@@ -166,6 +188,7 @@ def get_command_calls(words, bodies, entries, place):
         if length:
             return get_run(RUNNERS.get(entry[-1], NODE), words[length:], place)
     child = get_child(program, operands, bodies)
+    place = place._replace(folder=get_started_folder(program, operands, child, place.folder))
     # xargs adds words that only the run knows
     started = [*child.words, Word(MARK, "x")] if program == "xargs" else child.words
     calls = get_command_calls(started, bodies, entries, place)
@@ -187,39 +210,63 @@ def get_word_state(words, outer):
 def get_run(runner, words, place):
     """The call as a list of one; empty for one that runs no test."""
     options, operands = split_words(words, runner.options)
-    if options & runner.idle:
+    if not runner.idle.isdisjoint(options):
         return []
+    if operands and operands[0].text == DISCOVER:
+        # wide with one file's name as its pattern too: it names a folder to look in
+        folders, files = [get_discover_folder(options, operands[1:], place.folder)], []
+    else:
+        folders, files = get_named_paths(runner, operands, place.folder)
+    return [Call(runner, place.word, place.folder, folders, files)]
+
+
+def get_discover_folder(options, operands, folder):
+    if operands:
+        return get_path(operands[0].text, folder)
+    return get_option_folder(options, START_OPTIONS, folder)
+
+
+def get_named_paths(runner, operands, folder):
+    """The folders and the files that a call names, its own folder where it names no test; both empty where a word that
+    the text does not tell may name one."""
     folders, files, is_unknown = [], [], False
     for word in operands:
         text = word.text.split("::")[0]
-        path = get_path(text, place.folder)
-        if text == DISCOVER or is_pattern(text, word.kinds) or is_folder(text, path):
+        path = get_path(text, folder)
+        if is_pattern(text, word.kinds) or is_folder(text, path):
             folders.append(path)
         elif runner.file.search(text) or (os.path.isabs(path) and os.path.isfile(path)):
             files.append(path or text)
         elif word.has_expansion():
             is_unknown = True
+            folders += [""] if FOLDER_NAME.search(text) else []
     if not (folders or files or is_unknown):
-        folders = [place.folder]
-    return [Call(runner, place.word, place.folder, folders, files)]
+        folders = [folder]
+    return folders, files
 
 
 def split_words(words, prefix):
-    """The names of the options, and the words that are neither one nor the value of one."""
-    options, operands, rest = set(), [], iter(words)
+    """The options by name, each with the text of its value, and the words that are neither one nor the value of one."""
+    options, operands, rest = {}, [], iter(words)
     for word in rest:
-        text = word.text
-        if not text.startswith("-"):
+        if not word.text.startswith("-"):
             operands.append(word)
             continue
-        if text.startswith("--"):
-            options.add(text.partition("=")[0])
-        else:
-            letters = itertools.takewhile(lambda letter: letter not in prefix.letters, text[1:])
-            options.update("-" + letter for letter in letters)
-        if is_value_apart(text, prefix):
-            next(rest, None)
+        names, value = split_option(word.text, prefix)
+        if is_value_apart(word.text, prefix):
+            value = next(rest, Word()).text
+        options.update(dict.fromkeys(names, value))
     return options, operands
+
+
+def split_option(text, prefix):
+    """The names in an option word, letters in one word included, and the value written to the last of them."""
+    if text.startswith("--"):
+        name, _, value = text.partition("=")
+        return [name], value
+    flags = list(itertools.takewhile(lambda letter: letter not in prefix.letters, text[1:]))
+    end = len(flags) + 2
+    return ["-" + letter for letter in text[1:end]], text[end:]
 
 
 def is_pattern(text, kinds):
