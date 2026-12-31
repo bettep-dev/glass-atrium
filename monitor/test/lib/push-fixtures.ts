@@ -67,6 +67,8 @@ export function buildPushKeyDb({ stored = [], onDelete, onAudit }: PushKeyDbSetu
   let count = 0;
   const audits: AuditFields[] = [];
   const tx = {
+    // the lock every subscribe takes
+    $executeRaw: async () => 1,
     // deleting every subscription is the one raw query of a new key pair
     $queryRaw: async () => {
       count += 1;

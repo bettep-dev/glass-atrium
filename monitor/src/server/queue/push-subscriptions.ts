@@ -19,6 +19,8 @@ export const PUSH = {
    * SECURITY: fixed here → never read from a request, a config file or the environment. One list for both kinds would let an untried browser in.
    */
   HOST: { computer: "fcm.googleapis.com", device: "fcm.googleapis.com" },
+  /** How long a deletion of many rows may wait for a connection and then run: what one statement of the pool has, never the client's shorter defaults. */
+  DELETION_MS: { CONNECTION_WAIT: 5_000, TIMEOUT: 30_000 },
   /** The curve and the first byte of every public key a push message needs: the browser's, the monitor's and the one-time one. */
   POINT: { CURVE: "prime256v1", UNCOMPRESSED: 4 },
 } as const;
@@ -188,7 +190,10 @@ async function putDeviceBrowser(tx: PushDb, remoteDeviceId: bigint, browser: Rep
   return { outcome: "stored", id: stored.id };
 }
 
-/** One subscribe at a time → neither the limit nor an address is raced; a unique violation would print the address in the database's log. */
+/**
+ * One subscribe at a time → neither the limit nor an address is raced; a unique violation would print the address in the database's log.
+ * A deletion of many rows takes it too, before any row → it never holds one row and waits for another that a subscribe holds.
+ */
 async function lockStoring(tx: PushDb): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('monitor.queue_push_subscriptions.put', 0))`;
 }
@@ -286,7 +291,7 @@ export async function deleteBrowserSubscription(db: PushDb, address: string): Pr
 
 /** @returns how many went, the registered devices' among them; their registrations stay */
 export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
-  return runInStore(() => deleteEveryRow(db));
+  return runInStore(() => runDeletion(db, deleteEveryRow));
 }
 
 /**
@@ -304,8 +309,14 @@ export function deleteForNewKey(db: PushTransactions): Promise<PushCount> {
   );
 }
 
-async function deleteEveryRow(db: PushDb): Promise<PushCount> {
-  const deleted = await db.$queryRaw<Array<{ remoteDeviceId: bigint | null }>>`
+function runDeletion<R>(db: PushDb, work: (tx: PushDb) => Promise<R>): Promise<R> {
+  // built per call → the client writes the outer transaction's id into the object it is handed
+  return db.$transaction(work, { maxWait: PUSH.DELETION_MS.CONNECTION_WAIT, timeout: PUSH.DELETION_MS.TIMEOUT });
+}
+
+async function deleteEveryRow(tx: PushDb): Promise<PushCount> {
+  await lockStoring(tx);
+  const deleted = await tx.$queryRaw<Array<{ remoteDeviceId: bigint | null }>>`
     DELETE FROM "monitor"."queue_push_subscriptions" RETURNING "remote_device_id" AS "remoteDeviceId"`;
   return { all: deleted.length, device: deleted.filter((row) => row.remoteDeviceId !== null).length };
 }
@@ -317,7 +328,12 @@ export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: rea
 
 /** While remote access is off: every registered device's, whether or not it was removed; this computer's stay. */
 export async function deleteEveryDeviceSubscription(db: PushDb): Promise<void> {
-  await runInStore(() => db.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { not: null } } }));
+  await runInStore(() =>
+    runDeletion(db, async (tx) => {
+      await lockStoring(tx);
+      await tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { not: null } } });
+    }),
+  );
 }
 
 async function runInStore<R>(work: () => Promise<R>): Promise<R> {

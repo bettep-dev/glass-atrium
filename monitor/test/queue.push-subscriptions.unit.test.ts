@@ -7,12 +7,14 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 
 import type { PrismaClient } from "../src/generated/prisma/client.js";
+import { STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
 import {
   PUSH,
   deleteAllSubscriptions,
   deleteBrowserSubscription,
   deleteDeviceSubscriptions,
   deleteEveryDeviceSubscription,
+  deleteForNewKey,
   deleteSubscription,
   findSubscription,
   findSubscriptions,
@@ -23,6 +25,9 @@ import {
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
 import { APPLE_PUSH_HOST, COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
+
+/** db.ts → POOL_WARM_CONFIG.connectionTimeoutMillis */
+const CONNECTION_TIMEOUT_MS = 5_000;
 
 /** A client whose every call fails with `error` → a function that answers all the same never reached the database. */
 function buildFailingDb(error: Error): PrismaClient {
@@ -105,6 +110,55 @@ describe("a refused subscribe", () => {
         assert.deepEqual(await stored, { outcome: row.outcome });
       });
     }
+  }
+});
+
+describe("a deletion of many rows beside a subscribe", () => {
+  interface Seen {
+    /** the statements of each transaction in order: the text of a lock, `rows` for a read or a deletion */
+    readonly steps: string[];
+    readonly limits: { maxWait?: number; timeout?: number }[];
+  }
+
+  /** What `work` asks of a client; a statement outside a transaction fails the case. */
+  async function see(work: (db: PrismaClient) => Promise<unknown>): Promise<Seen> {
+    const seen: Seen = { steps: [], limits: [] };
+    const getRows = <T>(answer: T) => async (): Promise<T> => {
+      seen.steps.push("rows");
+      return answer;
+    };
+    const tx = {
+      $executeRaw: async (text: TemplateStringsArray) => seen.steps.push(text.join("?")),
+      $queryRaw: getRows([]),
+      queuePushSubscription: { deleteMany: getRows({ count: 0 }), count: async () => 0, create: async () => ({ id: 1n }) },
+      queueItem: { aggregate: async () => ({ _max: { id: null } }) },
+      auditLog: { create: async () => ({ id: 1n }) },
+    };
+    const db = {
+      $transaction: (run: (client: typeof tx) => Promise<unknown>, given: Seen["limits"][number] = {}) => {
+        seen.limits.push(given);
+        return run(tx);
+      },
+    };
+    // the store asks a client for nothing but these
+    await work(db as unknown as PrismaClient);
+    return seen;
+  }
+
+  const deletions = { deleteAllSubscriptions, deleteForNewKey, deleteEveryDeviceSubscription };
+  for (const [name, remove] of Object.entries(deletions)) {
+    test(`${name} takes a subscribe's own lock before it touches a row → the two never lock rows in opposite order`, async () => {
+      const [lock = ""] = (await see((db) => putSubscription(db, buildPushInput(1)))).steps;
+      assert.match(lock, /pg_advisory_xact_lock/);
+      assert.deepEqual((await see(remove)).steps, [lock, "rows"]);
+    });
+  }
+
+  for (const [name, remove] of Object.entries({ deleteAllSubscriptions, deleteEveryDeviceSubscription })) {
+    test(`${name} has at least as long for a connection and for its work as one statement of the pool has`, async () => {
+      const [{ maxWait = 0, timeout = 0 } = {}] = (await see(remove)).limits;
+      assert.ok(maxWait >= CONNECTION_TIMEOUT_MS && timeout >= STATEMENT_TIMEOUT_MS, `the deletion has ${maxWait} ms and ${timeout} ms`);
+    });
   }
 });
 

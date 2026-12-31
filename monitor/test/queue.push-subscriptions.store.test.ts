@@ -518,16 +518,21 @@ describe("removing a device on the monitor's own client", () => {
     };
   }
 
-  /** Until another connection waits for a lock on the devices. */
-  async function waitForWaiter(): Promise<void> {
+  const WAIT_FOR = {
+    deviceRow: Prisma.sql`wait_event <> 'advisory' AND query LIKE ${'%"remote_devices"%'}`,
+    /** the lock every subscribe takes */
+    storing: Prisma.sql`wait_event = 'advisory' AND query LIKE ${"%monitor.queue_push_subscriptions.put%"}`,
+  } as const;
+
+  /** Until another connection waits for that lock. */
+  async function waitForWaiter(lock: keyof typeof WAIT_FOR): Promise<void> {
     for (let turn = 0; turn < 200; turn += 1) {
       const waiting = await getPrisma().$queryRaw<unknown[]>`
-        SELECT 1 AS "one" FROM pg_stat_activity
-         WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event <> 'advisory' AND query LIKE ${'%"remote_devices"%'}`;
+        SELECT 1 AS "one" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND ${WAIT_FOR[lock]}`;
       if (waiting.length > 0) return;
       await delay(10);
     }
-    throw new Error("nothing waits for the device's row");
+    throw new Error(`nothing waits for the lock: ${lock}`);
   }
 
   for (const { name, remove, answer } of removals) {
@@ -552,7 +557,7 @@ describe("removing a device on the monitor's own client", () => {
       await runCommitted(async (deviceId) => {
         const removal = await openTransaction((tx) => remove(tx, deviceId));
         const turningOn = putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
-        await waitForWaiter();
+        await waitForWaiter("deviceRow");
         await removal.commit();
         assert.deepEqual([await turningOn, await readLeft(deviceId)], [{ outcome: "device_removed" }, { isRegistered: false, subscribed: [null] }]);
       });
@@ -562,9 +567,33 @@ describe("removing a device on the monitor's own client", () => {
       await runCommitted(async (deviceId) => {
         const turningOn = await openTransaction((tx) => putDeviceSubscription(tx, deviceId, buildPushInput(2)));
         const removal = remove(getPrisma(), deviceId);
-        await waitForWaiter();
+        await waitForWaiter("deviceRow");
         await turningOn.commit();
         assert.deepEqual([await removal, await readLeft(deviceId)], [answer(deviceId), { isRegistered: false, subscribed: [null] }]);
+      });
+    });
+  }
+
+  const deletions: readonly { name: string; remove: (db: Tx) => Promise<unknown>; left: (bigint | null)[] }[] = [
+    { name: "every device's subscription", remove: deleteEveryDeviceSubscription, left: [null] },
+    { name: "every subscription", remove: deleteAllSubscriptions, left: [] },
+  ];
+  for (const { name, remove, left } of deletions) {
+    test(`a deletion of ${name} waits, before it locks a row, for a turning on that moves another device's row, and takes that row too`, async () => {
+      await runCommitted(async (deviceId) => {
+        const otherId = await createDevice(getPrisma(), 3);
+        try {
+          await putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
+          await putDeviceSubscription(getPrisma(), otherId, buildPushInput(3));
+          const turningOn = await openTransaction((tx) => putDeviceSubscription(tx, deviceId, buildPushInput(3)));
+          const deletion = remove(getPrisma());
+          await waitForWaiter("storing");
+          await turningOn.commit();
+          await deletion;
+          assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: left });
+        } finally {
+          await getPrisma().remoteDevice.delete({ where: { id: otherId } });
+        }
       });
     });
   }
