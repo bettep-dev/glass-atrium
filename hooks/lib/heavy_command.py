@@ -5,8 +5,9 @@ Reads the command on stdin; its one argument is the list of heavy commands, sepa
 words it is called with. Exit 0 → it starts one. Exit 1 → it does not, or there is no verdict.
 A heuristic over the text alone, read with process_listing.py: a program from a variable, an alias, inside a script or a
 container, or behind a starter that get_child does not know passes here too.
-The hook asks only about a text that holds every word of an entry (enforce-heavy-command.sh → FIRST_LOOK_AWK): a word that
-this reading takes from anywhere but the text itself has to be let through there as well.
+The hook asks only about a text that holds every word of an entry, of this list or of the test calls
+(enforce-heavy-command.sh → FIRST_LOOK_AWK): a word that this reading takes from anywhere but the text itself has to be
+let through there as well.
 """
 
 import os
@@ -28,12 +29,17 @@ def get_entries(text):
 
 def is_text_heavy(text, entries, depth=0):
     """Whether a shell that runs the text starts a heavy command."""
-    scanner = Scanner(text, depth)
+    commands = get_commands(Scanner(text, depth))
+    return any(is_command_heavy(command.words, command.bodies, entries, depth) for command in commands)
+
+
+def get_commands(scanner):
+    """The simple commands of a scanner's text, up to a place that cannot be read."""
     try:
         scanner.read_list()
     except (ValueError, RecursionError):
         pass  # a shell runs the commands ahead of the place that it cannot read
-    return any(is_command_heavy(command.words, command.bodies, entries, depth) for command in scanner.commands)
+    return scanner.commands
 
 
 def is_command_heavy(words, bodies, entries, depth):
@@ -43,7 +49,7 @@ def is_command_heavy(words, bodies, entries, depth):
         return False
     program, operands = get_program(words[0]), words[1:]
     texts = [program, *(word.text for word in operands)]
-    if any(is_call_of(entry, texts) for entry in entries):
+    if any(get_call_length(entry, texts) for entry in entries):
         return True
     child = get_child(program, operands, bodies)
     # the heavy lock alone waits for room
@@ -54,24 +60,25 @@ def is_command_heavy(words, bodies, entries, depth):
     )
 
 
-def is_call_of(entry, texts):
-    """Whether a call begins with the words of an entry; options, each with one value at most, may stand between them."""
+def get_call_length(entry, texts):
+    """How many words of a call it takes to hold those of an entry, 0 where it does not begin with them; options, each with
+    one value at most, may stand between them."""
     if texts[-1] in ABOUT and "--" not in texts:
-        return False
+        return 0
     left, is_value = list(entry), False
-    for text in texts:
+    for length, text in enumerate(texts, 1):
         if text == left[0]:
             left.pop(0)
             if not left:
-                return True
+                return length
             is_value = False
         elif text.startswith("-"):
             is_value = True
         elif is_value:
             is_value = False
         else:
-            return False
-    return False
+            return 0
+    return 0
 
 
 def main():

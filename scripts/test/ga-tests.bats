@@ -205,6 +205,16 @@ put_odd_tests() {
   has_lines 'Left out'
 }
 
+@test "more tests of a kind than the limit come as calls of at most that many files" {
+  local n
+  for n in {10..50}; do put "t${n}.bats" 'true'; done
+  put test_a.py 'x = 1'
+  run_tests 0
+  has_lines 'Run these 42 test files:' t{10..50}.bats test_a.py
+  has_lines 'The calls, from the top of the repository, each as a command of its own:' \
+    "bats$(printf ' %s' t{10..29}.bats)" "bats$(printf ' %s' t{30..49}.bats)" 'bats t50.bats' 'python3 -m pytest test_a.py'
+}
+
 @test "a change without a test ends as an answer, and a kind of file that is not read is never called uncovered" {
   local none='No test found by name or by reference. Look for one yourself; if there is none, say so in one `concerns` item.'
   put app.ts 'x'

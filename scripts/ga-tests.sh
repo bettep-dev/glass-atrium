@@ -407,16 +407,26 @@ print_list() {
   echo
 }
 
-# Prints one call for the bats files among the given tests and one for the Python files.
+# Prints the calls for the given tests, of LIMIT files at most: those for the bats files, then those for the Python files.
+# hooks/enforce-heavy-command.sh refuses a command with more files than that, those of all its calls taken together.
 print_calls() {
-  local test bats="" python=""
+  local test nth bats_files=0 python_files=0 title="The call, from the top of the repository:"
+  local -a bats=() python=() calls
   for test in "$@"; do
     case "${test}" in
-      *.bats | *.bats\") bats+=" $(print_word "${test}")" ;;
-      *) python+=" $(print_word "${test}")" ;;
+      *.bats | *.bats\")
+        nth=$((bats_files++ / LIMIT))
+        bats[nth]="${bats[nth]:-bats} $(print_word "${test}")"
+        ;;
+      *)
+        nth=$((python_files++ / LIMIT))
+        python[nth]="${python[nth]:-python3 -m pytest} $(print_word "${test}")"
+        ;;
     esac
   done
-  print_list "The call, from the top of the repository:" ${bats:+"bats${bats}"} ${python:+"python3 -m pytest${python}"}
+  calls=(${bats[@]+"${bats[@]}"} ${python[@]+"${python[@]}"})
+  ((${#calls[@]} == 1)) || title="The calls, from the top of the repository, each as a command of its own:"
+  print_list "${title}" "${calls[@]}"
 }
 
 # Prints path $1 as one word of a shell; one that git put in quotes keeps its backslash forms.
