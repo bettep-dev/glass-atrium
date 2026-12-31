@@ -514,8 +514,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
   opt in to an older release, and its job row carries the reason.
 - The browser that draws an HTML export runs with its sandbox on. Where it cannot
-  start that way, the export fails and the monitor's health answer says so; Ubuntu
-  23.10 and later need one system setting first (README, "HTML export on Linux").
+  start that way, HTML documents do not download and the monitor's health answer
+  names the cause; recent Ubuntu releases need one system setting first (README,
+  "HTML export on Linux").
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
