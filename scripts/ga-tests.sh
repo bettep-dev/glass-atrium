@@ -120,13 +120,14 @@ relate() {
   awk -v old="${OLD}" -v new="${NEW}" '
     function get_name(path) { sub(/.*\//, "", path); return path }
     function get_folder(path) { return substr(path, 1, length(path) - length(get_name(path))) }
-    function is_code(path) { return path ~ /\.(sh|bash|bats|py)"?$/ || path in script }
+    function has_ending(path) { return path ~ /\.(sh|bash|bats|py)"?$/ }
+    function is_code(path) { return has_ending(path) || path in script }
     function is_test(path) { return path ~ /\.bats"?$/ || path ~ /(^"?|\/)test_[^\/]*\.py"?$/ || path ~ /_test\.py"?$/ }
 
     # what a test and the file it is named after have in common
     function get_stem(path) {
       path = get_name(path)
-      sub(/\.(sh|bash|bats|py)$/, "", path)
+      sub(/\.[a-z]+$/, "", path)
       gsub(/-/, "_", path)
       sub(/^(test)?_+/, "", path)
       sub(/_test$/, "", path)
@@ -159,14 +160,14 @@ relate() {
       if (line ~ /^[ \t]*#/) return
       if (statement != "" || line ~ /import/) read_imports(line)
       is_load = file ~ /\.(bats|bash)$/ && line ~ /(^|[ \t;{])load[ \t]/
-      if (!is_load && line !~ /\.(sh|bash|bats|py)|\//) return
+      if (!is_load && line !~ /\.[a-z]|\//) return
       count = split(line, words, /[][ \t"\047`$(){}<>|&;,=:*?!#%^+~\\]+/)
       for (i = 1; i <= count; i++) {
         token = words[i]
         sub(/\.+$/, "", token)
         name = get_name(token)
         if (is_load && name !~ /\.(sh|bash)$/) keep("name", token ".bash")
-        else if (name ~ /\.(sh|bash|bats|py)$/ || (token ~ /\// && name in script_name)) keep("name", token)
+        else if (has_ending(name) || (token ~ /\// && name in script_name)) keep("name", token)
       }
     }
 
@@ -175,7 +176,7 @@ relate() {
       sub(/[ \t]#.*/, "", line)
       count = split(line, parts, /[;"\047]/)
       for (i = 1; i <= count; i++) {
-        if (i > 1 && parts[i - 1] ~ /import_module\($/) keep_module(parts[i], "")
+        if (i > 1 && parts[i - 1] ~ /import_module\($/) keep_module(parts[i])
         if (statement == "" && parts[i] !~ /^[ \t]*(from[ \t]+[A-Za-z0-9_.]+[ \t]+import|import[ \t]+[A-Za-z_])/) continue
         statement = statement " " parts[i]
         if (statement ~ /\\$/ || (statement ~ /\(/ && statement !~ /\)/)) continue
@@ -184,30 +185,27 @@ relate() {
       }
     }
 
-    function keep_statement(text,    count, i, words) {
+    # a name taken from a module can be a module of its own
+    function keep_statement(text,    count, i, words, origin) {
       gsub(/[(),\\]/, " ", text)
       count = split(text, words, " ")
-      for (i = words[1] == "from" ? 4 : 2; i <= count; i++) {
-        if (words[i] == "as") i++
-        else if (words[1] == "from") keep_module(words[2], words[i])
-        else keep_module(words[i], "")
+      origin = words[1] == "from" ? words[2] : ""
+      for (i = origin == "" ? 2 : 4; i <= count; i++) {
+        if (words[i] == "as") { i++; continue }
+        if (origin != "") keep_module(origin)
+        keep_module(origin (origin ~ /[^.]$/ ? "." : "") words[i])
       }
     }
 
-    # the files of a module, of the name taken from it and of the packages around it; = marks a path from the top on
-    function keep_module(module, name,    path, rest) {
+    # the files of a module and of the packages around it; = marks a path from the top on
+    function keep_module(module,    path) {
       path = module
       sub(/^\.+/, "", path)
       gsub(/\./, "/", path)
       if (module ~ /^\./) path = "=" get_package(length(module) - length(path)) path
       sub(/\/$/, "", path)
       keep("import", path ".py")
-      if (name != "") {
-        keep("import", (path == "=" ? path : path "/") name ".py")
-        keep("import", (path == "=" ? path : path "/") name "/__init__.py")
-      }
-      for (rest = path; rest != "" && rest != "="; rest = substr(rest, 1, length(rest) - length(get_name(rest)) - 1))
-        keep("import", rest "/__init__.py")
+      for (; path != "" && path != "="; sub(/\/?[^\/]*$/, "", path)) keep("import", path "/__init__.py")
     }
 
     # the folder of the file, one further up for every dot after the first
@@ -334,9 +332,9 @@ relate() {
         join_place(files[i])
       }
       for (i = 1; i <= change_count; i++) {
-        if (is_code(changes[i])) walk(changes[i])
-        if (!is_code(changes[i])) print "unjudged\t0\t" changes[i]
-        else if (!is_covered) print "uncovered\t0\t" changes[i]
+        if (!is_code(changes[i])) { print "unjudged\t0\t" changes[i]; continue }
+        walk(changes[i])
+        if (!is_covered) print "uncovered\t0\t" changes[i]
       }
       for (test in nearest) print "test\t" nearest[test] "\t" test
     }
