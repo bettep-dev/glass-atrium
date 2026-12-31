@@ -1937,17 +1937,16 @@ describe("how the page hears of a change", () => {
   }
 
   describe("a read that never answers", () => {
-    // the shell's count read, which each check waits for, hangs from the start
-    const HungCount = () => React.createElement(ScreenQueue as React.FunctionComponent<{ onReadQueueCount: () => Promise<unknown> }>, { onReadQueueCount: neverAnswer });
     const reads = [
-      { name: "the list", isIt: (url: URL) => getPath(url) === "/items", isLimitedHere: true },
-      { name: "the sessions", isIt: (url: URL) => getPath(url) === "/sessions", isLimitedHere: true },
-      { name: "the Orders thread", isIt: (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind"), isLimitedHere: true },
-      { name: "the Done part", isIt: (url: URL) => url.searchParams.get("kind") === "item", isLimitedHere: true },
-      { name: "the relays", isIt: isRelayRead, isLimitedHere: true },
-      // its limit is the shell's own (app.shell-layout.client.test.ts)
-      { name: "the shell's count", isIt: () => false, Screen: HungCount, isLimitedHere: false },
+      { name: "the list", isIt: (url: URL) => getPath(url) === "/items" },
+      { name: "the sessions", isIt: (url: URL) => getPath(url) === "/sessions" },
+      { name: "the Orders thread", isIt: (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind") },
+      { name: "the Done part", isIt: (url: URL) => url.searchParams.get("kind") === "item" },
+      { name: "the relays", isIt: isRelayRead },
     ];
+    // the shell's count read, which each check waits for, hangs from the start; its limit is the shell's own (app.shell-layout.client.test.ts)
+    const HungCount = () => React.createElement(ScreenQueue as React.FunctionComponent<{ onReadQueueCount: () => Promise<unknown> }>, { onReadQueueCount: neverAnswer });
+    const shellCount = { name: "the shell's count", isIt: () => false, Screen: HungCount };
     // the check that runs now asks for `isIt` and hears nothing; every later read is answered again
     async function hangCheck({ isIt, Screen }: { isIt: (url: URL) => boolean; Screen?: () => React.ReactElement }): Promise<Array<AbortSignal | undefined>> {
       const hung: Array<AbortSignal | undefined> = [];
@@ -1963,17 +1962,17 @@ describe("how the page hears of a change", () => {
       return hung;
     }
 
-    for (const read of reads.filter(({ isLimitedHere }) => isLimitedHere)) {
+    for (const read of reads) {
       test(`for ${read.name} is ended, and a check brings a new item within a minute`, async () => {
         const hung = await hangCheck(read);
 
         await passTime(MINUTE_MS);
 
-        assert.deepEqual({ isShown: isListed(1), isEnded: hung.map((signal) => signal?.aborted === true) },{ isShown: true, isEnded: [true] });
+        assert.deepEqual({ isShown: isListed(1), isEnded: hung.map((signal) => signal?.aborted === true) }, { isShown: true, isEnded: [true] });
       });
     }
 
-    for (const read of reads) {
+    for (const read of [...reads, shellCount]) {
       test(`for ${read.name} holds nothing back on a return to the tab: it brings a new item at once`, async () => {
         await hangCheck(read);
         await setTab("hidden");
@@ -2010,7 +2009,6 @@ describe("how the page hears of a change", () => {
 
       assert.deepEqual({ isOldShown: isListed(1), isNewShown: isListed(2) }, { isOldShown: false, isNewShown: true });
     });
-
   });
 
   test("a send that is not answered is never cut off: ten minutes later it is still on its way, sent once", async () => {
@@ -2027,22 +2025,16 @@ describe("how the page hears of a change", () => {
 
   describe("a new item while the page is not in front", () => {
     // a page left alone long enough may run its timers once a minute → every timer due by then runs at that wake
-    async function passSlowTime(ms: number): Promise<void> {
-      const until = PageDate.now() + ms;
-      while (PageDate.now() < until) {
+    async function passSlowTime(minutes: number): Promise<void> {
+      for (let wake = 1; wake <= minutes; wake += 1) {
         page.now = new Date(PageDate.now() + MINUTE_MS).toISOString();
-        const due = [...page.timers].filter(([, timer]) => timer.at <= PageDate.now());
-        for (const [id, { run }] of due) {
-          page.timers.delete(id);
-          await React.act(async () => { void run(); });
-          await settle();
-        }
+        await passTime(0);
       }
     }
 
     const awake = [
       { name: "a hidden tab that is awake", leave: () => setTab("hidden"), pass: () => passTime(CHECK_MS + REST_MS) },
-      { name: "a minimised window whose timers run once a minute", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, pass: () => passSlowTime(2 * MINUTE_MS) },
+      { name: "a minimised window whose timers run once a minute", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, pass: () => passSlowTime(2) },
       { name: "a window behind another one", leave: () => tellWindow("blur"), pass: () => passTime(CHECK_MS + REST_MS) },
     ];
     for (const row of awake) {

@@ -17,5 +17,5 @@ export const IDLE_QUEUE_NAV = {
 /** screens/queue.js → getLimitedAnswer with no limit: a shell mounted for other matters leaves no timer behind. */
 export const getUnlimitedAnswer = <T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> => ask(new AbortController().signal);
 
-/** tweaks-panel.js →a panel that draws nothing, its sections and controls included. */
+/** tweaks-panel.js → a panel that draws nothing, its sections and controls included. */
 export const TweaksPanel = (): null => null;

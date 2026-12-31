@@ -284,10 +284,12 @@ function getCountBadgesQ(countState) {
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
 async function sendOwnerRequestQ(path, body) {
-	const url = `${OWNER_API_Q}${path}`;
+	const init = body === undefined
+		? { headers: { Accept: "application/json" } }
+		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+	const ask = async (signal) => getAnswerQ(await fetch(`${OWNER_API_Q}${path}`, { ...init, signal }));
 	try {
-		if (body === undefined) return await getLimitedAnswer(async (signal) => getAnswerQ(await fetch(url, { headers: { Accept: "application/json" }, signal })));
-		return await getAnswerQ(await fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+		return await (body === undefined ? getLimitedAnswer(ask) : ask());
 	} catch (error) {
 		return { status: 0, data: null, error };
 	}
@@ -975,15 +977,11 @@ function setStoredQ(storage, key, value) {
 function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
-	const flight = useRefQ(null);
-	const returns = useRefQ(0);
+	const latestFlight = useRefQ({ current: null });
 	return useCallbackQ((isReturn = false) => {
-		if (isReturn) {
-			flight.current = null;
-			returns.current += 1;
-		}
-		const asked = returns.current;
-		return getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, isDropped: () => returns.current !== asked }));
+		if (isReturn) latestFlight.current = { current: null };
+		const flight = latestFlight.current;
+		return getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, isDropped: () => latestFlight.current !== flight }));
 	}, [setList]);
 }
 
@@ -1047,12 +1045,12 @@ function startAutoReadQ({ tick, onSettle, onOpen }) {
 		if (fails === 0) stream.putRead();
 	});
 	const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen });
-	const isShown = () => document.visibilityState === "visible";
 	const putShown = () => {
-		if (isShown()) clock.putReturn();
-		stream.setShown(isShown());
+		const isShown = document.visibilityState === "visible";
+		if (isShown) clock.putReturn();
+		stream.setShown(isShown);
 	};
-	stream.setShown(isShown());
+	putShown();
 	// a page behind another window stays visible → its focus · one the browser had put aside whole → pageshow
 	const returns = [[document, "visibilitychange"], [window, "focus"], [window, "pageshow"]];
 	for (const [target, name] of returns) target.addEventListener(name, putShown);
