@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
+  and prints the call that runs them; it runs nothing itself. It names what it
+  left out, what no test covers and what it could not judge; `--help` says how it
+  finds them.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
