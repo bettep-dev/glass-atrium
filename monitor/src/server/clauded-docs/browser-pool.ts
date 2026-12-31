@@ -1,7 +1,7 @@
 // Single source of truth for the ONE shared chromium instance (HTML export).
 // Sharing avoids doubling the ~100MB resident cost + racing shutdown hooks
-// (zombie risk). No `--no-sandbox` — chromium's default sandbox is the primary
-// defense layer for any JS the rendered HTML runs.
+// (zombie risk). Chromium's sandbox is on — the primary defense layer for any JS
+// the rendered HTML runs.
 
 import type { Browser } from "playwright";
 import { chromium } from "playwright";
@@ -143,10 +143,11 @@ export function buildLaunchFailReason(error: unknown): string {
 
 async function launchBrowser(): Promise<Browser> {
   try {
-    // No --no-sandbox flag — keep chromium's default security boundary.
     const browser = await chromium.launch({
       timeout: BROWSER_LAUNCH_TIMEOUT_MS,
       headless: true,
+      // off unless asked for · a start that fails with it → launch error, no second try without it
+      chromiumSandbox: true,
     });
     // Browser disconnect (crash, OOM kill) → clear the cache so the next
     // acquireBrowser() relaunches instead of returning a dead handle.

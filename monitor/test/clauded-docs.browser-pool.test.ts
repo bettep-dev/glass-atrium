@@ -4,8 +4,11 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
+import { chromium } from "playwright";
+
 import {
   acquireBrowser,
+  BrowserPoolError,
   getBrowserLaunchHealth,
   probeBrowserLaunch,
   resetBrowserForTests,
@@ -18,6 +21,30 @@ after(async () => {
 test("acquireBrowser: returns a connected browser", async () => {
   const browser = await acquireBrowser();
   assert.ok(browser.isConnected(), "acquired browser is connected");
+});
+
+test("acquireBrowser: the browser runs with its sandbox on", async () => {
+  const browser = await acquireBrowser();
+  const session = await browser.newBrowserCDPSession();
+  const { commandLine } = await session.send("SystemInfo.getInfo");
+  await session.detach();
+  const switches = commandLine.match(/--[a-z][a-z-]*/g) ?? [];
+  assert.ok(switches.includes("--headless"), "the browser tells the switches it was started with");
+  assert.deepEqual(switches.filter((name) => name.includes("sandbox")), [], "no switch turns a sandbox off");
+});
+
+test("acquireBrowser: a browser that cannot start with its sandbox is a launch error, never started without it", async (t) => {
+  await resetBrowserForTests();
+  const launch = t.mock.method(chromium, "launch", async () => {
+    throw new Error("Chromium sandboxing failed!");
+  });
+  await assert.rejects(acquireBrowser(), BrowserPoolError);
+  assert.deepEqual(
+    launch.mock.calls.map((call) => call.arguments[0]?.chromiumSandbox),
+    [true],
+    "one start, with the sandbox",
+  );
+  assert.strictEqual(getBrowserLaunchHealth().status, "failed", "the health answer tells it");
 });
 
 test("acquireBrowser: reuses the same instance across calls (single shared chromium)", async () => {
