@@ -29,6 +29,29 @@ routing key, `label` the displayed (English UI) name.
 > Learning + self-improvement are consolidated into the single `improvement`
 > screen. The former alerts screen was removed along with the alert subsystem.
 
+### How a new Queue item reaches the owner
+
+- **Rule**: telling the owner must not depend on an open page. A page shows an
+  item only by reading the monitor, and a page that does not run reads nothing.
+- **Today** the open page is the only way, so each case stands as follows:
+
+| Case | A new item |
+|---|---|
+| The page is in front | shows at once by the change stream, else by the page's next check |
+| A hidden tab that is awake, or a window behind another one | shows by the page's next check; a hidden tab holds no change stream |
+| A minimised window | as a hidden tab while the computer is awake; the browser may run its checks once a minute |
+| A suspended page, such as a phone with its screen locked | nothing arrives; the page reads at once when it is shown again |
+| A closed tab | nothing arrives; the next page load shows it |
+
+- Only a web push can tell the owner in the last two cases, and the monitor
+  sends none.
+- **A check's read that gets no answer** ends as failed after 20 seconds, the read
+  of the machine's waiting line and the page's renewal of its session included,
+  and a later check reads again. A send has no such limit.
+- **Tests**: a change to how the page reads keeps one test for each case a page
+  can serve, never for the page in front alone
+  (`test/queue.page.client.test.ts` → `a new item while the page is not in front`).
+
 ## Tech Stack
 
 ### Backend
