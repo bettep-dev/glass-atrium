@@ -52,6 +52,7 @@ print_digest() (
     'the time limit|SECONDS_ALLOWED=61'
     'the value of a variable|GA_MODE=off'
     'an empty variable|GA_MODE=""'
+    'a variable that is not set|unset -v GA_MODE'
     'a runner of CI|export CI=true'
   )
   unset -v CI
