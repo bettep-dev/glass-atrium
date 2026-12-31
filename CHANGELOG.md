@@ -18,14 +18,20 @@ history; `git log <previous-tag>..<tag>` has the full list.
   next tool call and not only after its turn, as information that approves
   nothing and changes none of its tools or permissions.
 - `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
-  and prints the call that runs them; it runs nothing itself. It names what it
-  left out, what no test covers and what it could not judge; `--help` says how it
-  finds them.
+  and prints the call that runs them; without `run` it runs nothing itself. It
+  names what it left out, what no test covers and what it could not judge;
+  `--help` says how it finds them.
+- `scripts/ga-tests.sh run` runs these tests, 20 files at most, except those that
+  passed before on the same content, and says which it left out and since when
+  they pass. Passes are reused only in a project whose `.ga-tests` says at which
+  step its whole suite runs; `GA_TESTS_REUSE=off` in front of the command runs
+  every test.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
   of the install's data folder, the oldest cleared first. A failure takes the
-  pass away. No command uses it yet.
+  pass away. Passes of a CI runner that sets `CI` and of a local run are kept
+  apart.
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
   line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
@@ -509,6 +515,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   opt in to an older release, and its job row carries the reason.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
+- The monitor's Queue page goes on checking for new items when the monitor leaves
+  one of its checks unanswered: that check ends as failed after 20 seconds, as do
+  the read of the machine's waiting line, the reads behind the menu's counts and
+  the page's renewal of its session. Coming back to the page checks at once,
+  however short the absence.
 - A subagent that polls by reading, such as a repeated `tail` of a log or a
   `gh pr checks`, is not held by the no-progress brake; other identical calls in
   a row are. Only the agent's turn cap ends a read that is repeated without end.
@@ -838,8 +849,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
-- Remote access turned off on the Remote access page stays off when a later
-  turn-on is refused. Only a turn-on that was written opens it again.
+- Turning remote access off, on the Remote access page or from a registered
+  device, holds while the monitor runs until a later turn-on has worked. A
+  turn-on that is refused leaves it off. A turn-on that was saved but failed to
+  start can still take effect when the monitor next starts. The page's turn-off
+  answers as done only once nothing can open any more.
 - The monitor's log names a broken database connection (`EPIPE`) as an outage
   and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the

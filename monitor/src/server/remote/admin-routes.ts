@@ -136,9 +136,9 @@ export interface RemoteAccessActs {
   trust(confirm: string | null): Promise<AccessApplyResult>;
   /** persists the off only → the route revokes and closes */
   setOff(): Promise<AccessStepOutcome>;
-  /** the off: marks access off before its first await → no open starts after it, a pending one closes on landing; stays off until an on begun after it has written its step */
+  /** the off: marks access off before its first await → no open starts after it, a pending one closes on landing; stays off until an on begun after it has worked */
   close(): Promise<void>;
-  /** a remote listener of this process still listens, a closing one included */
+  /** a remote listener of this process still listens, a closing one included, or a start or an open that may bring one still runs */
   readonly isListening: boolean;
   /** the close or open a widening act, else the listener's own check, is waiting on; null when none */
   readonly pendingStage: ActStage | null;
@@ -394,7 +394,7 @@ async function putAccessOff(request: FastifyRequest, deps: RemoteAdminDeps): Pro
     failed.push("revoke");
   }
   if (!(await isStoppedWithin(deps))) {
-    request.log.error("remote access off: the listener still listens at the wait bound");
+    request.log.error("remote access off: a listener still listens or may still open at the wait bound");
     failed.push("close");
   }
   return { failed, revoked };

@@ -18,7 +18,7 @@ import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { REMOTE_DEVICE_PATH, registerRemoteDeviceRoutes } from "../src/server/remote/routes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import type { RemoteSettings } from "../src/server/remote/settings.js";
-import { type AccessState, type RemoteAccessInput, AccessFlag, buildDeviceActs, startRemoteAccess } from "../src/server/remote/start.js";
+import { type AccessState, type RemoteStartInput, AccessFlag, buildDeviceActs, startRemoteAccess } from "../src/server/remote/start.js";
 import { IDLE_REMOTE_PUSH } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -40,7 +40,7 @@ async function createDataDir(): Promise<string> {
 }
 
 /** The parts a start and a device's off share; `seen` holds what was known of remote access as each removal began. */
-function buildInput(isRemovalDown: boolean): { seen: AccessState[]; input: RemoteAccessInput } {
+function buildInput(isRemovalDown: boolean): { seen: AccessState[]; input: RemoteStartInput } {
   const flag = new AccessFlag();
   const seen: AccessState[] = [];
   const db = {
@@ -52,11 +52,13 @@ function buildInput(isRemovalDown: boolean): { seen: AccessState[]; input: Remot
   };
   // a removal opens a transaction and asks its client for nothing else
   const client = db as unknown as Prisma.TransactionClient;
-  return { seen, input: { flag, db: client, connections: new DeviceConnections(), codes: new RegistrationCodes(), log: pino({ level: "silent" }), push: IDLE_REMOTE_PUSH } };
+  const parts = { connections: new DeviceConnections(), codes: new RegistrationCodes(), log: pino({ level: "silent" }), push: IDLE_REMOTE_PUSH };
+  // no switch here → what a device's off tells it changes nothing: the flag is known off by the mark alone
+  return { seen, input: { flag, db: client, ...parts, onDeviceOff: () => undefined } };
 }
 
 /** The gate and a registered device's routes, as a start wires them to its own flag. */
-async function buildDeviceApp(input: RemoteAccessInput, closeListener: () => Promise<void> = async () => undefined): Promise<FastifyInstance> {
+async function buildDeviceApp(input: RemoteStartInput, closeListener: () => Promise<void> = async () => undefined): Promise<FastifyInstance> {
   const app = Fastify();
   await registerRemoteGate(app, {
     getHosts: () => new Set([HOST]),

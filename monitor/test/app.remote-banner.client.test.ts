@@ -12,7 +12,7 @@ import React from "react";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import { registerRemoteGate } from "../src/server/remote/gate.js";
 import { DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
-import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
+import { IDLE_READ_LIMIT, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import { collectText, createReactStub, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -150,7 +150,7 @@ describe("the mounted remote page", () => {
         } while (pending.size > 0);
       });
     const env = { React, document, Headers, URL, Request, setInterval: () => 0, clearInterval: () => undefined };
-    const pageUi = (await loadScreenModule(UI_SRC, env)).UI as Record<string, unknown>;
+    const pageUi = (await loadScreenModule(UI_SRC, { ...env, ...IDLE_READ_LIMIT })).UI as Record<string, unknown>;
     await React.act(async () => {
       await loadScreenModule(APP_SRC, {
         ...env,
@@ -158,7 +158,7 @@ describe("the mounted remote page", () => {
         ReactDOM: { createRoot: (container: unknown) => (root = ReactDOM.createRoot(container)) },
         UI: pageUi,
         HealthModel: { foldHarness: () => ({ status: "loading" }) },
-        QueueNav: IDLE_QUEUE_NAV,
+        ...QUEUE_PAGE_NAMES,
         TweaksPanel,
         ScreenDashboard: () => null,
         useTweaks: () => [{ density: "comfortable" }, () => undefined],
