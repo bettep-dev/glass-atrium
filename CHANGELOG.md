@@ -506,6 +506,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
   covers every raw source. `--limit` is still accepted without effect, and a
   value that is not a number no longer stops the job.
+- The gate that keeps agents off the monitor's page judges the addresses in a
+  tool call more strictly.
 
 ### Fixed
 
