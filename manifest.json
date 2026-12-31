@@ -2782,7 +2782,7 @@
     "scripts/derive-retired-seed.sh": "020b96ff0b635ef100daa9f3f6513aa550003850108eaa8a94f83f2f55f666c8",
     "scripts/fixtures/retired-seed.json": "503e3c79ef2d972a3b382df3fdffd861719621d7b86639cc88f3a864e16c1fa7",
     "scripts/ga-bundle.sh": "7c4b3cb015508b9a4be157f2c1a07b9f83114588537749ab98bb4ea3f81b559e",
-    "scripts/ga-tests.sh": "27d23bde144443eac4f760281adf6ffe88a00933dbc8df2d75518a4376742eed",
+    "scripts/ga-tests.sh": "c97f9bfca7d9584547e9625585cc51fda2f415c2ec22688b8fd2dcc8d4e8756e",
     "scripts/ga-trash-purge.sh": "5fa15c10c2298b1f464505a9fa2ee8ea566ec2ac1c7fccde264544fcc631276b",
     "scripts/ga-wait.sh": "7e801fe4b3e7bfb0665c42a0b634b9bb2843561edda9d70a0955fac60a39ce5a",
     "scripts/gate-audit.sh": "d18af6af7f6f6742dd9e58b0f36c3f07391980bb383b5fb841ff5a044e66dff6",
