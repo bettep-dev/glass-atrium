@@ -30,8 +30,10 @@ import {
   deleteDeviceSubscriptions,
   deleteEveryDeviceSubscription,
   deleteSubscription,
+  findDeviceSubscription,
   findSubscription,
   findSubscriptions,
+  getAddressDigest,
   getSubscriptionOverview,
   putDeviceSubscription,
   putSubscription,
@@ -392,6 +394,17 @@ describe("reading the subscriptions", () => {
         count: { all: 3, device: 1 },
         browsers: own.map((id, index) => ({ id, digest: createHash("sha256").update(buildPushAddress(index + 1)).digest("hex") })),
       });
+    });
+  });
+
+  test("a device's own read names its row alone, and none for a device without one", async () => {
+    await runRolledBack(async (tx) => {
+      await putOrFail(tx, 1);
+      const phone = await createDeviceRow(tx, 2);
+      await createDeviceRow(tx, 3);
+      const without = await createDevice(tx, 4);
+      assert.deepEqual(await findDeviceSubscription(tx, phone.deviceId), { id: phone.id, digest: getAddressDigest(buildPushAddress(2)) });
+      assert.equal(await findDeviceSubscription(tx, without), null);
     });
   });
 });

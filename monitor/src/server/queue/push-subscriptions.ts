@@ -70,10 +70,16 @@ export interface PushCount {
   readonly device: number;
 }
 
-/** How many browsers are subscribed, and this computer's own ones: `id` finds the sender's word on one and stays in the server, `digest` is for the page. */
+/** One stored browser for its own page: `id` finds the sender's word on it and stays in the server, `digest` is for the page. */
+export interface PushListing {
+  readonly id: bigint;
+  readonly digest: string;
+}
+
+/** How many browsers are subscribed, and this computer's own ones. */
 export interface PushOverview {
   readonly count: PushCount;
-  readonly browsers: readonly { readonly id: bigint; readonly digest: string }[];
+  readonly browsers: readonly PushListing[];
 }
 
 export class PushStoreError extends Error {
@@ -257,7 +263,20 @@ export async function getSubscriptionOverview(db: PushDb): Promise<PushOverview>
     db.queuePushSubscription.findMany({ orderBy: { id: "asc" }, select: { id: true, address: true, remoteDeviceId: true } }),
   );
   const own = rows.filter((row) => row.remoteDeviceId === null);
-  return { count: { all: rows.length, device: rows.length - own.length }, browsers: own.map(({ id, address }) => ({ id, digest: getAddressDigest(address) })) };
+  return { count: { all: rows.length, device: rows.length - own.length }, browsers: own.map(getListing) };
+}
+
+/**
+ * The subscription of one registered device, null when it has none; no other row is read.
+ * @param remoteDeviceId - from the caller's session, never from its request
+ */
+export async function findDeviceSubscription(db: PushDb, remoteDeviceId: bigint): Promise<PushListing | null> {
+  const row = await runInStore(() => db.queuePushSubscription.findUnique({ where: { remoteDeviceId }, select: { id: true, address: true } }));
+  return row === null ? null : getListing(row);
+}
+
+function getListing({ id, address }: Pick<PushTarget, "id" | "address">): PushListing {
+  return { id, digest: getAddressDigest(address) };
 }
 
 /** SHA-256 in lower-case hex → a page finds its own browser by hashing the address it holds. */

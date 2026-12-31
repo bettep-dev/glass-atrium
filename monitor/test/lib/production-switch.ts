@@ -19,6 +19,7 @@ import { RegistrationCodes } from "../../src/server/remote/registration-code.js"
 import { REMOTE_DEVICE_PATH, registerRemoteDeviceRoutes } from "../../src/server/remote/routes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../../src/server/remote/session.js";
 import type { RemoteAccessSwitch } from "../../src/server/remote/start.js";
+import { IDLE_REMOTE_PUSH } from "./push-fixtures.js";
 
 const START_URL = new URL("../../src/server/remote/start.ts", import.meta.url).href;
 const REPLACED = ["node:child_process", "node:fs/promises", "node:os", "../app.js", "./listener.js", "./network.js"];
@@ -131,6 +132,7 @@ export async function bootSwitch(input: { readonly isOn: boolean; readonly dataD
     log: pino({ level: "silent" }),
     db: store as unknown as Prisma.TransactionClient,
     dataDir: input.dataDir,
+    push: IDLE_REMOTE_PUSH,
   });
   await access.boot();
   return access;

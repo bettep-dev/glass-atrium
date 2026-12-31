@@ -11,6 +11,7 @@ import { RegistrationCodes } from "../../src/server/remote/registration-code.js"
 import { registerRemoteDeviceRoutes } from "../../src/server/remote/routes.js";
 import { REMOTE_PRE_AUTH_ROUTES } from "../../src/server/remote/route-classes.js";
 import { getPushRouteDeps, registerPushRoutes } from "../../src/server/routes/queue-push.js";
+import { IDLE_REMOTE_PUSH } from "./push-fixtures.js";
 
 /** Registers the live route set on `app`; an onRoute hook the caller adds first sees every one. The clauded-docs registrar probes the DB once. */
 export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
@@ -43,7 +44,13 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
   await registerRemoteDeviceRoutes(app, {
     preAuthRoutes: REMOTE_PRE_AUTH_ROUTES,
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], markOff: () => undefined, turnOff: () => undefined },
+    device: {
+      revoke: async () => false,
+      revokeAll: async () => [],
+      markOff: () => undefined,
+      turnOff: () => undefined,
+      push: { ...IDLE_REMOTE_PUSH, getRemoteState: () => "off" },
+    },
     connections: new DeviceConnections(),
     audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
   });

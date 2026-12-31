@@ -21,7 +21,7 @@ import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRemoteSettings } from "../src/server/remote/settings.js";
 import { type RemoteAccessInput, AccessFlag, putBootAccessState, readDeviceOff, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
 import { shareDeviceRows } from "./lib/device-rows-lock.js";
-import { subscribeDevices } from "./lib/push-fixtures.js";
+import { IDLE_REMOTE_PUSH, subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
 const MONITOR_PORT = 16145;
@@ -52,7 +52,7 @@ function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): P
 }
 
 function buildInput(tx: Prisma.TransactionClient): RemoteAccessInput {
-  return { flag: new AccessFlag(), connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx };
+  return { flag: new AccessFlag(), connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx, push: IDLE_REMOTE_PUSH };
 }
 
 async function addDevices(tx: Prisma.TransactionClient, labels: string[]): Promise<void> {

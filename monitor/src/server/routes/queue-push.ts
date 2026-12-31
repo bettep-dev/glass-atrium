@@ -12,6 +12,7 @@ import { type PushKeyState, createPushKey, getPushPublicKey } from "../queue/pus
 import type { PushSender, PushTrouble } from "../queue/push-sender.js";
 import {
   type PushCount,
+  type PushListing,
   type PushOverview,
   type PushStoring,
   type PushSubscriptionInput,
@@ -70,10 +71,15 @@ export interface PushRouteDeps {
 }
 
 /** @param keyDir - named by the caller, so no test makes a key in the real folder unasked */
+export function getPushKeyAccess(keyDir: string): PushRouteDeps["key"] {
+  return { get: () => getPushPublicKey(keyDir), create: () => createPushKey(getPrisma(), keyDir) };
+}
+
+/** @param keyDir - as getPushKeyAccess takes it */
 export function getPushRouteDeps(sender: PushRouteDeps["sender"], keyDir: string): PushRouteDeps {
   return {
     sender,
-    key: { get: () => getPushPublicKey(keyDir), create: () => createPushKey(getPrisma(), keyDir) },
+    key: getPushKeyAccess(keyDir),
     store: {
       getOverview: () => getSubscriptionOverview(getPrisma()),
       put: (input) => putSubscription(getPrisma(), input),
@@ -122,22 +128,35 @@ function registerSwitchRoutes(scope: FastifyInstance, deps: PushRouteDeps): void
   );
 }
 
+export type PushKeyView = { readonly state: "ready"; readonly publicKey: string } | { readonly state: "absent" | "refused" };
+
+export interface PushBrowserView {
+  readonly digest: string;
+  readonly trouble: PushTrouble | null;
+}
+
 interface PushState {
-  readonly key: { readonly state: "ready"; readonly publicKey: string } | { readonly state: "absent" | "refused" };
+  readonly key: PushKeyView;
   readonly count: PushCount;
   /** this computer's browsers → the page finds itself by the digest of the address it holds */
-  readonly browsers: readonly { readonly digest: string; readonly trouble: PushTrouble | null }[];
+  readonly browsers: readonly PushBrowserView[];
 }
 
 async function getState({ sender, store }: PushRouteDeps, getKey: PushRouteDeps["key"]["get"]): Promise<PushState> {
   // first → a key made now has deleted what the overview would count
   const held = await getKey();
   const { count, browsers } = await store.getOverview();
-  return {
-    key: held.state === "ready" ? { state: held.state, publicKey: held.key } : { state: held.state },
-    count,
-    browsers: browsers.map(({ id, digest }) => ({ digest, trouble: sender.getTrouble(id) })),
-  };
+  return { key: getKeyView(held), count, browsers: browsers.map((browser) => getBrowserView(sender, browser)) };
+}
+
+/** What a page learns of the key: the public one or that there is none to use, never why. */
+export function getKeyView(held: PushKeyState<string>): PushKeyView {
+  return held.state === "ready" ? { state: held.state, publicKey: held.key } : { state: held.state };
+}
+
+/** What a page learns of its own browser, never its row number. */
+export function getBrowserView(sender: Pick<PushSender, "getTrouble">, { id, digest }: PushListing): PushBrowserView {
+  return { digest, trouble: sender.getTrouble(id) };
 }
 
 /** What a switch did, as its audit row names it. */

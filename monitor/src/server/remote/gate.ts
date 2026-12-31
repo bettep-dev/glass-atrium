@@ -257,6 +257,19 @@ export function getAdmittedDevice(request: FastifyRequest): DeviceSummary | null
   return ADMITTED.get(request)?.device ?? null;
 }
 
+/** For a route behind the gate, which admits every request its handler sees → a missing device is a wiring fault, never a client state. */
+export function getAdmittedDeviceOrThrow(request: FastifyRequest): DeviceSummary {
+  const device = getAdmittedDevice(request);
+  if (device === null) throw new Error(`remote route reached without an admitted device: ${request.routeOptions.url ?? ""}`);
+  return device;
+}
+
+/** onRequest hook of a read of the device's own state: a read passes the gate without a CSRF value, so fetch metadata, when sent, must name the page itself. */
+export async function refuseOtherOrigin(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
+  const site = request.headers["sec-fetch-site"];
+  return site === undefined || site === "same-origin" ? undefined : refuse(reply, 403, "not_page_origin");
+}
+
 /** `remote:<device id | ->@<source address>` → fits audit_log.actor (64) for an IPv4 source. */
 export function getRemoteActor(device: DeviceSummary | null, address: string): string {
   return `remote:${device === null ? "-" : String(device.id)}@${address}`.slice(0, ACTOR_MAX_LENGTH);

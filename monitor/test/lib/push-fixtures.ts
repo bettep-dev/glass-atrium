@@ -5,6 +5,7 @@ import { type ECDH, type KeyObject, createDecipheriv, createECDH, createPublicKe
 
 import type { Prisma } from "../../src/generated/prisma/client.js";
 import type { PushTarget, PushTransactions } from "../../src/server/queue/push-subscriptions.js";
+import type { RemotePushParts } from "../../src/server/remote/push-routes.js";
 
 /** The push host the browsers served today report: this computer's and an Android phone's. */
 export const COMPUTER_PUSH_HOST = "fcm.googleapis.com";
@@ -29,6 +30,13 @@ function buildPair(seed: number): ECDH {
 export function buildPushInput(seed: number): { address: string; keys: { p256dh: string; auth: string } } {
   return { address: buildPushAddress(seed), keys: buildBrowserKeys(seed) };
 }
+
+/** A registered device's own notifications in a suite about something else: no key, no subscription, nothing sent. */
+export const IDLE_REMOTE_PUSH: RemotePushParts = {
+  sender: { requestTest: () => undefined, getTrouble: () => null },
+  key: { get: async () => ({ state: "absent" }), create: async () => ({ state: "absent" }) },
+  store: { find: async () => null },
+};
 
 /** The same browser as the store keeps it, on this computer and told about nothing yet. */
 export function buildPushRow(seed: number): Omit<PushTarget, "id"> {

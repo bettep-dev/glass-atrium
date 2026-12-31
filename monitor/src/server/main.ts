@@ -23,6 +23,7 @@ import { type QueueScheduler, getSweepDeps, startQueueScheduler } from "./queue/
 import { DeviceConnections } from "./remote/connections.js";
 import { listActiveDevices, revokeAllDevices, revokeDevice } from "./remote/devices.js";
 import { buildRemoteAuditWriter } from "./middleware/audit-log.js";
+import { getRemotePushParts } from "./remote/push-routes.js";
 import { RegistrationCodes } from "./remote/registration-code.js";
 import { getRemoteSettings } from "./remote/settings.js";
 import { buildRemoteAccessSwitch } from "./remote/start.js";
@@ -57,6 +58,9 @@ let queueScheduler: QueueScheduler | null = null;
 const deviceConnections = new DeviceConnections();
 // one owner → the Mac's loopback page opens the code the remote code POST consumes
 const registrationCodes = new RegistrationCodes();
+// a clock of its own → a slow push service never holds up the queue sweep
+// typed → the sender asks the switch below for its state, and the switch hands the sender to its device routes
+const pushSender: PushSender = new PushSender(getPushSenderDeps(() => remoteAccess.state));
 // one owner of the feature state → the boot record, the listener, the Mac page's view and its acts agree
 const remoteAccess = buildRemoteAccessSwitch({
   settings: getRemoteSettings(process.env, PORT),
@@ -64,9 +68,8 @@ const remoteAccess = buildRemoteAccessSwitch({
   connections: deviceConnections,
   codes: registrationCodes,
   log: logger,
+  push: getRemotePushParts(pushSender, PUSH_KEY.DIR),
 });
-// a clock of its own → a slow push service never holds up the queue sweep
-const pushSender = new PushSender(getPushSenderDeps(() => remoteAccess.state));
 
 async function main(): Promise<void> {
   const app = await buildApp(PORT, {

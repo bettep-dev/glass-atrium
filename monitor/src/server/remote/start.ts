@@ -33,6 +33,7 @@ import {
   getNetworkLink,
   isTrustedNetwork,
 } from "./network.js";
+import type { RemotePushParts } from "./push-routes.js";
 import type { RegistrationCodes } from "./registration-code.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "./route-classes.js";
 import type { RemoteDeviceDeps, RemoteRegistrationDeps } from "./routes.js";
@@ -125,6 +126,7 @@ export interface RemoteAccessInput {
   readonly dataDir?: string;
   /** the switch's own → every part that turns access on or off tells the same one */
   readonly flag: AccessFlag;
+  readonly push: RemotePushParts;
 }
 
 /** @returns an opener taking the bound address and the `<name>.local` name (null → only the numeric address is admitted) */
@@ -184,7 +186,7 @@ async function getEffectiveSettings(settings: RemoteSettings, readOff: () => Pro
 }
 
 /**
- * What a registered device may do to access: remove devices and turn access off, never on.
+ * What a registered device may do: to access, remove devices and turn it off, never on; beside it, its own notifications alone.
  * @param closeListener - closes the listener the device came through and keeps it closed
  */
 export function buildDeviceActs(input: RemoteAccessInput, closeListener: () => Promise<void>): RemoteDeviceDeps {
@@ -199,6 +201,7 @@ export function buildDeviceActs(input: RemoteAccessInput, closeListener: () => P
         input.log.error({ err: error }, "remote off not persisted: the listener reopens at the next restart");
       });
     },
+    push: { ...input.push, getRemoteState: () => input.flag.state },
   };
 }
 
