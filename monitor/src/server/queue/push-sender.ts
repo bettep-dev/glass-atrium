@@ -90,7 +90,10 @@ interface Notice {
   readonly lastItemId: bigint | null;
 }
 
-const NO_TROUBLE: Trouble = { failureCount: 0, pausedUntil: 0, heldUntil: 0 };
+/** The lines about a whole pass, not about one subscription. */
+type ProblemLine = "push_not_sending" | "push_devices_not_deleted";
+
+const NO_TROUBLE: Trouble ={ failureCount: 0, pausedUntil: 0, heldUntil: 0 };
 
 /** Pace, pauses and tests live in memory: after a restart one attempt more is possible, and a stopped browser is tried once again. */
 export class PushSender {
@@ -103,7 +106,8 @@ export class PushSender {
   readonly #attemptedAt = new Map<string, number>();
   readonly #trouble = new Map<bigint, Trouble>();
   readonly #tests = new Set<bigint>();
-  #loggedProblem: string | null = null;
+  /** what each line said last; null → its cause is gone */
+  readonly #loggedProblem: Record<ProblemLine, string | null> = { push_not_sending: null, push_devices_not_deleted: null };
 
   constructor(private readonly deps: PushSenderDeps) {}
 
@@ -141,7 +145,7 @@ export class PushSender {
   runPass(): Promise<void> {
     this.#running ??= this.#sendDue()
       .catch(getReason)
-      .then((problem) => this.#logProblem(problem))
+      .then((problem) => this.#logProblem("push_not_sending", problem))
       .finally(() => {
         this.#running = null;
       });
@@ -152,7 +156,7 @@ export class PushSender {
   async #sendDue(): Promise<string | null> {
     // before the read → a test asked for while it runs is not taken for a gone browser's
     const known = [...this.#trouble.keys(), ...this.#tests];
-    if (this.deps.getRemoteState() === "off") await this.#deleteDeviceRows();
+    this.#logProblem("push_devices_not_deleted", this.deps.getRemoteState() === "off" ? await this.#deleteDeviceRows() : null);
     const stored = await this.deps.store.findSubscriptions();
     this.#forgetGone(known, stored);
     const targets = stored.filter((target) => this.#isAllowed(target));
@@ -167,12 +171,16 @@ export class PushSender {
     return null;
   }
 
-  /** With every pass while access is off → rows that a failed removal left go too. A failure holds up no browser of this computer. */
-  async #deleteDeviceRows(): Promise<void> {
+  /**
+   * With every pass while access is off → rows that a failed removal left go too.
+   * @returns why they could not be deleted, never thrown → a failure holds up no browser of this computer
+   */
+  async #deleteDeviceRows(): Promise<string | null> {
     try {
       await this.deps.store.deleteEveryDeviceSubscription();
+      return null;
     } catch (error) {
-      logger.warn({ reason: getReason(error) }, "push_devices_not_deleted");
+      return getReason(error);
     }
   }
 
@@ -259,9 +267,9 @@ export class PushSender {
   }
 
   /** Once per change, not once per pass. */
-  #logProblem(problem: string | null): void {
-    if (problem !== null && problem !== this.#loggedProblem) logger.warn({ reason: problem }, "push_not_sending");
-    this.#loggedProblem = problem;
+  #logProblem(line: ProblemLine, problem: string | null): void {
+    if (problem !== null && problem !== this.#loggedProblem[line]) logger.warn({ reason: problem }, line);
+    this.#loggedProblem[line] = problem;
   }
 }
 

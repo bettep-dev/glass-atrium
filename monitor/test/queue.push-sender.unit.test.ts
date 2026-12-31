@@ -348,14 +348,24 @@ describe("a registered device's browser beside one of this computer", () => {
     });
   }
 
-  test("a device's row that cannot be deleted while remote access is off keeps no message from this computer's browser", async (t) => {
+  test("a device's row that cannot be deleted while remote access is off: this computer's browser is told, a later pass deletes the row, and each time it begins to fail is one log line", async (t) => {
     const warn = t.mock.method(logger, "warn", () => undefined);
     const failure = new PushStoreError(new Error("down"));
     const world = buildBoth("off");
-    t.mock.method(world.deps.store, "deleteEveryDeviceSubscription", () => Promise.reject(failure));
-    await world.pass(PUSH_PACE.SETTLE_MS);
-    assert.deepEqual(world.calls.map((call) => call.browser), [COMPUTER]);
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [{ reason: failure.message }, "push_devices_not_deleted"]);
+    const { deleteEveryDeviceSubscription } = world.deps.store;
+    let isDown = true;
+    t.mock.method(world.deps.store, "deleteEveryDeviceSubscription", () => (isDown ? Promise.reject(failure) : deleteEveryDeviceSubscription()));
+    const line = [{ reason: failure.message }, "push_devices_not_deleted"];
+    const getLines = () => warn.mock.calls.map((call) => call.arguments);
+
+    await world.pass(MINUTE_MS);
+    assert.deepEqual([world.calls.map((call) => call.browser), [...world.rows.keys()], getLines()], [[COMPUTER], [1n, 2n], [line]]);
+    isDown = false;
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.deepEqual([[...world.rows.keys()], getLines()], [[1n], [line]]);
+    isDown = true;
+    await world.pass(MINUTE_MS);
+    assert.deepEqual(getLines(), [line, line]);
   });
 
   test("turned on, off and on again within a minute: one message, though the device's row is a new one", async () => {
@@ -597,6 +607,14 @@ describe("a log line holds a row number and fixed codes alone", () => {
         t.mock.method(world.deps.store, "deleteSubscription", fail(storeFailure));
       },
       lines: [[{ subscriptionId }, "push_subscription_gone"], [{ subscriptionId, reason: inStore }, "push_store_failed"]],
+    },
+    {
+      name: "devices' subscriptions that cannot be deleted while remote access is off",
+      arrange: (world, t) => {
+        world.remoteState = "off";
+        t.mock.method(world.deps.store, "deleteEveryDeviceSubscription", fail(storeFailure));
+      },
+      lines: [[{ subscriptionId }, "push_accepted"], [{ reason: inStore }, "push_devices_not_deleted"]],
     },
     {
       name: "browsers that cannot be read",
