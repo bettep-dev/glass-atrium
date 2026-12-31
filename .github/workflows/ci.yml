@@ -1226,7 +1226,8 @@ jobs:
         timeout-minutes: 14
         uses: ./.github/actions/install-playwright-chromium
 
-      # The export browser runs with its sandbox on, which a stock Ubuntu forbids; a real install allows it as README.md says.
+      # The export browser runs with its sandbox on, which a stock Ubuntu forbids; on a real system this setting is the
+      # owner's own to make, see README.md.
       - name: Allow the browser its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
