@@ -9,6 +9,9 @@
 
 bats_require_minimum_version 1.5.0
 
+# shellcheck source-path=SCRIPTDIR source=../../hooks/test/lib/machine-stand-in.bash
+source "${BATS_TEST_DIRNAME}/../../hooks/test/lib/machine-stand-in.bash"
+
 NOTE_SH="${BATS_TEST_DIRNAME}/../ga-agent-note.sh"
 TRACKER_SH="${BATS_TEST_DIRNAME}/../../hooks/agent-tracker.sh"
 AGENT=a1f2e3d4c5b6a7980
@@ -28,6 +31,12 @@ in_sandbox() {
   env -u GA_ROOT HOME="${BATS_TEST_TMPDIR}/home" \
     CLAUDE_CONFIG_DIR="${BATS_TEST_TMPDIR}/home/.claude" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/root" \
     CLAUDE_CODE_SESSION_ID="${SESSION}" PGHOST=/nonexistent-socket-xyzzy "$@"
+}
+
+# <minutes> → the marker of AGENT was last written that long ago
+set_marker_age() {
+  python3 -c 'import os, sys, time; t = time.time() - int(sys.argv[2]) * 60; os.utime(sys.argv[1], (t, t))' \
+    "${NOTES%/*}/live-children/${AGENT}" "$1"
 }
 
 # <expected status> <name> → the last run ended with it, said why and left no file
@@ -57,9 +66,28 @@ assert_no_note() {
   in_sandbox bash -c 'source "$1" && hook_set_live_child_marker "$2"' _ "${TRACKER_SH%/*}/hook-utils.sh" a0000000000000000
   run in_sandbox CLAUDE_CODE_SESSION_ID= bash "${NOTE_SH}" a0000000000000000 "Stop."
   assert_no_note 77 "a marker that names no session, and no session"
-  python3 -c 'import os, sys, time; t = time.time() - 361 * 60; os.utime(sys.argv[1], (t, t))' "${NOTES%/*}/live-children/${AGENT}"
+  set_marker_age 361
   run in_sandbox bash "${NOTE_SH}" "${AGENT}" "Stop."
   assert_no_note 77 "a marker older than an agent counts as running"
+}
+
+@test "no agent from before this machine's last boot counts as running" {
+  local note_sh now
+  stand_in_tree
+  # a copy: the command looks for hooks/ beside its real path
+  note_sh="${STAND_IN_TREE}/scripts/note.sh"
+  cp -- "${NOTE_SH}" "${note_sh}"
+  now="$(date +%s)"
+  set_marker_age 120
+  stand_in_macos "$((now - 3600))"
+  run in_sandbox bash "${note_sh}" "${AGENT}" "Stop."
+  assert_no_note 77 "started before the boot"
+  stand_in_macos "$((now - 3 * 3600))"
+  run in_sandbox bash "${note_sh}" "${AGENT}" "Stop."
+  [[ "${status}" -eq 0 && -f "${NOTES}/${AGENT}" ]] || {
+    echo "started after the boot: status ${status}, ${output}"
+    return 1
+  }
 }
 
 @test "a call that names no plain agent id or no usable text is refused" {
