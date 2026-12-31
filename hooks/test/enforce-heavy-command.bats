@@ -418,6 +418,10 @@ answers_width() {
   answers_width "behind a change of folder in the background, out of it" "${SHOP}" "cd ../blog & bats test" refused || return 1
   answers_width "behind a change of folder in a pipe" "${BLOG}" "cd ../shop | true; bats test" advised || return 1
   answers_width "behind a change of folder with a way out" "${BLOG}" "cd ../shop || exit 1; bats test" refused || return 1
+  # the & and the | of a redirect end no command
+  for command in 'cd ../shop >/dev/null 2>&1 && bats test' 'cd ../shop &>/dev/null && bats test' 'cd ../shop >| x && bats test'; do
+    answers_width "behind [${command%% &&*}]" "${BLOG}" "${command}" refused || return 1
+  done
   chmod 000 "${linked}/.git"
   answers_width "a linked worktree whose link cannot be read" "${linked}" "bats test" refused || return 1
   answers "a call that names no folder" "$(bash_call "bats ${SHOP}/test")" silent
@@ -470,7 +474,7 @@ answers_width() {
 @test "each judged test run leaves one line, without its command" {
   local row wanted=""
   set_projects
-  mkdir -p "${BATS_TEST_TMPDIR}/linked" "${BATS_TEST_TMPDIR}/locked"
+  mkdir -p "${BATS_TEST_TMPDIR}"/{linked,locked,loose} "${BATS_TEST_TMPDIR}/?/.git"
   printf 'gitdir: %s/.git/worktrees/linked\n' "${BLOG}" | tee "${BATS_TEST_TMPDIR}/locked/.git" >"${BATS_TEST_TMPDIR}/linked/.git"
   : >"${BATS_TEST_TMPDIR}/locked/.ga-tests"
   chmod 000 "${BATS_TEST_TMPDIR}/locked/.git"
@@ -484,7 +488,10 @@ answers_width() {
     'shop|bats "$secret_price"|verdict=passed kind=shell width=unknown word=none project=shop' \
     "shop|npm test|verdict=advised kind=node width=whole word=none project=shop" \
     "shop|env -C ../blog bats test|verdict=advised kind=shell width=whole word=none project=blog" \
-    'shop|cd "$secret_price" && bats test|verdict=advised kind=shell width=whole word=none project=-'; do
+    'shop|cd "$secret_price" && bats test|verdict=advised kind=shell width=whole word=none project=?' \
+    'shop|bats "$secret_price/a.bats"|verdict=passed kind=shell width=1 word=none project=?' \
+    "loose|bats test|verdict=advised kind=shell width=whole word=none project=-" \
+    "?|bats test|verdict=advised kind=shell width=whole word=none project=_"; do
     run "${GUARD}" <<<"$(call_in "${BATS_TEST_TMPDIR}/${row%%|*}" "$(cut -d'|' -f2 <<<"${row}")")"
     wanted+="${row##*|}"$'\n'
   done

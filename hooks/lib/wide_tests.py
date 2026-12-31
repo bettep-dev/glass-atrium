@@ -4,7 +4,8 @@
 Reads the command on stdin. Arguments: the list of test calls, separated by commas; how many named test files are not yet
 wide; "refuse" or "advise"; the folder the command starts in. Prints one line, and nothing for a command without a test
 call:
-  verdict=<passed|advised|refused> kind=<shell|python|node> width=<whole|unknown|files> word=<none|empty|reason> project=<name>
+  verdict=<passed|advised|refused> kind=<shell|python|node> width=<whole|unknown|files> word=<none|empty|reason> project=<name|-|?>
+The project is the folder name of the repository: - for none, ? where the text does not tell where the tests stand.
 Wide is a call that names no test file, a folder or a pattern, with a filter or without, and more named files than the cap,
 those of all calls taken together. A call with WIDE_WORD and a reason in front of it is let through at any width.
 A wide run is refused where its tests stand in a repository with SETTING_FILE and are of a kind that scripts/ga-tests.sh
@@ -312,7 +313,8 @@ def get_line(calls, cap, mode):
         call = next((call for call in calls if call.word == "reason"), calls[0])
         path = next(iter(call.folders + call.files), call.folder)
     width = get_width(judged if causes else calls)
-    project = get_project_name(get_repository(path))
+    # get_project_name leaves no ? in a name, so no folder can pass for this mark
+    project = get_project_name(get_repository(path)) if os.path.isabs(path) else "?"
     return f"verdict={verdict} kind={call.runner.kind} width={width} word={call.word} project={project}\n"
 
 
