@@ -85,6 +85,12 @@ export interface RemoteAccessInput {
   readonly dataDir?: string;
 }
 
+/** One start or open: the boot input and the switch's own hold on a device's off. */
+export interface RemoteStartInput extends RemoteAccessInput {
+  /** a registered device turned access off through this listener → the off holds for every other listener too */
+  readonly onDeviceOff: () => void;
+}
+
 /** @returns an opener taking the bound address and the `<name>.local` name (null → only the numeric address is admitted) */
 export function buildRemoteOpener(input: RemoteOpenerInput): RemoteListenerOpener {
   return async (address, hostName, tls) => {
@@ -122,7 +128,7 @@ export function buildRemoteOpener(input: RemoteOpenerInput): RemoteListenerOpene
  * @param input.db - the device and audit store; tests pass a rolled-back transaction, production the shared client
  * @returns the controller → main.ts stops it on shutdown
  */
-export async function startRemoteAccess(input: RemoteAccessInput & { readonly settings: RemoteSettings }): Promise<RemoteListenerController | null> {
+export async function startRemoteAccess(input: RemoteStartInput & { readonly settings: RemoteSettings }): Promise<RemoteListenerController | null> {
   const settings = await getEffectiveSettings(input.settings, () => isDeviceOff(input.dataDir ?? REMOTE_DATA_DIR));
   const getDb = () => input.db ?? getPrisma();
   await putBootAccessState(settings, {
@@ -139,23 +145,35 @@ async function getEffectiveSettings(settings: RemoteSettings, isOff: () => Promi
   return settings.enabled && (await isOff()) ? { ...settings, enabled: false } : settings;
 }
 
+/**
+ * What a registered device may do to remote access: remove devices and turn it off, never on.
+ * @param closeListener - closes the listener the device came through and keeps it closed
+ */
+export function buildDeviceActs(input: RemoteStartInput, closeListener: () => Promise<void>): RemoteDeviceDeps {
+  const getDb = () => input.db ?? getPrisma();
+  return {
+    revoke: (id) => revokeDevice(getDb(), id),
+    revokeAll: () => revokeAllDevices(getDb()),
+    turnOff: () => {
+      void closeListener();
+      input.onDeviceOff();
+      setDeviceOff(input.dataDir ?? REMOTE_DATA_DIR).catch((error: unknown) =>
+        input.log.error({ err: error }, "remote off not persisted: the listener reopens at the next restart"),
+      );
+    },
+  };
+}
+
 /** The network watch for settings that are on: the first check runs before this resolves. */
-async function openRemoteAccess(settings: RemoteSettings, input: RemoteAccessInput): Promise<RemoteListenerController> {
+async function openRemoteAccess(settings: RemoteSettings, input: RemoteStartInput): Promise<RemoteListenerController> {
   const dataDir = input.dataDir ?? REMOTE_DATA_DIR;
   const getDb = () => input.db ?? getPrisma();
   const open = buildRemoteOpener({
     port: settings.port,
     gate: { findDevice: (presented) => findActiveDevice(getDb(), presented), audit: buildRemoteAuditWriter(getDb()), connections: input.connections },
     registration: { codes: input.codes, createDevice: (label) => createDevice(getDb(), label) },
-    device: {
-      revoke: (id) => revokeDevice(getDb(), id),
-      revokeAll: () => revokeAllDevices(getDb()),
-      // the opener is built before the controller it serves → bound late, set before any listener opens
-      turnOff: () => {
-        void controller.turnOff();
-        setDeviceOff(dataDir).catch((error: unknown) => input.log.error({ err: error }, "remote off not persisted: the listener reopens at the next restart"));
-      },
-    },
+    // the opener is built before the controller it serves → bound late, set before any listener opens
+    device: buildDeviceActs(input, () => controller.turnOff()),
   });
   const controller: RemoteListenerController = new RemoteListenerController({
     settings,
@@ -176,12 +194,12 @@ async function openRemoteAccess(settings: RemoteSettings, input: RemoteAccessInp
 export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "pendingStage" | "turnOff" | "stop">;
 
 export interface AccessSwitchDeps {
-  /** the boot path → its own audit row and device-off rule */
-  readonly boot: (settings: RemoteSettings) => Promise<SwitchedController | null>;
+  /** the boot path → its own audit row and device-off rule; null when it finds access off */
+  readonly boot: (settings: RemoteSettings, onDeviceOff: () => void) => Promise<SwitchedController | null>;
   readonly runStep: (step: AccessStep) => Promise<AccessStepOutcome>;
   /** the settings the step rendered */
   readonly readSettings: () => Promise<RemoteSettings>;
-  readonly open: (settings: RemoteSettings) => Promise<SwitchedController>;
+  readonly open: (settings: RemoteSettings, onDeviceOff: () => void) => Promise<SwitchedController>;
   readonly isDeviceOff: () => Promise<boolean>;
   readonly setDeviceOff: () => Promise<void>;
   readonly readIdentity: () => Promise<NetworkIdentity | null>;
@@ -204,15 +222,15 @@ export type AccessStep = { readonly act: "on" | "off" } | { readonly act: "trust
  */
 export class RemoteAccessSwitch implements RemoteAccessActs {
   #controller: SwitchedController | null = null;
-  // turned off and still listening at the last off → counted as listening; one that stopped leaves at the next off
+  // turned off and still listening or opening at the last off → counted as listening; one that stopped leaves at the next off
   readonly #closing = new Set<SwitchedController>();
   // the start and the opens not landed yet, one past its bound included → each can still bring a listener, so it counts as listening
   readonly #openings = new Set<Promise<SwitchedController | null>>();
   // the one opening whose listener stays as it lands; an off, the next act or a failed apply lets go of it
   #awaited: Promise<SwitchedController | null> | null = null;
-  // the page's off in this process → no open starts until an on has written its step
+  // an off in this process, or a start that found access off → no trust opens until an on has worked
   #isTurnedOff = false;
-  // offs so far → an act's step finding a later off than its start is dropped, so the off's step stays the last write
+  // offs so far → an act that finds a later off than its start drops its step and opens nothing, so the off's step stays the last write
   #offCount = 0;
   #stage: ActStage | null = null;
   // one write step at a time → an off overtaking an act still writes after a step already running
@@ -232,7 +250,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   /** true also while a start or an open still runs → an off never answers success before what it brings has landed and closed */
   get isListening(): boolean {
-    return this.#openings.size > 0 || [this.#controller, ...this.#closing].some((controller) => controller?.isListening === true);
+    return this.#openings.size > 0 || [this.#controller, ...this.#closing].some((controller) => controller !== null && canListen(controller));
   }
 
   get pendingStage(): ActStage | null {
@@ -241,7 +259,10 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   async boot(): Promise<void> {
     // an off may come before the start → the start then finds access off, whatever config says
-    await this.#land(this.deps.boot(this.#isTurnedOff ? { ...this.#settings, enabled: false } : this.#settings));
+    const settings = this.#isTurnedOff ? { ...this.#settings, enabled: false } : this.#settings;
+    const start = this.deps.boot(settings, () => this.#putDeviceOff());
+    await this.#land(start);
+    if ((await start) === null && this.#controller === null) this.#isTurnedOff = true;
   }
 
   async getConfirmFacts(): Promise<ConfirmFacts> {
@@ -351,16 +372,30 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   /**
+   * A registered device's off, answered by its own route: held like the page's off, whichever listener the device came through.
+   * Its marker is written again behind a step already running → an on's step never has the last word over it.
+   */
+  #putDeviceOff(): void {
+    this.close().catch((error: unknown) => this.deps.log.error({ err: error }, "remote off by a registered device: the listener close failed"));
+    this.#runStep(() => this.deps.setDeviceOff()).catch((error: unknown) =>
+      this.deps.log.error({ err: error }, "remote off by a registered device: its marker was not written behind the last step"),
+    );
+  }
+
+  /**
    * An off after the act began and before its step started drops the step, answered as the busy refusal → the off's step
    * stays the last write; a trust begun after the off writes, and the off keeps the listener closed.
-   * Only an on whose step wrote lifts the off, and never an off that came after the on began.
    * @param offCount - the switch's off count when the act began
    */
   async #write(step: AccessStep & { readonly act: "on" | "trust" }, offCount: number): Promise<AccessApplyResult> {
     const outcome = await this.#runStep(() => (this.#offCount === offCount ? this.deps.runStep(step) : Promise.resolve("act_in_progress" as const)));
     if (outcome !== "written") return { outcome, trustedCount: null };
-    if (step.act === "on" && this.#offCount === offCount) this.#isTurnedOff = false;
-    return this.#apply(step.act);
+    return this.#apply(step.act, offCount);
+  }
+
+  // an off since the act began keeps it from opening, and a trust never ends an off
+  #canOpen(act: "on" | "trust", offCount: number): boolean {
+    return this.#offCount === offCount && (act === "on" || !this.#isTurnedOff);
   }
 
   // one write step at a time → an off overtaking an act still writes after a step already running
@@ -371,19 +406,21 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   // close and open each bounded → the act never hangs on a stalled listener; the off overtakes both
-  async #apply(act: "on" | "trust"): Promise<AccessApplyResult> {
+  async #apply(act: "on" | "trust", offCount: number): Promise<AccessApplyResult> {
     try {
       this.#stage = "close";
       await getWithin(this.#closeCurrent(), this.deps);
       this.#stage = null;
       const settings = await this.deps.readSettings();
-      this.#settings = this.#isTurnedOff ? { ...settings, enabled: false } : settings;
+      this.#settings = this.#canOpen(act, offCount) ? settings : { ...settings, enabled: false };
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
       const { enabled } = await getEffectiveSettings(settings, this.deps.isDeviceOff);
-      // the mark last, no await between it and the open → an off during the reads above opens nothing
-      if (enabled && !this.#isTurnedOff) {
+      // asked again after the last read, no await before the open → an off during the reads opens nothing
+      if (enabled && this.#canOpen(act, offCount)) {
         this.#stage = "open";
-        await this.#openWithin(settings);
+        const opened = await this.#openWithin(settings);
+        // an on ends the off only once it has worked, and never an off asked for since it began
+        if (act === "on" && opened !== null && this.#offCount === offCount) this.#isTurnedOff = false;
       }
       return { outcome: "written", trustedCount: settings.trusted.length };
     } catch (error) {
@@ -397,7 +434,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   // an open past the bound throws → the failed apply lets go of it, and its listener closes as it lands
   #openWithin(settings: RemoteSettings): Promise<SwitchedController | null> {
-    return getWithin(this.#land(this.deps.open(settings)), this.deps);
+    return getWithin(this.#land(this.deps.open(settings, () => this.#putDeviceOff())), this.deps);
   }
 
   /**
@@ -435,10 +472,15 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   // a close may stop listening only after its off answered → the set keeps only those still listening at each off
   async #turnOff(controller: SwitchedController): Promise<void> {
-    for (const closing of this.#closing) if (!closing.isListening) this.#closing.delete(closing);
+    for (const closing of this.#closing) if (!canListen(closing)) this.#closing.delete(closing);
     this.#closing.add(controller);
     await controller.turnOff();
   }
+}
+
+// its own check may be opening a listener as the off comes → that one closes only as it lands
+function canListen(controller: SwitchedController): boolean {
+  return controller.isListening || controller.pendingStage === "open";
 }
 
 /** The production switch: the fixed write step, the rendered env file and the fixed data dir. */
@@ -446,10 +488,10 @@ export function buildRemoteAccessSwitch(input: RemoteAccessInput & { readonly se
   const dataDir = input.dataDir ?? REMOTE_DATA_DIR;
   return new RemoteAccessSwitch(
     {
-      boot: (settings) => startRemoteAccess({ ...input, settings }),
+      boot: (settings, onDeviceOff) => startRemoteAccess({ ...input, settings, onDeviceOff }),
       runStep: (step) => runAccessStep(step),
       readSettings: () => readRenderedSettings(input.monitorPort),
-      open: (settings) => openRemoteAccess(settings, input),
+      open: (settings, onDeviceOff) => openRemoteAccess(settings, { ...input, onDeviceOff }),
       isDeviceOff: () => isDeviceOff(dataDir),
       setDeviceOff: () => setDeviceOff(dataDir),
       // the Mac page's reads show a failed command as nothing read → only the listener's own check closes on it

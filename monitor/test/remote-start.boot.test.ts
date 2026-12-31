@@ -29,6 +29,8 @@ const ON = getRemoteSettings(
   MONITOR_PORT,
 );
 const log = pino({ level: "silent" });
+// no listener opens in these cases → no device turns access off through one
+const STARTED = { log, onDeviceOff: () => undefined };
 
 class Rollback extends Error {}
 
@@ -64,7 +66,7 @@ describe("booting with remote access off", () => {
   test("revokes every active device, writes one audit row with the count and opens nothing", async () => {
     await runRolledBack(async (tx) => {
       await addDevices(tx, ["Owner iPhone", "Owner iPad"]);
-      const controller = await startRemoteAccess({ settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx });
+      const controller = await startRemoteAccess({ ...STARTED, settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx });
       assert.deepEqual(
         [controller, await listActiveDevices(tx), await getBootRows(tx)],
         [null, [], [["remote.revoke", "success", { count: 2 }]]],
@@ -74,7 +76,7 @@ describe("booting with remote access off", () => {
 
   test("with no active device writes no row", async () => {
     await runRolledBack(async (tx) => {
-      await startRemoteAccess({ settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx });
+      await startRemoteAccess({ ...STARTED, settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx });
       assert.deepEqual(await getBootRows(tx), []);
     });
   });
@@ -110,7 +112,7 @@ describe("a device's off across a restart", () => {
       await setDeviceOff(dataDir);
       await runRolledBack(async (tx) => {
         await addDevices(tx, ["Owner iPhone"]);
-        const controller = await startRemoteAccess({ settings: ON, connections: new DeviceConnections(), codes: new RegistrationCodes(), log, db: tx, dataDir });
+        const controller = await startRemoteAccess({ ...STARTED, settings: ON, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx, dataDir });
         assert.deepEqual([controller, await listActiveDevices(tx)], [null, []]);
       });
     } finally {

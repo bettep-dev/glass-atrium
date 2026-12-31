@@ -1,7 +1,7 @@
 // The Mac page's on, off and trust in this process: the shell step writes, the switch applies the settings it wrote.
 // Runner: npx tsx --test test/remote-access-switch.unit.test.ts
 
-import test, { type TestContext, after, describe } from "node:test";
+import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -27,6 +27,7 @@ import {
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import { REMOTE_TIMEOUTS, closeRemoteApp, setRemoteSocketLimits } from "../src/server/remote/listener.js";
 import type { NetworkIdentity, NetworkLink } from "../src/server/remote/network.js";
+import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import type { RemoteSettings } from "../src/server/remote/settings.js";
 import {
   type AccessStep,
@@ -34,9 +35,9 @@ import {
   type SwitchedController,
   CONFIRM_TTL_MS,
   RemoteAccessSwitch,
+  buildDeviceActs,
   isDeviceOff,
   runAccessStep,
-  setDeviceOff,
 } from "../src/server/remote/start.js";
 import type { WaitBound } from "../src/server/wait.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -67,6 +68,8 @@ class StandInController {
   #isListening = true;
   constructor(
     readonly settings: RemoteSettings,
+    /** what the switch handed this listener for a registered device's off */
+    readonly onDeviceOff: () => void,
     private readonly close: ListenerClose = "closes",
   ) {}
   get isListening(): boolean {
@@ -142,17 +145,15 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
   const steps: string[] = [];
   const handed: NetworkIdentity[] = [];
   const network: StandInNetwork = { current: input.identity === undefined ? { ...HOME_NETWORK, interface: "en0" } : input.identity, clock: Date.parse("2026-11-17T09:00:00.000Z"), reads: 0 };
-  const open = async (settings: RemoteSettings, close: ListenerClose = "closes") => {
-    if (input.isOpenFailing === true) throw new Error("listener build failed");
-    await input.openHold;
-    const controller = new StandInController(settings, close);
+  const land = (settings: RemoteSettings, onDeviceOff: () => void, close?: ListenerClose) => {
+    const controller = new StandInController(settings, onDeviceOff, close);
     opened.push(controller);
     return controller;
   };
   const deps: AccessSwitchDeps = {
-    boot: async (settings) => {
+    boot: async (settings, onDeviceOff) => {
       await input.bootHold;
-      return input.bootedListener ?? (settings.enabled ? open(settings, input.bootedClose) : null);
+      return input.bootedListener ?? (settings.enabled ? land(settings, onDeviceOff, input.bootedClose) : null);
     },
     runStep: async (step) => {
       steps.push(step.act);
@@ -166,7 +167,11 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
       if (input.isReadFailing === true) throw new Error("monitor/.env unreadable");
       return input.written ?? ON;
     },
-    open,
+    open: async (settings, onDeviceOff) => {
+      if (input.isOpenFailing === true) throw new Error("listener build failed");
+      await input.openHold;
+      return land(settings, onDeviceOff);
+    },
     isDeviceOff: async () => (input.dataDir === undefined ? (input.isDeviceOff ?? false) : isDeviceOff(input.dataDir)),
     setDeviceOff: async () => {
       steps.push("device-off marker");
@@ -200,6 +205,18 @@ async function getView(access: RemoteAccessSwitch): Promise<Pick<SetupFacts, "en
 async function confirmThen<T>(access: RemoteAccessSwitch, act: (confirm: string | null) => Promise<T>): Promise<T> {
   const { confirm } = await access.getConfirmFacts();
   return act(confirm);
+}
+
+/** A registered device's off as its route runs it once it answered, through the listener the device came by; the marker goes to dataDir. */
+function turnOffByDevice(listener: StandInController | undefined, dataDir: string): void {
+  assert.ok(listener !== undefined);
+  const input = { connections: new DeviceConnections(), codes: new RegistrationCodes(), log: pino({ level: "silent" }), dataDir, onDeviceOff: listener.onDeviceOff };
+  buildDeviceActs(input, () => listener.turnOff()).turnOff();
+}
+
+/** Returns once the act waits on its new listener. */
+async function waitForOpening(access: RemoteAccessSwitch): Promise<void> {
+  while (access.pendingStage !== "open") await new Promise((resolve) => setImmediate(resolve));
 }
 
 describe("turning access on or trusting a network from the Mac page", () => {
@@ -481,6 +498,30 @@ describe("turning access off from the Mac page", () => {
     assert.deepEqual([on.outcome, opened.map((controller) => controller.isOpen), access.isListening], ["written", [false, true], true]);
   });
 
+  for (const row of [
+    { name: "the page's off", input: { booted: ON }, off: (access: RemoteAccessSwitch) => access.close() },
+    { name: "a start that found access off", input: { booted: OFF }, off: async () => undefined },
+  ]) {
+    test(`after ${row.name}, a turn-on that wrote but opened nothing within the bound does not let a later trust open, and the next turn-on opens`, { timeout: 5_000 }, async () => {
+      let release = () => undefined as void;
+      const openHold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { access, opened } = await buildSwitch({ ...row.input, written: ON, openHold });
+      await row.off(access);
+      const booted = opened.length;
+      const late = await confirmThen(access, (confirm) => access.turnOn(confirm));
+      release();
+      const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+      const openedByThen = opened.slice(booted).map((controller) => controller.isListening);
+      const next = await confirmThen(access, (confirm) => access.turnOn(confirm));
+      assert.deepEqual(
+        [late.outcome, trust.outcome, openedByThen, next.outcome, access.isListening],
+        ["start_failed", "written", [false], "written", true],
+      );
+    });
+  }
+
   // arrange → the confirm value the refused turn-on carries
   const refusals: { name: string; arrange: (built: BuiltSwitch) => Promise<string | null>; expected: string }[] = [
     { name: "a stale confirm value", arrange: async () => "a-value-no-read-returned", expected: "confirm_stale" },
@@ -520,6 +561,58 @@ describe("turning access off from the Mac page", () => {
     });
     const on = await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
     assert.deepEqual([on.outcome, built.opened.length, built.access.isListening], ["written", 0, false]);
+  });
+});
+
+describe("a registered device turning access off", () => {
+  let dataDir = "";
+  before(async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "device-off-"));
+  });
+  after(() => deleteDirectory(dataDir));
+
+  for (const act of ["turnOn", "trust"] as const) {
+    test(`while ${act} is opening the new listener leaves that listener closed too`, { timeout: 5_000 }, async () => {
+      let release = () => undefined as void;
+      const openHold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { access, opened } = await buildSwitch({ booted: ON, written: ON, openHold });
+      const running = confirmThen(access, (confirm) => access[act](confirm));
+      await waitForOpening(access);
+      turnOffByDevice(opened[0], dataDir);
+      release();
+      await running;
+      assert.deepEqual([opened.map((controller) => controller.isListening), access.isListening], [[false, false], false]);
+    });
+  }
+
+  test("while an on's step is running opens nothing, and its marker is written again behind that step", async () => {
+    const built: BuiltSwitch = await buildSwitch({
+      booted: ON,
+      written: ON,
+      afterStep: (act) => {
+        if (act === "on") turnOffByDevice(built.opened[0], dataDir);
+      },
+    });
+    await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
+    assert.deepEqual([built.steps, built.opened.map((controller) => controller.isListening), built.access.isListening], [["on", "device-off marker"], [false], false]);
+  });
+
+  test("holds over a trust also when its marker could not be written", async () => {
+    const missingDir = path.join(dataDir, "no-such-directory");
+    const { access, opened } = await buildSwitch({ booted: ON, written: ON, dataDir: missingDir });
+    turnOffByDevice(opened[0], missingDir);
+    const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+    assert.deepEqual([trust.outcome, opened.map((controller) => controller.isListening), access.isListening], ["written", [false], false]);
+  });
+
+  test("ends at a turn-on asked for after it, and a trust after that opens its listener again", async () => {
+    const { access, opened } = await buildSwitch({ booted: ON, written: ON });
+    turnOffByDevice(opened[0], dataDir);
+    await confirmThen(access, (confirm) => access.turnOn(confirm));
+    await confirmThen(access, (confirm) => access.trust(confirm));
+    assert.deepEqual(opened.map((controller) => controller.isListening), [false, false, true]);
   });
 });
 
@@ -745,6 +838,18 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     assert.deepEqual([off.status, getOvertook(lines)], [200, "close"]);
   });
 
+  test("offs while the listener's own check is opening a new one answer off_incomplete at the wait bound until that open has landed", { timeout: 5_000 }, async () => {
+    const built = await buildSwitch({ booted: ON });
+    const [booted] = built.opened;
+    assert.ok(booted !== undefined);
+    booted.isListening = false;
+    booted.pendingStage = "open";
+    const { app } = await buildOffRoute(built);
+    const whileOpening = [(await postOff(app)).status, (await postOff(app)).status];
+    booted.pendingStage = null;
+    assert.deepEqual([whileOpening, (await postOff(app)).status], [[500, 500], 200]);
+  });
+
   test("an off whose listener stops listening only after the off answered no longer holds that listener after the next off", async () => {
     const built = await buildSwitch({ booted: ON, written: ON, bootedClose: "keeps_listening" });
     await built.access.close();
@@ -793,13 +898,13 @@ describe("the setup facts", () => {
     });
   }
 
-  test("after a registered device turns access off, the facts report access off by the device while config still says on", async () => {
+  test("after a registered device turns access off, the facts report access off by the device while config still says on", { timeout: 5_000 }, async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "access-state-"));
     try {
       const { access, opened } = await buildSwitch({ booted: ON, dataDir });
-      // the device's off: the open listener turned off, the marker written (start.ts → openRemoteAccess)
-      await opened[0]?.turnOff();
-      await setDeviceOff(dataDir);
+      turnOffByDevice(opened[0], dataDir);
+      // the device's route waits for no marker → the read below does
+      while (!(await isDeviceOff(dataDir))) await new Promise((resolve) => setImmediate(resolve));
       const { enabled, isOffByDevice, listenReason, isAnswering } = await access.getSetupFacts();
       assert.deepEqual({ enabled, isOffByDevice, listenReason, isAnswering }, { enabled: false, isOffByDevice: true, listenReason: "disabled", isAnswering: false });
     } finally {
