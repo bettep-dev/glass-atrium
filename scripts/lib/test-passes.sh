@@ -113,7 +113,8 @@ passes_save() (
   exit 1
 )
 
-# Takes the pass of digest $1 away, if there is one. Status 1 = it may still be there, which stderr says as well.
+# Takes the pass of digest $1 away, if there is one. Status 1 = it may still be there, which stderr says as well. Also
+# status 1, with nothing on stderr: no absolute root, or $1 is no digest; passes_find finds no pass in these two cases.
 passes_delete() (
   LC_ALL=C
   dir="$(passes_get_dir)" && _passes_is_digest "${1:-}" || exit 1
