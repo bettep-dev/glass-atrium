@@ -840,6 +840,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   read of the list that began before the removal was answered after it.
 - Remote access turned off on the Remote access page stays off when a later
   turn-on is refused. Only a turn-on that was written opens it again.
+- Turning remote access off, on the Remote access page or from a registered
+  device, holds until a later turn-on has worked, also when it is asked for
+  while the monitor starts or opens access. The page's turn-off reports success
+  once nothing can open any more.
 - The monitor's log names a broken database connection (`EPIPE`) as an outage
   and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
