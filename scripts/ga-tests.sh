@@ -221,6 +221,7 @@ relate() {
     # git alone says what is gone: a file without a line to read can also be an empty one or a link
     function read_change(line) {
       if (sub(/^= /, "", line)) {
+        is_listed[line]
         if (!has_ending(line)) by_other[get_name(line)] = by_other[get_name(line)] line "\n"
         return
       }
@@ -260,7 +261,7 @@ relate() {
       if (exported != "") read_needs(line)
       if (statement != "" || line ~ /import/) read_imports(line)
       is_load = file ~ /\.(bats|bash)$/ && line ~ /(^|[ \t;{])load[ \t]/
-      if (!is_load && line !~ /\.[a-z]|\//) return
+      if (exported == "" && !is_load && line !~ /\.[a-z]|\//) return
       loaded = is_load ? get_loaded(line) : ""
       count = split(line, words, /[][ \t"\047`$(){}<>|&;,=:*?!#%^+~\\]+/)
       for (i = 1; i <= count; i++) {
@@ -274,7 +275,8 @@ relate() {
         } else if (has_ending(name) || (token ~ /\// && name in script_name)) {
           is_named[file, token]
           keep("name", token)
-        } else if (token ~ /[.\/]/ && name in by_other) keep("other", token)
+        }
+        if (name in by_other) keep("other", token)
       }
     }
 
@@ -375,22 +377,24 @@ relate() {
     function join_token(way, from, token,    path, list, meant) {
       if (token ~ /^=/) {
         path = substr(token, 2)
-        if (path in known) join(way, from, path "\n")
+        if (way == "other" ? path in is_listed : path in known) join(way, from, path "\n")
         return
       }
       list = way == "other" ? by_other[get_name(token)] : by_name[get_name(token)]
-      meant = get_meant(from, list, token, way == "import" ? split(token, path_parts, "/") : 1)
+      # a word without a dot or a slash tells no folder: it can mean each file of its name
+      meant = token !~ /[.\/]/ ? list : get_meant(from, list, token, way == "import" ? split(token, path_parts, "/") : 1)
       # a module that is not found is mostly one of the language
       if (meant == "" && way == "name" && (from, token) in is_named) names_unknown[from]
       join(way, from, meant)
     }
 
-    # the files a test runner loads by their place
-    function join_place(test,    folder) {
+    # the files a test runner loads by their place, with those that hold its settings
+    function join_place(test,    folder, i) {
       folder = get_folder(test)
       if (test ~ /\.bats$/) join_token("name", test, "=" folder "setup_suite.bash")
       while (test ~ /\.py$/) {
         join_token("name", test, "=" folder "conftest.py")
+        for (i = 1; i <= setting_count; i++) join_token("other", test, "=" folder settings[i])
         if (folder == "") break
         sub(/[^\/]*\/$/, "", folder)
       }
@@ -515,6 +519,7 @@ relate() {
       is_change = 1
       ending = "\\.(" endings ")\"?$"
       exported_count = split(exported, exported_names, " ")
+      setting_count = split("pytest.ini pyproject.toml setup.cfg tox.ini", settings, " ")
       # bash sets _ anew for every command
       for (i = 1; i <= exported_count; i++) if (exported_names[i] != "_") is_exported[exported_names[i]]
       outward = "curl|wget|ssh|scp|nc|gh|http|urllib|socket|requests|localhost|psql|initdb|createdb|pg_ctl|postgres|" \

@@ -442,36 +442,49 @@ keeps_all_but() {
 }
 
 @test "a change of whatever a run is tied to starts the test again, and no value of a variable is kept or printed" {
-  local row name number=0 folder
+  local row name change tests number=0 folder
   local rows=(
     'a byte of the test|printf "#" >>test/tool.bats'
     'a byte of a helper|printf "#" >>test/helper.bash'
     'a byte of a script behind another one|printf "#" >>lib/deep.sh'
     'a byte of a file of another kind|printf "#" >>notes.txt'
+    'a byte of a file whose name has no dot, beside a nearer one of that name|printf "#" >>VERSION'
     'the value of a variable it names|export GA_FIXTURE_MODE=other'
     'the value of a variable that a sourced helper names|export GA_SOURCED_MODE=other'
     'the value of a variable that an imported helper names|export GA_IMPORTED_MODE=other'
     'the value of a variable that the set-up of its folder reads|export GA_SET_UP_MODE=other'
     'the value of a variable with a short name in lower case|export state=other'
-    'the version of a runner|export RUNNER_VERSION=2'
+    'the version of a runner|export RUNNER_VERSION=2|test/deep/test_set.py test/tool.bats'
+    'a byte of the settings of pytest at the top|printf "#" >>pytest.ini|test/deep/test_set.py'
+    'a byte of the settings of pytest between the top and the test|printf "#" >>test/pyproject.toml|test/deep/test_set.py'
+    'new settings of pytest beside the test|printf "#" >test/deep/tox.ini|test/deep/test_set.py'
   )
   set_run_form
   export GA_FIXTURE_MODE=only-in-the-digest GA_SOURCED_MODE=one GA_IMPORTED_MODE=one GA_SET_UP_MODE=one state=one
   put lib/deep.sh 'echo'
   put tool.sh 'bash lib/deep.sh'
   put notes.txt 'notes'
+  put VERSION '1'
+  put test/VERSION '1'
+  put pytest.ini '[pytest]'
+  put test/pyproject.toml '[tool.pytest.ini_options]'
+  put test/deep/test_set.py 'x = 1\n#> 1 passed in 0.01s'
   put test/setup_suite.bash 'setup_suite() { export MODE="${GA_SET_UP_MODE}"; }'
   put test/helper.bash 'x=1'
   put test/common.sh 'echo "${GA_SOURCED_MODE}"'
   put test/_mode.py 'import os\nMODE = os.environ["GA_IMPORTED_MODE"]'
   put test/tool.bats 'load helper\nsource "${BATS_TEST_DIRNAME}/common.sh"\npython3 -c "import _mode"
-run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt'
+run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt
+cat VERSION'
   run_form 0
+  says 'Result: 2 passed now, 0 passed before, 0 failed.'
   ! grep -rF only-in-the-digest "${GA_DATA_ROOT}" - <<<"${output}${stderr}" || return 1
   for row in "${rows[@]}"; do
-    name="${row%%|*}" number=$((number + 1)) folder="${BATS_TEST_TMPDIR}/${number}"
+    IFS='|' read -r name change tests <<<"${row}"
+    number=$((number + 1)) folder="${BATS_TEST_TMPDIR}/${number}"
     cp -R "${REPO}" "${folder}"
-    (cd "${folder}" && eval "${row#*|}" && FROM="${folder}" run_form 0 && ran test/tool.bats) || {
+    # shellcheck disable=SC2086  # one word per path
+    (cd "${folder}" && eval "${change}" && FROM="${folder}" run_form 0 && ran ${tests:-test/tool.bats}) || {
       echo "${name}"
       return 1
     }
