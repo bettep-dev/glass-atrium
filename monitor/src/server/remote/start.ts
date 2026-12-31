@@ -224,7 +224,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   #controller: SwitchedController | null = null;
   // turned off and still listening or opening at the last off → counted as listening; one that stopped leaves at the next off
   readonly #closing = new Set<SwitchedController>();
-  // the start and the opens not landed yet, one past its bound included → each can still bring a listener, so it counts as listening
+  // the start and the opens not landed yet, one past its bound included
   readonly #openings = new Set<Promise<SwitchedController | null>>();
   // the one opening whose listener stays as it lands; an off, the next act or a failed apply lets go of it
   #awaited: Promise<SwitchedController | null> | null = null;
@@ -438,7 +438,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   /**
-   * Keeps the listener a start or an open brings, or closes it as it lands once an off, a later act or a failed apply let go of it.
+   * Keeps the listener a start or an open brings while it is still the awaited one, else closes it as it lands.
    * Landing and the keep or close are one step without an await → no off falls between them.
    * @returns the kept listener; null when there is none
    */
@@ -470,7 +470,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     if (controller !== null) await this.#turnOff(controller);
   }
 
-  // a close may stop listening only after its off answered → the set keeps only those still listening at each off
+  // a close may stop listening only after its off answered → the set keeps only those that can still listen at each off
   async #turnOff(controller: SwitchedController): Promise<void> {
     for (const closing of this.#closing) if (!canListen(closing)) this.#closing.delete(closing);
     this.#closing.add(controller);
