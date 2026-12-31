@@ -214,6 +214,15 @@ function turnOffByDevice(listener: StandInController | undefined, dataDir: strin
   buildDeviceActs(input, () => listener.turnOff()).turnOff();
 }
 
+/** A wait the test ends itself, by calling release. */
+function buildHold(): { readonly released: Promise<void>; readonly release: () => void } {
+  let release = () => undefined as void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { released, release };
+}
+
 /** Returns once the act waits on its new listener. */
 async function waitForOpening(access: RemoteAccessSwitch): Promise<void> {
   while (access.pendingStage !== "open") await new Promise((resolve) => setImmediate(resolve));
@@ -446,13 +455,10 @@ describe("turning access off from the Mac page", () => {
   });
 
   test("a turn-on during the start keeps its own listener alone, so the off after it leaves none listening", async () => {
-    let release = () => undefined as void;
-    const bootHold = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const { access, booting, opened } = await buildSwitch({ booted: ON, written: ON, bootHold });
+    const hold = buildHold();
+    const { access, booting, opened } = await buildSwitch({ booted: ON, written: ON, bootHold: hold.released });
     await confirmThen(access, (confirm) => access.turnOn(confirm));
-    release();
+    hold.release();
     await booting;
     const listeningBefore = opened.map((controller) => controller.isListening);
     await access.close();
@@ -503,15 +509,12 @@ describe("turning access off from the Mac page", () => {
     { name: "a start that found access off", input: { booted: OFF }, off: async () => undefined },
   ]) {
     test(`after ${row.name}, a turn-on that wrote but opened nothing within the bound does not let a later trust open, and the next turn-on opens`, { timeout: 5_000 }, async () => {
-      let release = () => undefined as void;
-      const openHold = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const { access, opened } = await buildSwitch({ ...row.input, written: ON, openHold });
+      const hold = buildHold();
+      const { access, opened } = await buildSwitch({ ...row.input, written: ON, openHold: hold.released });
       await row.off(access);
       const booted = opened.length;
       const late = await confirmThen(access, (confirm) => access.turnOn(confirm));
-      release();
+      hold.release();
       const trust = await confirmThen(access, (confirm) => access.trust(confirm));
       const openedByThen = opened.slice(booted).map((controller) => controller.isListening);
       const next = await confirmThen(access, (confirm) => access.turnOn(confirm));
@@ -573,15 +576,12 @@ describe("a registered device turning access off", () => {
 
   for (const act of ["turnOn", "trust"] as const) {
     test(`while ${act} is opening the new listener leaves that listener closed too`, { timeout: 5_000 }, async () => {
-      let release = () => undefined as void;
-      const openHold = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const { access, opened } = await buildSwitch({ booted: ON, written: ON, openHold });
+      const hold = buildHold();
+      const { access, opened } = await buildSwitch({ booted: ON, written: ON, openHold: hold.released });
       const running = confirmThen(access, (confirm) => access[act](confirm));
       await waitForOpening(access);
       turnOffByDevice(opened[0], dataDir);
-      release();
+      hold.release();
       await running;
       assert.deepEqual([opened.map((controller) => controller.isListening), access.isListening], [[false, false], false]);
     });
@@ -657,6 +657,13 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     return { status: response.statusCode, body: JSON.parse(response.body) };
   }
 
+  /** Presses the off and returns once its route began closing, its answer still open. */
+  async function beginOff({ app, lines }: OffRoute): Promise<{ readonly answer: ReturnType<typeof postOff> }> {
+    const answer = postOff(app);
+    while (!lines.some((line) => line.msg === "remote access off: closing")) await new Promise((resolve) => setImmediate(resolve));
+    return { answer };
+  }
+
   /** A real loopback listener under the remote socket caps, one request held in its handler → its close waits out the grace. */
   async function openHeldListener(): Promise<{ readonly controller: SwitchedController; readonly held: Socket }> {
     const app = Fastify();
@@ -695,15 +702,14 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     // a failed run still ends the held connection → the file never waits on it
     context.after(() => listener.held.destroy());
     const built = await buildSwitch({ booted: ON, bootedListener: listener.controller });
-    const { app, lines } = await buildOffRoute(built, {});
-    await app.ready();
+    const route = await buildOffRoute(built, {});
+    await route.app.ready();
     context.mock.timers.enable({ apis: ["setTimeout"] });
-    const off = postOff(app);
     // the grace counts from the off's close → the clock moves only once the route started it
-    while (!lines.some((line) => line.msg === "remote access off: closing")) await new Promise((resolve) => setImmediate(resolve));
+    const off = await beginOff(route);
     await tickBy(context, REMOTE_TIMEOUTS.CLOSE_GRACE_MS - 1);
     // the faked clock stands just inside the grace while the route's listen poll answers in real time
-    const beforeGrace = [await off, built.steps, built.access.isListening, listener.held.destroyed];
+    const beforeGrace = [await off.answer, built.steps, built.access.isListening, listener.held.destroyed];
     await tickBy(context, 1);
     assert.deepEqual(
       [beforeGrace, listener.held.destroyed],
@@ -711,25 +717,15 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     );
   });
 
-  /** Presses the off and returns once its route began closing, its answer still open. */
-  async function beginOff({ app, lines }: OffRoute): Promise<{ readonly answer: ReturnType<typeof postOff> }> {
-    const answer = postOff(app);
-    while (!lines.some((line) => line.msg === "remote access off: closing")) await new Promise((resolve) => setImmediate(resolve));
-    return { answer };
-  }
-
   test("an off while an open is pending answers success once the listener that open lands is closed", { timeout: 5_000 }, async () => {
-    let release = () => undefined as void;
-    const openHold = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const built = await buildSwitch({ booted: OFF, written: ON, openHold });
+    const hold = buildHold();
+    const built = await buildSwitch({ booted: OFF, written: ON, openHold: hold.released });
     const route = await buildOffRoute(built, {});
     const { confirm } = await built.access.getConfirmFacts();
     const on = route.app.inject({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_ON, headers: { ...MAC_PAGE, [CONFIRM_HEADER]: confirm ?? "" } });
     await new Promise((resolve) => setImmediate(resolve));
     const off = await beginOff(route);
-    release();
+    hold.release();
     const answer = await off.answer;
     await on;
     const closing = route.lines.find((line) => line.msg === "remote access off: closing");
@@ -740,13 +736,10 @@ describe("the Mac page's off overtaking a pending close or open", () => {
   });
 
   test("an off during the start answers success once the listener the start brings is closed", { timeout: 5_000 }, async () => {
-    let release = () => undefined as void;
-    const bootHold = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const built = await buildSwitch({ booted: ON, bootHold });
+    const hold = buildHold();
+    const built = await buildSwitch({ booted: ON, bootHold: hold.released });
     const off = await beginOff(await buildOffRoute(built, {}));
-    release();
+    hold.release();
     const answer = await off.answer;
     await built.booting;
     assert.deepEqual(
@@ -765,16 +758,13 @@ describe("the Mac page's off overtaking a pending close or open", () => {
   ];
   for (const row of outlasting) {
     test(`an off that ${row.name} outlasts answers off_incomplete at the wait bound, and the listener landing later is closed`, { timeout: 5_000 }, async () => {
-      let release = () => undefined as void;
-      const hold = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const built = await buildSwitch(row.input(hold));
+      const hold = buildHold();
+      const built = await buildSwitch(row.input(hold.released));
       const opening = row.begin(built);
       await new Promise((resolve) => setImmediate(resolve));
       const { app } = await buildOffRoute(built);
       const answer = await postOff(app);
-      release();
+      hold.release();
       await opening;
       await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(
@@ -845,9 +835,13 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     booted.isListening = false;
     booted.pendingStage = "open";
     const { app } = await buildOffRoute(built);
-    const whileOpening = [(await postOff(app)).status, (await postOff(app)).status];
+    const first = await postOff(app);
+    // a second listener for the next off to close → that off drops the listeners that stopped, never the one still opening
+    await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
+    const second = await postOff(app);
     booted.pendingStage = null;
-    assert.deepEqual([whileOpening, (await postOff(app)).status], [[500, 500], 200]);
+    const landed = await postOff(app);
+    assert.deepEqual([first, second, landed].map((answer) => answer.status), [500, 500, 200]);
   });
 
   test("an off whose listener stops listening only after the off answered no longer holds that listener after the next off", async () => {
