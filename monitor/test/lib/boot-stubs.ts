@@ -49,7 +49,8 @@ export const auditHtmlRootAtBoot = async (): Promise<void> => undefined;
 export const clearRefusedNames = async (): Promise<number> => 0;
 export const getSweepDeps = (): object => ({});
 export const startQueueScheduler = (): { stop: () => Promise<void> } => ({ stop: async () => undefined });
-export const buildRemoteAccessSwitch = (): { boot: () => Promise<void>; stop: () => Promise<void> } => ({
+export const buildRemoteAccessSwitch = (): { state: "unknown"; boot: () => Promise<void>; stop: () => Promise<void> } => ({
+  state: "unknown",
   boot: async () => undefined,
   stop: async () => undefined,
 });

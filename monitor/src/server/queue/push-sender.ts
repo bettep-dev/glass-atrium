@@ -7,11 +7,21 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { getErrorFacts } from "../errno.js";
 import { logger } from "../logger.js";
+import type { AccessState } from "../remote/start.js";
 import { type WaitingItem, findWaitingItems } from "./items.js";
 import { type PushAnswer, type PushCall, callPushService } from "./push-call.js";
 import { PUSH_KEY, type PushKeyState, type PushSigner, getPushSigner } from "./push-key.js";
 import { type PushMessage, buildPushMessage, buildPushRequest } from "./push-message.js";
-import { PushStoreError, type PushTarget, deleteSubscription, findSubscription, findSubscriptions, getAddressRefusal, setLastAnnouncedItem } from "./push-subscriptions.js";
+import {
+  PushStoreError,
+  type PushTarget,
+  deleteEveryDeviceSubscription,
+  deleteSubscription,
+  findSubscription,
+  findSubscriptions,
+  getAddressRefusal,
+  setLastAnnouncedItem,
+} from "./push-subscriptions.js";
 
 export const PUSH_PACE = {
   TICK_MS: 5_000,
@@ -33,14 +43,18 @@ export interface PushSenderDeps {
     readonly findSubscription: (id: bigint) => Promise<PushTarget | null>;
     readonly setLastAnnouncedItem: (id: bigint, itemId: bigint) => Promise<void>;
     readonly deleteSubscription: (id: bigint) => Promise<boolean>;
+    /** every registered device's; this computer's stay */
+    readonly deleteDeviceSubscriptions: () => Promise<void>;
   };
+  /** A registered device is sent to only while this is `on`; this computer's browsers do not depend on it. */
+  readonly getRemoteState: () => AccessState;
   /** oldest first */
   readonly findWaitingItems: () => Promise<WaitingItem[]>;
   readonly getSigner: () => Promise<PushKeyState<PushSigner>>;
   readonly call: PushCall;
 }
 
-export function getPushSenderDeps(getDb: () => Prisma.TransactionClient = getPrisma): PushSenderDeps {
+export function getPushSenderDeps(getRemoteState: () => AccessState, getDb: () => Prisma.TransactionClient = getPrisma): PushSenderDeps {
   return {
     now: Date.now,
     store: {
@@ -48,7 +62,9 @@ export function getPushSenderDeps(getDb: () => Prisma.TransactionClient = getPri
       findSubscription: (id) => findSubscription(getDb(), id),
       setLastAnnouncedItem: (id, itemId) => setLastAnnouncedItem(getDb(), id, itemId),
       deleteSubscription: (id) => deleteSubscription(getDb(), id),
+      deleteDeviceSubscriptions: () => deleteEveryDeviceSubscription(getDb()),
     },
+    getRemoteState,
     findWaitingItems: () => findWaitingItems(getDb()),
     getSigner: () => getPushSigner(PUSH_KEY.DIR),
     call: callPushService,
@@ -136,8 +152,10 @@ export class PushSender {
   async #sendDue(): Promise<string | null> {
     // before the read → a test asked for while it runs is not taken for a gone browser's
     const known = [...this.#trouble.keys(), ...this.#tests];
-    const targets = await this.deps.store.findSubscriptions();
-    this.#forgetGone(known, targets);
+    if (this.deps.getRemoteState() === "off") await this.#deleteDevices();
+    const stored = await this.deps.store.findSubscriptions();
+    this.#forgetGone(known, stored);
+    const targets = stored.filter((target) => this.#isAllowed(target));
     if (targets.length === 0) return null;
     const waiting = await this.deps.findWaitingItems();
     this.#putSeen(waiting);
@@ -147,6 +165,19 @@ export class PushSender {
     if (held.state !== "ready") return held.state === "absent" ? "key_absent" : `key_${held.reason}`;
     await Promise.all(due.map((notice) => this.#send(notice, held.key)));
     return null;
+  }
+
+  /** With every pass while access is off → rows that a failed removal left go too. A failure holds up no browser of this computer. */
+  async #deleteDevices(): Promise<void> {
+    try {
+      await this.deps.store.deleteDeviceSubscriptions();
+    } catch (error) {
+      logger.warn({ reason: getReason(error) }, "push_devices_not_deleted");
+    }
+  }
+
+  #isAllowed({ remoteDeviceId }: Pick<PushTarget, "remoteDeviceId">): boolean {
+    return remoteDeviceId === null || this.deps.getRemoteState() === "on";
   }
 
   #forgetGone(known: readonly bigint[], targets: readonly PushTarget[]): void {
@@ -188,7 +219,8 @@ export class PushSender {
     const { id } = notice.target;
     try {
       const target = await this.deps.store.findSubscription(id);
-      if (target === null || this.#stop.signal.aborted) return;
+      // no wait from here to the call → access turned off by now sends nothing
+      if (target === null || !this.#isAllowed(target) || this.#stop.signal.aborted) return;
       const refusal = getAddressRefusal(target.address, target.remoteDeviceId);
       if (refusal !== null) return this.#putStopped(id, refusal);
       const request = buildPushRequest(target, notice.message, signer, this.deps.now());

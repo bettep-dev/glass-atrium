@@ -12,6 +12,7 @@ import {
   deleteAllSubscriptions,
   deleteBrowserSubscription,
   deleteDeviceSubscriptions,
+  deleteEveryDeviceSubscription,
   deleteSubscription,
   findSubscription,
   findSubscriptions,
@@ -127,6 +128,7 @@ describe("a failed database call", () => {
     deleteBrowserSubscription: () => deleteBrowserSubscription(db, input.address),
     deleteAllSubscriptions: () => deleteAllSubscriptions(db),
     deleteDeviceSubscriptions: () => deleteDeviceSubscriptions(db, [4n]),
+    deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(db),
   };
   for (const [name, call] of Object.entries(calls)) {
     test(`${name} fails with the error's class and code, never the address or a key`, async () => {

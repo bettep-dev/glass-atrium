@@ -53,8 +53,6 @@ const LOCALHOST_ADDRESS = { V4: "127.0.0.1", V6: "::1" } as const;
 // a socket bound to an IPv4 address in its IPv6 form holds the IPv4 address
 const IPV4_MAPPED_PREFIX = /^::ffff:(?=\d+\.)/;
 let queueScheduler: QueueScheduler | null = null;
-// a clock of its own → a slow push service never holds up the queue sweep
-const pushSender = new PushSender(getPushSenderDeps());
 // one owner → the remote gate tracks device sockets here and a cut-off closes them
 const deviceConnections = new DeviceConnections();
 // one owner → the Mac's loopback page opens the code the remote code POST consumes
@@ -67,6 +65,8 @@ const remoteAccess = buildRemoteAccessSwitch({
   codes: registrationCodes,
   log: logger,
 });
+// a clock of its own → a slow push service never holds up the queue sweep
+const pushSender = new PushSender(getPushSenderDeps(() => remoteAccess.state));
 
 async function main(): Promise<void> {
   const app = await buildApp(PORT, {

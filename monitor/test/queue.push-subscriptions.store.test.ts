@@ -28,6 +28,7 @@ import {
   deleteAllSubscriptions,
   deleteBrowserSubscription,
   deleteDeviceSubscriptions,
+  deleteEveryDeviceSubscription,
   deleteSubscription,
   findSubscription,
   findSubscriptions,
@@ -431,6 +432,15 @@ describe("deleting subscriptions", () => {
     });
   });
 
+  test("every device's: theirs go, a removed device's too, this computer's stay", async () => {
+    await runRolledBack(async (tx) => {
+      const { browser, device } = await createFour(tx);
+      await tx.remoteDevice.update({ where: { id: device.first.deviceId }, data: { revokedAt: new Date() } });
+      await deleteEveryDeviceSubscription(tx);
+      assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second]);
+    });
+  });
+
   test("all: every row goes and is counted, the devices stay registered", async () => {
     await runRolledBack(async (tx) => {
       const { device } = await createFour(tx);
@@ -667,7 +677,7 @@ describe("the sender on the stored rows", () => {
         let clock = Date.parse("2026-12-27T09:30:15.250Z");
         const messages: PushMessage[] = [];
         const sender = new PushSender({
-          ...getPushSenderDeps(() => tx),
+          ...getPushSenderDeps(() => "on", () => tx),
           now: () => clock,
           getSigner: async () => ({ state: "ready", key: { publicKey: buildBrowserKeys(9).p256dh, sign: () => Buffer.alloc(64, 1) } }),
           call: async ({ body }) => {

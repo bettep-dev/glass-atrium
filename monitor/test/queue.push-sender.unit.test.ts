@@ -16,6 +16,7 @@ import { type PushMessage, buildPushMessage, buildPushRequest } from "../src/ser
 import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/server/queue/push-sender.js";
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import type { AccessState } from "../src/server/remote/start.js";
 import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 
 const START = Date.parse("2026-12-27T09:30:15.250Z");
@@ -29,6 +30,8 @@ interface Call {
   readonly at: number;
   readonly browser: number;
   readonly message: PushMessage;
+  /** what the push service itself sees of the message */
+  readonly sent: { readonly length: number; readonly headers: object };
 }
 
 function buildTarget(browser: number, change: Partial<PushTarget> = {}): PushTarget {
@@ -40,6 +43,7 @@ class World {
   clock = START;
   waiting: WaitingItem[] = [];
   key: PushKeyState<PushSigner> = { state: "ready", key: signer };
+  remoteState: AccessState = "on";
   answer: (browser: number) => PushAnswer | Promise<PushAnswer> = () => ACCEPTED;
   itemReads = 0;
   keyReads = 0;
@@ -56,7 +60,11 @@ class World {
         if (row !== undefined && row.lastAnnouncedItemId < itemId) this.rows.set(id, { ...row, lastAnnouncedItemId: itemId });
       },
       deleteSubscription: async (id) => this.rows.delete(id),
+      deleteDeviceSubscriptions: async () => {
+        for (const row of this.rows.values()) if (row.remoteDeviceId !== null) this.rows.delete(row.id);
+      },
     },
+    getRemoteState: () => this.remoteState,
     findWaitingItems: async () => {
       this.itemReads += 1;
       return [...this.waiting].sort((a, b) => Number(a.id - b.id));
@@ -65,9 +73,10 @@ class World {
       this.keyReads += 1;
       return this.key;
     },
-    call: async ({ address, body }) => {
+    call: async ({ address, body, headers }) => {
       const browser = Number([...this.rows.values()].find((row) => row.address === address)?.id);
-      this.calls.push({ at: this.clock, browser, message: JSON.parse(openPushBody(body, browser).content) as PushMessage });
+      const message = JSON.parse(openPushBody(body, browser).content) as PushMessage;
+      this.calls.push({ at: this.clock, browser, message, sent: { length: body.length, headers } });
       return this.answer(browser);
     },
   };
@@ -266,6 +275,100 @@ describe("the test the owner asks for", () => {
     world.sender = new PushSender({ ...world.deps, store });
     await world.pass(PUSH_PACE.TICK_MS);
     assert.equal(world.calls.length, 1);
+  });
+});
+
+describe("a registered device's browser beside one of this computer", () => {
+  const COMPUTER = 1;
+  const PHONE = 2;
+  const DEVICE = { remoteDeviceId: 4n };
+
+  function buildBoth(remoteState: AccessState): World {
+    const world = new World(COMPUTER);
+    world.rows.set(BigInt(PHONE), buildTarget(PHONE, DEVICE));
+    world.remoteState = remoteState;
+    world.add("approval", 41);
+    return world;
+  }
+
+  const states: readonly { state: AccessState; told: number[]; kept: bigint[] }[] = [
+    { state: "on", told: [COMPUTER, PHONE], kept: [1n, 2n] },
+    { state: "off", told: [COMPUTER], kept: [1n] },
+    { state: "unknown", told: [COMPUTER], kept: [1n, 2n] },
+  ];
+  for (const { state, told, kept } of states) {
+    test(`remote access ${state}: ${told.length === 2 ? "both are told" : "this computer's alone is told"}, the device's row ${kept.length === 2 ? "stays" : "goes"}`, async () => {
+      const world = buildBoth(state);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls.map((call) => call.browser), [...world.rows.keys()]], [told, kept]);
+    });
+  }
+
+  test("remote access off with nothing waiting: the device's row goes all the same", async () => {
+    const world = buildBoth("off");
+    world.close(41);
+    await world.pass();
+    assert.deepEqual([...world.rows.keys()], [1n]);
+  });
+
+  test("once remote access is known to be on, the device is told what it has missed", async () => {
+    const world = buildBoth("unknown");
+    await world.pass(HOUR_MS);
+    world.remoteState = "on";
+    await world.pass(PUSH_PACE.TICK_MS);
+    assert.deepEqual([world.calls.map((call) => call.browser), world.getAnnounced(PHONE)], [[COMPUTER, PHONE], 41]);
+  });
+
+  test("both get the same message, of the same length and with the same headers", async () => {
+    const world = buildBoth("on");
+    await world.pass(MINUTE_MS);
+    const [first, second, ...more] = world.calls.map(({ message, sent }) => ({ message, sent }));
+    assert.deepEqual([first, more], [second, []]);
+  });
+
+  const meanwhile: readonly { name: string; change: (world: World) => void }[] = [
+    { name: "an off", change: (world) => (world.remoteState = "off") },
+    { name: "a listener that could not be opened again", change: (world) => (world.remoteState = "unknown") },
+    { name: "the device's removal", change: (world) => world.rows.delete(BigInt(PHONE)) },
+  ];
+  for (const { name, change } of meanwhile) {
+    test(`${name} during the second look before the call: the device is not told`, async () => {
+      const world = buildBoth("on");
+      const { findSubscription } = world.deps.store;
+      const store: PushSenderDeps["store"] = {
+        ...world.deps.store,
+        findSubscription: async (id) => {
+          change(world);
+          return findSubscription(id);
+        },
+      };
+      world.sender = new PushSender({ ...world.deps, store });
+      await world.pass(MINUTE_MS);
+      assert.deepEqual(world.calls.map((call) => call.browser), [COMPUTER]);
+    });
+  }
+
+  test("a device's row that cannot be deleted while remote access is off keeps no message from this computer's browser", async (t) => {
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    const failure = new PushStoreError(new Error("down"));
+    const world = buildBoth("off");
+    t.mock.method(world.deps.store, "deleteDeviceSubscriptions", () => Promise.reject(failure));
+    await world.pass(PUSH_PACE.SETTLE_MS);
+    assert.deepEqual(world.calls.map((call) => call.browser), [COMPUTER]);
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [{ reason: failure.message }, "push_devices_not_deleted"]);
+  });
+
+  test("turned on, off and on again within a minute: one message, though the device's row is a new one", async () => {
+    const world = new World();
+    for (const row of [2, 3]) {
+      world.rows.clear();
+      world.rows.set(BigInt(row), buildTarget(row, DEVICE));
+      world.sender.requestTest(BigInt(row));
+      await world.pass(PUSH_PACE.TICK_MS);
+    }
+    assert.deepEqual(world.calls.map((call) => call.browser), [2]);
+    await world.pass(MINUTE_MS);
+    assert.deepEqual([world.calls.map((call) => call.browser), world.getGaps()], [[2, 3], [MINUTE_MS]]);
   });
 });
 

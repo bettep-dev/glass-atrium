@@ -315,6 +315,11 @@ export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: rea
   await runInStore(() => tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { in: [...remoteDeviceIds] } } }));
 }
 
+/** While remote access is off: every registered device's, whether or not it was removed; this computer's stay. */
+export async function deleteEveryDeviceSubscription(db: PushDb): Promise<void> {
+  await runInStore(() => db.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { not: null } } }));
+}
+
 async function runInStore<R>(work: () => Promise<R>): Promise<R> {
   try {
     return await work();
