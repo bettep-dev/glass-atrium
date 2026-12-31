@@ -12,6 +12,8 @@ SELF="$(readlink -f -- "${BASH_SOURCE[0]}")" || SELF="${BASH_SOURCE[0]}"
 readonly SELF
 # shellcheck source-path=SCRIPTDIR source=../hooks/hook-utils.sh
 source "${SELF%/*}/../hooks/hook-utils.sh"
+# shellcheck source-path=SCRIPTDIR source=../hooks/lib/machine-state.sh
+source "${SELF%/*}/../hooks/lib/machine-state.sh"
 
 # One file per agent id, named by it, closed to other accounts.
 readonly NOTE_DIR="${HOOK_DATA_DIR}/agent-notes"
@@ -61,14 +63,22 @@ get_marker_value() {
   sed -n "s/^$2=//p" "${LIVE_CHILD_DIR}/$1" 2>/dev/null || true
 }
 
+# Whether agent $1 counts as running: its marker is one that hook_find_live_children lists.
+is_running() {
+  local boot live
+  boot="$(machine_get_boot)"
+  live="$(hook_find_live_children "${boot}")" || return 1
+  [[ $'\n'"${live}"$'\n' == *$'\n'"${LIVE_CHILD_DIR}/$1"$'\n'* ]]
+}
+
 # Ends the command unless the hook shows notes, agent $1 runs and this shell's session started it.
 require_own_agent() {
   local session
   [[ -z "${SUBAGENT_TOOL_BUDGET_OFF:-}" ]] \
     || fail "${EXIT_REFUSED}" "refused: SUBAGENT_TOOL_BUDGET_OFF turns off the hook that shows notes"
+  is_running "$1" || fail "${EXIT_REFUSED}" "refused: no agent with this id is running; send it a message instead"
   session="$(get_marker_value "$1" session)"
-  [[ -n "${session}" ]] || fail "${EXIT_REFUSED}" "refused: no agent with this id is running; send it a message instead"
-  [[ "${CLAUDE_CODE_SESSION_ID:-}" == "${session}" ]] \
+  [[ -n "${session}" && "${CLAUDE_CODE_SESSION_ID:-}" == "${session}" ]] \
     || fail "${EXIT_REFUSED}" "refused: only the session that started this agent may leave it a note"
 }
 
@@ -98,16 +108,16 @@ require_text() {
   esac
 }
 
-# Makes the folder where it is missing; status 1 = it cannot be kept closed to other accounts.
-open_note_dir() {
+# Creates the folder where it is missing; status 1 = it cannot be kept closed to other accounts.
+create_note_dir() {
   mkdir -p -- "${NOTE_DIR}" && [[ ! -L "${NOTE_DIR}" && -O "${NOTE_DIR}" ]] && chmod 700 "${NOTE_DIR}"
 }
 
 # Saves text $2 as the note of agent $1, whole by a rename. The head names the run it is for: the hook compares it.
-save_note() {
+set_note() {
   local draft started
   started="$(get_marker_value "$1" started)"
-  open_note_dir && draft="$(mktemp "${NOTE_DIR}/$1.XXXXXX")" || return 1
+  create_note_dir && draft="$(mktemp "${NOTE_DIR}/$1.XXXXXX")" || return 1
   if printf 'agent=%s\nsession=%s\nstarted=%s\n\n%s\n' "$1" "${CLAUDE_CODE_SESSION_ID}" "${started}" "$2" >"${draft}" \
     && mv -f -- "${draft}" "${NOTE_DIR}/$1"; then
     return 0
@@ -128,7 +138,7 @@ main() {
   if [[ $# -eq 2 ]]; then text="$(get_text <<<"$2")"; else text="$(get_text)"; fi || status=$?
   require_text "${status}"
   [[ ! -e "${NOTE_DIR}/$1" ]] || earlier=" It takes the place of one the agent had not seen."
-  save_note "$1" "${text}" || fail "${EXIT_UNSAVED}" "error: the note could not be saved"
+  set_note "$1" "${text}" || fail "${EXIT_UNSAVED}" "error: the note could not be saved"
   (printf 'The note waits: agent %s sees it at its next tool call.%s\n' "$1" "${earlier}") || true
 }
 

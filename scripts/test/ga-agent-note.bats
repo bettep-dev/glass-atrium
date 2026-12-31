@@ -53,6 +53,13 @@ assert_no_note() {
   assert_no_note 77 "no session"
   run in_sandbox SUBAGENT_TOOL_BUDGET_OFF=1 bash "${NOTE_SH}" "${AGENT}" "Stop."
   assert_no_note 77 "the hook is off"
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  in_sandbox bash -c 'source "$1" && hook_set_live_child_marker "$2"' _ "${TRACKER_SH%/*}/hook-utils.sh" a0000000000000000
+  run in_sandbox CLAUDE_CODE_SESSION_ID= bash "${NOTE_SH}" a0000000000000000 "Stop."
+  assert_no_note 77 "a marker that names no session, and no session"
+  python3 -c 'import os, sys, time; t = time.time() - 361 * 60; os.utime(sys.argv[1], (t, t))' "${NOTES%/*}/live-children/${AGENT}"
+  run in_sandbox bash "${NOTE_SH}" "${AGENT}" "Stop."
+  assert_no_note 77 "a marker older than an agent counts as running"
 }
 
 @test "a call that names no plain agent id or no usable text is refused" {
