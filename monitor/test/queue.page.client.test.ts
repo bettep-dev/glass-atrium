@@ -2137,6 +2137,21 @@ describe("how the page hears of a change", () => {
       assert.deepEqual({ unticked, returned, landed: getDrawn() }, { unticked: [OWN, OTHERS], returned: [OWN], landed: [OWN] });
     });
 
+    test("orders that Show earlier brought stay through the page's own check", async () => {
+      const [newest, earlier] = page.fixture.orders.slice(0, 2).map((copy, index) => ({ ...copy, id: 9002 - index, sendId: `send-${index}`, title: [NEWER, OLDER][index]!, body: [NEWER, OLDER][index]! }));
+      page.read = (url) => {
+        if (!isOrdersRead(url)) return getRead(url);
+        return url.searchParams.has("before") ? { items: [earlier], nextCursor: null, refusals: [] } : { items: [newest], nextCursor: "1762950364118000:9002", refusals: [] };
+      };
+      await openTimed();
+      const opened = getShown();
+      await press("Show earlier");
+
+      await passTime(CHECK_MS);
+
+      assert.deepEqual({ opened, checked: getShown() }, { opened: [NEWER], checked: [OLDER, NEWER] });
+    });
+
     test("the line on refusals not listed stands, also when a return's read of the relays lands before the page's first one", async () => {
       const CUT_LINE = /Refusals before .+ not listed\./;
       page.fixture.relays = { ...getRelayThreadFixture(), isRefusalListCut: true };
