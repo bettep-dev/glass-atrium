@@ -465,6 +465,35 @@ describe("turning access off from the Mac page", () => {
     assert.deepEqual([listeningBefore, opened.map((controller) => controller.isListening), access.isListening], [[true, false], [false, false], false]);
   });
 
+  test("a turn-on that worked while a start that finds access off still runs stays in force, so a later trust opens its own listener", async () => {
+    const hold = buildHold();
+    const { access, booting, opened } = await buildSwitch({ booted: OFF, written: ON, bootHold: hold.released });
+    await confirmThen(access, (confirm) => access.turnOn(confirm));
+    hold.release();
+    await booting;
+    const isCounted = access.isListening;
+    const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+    assert.deepEqual([isCounted, trust.outcome, opened.map((controller) => controller.isListening), access.isListening], [true, "written", [false, true], true]);
+  });
+
+  test("an off in any promise turn from the release of a turn-on's open to that act's answer holds, so a later trust opens nothing", { timeout: 5_000 }, async () => {
+    for (let turns = 0, isLast = false; !isLast; turns += 1) {
+      const hold = buildHold();
+      const { access, opened } = await buildSwitch({ booted: OFF, written: ON, openHold: hold.released });
+      let isAnswered = false;
+      const on = confirmThen(access, (confirm) => access.turnOn(confirm)).then(() => {
+        isAnswered = true;
+      });
+      await waitForOpening(access);
+      hold.release();
+      for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+      isLast = isAnswered;
+      await Promise.all([access.close(), on]);
+      const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+      assert.deepEqual([trust.outcome, opened.map((controller) => controller.isListening), access.isListening], ["written", [false], false], `off ${turns} turns after the release`);
+    }
+  });
+
   test("an off step that did not write leaves the device-off marker instead, so a restart does not reopen", async () => {
     const { access, steps } = await buildSwitch({ booted: ON, step: "write_failed" });
     assert.deepEqual([await access.setOff(), steps], ["write_failed", ["off", "device-off marker"]]);
@@ -605,6 +634,19 @@ describe("a registered device turning access off", () => {
     turnOffByDevice(opened[0], missingDir);
     const trust = await confirmThen(access, (confirm) => access.trust(confirm));
     assert.deepEqual([trust.outcome, opened.map((controller) => controller.isListening), access.isListening], ["written", [false], false]);
+  });
+
+  test("while a turn-on is opening holds over a later trust also when its marker could not be written", { timeout: 5_000 }, async () => {
+    const missingDir = path.join(dataDir, "no-such-directory");
+    const hold = buildHold();
+    const { access, opened } = await buildSwitch({ booted: ON, written: ON, openHold: hold.released, dataDir: missingDir });
+    const on = confirmThen(access, (confirm) => access.turnOn(confirm));
+    await waitForOpening(access);
+    turnOffByDevice(opened[0], missingDir);
+    hold.release();
+    await on;
+    const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+    assert.deepEqual([trust.outcome, opened.map((controller) => controller.isListening), access.isListening], ["written", [false, false], false]);
   });
 
   test("ends at a turn-on asked for after it, and a trust after that opens its listener again", async () => {
