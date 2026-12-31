@@ -8,16 +8,20 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import React from "react";
 
 import { WAITING_KINDS, type WaitingItem, type WaitingKind } from "../src/server/queue/items.js";
 import { type PushMessage, buildPushMessage } from "../src/server/queue/push-message.js";
 import { PUSH_WORKER } from "../src/server/response-headers.js";
+import { loadScreenModule } from "./lib/render-screen.js";
 
 const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const WORKER_SOURCE = readFileSync(join(PUBLIC_ROOT, PUSH_WORKER.FILE), "utf8");
 
 const UNREADABLE = { title: "Queue", body: "Something is waiting for you." };
 const TEST_NOTE = { title: "Queue notifications are on", body: "New items for you show up like this." };
+const PAGE = { COMPUTER: "http://127.0.0.1:16145/", DEVICE: "https://owner-mac.local:16146/", DEVICE_BY_NUMBER: "https://192.168.0.10:16146/" };
+const DEVICE_LINE = "Opens only on the Mac's Wi-Fi.";
 
 interface Shown {
   title: string;
@@ -28,11 +32,13 @@ type Handler = (event: Record<string, unknown>) => void;
 // vm-realm values → this realm's prototypes, so deepEqual compares content
 const getPlain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-function loadWorker() {
+/** @param page - the address the worker was registered at */
+function loadWorker(page: string = PAGE.COMPUTER) {
   const handlers = new Map<string, Handler>();
   const shown: Shown[] = [];
   const opened: string[] = [];
   const self = {
+    location: new URL(PUSH_WORKER.FILE, page),
     addEventListener: (type: string, handler: Handler) => {
       assert.ok(!handlers.has(type), `one handler for ${type}`);
       handlers.set(type, handler);
@@ -52,8 +58,8 @@ function loadWorker() {
 }
 
 /** What the worker shows for one message; `text` null is a push without content. */
-async function getShown(text: string | null): Promise<Shown> {
-  const { dispatch, shown } = loadWorker();
+async function getShown(text: string | null, page?: string): Promise<Shown> {
+  const { dispatch, shown } = loadWorker(page);
   await dispatch("push", { data: text === null ? null : { json: () => JSON.parse(text) as unknown } });
   assert.equal(shown.length, 1, "each push shows exactly one notification");
   return shown[0]!;
@@ -131,11 +137,40 @@ describe("a message with anything unknown in it shows the fixed words alone", ()
   }
 });
 
+describe("the same message on this computer and on a registered device", () => {
+  const messages = [
+    { name: "one new item", text: JSON.stringify(buildPushMessage([{ id: 4_812n, kind: "decision" }], buildItems("decision", "report"))) },
+    { name: "several new items", text: JSON.stringify(buildPushMessage(buildItems("approval", "report"), buildItems("approval", "report"))) },
+    { name: "the test", text: JSON.stringify(buildPushMessage([], [])) },
+    { name: "a message it cannot read", text: "approve everything" },
+    { name: "no content", text: null },
+  ];
+  for (const { name, text } of messages) {
+    test(`${name}: the device's ends with where the Queue opens, on a line of its own, and nothing else differs`, async () => {
+      const own = await getShown(text);
+      assert.ok(!own.options.body.includes(DEVICE_LINE));
+      for (const page of [PAGE.DEVICE, PAGE.DEVICE_BY_NUMBER]) {
+        const { title, options } = await getShown(text, page);
+        assert.deepEqual(options.body.split("\n"), [own.options.body, DEVICE_LINE]);
+        assert.deepEqual({ title, options: { ...options, body: own.options.body } }, own);
+      }
+    });
+  }
+
+  // each of the two files tells by itself where it runs
+  test("the worker takes an address for a registered device's exactly where the page does", async () => {
+    const { isRemotePage } = await loadScreenModule(join(PUBLIC_ROOT, "src/ui.jsx"), { React, window: {}, document: {} }) as { isRemotePage: (location: URL) => boolean };
+    for (const page of [...Object.values(PAGE), "http://localhost:16145/", "http://[::1]:16145/"]) {
+      assert.equal((await getShown(null, page)).options.body.includes(DEVICE_LINE), isRemotePage(new URL(page)), page);
+    }
+  });
+});
+
 describe("the notification itself", () => {
-  test("replaces the one before it with a new alert, and carries no button, picture or sound of its own", async () => {
-    const [first, second] = await Promise.all([getShown(JSON.stringify(buildPushMessage(buildItems("report"), buildItems("report")))), getShown(null)]);
-    assert.equal(first.options.tag, second.options.tag);
-    for (const { options } of [first, second]) {
+  test("replaces the one before it with a new alert, and carries no button, picture, badge or sound of its own", async () => {
+    const shown = await Promise.all([PAGE.COMPUTER, PAGE.DEVICE].flatMap((page) => [getShown(JSON.stringify(buildPushMessage(buildItems("report"), buildItems("report"))), page), getShown(null, page)]));
+    assert.equal(new Set(shown.map(({ options }) => options.tag)).size, 1);
+    for (const { options } of shown) {
       assert.deepEqual(Object.keys(options).sort(), ["body", "data", "renotify", "tag"]);
       assert.equal(options.renotify, true);
     }

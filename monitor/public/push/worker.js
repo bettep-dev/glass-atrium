@@ -15,6 +15,10 @@ const FIXED = {
   test: { title: "Queue notifications are on", body: "New items for you show up like this." },
   unreadable: { title: "Queue", body: "Something is waiting for you." },
 };
+// TLS is the remote listener's alone (src/ui.jsx → isRemotePage) → a worker under https runs on a registered device
+const IS_ON_DEVICE = self.location.protocol === "https:";
+// the last line of every notification there
+const DEVICE_LINE = "Opens only on the Mac's Wi-Fi.";
 const QUEUE_URL = "/#queue";
 // one tag → a new notification takes the old one's place
 const TAG = "queue";
@@ -27,7 +31,7 @@ self.addEventListener("notificationclick", (event) => {
 
 // renotify → the replacement alerts like a first one
 function showNote({ title, body, itemId = null }) {
-  return self.registration.showNotification(title, { body, tag: TAG, renotify: true, data: { itemId } });
+  return self.registration.showNotification(title, { body: IS_ON_DEVICE ? `${body}\n${DEVICE_LINE}` : body, tag: TAG, renotify: true, data: { itemId } });
 }
 
 /** The message as the monitor builds it (push-message.ts → PushMessage), null when anything in it is unknown. */
