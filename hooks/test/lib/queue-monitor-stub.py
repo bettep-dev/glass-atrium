@@ -3,6 +3,7 @@
 Binds 127.0.0.1 on an OS-chosen port, writes the port to argv[1], appends one JSON line per
 request (method, path, headers, body, arrival time) to argv[2], and answers with the status and body held in
 argv[3] (first line the status, the rest the body) → a test sets the reply per row.
+A request is logged only after its reply is read → a reply set once its line shows reaches later requests and held ones.
 A file `<argv[3]>.<n>` answers the n-th request instead (1-based) → a test sets a reply sequence.
 A status line of `hang` holds the request open past every client timeout; `<status> <seconds>` answers after that delay.
 `<status> hold` keeps a request that wishes for a hold (query holdS=<seconds>) open until the reply file holds another
@@ -42,11 +43,11 @@ class Handler(BaseHTTPRequestHandler):
             "body": body.decode("utf-8", "replace"),
             "at": time.time(),
         }
-        with open(LOG_FILE, "a", encoding="utf-8") as log:
-            log.write(json.dumps(record) + "\n")
         sequenced = f"{REPLY_FILE}.{number}"
         reply_file = sequenced if os.path.exists(sequenced) else REPLY_FILE
         status, payload = read_reply(reply_file)
+        with open(LOG_FILE, "a", encoding="utf-8") as log:
+            log.write(json.dumps(record) + "\n")
         wish = re.search(r"[?&]holdS=(\d+)", self.path)
         if status.endswith(" hold") and wish:
             status, payload = self.hold(reply_file, float(wish[1]), record)
