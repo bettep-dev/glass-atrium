@@ -34,7 +34,9 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
 | **Verification scope** | any agent running `/verify` — the `changed` scope's affected set | `skills/glass-atrium-ops-verify-gate/SKILL.md` → `### Scope argument` |
 | **Verification scope** | glass-atrium-dev-node — the tests a spawn's end needs | `agents/glass-atrium-dev-node.md` → **Local test pass** |
 | **Verification scope** | glass-atrium-dev-react — the post-refactor test set | `agents/glass-atrium-dev-react.md` → **Post-refactor gate** |
-| **Verification scope** | the orchestrator, filling a DEV brief's `[VERIFY]` line | `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Verification-scope line` |
+| **Verification scope** · `## 3-Tier Test Hierarchy` | the orchestrator, filling a DEV brief's `[VERIFY]` line | `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Verification-scope line` |
+| **Verification scope** | the orchestrator, accepting a team deliverable — which tests must have passed | `skills/glass-atrium-ops-orchestrator.md` → `### Quality Gates [ORCHESTRATOR]` → **Output verification** |
+| **Verification scope** | the orchestrator, running the live suite before the PR into main | `skills/glass-atrium-ops-orchestrator-role.md` → `## Document-Driven Workflow` step 6 → **Live-suite instrument** |
 | `## Mechanical Success Metrics` | every agent — the `grader_verdict` presence-signal line | `core-outcome-record.md` → Automatic Verification Criteria |
 | **Depth follows risk** | every DEV agent sizing its tests | `scoped/scope-dev.md` → **YAGNI applies to tests too** |
 | **Depth follows risk** | the DEV body that carries a local test-size line | `agents/glass-atrium-dev-nestjs.md` → **Tests** |
@@ -71,6 +73,7 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
   - **Coupled-test check** sits in `## Agent Injection Core`: it fires on every change, and only the grep it demands shows whether a test reads the change — so no action announces it and the default delivery keeps it in print. Every other section fires on an action the index line names.
   - **Verification scope** sits in `## Agent Injection Core` too: it binds after every change, with or without a brief, so the default delivery keeps it in print.
     - `core-git-workflow.md` → `## Commits` carries its lead for agents that are not members of this file; change the two together.
+    - What a `scope=main` step runs sits under **Incremental commits**, outside the print: the brief's `[VERIFY] scope=main` line announces it.
   - **One-off disposition** sits under that table as the last row's keep criterion, so the row and the criterion are stated once each.
   - The scope bound sits in the file lead because it governs every H2 it names.
 - **The file-lead Authoring scope bullet** exists because the home-file and fold-back rules otherwise collide with `scoped/scope-dev.md` → **Everything outside that set is surfaced, never performed**. Change the two together.
