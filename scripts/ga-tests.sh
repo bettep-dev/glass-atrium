@@ -74,9 +74,12 @@ enter_top() {
   [[ -z "${top}" ]] || CDPATH="" cd -- "${top}"
 }
 
-# Reads git without a write: no refresh of the index, and a path in quotes only where it holds a control character, a
-# quote or a backslash.
-read_git() { git --no-optional-locks -c core.quotePath=false -c diff.autoRefreshIndex=false "$@"; }
+# Reads git without a write and past the settings that would change the answer or start a file system monitor: no refresh
+# of the index, plain patterns, and a path in quotes only where it holds a control character, a quote or a backslash.
+read_git() {
+  git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=false -c diff.autoRefreshIndex=false \
+    -c grep.patternType=basic "$@"
+}
 
 get_commit_or_fail() { git rev-parse --verify --quiet "$1^{commit}" || fail_unanswered "cannot read the commit '$1'"; }
 
@@ -110,11 +113,12 @@ print_sources() {
     [[ -z "${ignored}" ]] || sides+=(--no-untracked)
   fi
   printf '%s\n\n' "${CHANGED}"
-  search '^#!' "${OLD}" -- "${no_ending}"
-  for side in "${sides[@]}"; do search '^#!' "${side}" -- "${no_ending}"; done
+  # main asks for the status of the whole, so no failure in here ends the function by itself
+  search '^#!' "${OLD}" -- "${no_ending}" || return
+  for side in "${sides[@]}"; do search '^#!' "${side}" -- "${no_ending}" || return; done
   for side in "${sides[@]}"; do
-    search '' "${side}" -- "${no_ending}"
-    search '' "${side}" -- "${with_ending[@]}"
+    search '' "${side}" -- "${no_ending}" || return
+    search '' "${side}" -- "${with_ending[@]}" || return
   done
 }
 
@@ -355,7 +359,8 @@ relate() {
       for (i = 1; i <= change_count; i++) {
         if (!is_code(changes[i])) { print "unjudged\t0\t" changes[i]; continue }
         walk(changes[i])
-        if (!is_covered) print "uncovered\t0\t" changes[i]
+        # a test covers itself unless it is gone, and then nobody owes it a test
+        if (!is_covered && !is_test(changes[i])) print "uncovered\t0\t" changes[i]
       }
       for (test in nearest) print "test\t" nearest[test] "\t" test
     }
@@ -384,8 +389,8 @@ print_answer() {
     printf '%s %s\n\n' "No test found by name or by reference. Look for one yourself; if there is none, say so in one" \
       "\`concerns\` item."
   fi
-  title="Left out, over the limit of ${LIMIT} files; do not run them, name them in one \`concerns\` item, unless the change"
-  print_list "${title} is to a safety control:" ${OMITTED[@]+"${OMITTED[@]}"}
+  title="Left out, over the limit of ${LIMIT} files; do not run them and give their number in one \`concerns\` item; where"
+  print_list "${title} the change is to a safety control, run them too:" ${OMITTED[@]+"${OMITTED[@]}"}
   print_list "Changed, and no test covers it:" ${UNCOVERED[@]+"${UNCOVERED[@]}"}
   print_list "Changed, and not judged, because only shell and Python files are read here; look for their tests yourself:" \
     ${UNJUDGED[@]+"${UNJUDGED[@]}"}

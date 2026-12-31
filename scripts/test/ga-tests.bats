@@ -28,7 +28,9 @@ put() {
 
 save() { git -C "${REPO}" add -A && git -C "${REPO}" commit -q -m change; }
 
-get_state() { git --no-optional-locks -C "${REPO}" status --porcelain && cksum <"${REPO}/.git/index"; }
+get_state() {
+  git --no-optional-locks -c core.fsmonitor=false -C "${REPO}" status --porcelain && cksum <"${REPO}/.git/index"
+}
 
 # run_tests STATUS ARGUMENT... — asks for the tests; fails on another status, a changed repository or a called runner.
 run_tests() {
@@ -169,6 +171,7 @@ put_odd_tests() {
 
 @test "a deleted and a renamed file bring the tests of the old name, and only a test still there is named" {
   put gone.sh 'echo'
+  put lone.sh 'echo'
   put old.sh 'echo'
   put bin/old '#!/bin/sh'
   put test/dropped.bats 'true'
@@ -177,17 +180,17 @@ put_odd_tests() {
   put test/plain.bats 'run "${ROOT}/bin/old"'
   put test/user.bats 'run bash old.sh'
   save
-  git -C "${REPO}" rm -q gone.sh bin/old test/dropped.bats
+  git -C "${REPO}" rm -q gone.sh lone.sh bin/old test/dropped.bats
   git -C "${REPO}" rm -q --cached test/kept.bats
   git -C "${REPO}" mv old.sh new.sh
   run_tests 0
   has_lines 'Run these 4 test files:' test/gone.bats test/kept.bats test/plain.bats test/user.bats
-  has_lines 'Changed, and no test covers it:' new.sh test/dropped.bats
+  has_lines 'Changed, and no test covers it:' lone.sh new.sh
 }
 
 @test "over the limit the tests of the same name stay and the farthest are left out by name" {
-  local n left='Left out, over the limit of 20 files; do not run them, name them in one `concerns` item, unless the change'
-  left+=' is to a safety control:'
+  local n left='Left out, over the limit of 20 files; do not run them and give their number in one `concerns` item;'
+  left+=' where the change is to a safety control, run them too:'
   put lib.sh 'echo'
   put test/z/lib.bats 'true'
   for n in {10..32}; do put "test/t${n}.bats" 'run bash lib.sh'; done
@@ -269,6 +272,51 @@ put_git() {
   put lonely.sh 'echo'
   put_git : "${report}"
   run_refused 69 'x.sh: Permission denied'
+}
+
+@test "a search that ends early and says nothing ends the answer, whichever search it is" {
+  local searches="${BATS_TEST_TMPDIR}/searches" count nth
+  REAL_GIT="$(command -v git)"
+  put lonely.sh 'echo'
+  put_git "echo >>'${searches}'" :
+  run_tests 0
+  count="$(wc -l <"${searches}")"
+  [[ "${count}" -gt 1 ]] || return 1
+  for ((nth = 1; nth <= count; nth++)); do
+    : >"${searches}"
+    put_git "echo >>'${searches}'; [ \$(wc -l <'${searches}') -ne ${nth} ] || exit 3" :
+    run_refused 69 'cannot be read' || {
+      echo "search ${nth} of ${count}"
+      return 1
+    }
+  done
+}
+
+@test "what git says as it gives up a search reaches the reader" {
+  REAL_GIT="$(command -v git)"
+  put lonely.sh 'echo'
+  put_git 'echo "fatal: out of memory" >&2; exit 128' :
+  run_refused 69 'fatal: out of memory'
+}
+
+@test "a program that the repository names as its file system monitor is not started" {
+  local started="${BATS_TEST_TMPDIR}/started"
+  printf '#!/bin/sh\n: >"%s"\n' "${started}" >"${BIN}/monitor"
+  chmod +x "${BIN}/monitor"
+  git -C "${REPO}" config core.fsmonitor "${BIN}/monitor"
+  put lonely.sh 'echo'
+  run_tests 0
+  [[ ! -e "${started}" ]]
+}
+
+@test "a pattern setting of the repository hides no script without an ending" {
+  put bin/old '#!/bin/sh'
+  put test/plain.bats 'run "${ROOT}/bin/old"'
+  save
+  git -C "${REPO}" rm -q bin/old
+  git -C "${REPO}" config grep.patternType fixed
+  run_tests 0
+  has_lines 'Run this test file:' test/plain.bats
 }
 
 @test "the printed call holds each path as one word of the shell" {
