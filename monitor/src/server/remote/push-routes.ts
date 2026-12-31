@@ -21,10 +21,10 @@ import {
   type PushBrowserView,
   type PushKeyView,
   type PushRouteDeps,
+  type PushSwitchReply,
   type PushSwitched,
   PUSH_SWITCH,
   getBrowserView,
-  getKeyRefusal,
   getKeyView,
   getPushKeyAccess,
   sendSwitched,
@@ -80,12 +80,16 @@ export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushD
       route: REMOTE_PUSH_PATH.SUBSCRIBE,
       schema: remotePushSubscribeBodySchema,
       input: request.body,
-      work: (body) => ("makeKey" in body ? makeKey(request, reply, deps) : turnOn(request, reply, { deps, input: body })),
+      work: async (body) =>
+        "makeKey" in body ? makeKey(request, reply, deps) : sendSwitched(request, reply, await subscribe(deps, getAdmittedDeviceOrThrow(request).id, body)),
     }),
   );
   // no state asked and no audit row needed (gate.ts → REDUCE_ONLY_ROUTES) → neither keeps a device from turning itself off
   app.post(REMOTE_PUSH_PATH.UNSUBSCRIBE, { bodyLimit: EMPTY_BODY_LIMIT_BYTES, onRequest: [limitPresses, refuseBody] }, (request, reply) =>
-    handleQueueRequest(request, reply, { route: REMOTE_PUSH_PATH.UNSUBSCRIBE, work: () => turnOff(request, reply, deps) }),
+    handleQueueRequest(request, reply, {
+      route: REMOTE_PUSH_PATH.UNSUBSCRIBE,
+      work: async () => sendSwitched(request, reply, await unsubscribe(deps, getAdmittedDeviceOrThrow(request).id)),
+    }),
   );
 }
 
@@ -102,29 +106,19 @@ async function getState({ sender, key, getRemoteState, store }: RemotePushDeps, 
   return { remoteAccess: getRemoteState(), key: getKeyView(held), subscription: own === null ? null : getBrowserView(sender, own) };
 }
 
-type SwitchReply = ReturnType<typeof sendSwitched>;
-
 /** The caller's press before its first turning on; a key that is there already is answered and stays. */
-async function makeKey(request: FastifyRequest, reply: FastifyReply, { key, getRemoteState }: RemotePushDeps): Promise<SwitchReply | { ok: true; publicKey: string }> {
-  if (getRemoteState() !== "on") return sendSwitched(request, reply, { switched: { refusal: "access_not_on" } });
+async function makeKey(request: FastifyRequest, reply: FastifyReply, { key, getRemoteState }: RemotePushDeps): Promise<PushSwitchReply | { ok: true; publicKey: string }> {
+  if (getRemoteState() !== "on") return sendSwitched(request, reply, { refusal: "access_not_on" });
   const held = await key.create(getRemoteActor(getAdmittedDeviceOrThrow(request), getSourceAddress(request)));
-  if (held.state !== "ready") return sendSwitched(request, reply, { switched: { refusal: `key_${held.state}` } });
+  if (held.state !== "ready") return sendSwitched(request, reply, { refusal: `key_${held.state}` });
   setAuditTarget(request, { key: held.state });
   return { ok: true, publicKey: held.key };
 }
 
-async function turnOn(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  { deps, input }: { readonly deps: RemotePushDeps; readonly input: PushSubscriptionInput },
-): Promise<SwitchReply> {
-  return sendSwitched(request, reply, { switched: await subscribe(deps, getAdmittedDeviceOrThrow(request).id, input) });
-}
-
 async function subscribe({ sender, key, getRemoteState, store }: RemotePushDeps, deviceId: bigint, input: PushSubscriptionInput): Promise<PushSwitched> {
   if (getRemoteState() !== "on") return { refusal: "access_not_on" };
-  const refusal = getKeyRefusal(await key.get());
-  if (refusal !== null) return { refusal };
+  const held = await key.get();
+  if (held.state !== "ready") return { refusal: `key_${held.state}` };
   const stored = await store.put(deviceId, input);
   if (stored.outcome !== "stored") return { refusal: stored.outcome };
   const subscriptionId = Number(stored.id);
@@ -134,7 +128,7 @@ async function subscribe({ sender, key, getRemoteState, store }: RemotePushDeps,
   return { subscriptionId };
 }
 
-async function turnOff(request: FastifyRequest, reply: FastifyReply, { store }: RemotePushDeps): Promise<SwitchReply> {
-  const id = await store.delete(getAdmittedDeviceOrThrow(request).id);
-  return sendSwitched(request, reply, { switched: id === null ? { refusal: "not_subscribed" } : { subscriptionId: Number(id) } });
+async function unsubscribe({ store }: RemotePushDeps, deviceId: bigint): Promise<PushSwitched> {
+  const id = await store.delete(deviceId);
+  return id === null ? { refusal: "not_subscribed" } : { subscriptionId: Number(id) };
 }

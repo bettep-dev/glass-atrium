@@ -40,10 +40,8 @@ export const PUSH_PATH = {
 /** One budget for on and off together. */
 export const PUSH_SWITCH = { LIMIT: { limit: 10, windowMs: 60_000 }, BODY_BYTES_MAX: 4 * 1024 } as const;
 
-type KeyRefusal = "key_absent" | "key_refused";
-
 /** Every refusal of a switch, this computer's and a registered device's (remote/push-routes.ts) → one code and one status for each. */
-type PushRefusal = Exclude<(PushStoring | DevicePushStoring)["outcome"], "stored"> | KeyRefusal | "not_subscribed" | "access_not_on";
+type PushRefusal = Exclude<(PushStoring | DevicePushStoring)["outcome"], "stored"> | "key_absent" | "key_refused" | "not_subscribed" | "access_not_on";
 
 const REFUSAL_STATUS: Record<PushRefusal, number> = {
   address_invalid: 400,
@@ -173,14 +171,9 @@ export type PushSwitched =
   | { readonly subscriptionId: number }
   | { readonly count: PushCount };
 
-/** Null → there is a key to subscribe with. */
-export function getKeyRefusal({ state }: PushKeyState<string>): KeyRefusal | null {
-  return state === "ready" ? null : `key_${state}`;
-}
-
 async function subscribe({ key, sender, store }: PushRouteDeps, input: PushSubscriptionInput): Promise<PushSwitched> {
-  const refusal = getKeyRefusal(await key.get());
-  if (refusal !== null) return { refusal };
+  const held = await key.get();
+  if (held.state !== "ready") return { refusal: `key_${held.state}` };
   const stored = await store.put(input);
   if (stored.outcome !== "stored") return { refusal: stored.outcome };
   sender.requestTest(stored.id);
@@ -195,20 +188,16 @@ async function unsubscribe({ store }: PushRouteDeps, body: { readonly address: s
 
 /** The gate admits fetch metadata alone, so no page origin is needed to name the signal. */
 function sendOwnSwitched(request: FastifyRequest, reply: FastifyReply, switched: PushSwitched): PushSwitchReply {
-  return sendSwitched(request, reply, { switched, facts: { signal: getPageOriginSignal(request.headers, new Set()) } });
+  return sendSwitched(request, reply, switched, { signal: getPageOriginSignal(request.headers, new Set()) });
 }
 
-type PushSwitchReply = { readonly ok: true } | { readonly error: PushRefusal };
+export type PushSwitchReply = { readonly ok: true } | { readonly error: PushRefusal };
 
 /**
  * The reply of one switch and what its audit row says of it.
  * @param facts - what the row holds beside the outcome; never an address or a browser's key
  */
-export function sendSwitched(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  { switched, facts }: { readonly switched: PushSwitched; readonly facts?: AuditTarget },
-): PushSwitchReply {
+export function sendSwitched(request: FastifyRequest, reply: FastifyReply, switched: PushSwitched, facts?: AuditTarget): PushSwitchReply {
   setAuditTarget(request, { ...facts, ...switched });
   if (!("refusal" in switched)) return { ok: true };
   reply.code(REFUSAL_STATUS[switched.refusal]);

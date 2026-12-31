@@ -59,5 +59,5 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
 
 /** The notification routes with a sender that does nothing; the key folder and the store are reached by an answer alone. */
 export function registerIdlePushRoutes(app: FastifyInstance): Promise<void> {
-  return registerPushRoutes(app, getPushRouteDeps({ requestTest: () => undefined, getTrouble: () => null }, "/no-key-folder"));
+  return registerPushRoutes(app, getPushRouteDeps(IDLE_REMOTE_PUSH.sender, "/no-key-folder"));
 }

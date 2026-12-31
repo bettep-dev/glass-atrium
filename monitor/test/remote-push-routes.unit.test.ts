@@ -230,8 +230,7 @@ describe("the read", () => {
     assert.deepEqual([response.json(), harness.calls], [{ remoteAccess: "on", key: { state: "absent" }, subscription: null }, []]);
   });
 
-  const states: readonly AccessState[] = ["off", "unknown"];
-  for (const state of states) {
+  for (const state of ["off", "unknown"] as const) {
     test(`says that remote access is ${state}, so the page offers no turning on that would be refused`, async (t) => {
       const response = await read(await buildHarness(t, { state }), getPageHeaders(PHONE));
       assert.deepEqual([response.statusCode, response.json().remoteAccess], [200, state]);
