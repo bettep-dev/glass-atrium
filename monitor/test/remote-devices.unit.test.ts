@@ -16,9 +16,13 @@ interface Rows {
   subscriptions: (bigint | null)[];
 }
 
-/** A client over `rows`: a call of its own is a commit of its own, the calls of a transaction land together at its end or not at all. */
-function buildDb(rows: Rows, isDeletionDown: boolean): Prisma.TransactionClient {
+/**
+ * A client over `rows`: a call of its own is a commit of its own, the calls of a transaction land together at its end or not at all.
+ * @param steps - what was asked of it, in order; a raw statement is the store's lock
+ */
+function buildDb(rows: Rows, isDeletionDown: boolean, steps: ("device" | "lock" | "subscription")[] = []): Prisma.TransactionClient {
   const revoke = (isMeant: (id: bigint) => boolean): { id: bigint }[] => {
+    steps.push("device");
     const revoked = rows.devices.filter(isMeant);
     rows.devices = rows.devices.filter((id) => !isMeant(id));
     return revoked.map((id) => ({ id }));
@@ -26,16 +30,18 @@ function buildDb(rows: Rows, isDeletionDown: boolean): Prisma.TransactionClient 
   const client = {
     $transaction: async <R>(work: (tx: Prisma.TransactionClient) => Promise<R>): Promise<R> => {
       const pending = structuredClone(rows);
-      const result = await work(buildDb(pending, isDeletionDown));
+      const result = await work(buildDb(pending, isDeletionDown, steps));
       Object.assign(rows, pending);
       return result;
     },
+    $executeRaw: async () => steps.push("lock"),
     remoteDevice: {
       updateMany: async ({ where }: { where: { id: bigint } }) => ({ count: revoke((id) => id === where.id).length }),
       updateManyAndReturn: async () => revoke(() => true),
     },
     queuePushSubscription: {
       deleteMany: async ({ where }: { where: { remoteDeviceId: { in: bigint[] } } }) => {
+        steps.push("subscription");
         if (isDeletionDown) throw new Error("down");
         const kept = rows.subscriptions.filter((id) => id === null || !where.remoteDeviceId.in.includes(id));
         const count = rows.subscriptions.length - kept.length;
@@ -64,6 +70,12 @@ describe("removing a device", () => {
       const rows = buildRows();
       await assert.rejects(remove(buildDb(rows, true)), /push subscription store failed/);
       assert.deepEqual(rows, buildRows());
+    });
+
+    test(`${name}: the device's row, the store's lock, then the subscription, as a turning on asks for them → no two of them wait for each other`, async () => {
+      const steps: ("device" | "lock" | "subscription")[] = [];
+      await remove(buildDb(buildRows(), false, steps));
+      assert.deepEqual(steps, ["device", "lock", "subscription"]);
     });
 
     test(`${name}: has as long for a connection and for its work as one statement of the pool has`, async () => {

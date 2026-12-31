@@ -189,7 +189,8 @@ async function putDeviceBrowser(tx: PushDb, remoteDeviceId: bigint, browser: Rep
 
 /**
  * One subscribe at a time → neither the limit nor an address is raced; a unique violation would print the address in the database's log.
- * A deletion of many rows takes it too, before any row → it never holds one row and waits for another that a subscribe holds.
+ * A deletion of many rows and a removal of devices take it too, after any device's row and before any of these → no two of them hold
+ * a row each and wait for the other's, which the database would end one of them for.
  */
 async function lockStoring(tx: PushDb): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('monitor.queue_push_subscriptions.put', 0))`;
@@ -315,7 +316,11 @@ async function deleteEveryRow(tx: PushDb): Promise<PushCount> {
 
 /** For the transaction that removes these devices, after their rows are written → a turning on waits there, then finds its device removed. */
 export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: readonly bigint[]): Promise<void> {
-  await runInStore(() => tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { in: [...remoteDeviceIds] } } }));
+  await runInStore(async () => {
+    // an off starts the sender's own deletion beside this one
+    await lockStoring(tx);
+    await tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { in: [...remoteDeviceIds] } } });
+  });
 }
 
 /** While remote access is off: every registered device's, whether or not it was removed; this computer's stay. */

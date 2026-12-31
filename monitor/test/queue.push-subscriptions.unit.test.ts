@@ -143,7 +143,9 @@ describe("a deletion of many rows beside a subscribe", () => {
   }
 
   const deletions = { deleteAllSubscriptions, deleteForNewKey, deleteEveryDeviceSubscription };
-  for (const [name, remove] of Object.entries(deletions)) {
+  // the caller's transaction, which has written the devices' rows and has its own limits
+  const ofRemovedDevices = (db: PrismaClient): Promise<void> => db.$transaction((tx) => deleteDeviceSubscriptions(tx, [3n, 4n]));
+  for (const [name, remove] of Object.entries({ ...deletions, deleteDeviceSubscriptions: ofRemovedDevices })) {
     test(`${name} takes a subscribe's own lock before it touches a row → the two never lock rows in opposite order`, async () => {
       const [lock = ""] = (await see((db) => putSubscription(db, buildPushInput(1)))).steps;
       assert.match(lock, /pg_advisory_xact_lock/);

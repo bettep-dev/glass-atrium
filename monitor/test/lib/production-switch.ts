@@ -86,8 +86,9 @@ export async function buildRemoteApp({ gate, registration, device }: RemoteAppOp
   return Object.assign(app, { listen: async () => "" });
 }
 
-/** The device and audit rows the gate and a removal ask for. */
+/** The device and audit rows the gate and a removal ask for, and the lock a removal takes. */
 const store = {
+  $executeRaw: async () => 1,
   auditLog: { create: async () => ({ id: 1n }), update: async () => ({}) },
   remoteDevice: { updateManyAndReturn: async () => [{ id: DEVICE_ID, label: "Owner phone" }] },
   queuePushSubscription: { deleteMany: async () => ({ count: 0 }) },

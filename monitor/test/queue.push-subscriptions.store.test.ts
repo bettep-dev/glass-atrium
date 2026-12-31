@@ -572,6 +572,17 @@ describe("removing a device on the monitor's own client", () => {
         assert.deepEqual([await removal, await readLeft(deviceId)], [answer(deviceId), { isRegistered: false, subscribed: [null] }]);
       });
     });
+
+    test(`${name}: a removal that meets a deletion of every device's subscription waits for it before it locks one, and both end`, async () => {
+      await runCommitted(async (deviceId) => {
+        await putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
+        const deletion = await openTransaction((tx) => deleteEveryDeviceSubscription(tx));
+        const removal = remove(getPrisma(), deviceId);
+        await waitForWaiter("storing");
+        await deletion.commit();
+        assert.deepEqual([await removal, await readLeft(deviceId)], [answer(deviceId), { isRegistered: false, subscribed: [null] }]);
+      });
+    });
   }
 
   const deletions: readonly { name: string; remove: (db: Tx) => Promise<unknown>; left: (bigint | null)[] }[] = [
