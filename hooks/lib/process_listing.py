@@ -685,10 +685,16 @@ def get_operands(words, prefix):
         index += 1
         if option == "--":
             break
-        value = re.search("[%s]" % prefix.letters, option[1:]) if prefix.letters else None
-        is_apart = option in prefix.longs if option.startswith("--") else value and value.end() == len(option) - 1
-        index += bool(is_apart)
+        index += is_value_apart(option, prefix)
     return words[index:]
+
+
+def is_value_apart(option, prefix):
+    """Whether an option takes the next word as its value."""
+    if option.startswith("--"):
+        return option in prefix.longs
+    value = re.search("[%s]" % prefix.letters, option[1:]) if prefix.letters else None
+    return bool(value) and value.end() == len(option) - 1
 
 
 def get_child_row(call):

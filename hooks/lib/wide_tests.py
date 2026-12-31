@@ -21,8 +21,18 @@ from collections import namedtuple
 
 # -I drops the script dir from sys.path → the sibling modules are loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from heavy_command import get_call_length, get_entries  # noqa: E402
-from process_listing import MARK, WORD, Prefix, Scanner, Word, get_call_words, get_child, get_program  # noqa: E402
+from heavy_command import get_call_length, get_commands, get_entries  # noqa: E402
+from process_listing import (  # noqa: E402
+    MARK,
+    WORD,
+    Prefix,
+    Scanner,
+    Word,
+    get_call_words,
+    get_child,
+    get_program,
+    is_value_apart,
+)
 
 SETTING_FILE = ".ga-tests"
 WIDE_WORD = "GA_WIDE_TESTS="
@@ -136,13 +146,8 @@ def get_path(text, folder):
 
 def get_text_calls(text, entries, place):
     """The test calls of a text that a shell runs."""
-    scanner = FolderScanner(text, place)
-    try:
-        scanner.read_list()
-    except (ValueError, RecursionError):
-        pass  # a shell runs the commands ahead of the place that it cannot read
-    calls = []
-    for command in scanner.commands:
+    scanner, calls = FolderScanner(text, place), []
+    for command in get_commands(scanner):
         inner = place._replace(folder=scanner.folders.get(id(command), ""))
         calls += get_command_calls(command.words, command.bodies, entries, inner)
     return calls
@@ -207,15 +212,12 @@ def split_words(words, prefix):
         if not text.startswith("-"):
             operands.append(word)
             continue
-        name, sign, _ = text.partition("=")
-        value = re.search(f"[{prefix.letters}]", text)
         if text.startswith("--"):
-            options.add(name)
-            is_apart = not sign and name in prefix.longs
+            options.add(text.partition("=")[0])
         else:
-            options.update("-" + letter for letter in text[1 : value.start() if value else None])
-            is_apart = bool(value) and value.end() == len(text)
-        if is_apart:
+            letters = itertools.takewhile(lambda letter: letter not in prefix.letters, text[1:])
+            options.update("-" + letter for letter in letters)
+        if is_value_apart(text, prefix):
             next(rest, None)
     return options, operands
 
