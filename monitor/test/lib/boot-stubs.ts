@@ -4,10 +4,15 @@
 import { registerHooks } from "node:module";
 import { Server } from "node:net";
 
-/** Names the address the child finds missing on its host. */
-const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
-/** Carries the reason of a browser start that failed; unset → the browser started. */
-const BROWSER_FAIL_REASON_ENV = "BOOT_STUB_BROWSER_FAIL_REASON";
+// the pool's own constant → main.ts compares with the real reason
+export { SANDBOX_FAIL_REASON } from "../../src/server/clauded-docs/browser-pool.js";
+
+const ENV = {
+  /** Names the address the child finds missing on its host. */
+  ABSENT_ADDRESS: "BOOT_STUB_ABSENT_ADDRESS",
+  /** Carries the reason of a browser start that failed; unset → the browser started. */
+  BROWSER_FAIL_REASON: "BOOT_STUB_BROWSER_FAIL_REASON",
+};
 
 const DATABASE_IMPORT = /^\.{1,2}\/(?:.*\/)?db\.js$/;
 const MAIN = {
@@ -30,7 +35,7 @@ registerHooks({
   },
 });
 
-const absentAddress = process.env[ABSENT_ADDRESS_ENV];
+const absentAddress = process.env[ENV.ABSENT_ADDRESS];
 if (absentAddress !== undefined) {
   const listen = Server.prototype.listen;
   Server.prototype.listen = function (this: Server, ...args: unknown[]): Server {
@@ -47,7 +52,7 @@ export const disconnectPrisma = async (): Promise<void> => undefined;
 // raw reads answer with no rows → the pre-warm goes on to its in-process requests, which start the app before it listens
 export const getPrisma = (): { $queryRaw: () => Promise<unknown[]> } => ({ $queryRaw: async () => [] });
 export const probeBrowserLaunch = async (): Promise<{ status: "ok" | "failed"; reason?: string }> => {
-  const reason = process.env[BROWSER_FAIL_REASON_ENV];
+  const reason = process.env[ENV.BROWSER_FAIL_REASON];
   return reason === undefined ? { status: "ok" } : { status: "failed", reason };
 };
 export const auditHtmlRootAtBoot = async (): Promise<void> => undefined;

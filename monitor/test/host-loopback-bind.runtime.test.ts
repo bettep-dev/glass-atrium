@@ -14,9 +14,8 @@ import { buildLaunchFailReason } from "../src/server/clauded-docs/browser-pool.j
 
 const MAIN = fileURLToPath(new URL("../src/server/main.ts", import.meta.url));
 const STUBS = new URL("./lib/boot-stubs.ts", import.meta.url).href;
-// boot-stubs.ts → the same two names; not imported, because loading that module patches the process it runs in
-const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
-const BROWSER_FAIL_REASON_ENV = "BOOT_STUB_BROWSER_FAIL_REASON";
+// boot-stubs.ts → ENV; not imported, because loading that module patches the process it runs in
+const ENV = { ABSENT_ADDRESS: "BOOT_STUB_ABSENT_ADDRESS", BROWSER_FAIL_REASON: "BOOT_STUB_BROWSER_FAIL_REASON" };
 const V4 = "127.0.0.1";
 const V6 = "::1";
 const ERROR_LEVEL = 50;
@@ -169,7 +168,7 @@ describe("an address the monitor cannot hold", () => {
   ];
   for (const { name, code, isHeld } of causes) {
     const getSetup = async (t: TestContext, address: string): Promise<{ port: number; env: Record<string, string> }> =>
-      isHeld ? { port: await getPort(t, address), env: {} } : { port: await getPort(t), env: { [ABSENT_ADDRESS_ENV]: address } };
+      isHeld ? { port: await getPort(t, address), env: {} } : { port: await getPort(t), env: { [ENV.ABSENT_ADDRESS]: address } };
 
     test(`${name}, the second address: the monitor serves the configured one and reports the other as an error`, CASE_TIMEOUT, async (t) => {
       const { port, env } = await getSetup(t, V6);
@@ -214,7 +213,7 @@ describe("a browser that cannot start", () => {
     test(`${name}: the boot log gives the advice that mends it`, CASE_TIMEOUT, async (t) => {
       // the pool words the reason → a wording main.ts does not know fails here
       const reason = buildLaunchFailReason(error);
-      const monitor = startMonitor(t, await getPort(t), { [BROWSER_FAIL_REASON_ENV]: reason });
+      const monitor = startMonitor(t, await getPort(t), { [ENV.BROWSER_FAIL_REASON]: reason });
       await waitForBoot(monitor);
       const report = monitor.lines.find(isBrowserReport);
       assert.deepEqual(

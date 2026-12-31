@@ -130,6 +130,9 @@ export async function resetBrowserForTests(): Promise<void> {
 
 // internals
 
+/** The reason of a start the sandbox stopped; the boot log's advice keys on it (main.ts → probeStartupBrowser). */
+export const SANDBOX_FAIL_REASON = "chromium could not start with its sandbox";
+
 /**
  * Path-free reason for the public browser_reason field (red-team #21 sibling
  * site). A chromium launch failure — Playwright's "Executable doesn't exist at
@@ -144,7 +147,7 @@ export function buildLaunchFailReason(error: unknown): string {
   if (code !== undefined) return `launch error (${code})`;
   // named apart: the system stops this start → installing the browser again does not mend it
   const isSandboxFailure = error instanceof Error && error.message.includes(PLAYWRIGHT_SANDBOX_FAILURE);
-  return isSandboxFailure ? "chromium could not start with its sandbox" : "chromium launch failed";
+  return isSandboxFailure ? SANDBOX_FAIL_REASON : "chromium launch failed";
 }
 
 async function launchBrowser(): Promise<Browser> {
