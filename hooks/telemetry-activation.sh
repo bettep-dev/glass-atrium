@@ -3,7 +3,10 @@
 # POSTs the activated-agent distribution to the monitor's /api/telemetry/activation
 # (data source for measuring agent-instruction improvement effect).
 #   - PreToolUse(Agent): source=orchestrator, agent_name=subagent_type, trigger_phrase=prompt[:500]
-#   - SubagentStart:     source=subagent, agent_name=agent_type, cid=extracted from prompt
+#   - SubagentStart:     source=subagent, agent_name=registered type, metadata.name=the event's agent_type
+#     (a teammate's own name)
+# On an Agent call it first keeps the asked type for the start hooks (lib/spawn_type.py): they run
+# before the host writes the sidecar that names it.
 # detached fire-and-forget: the POST runs in a backgrounded, fd-severed subshell so the
 # agent-spawn path never blocks on curl (or the --max-time window); the http_code outcome is
 # appended to a log file (stderr is gone once detached). monitor down/503 has zero impact.
@@ -39,6 +42,22 @@ fi
 
 # Empty payload → nothing to POST.
 [[ -z "${input}" ]] && exit 0
+
+readonly SPAWN_TYPE_OWNER="${BASH_SOURCE[0]%/*}/lib/spawn_type.py"
+
+# The registered type of the starting agent, the one decision its start hooks share; nothing when none is known.
+get_registered_type() {
+  local answer="" verdict="" registered=""
+  answer="$(python3 -I -S "${SPAWN_TYPE_OWNER}" --bind --envelope <<<"${input}" 2>/dev/null || true)"
+  { IFS= read -r verdict && IFS= read -r registered; } <<<"${answer}" || true
+  [[ "${verdict}" != registered ]] || printf '%s\n' "${registered}"
+}
+
+# Ahead of the jq and curl checks: an agent's rules hang on this record, not on the POST. Synchronous, so it is
+# there before the spawn; the word test only spares a start event the interpreter — the program reads the event.
+if [[ "${input}" == *PreToolUse* ]]; then
+  python3 -I -S "${SPAWN_TYPE_OWNER}" --record-call <<<"${input}" >/dev/null || true
+fi
 
 # Absent jq / curl is a system misconfiguration — fail-open.
 if ! command -v jq >/dev/null 2>&1; then
@@ -106,12 +125,14 @@ case "${hook_event}" in
       exit 0
     fi
     source_label="subagent"
-    # agent_id is a hash, unsuitable as a name; agent_type is the real agent name.
-    agent_name="${subagent_type_raw}"
+    # agent_type holds a teammate's own name; without a registered type it is all there is to count by.
+    agent_name="$(get_registered_type)"
+    agent_name="${agent_name:-${subagent_type_raw}}"
     metadata_json="$(jq -n -c \
       --arg hook_event "${hook_event}" \
       --arg agent_id "${agent_id_value}" \
-      '{hook_event: $hook_event, agent_id: $agent_id}' 2>/dev/null)" || metadata_json='{}'
+      --arg name "${subagent_type_raw}" \
+      '{hook_event: $hook_event, agent_id: $agent_id, name: $name}' 2>/dev/null)" || metadata_json='{}'
     ;;
   *)
     # Unregistered event (Stop / SessionStart / PreCompact etc.) → not a target.

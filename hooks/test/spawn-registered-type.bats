@@ -3,15 +3,16 @@
 # registered agent started as a named teammate under its registered type.
 #
 # The start event of such a spawn carries the teammate's name as its agent type; the registered type
-# is in the spawn's sidecar file (customAgentType). hooks/lib/spawn_type.py is the one derivation,
-# and these rows drive it through the injector slot (inject-scope-rules.sh), a rule-part slot
-# (inject-scope-part-01.sh) and the budget hook (advisory-subagent-budget.sh). The recorder's use of
-# the same owner is covered by track-outcome-agent-identity.bats; the owner's own rows are in
-# test_spawn_type.py.
+# is in the Agent call before the start and in the spawn's sidecar file (customAgentType), which the
+# host writes after the start hooks. hooks/lib/spawn_type.py is the one derivation, and these rows
+# drive it through the hook on the call (telemetry-activation.sh), the injector slot
+# (inject-scope-rules.sh), a rule-part slot (inject-scope-part-01.sh) and the budget hook
+# (advisory-subagent-budget.sh). The recorder's use of the same owner is covered by
+# track-outcome-agent-identity.bats; the owner's own rows are in test_spawn_type.py.
 #
 # Isolation: HOME and GA_DATA_ROOT are sandboxed, CLAUDE_CONFIG_DIR is unset, the registry, the
-# agents directory and the rule file are fixtures under the sandbox HOME, and the overage writer is a
-# stub.
+# agents directory and the rule file are fixtures under the sandbox HOME, the overage writer and curl
+# are stubs.
 
 # `run --separate-stderr` keeps a hook's JSON stdout parseable.
 bats_require_minimum_version 1.5.0
@@ -68,6 +69,27 @@ run_start_hook() {
     bash "${HOOKS_DIR}/${1}" <"${BATS_TEST_TMPDIR}/envelope.json"
 }
 
+# Agent id and sidecar path of the teammate named $1, as the host makes them: the id spells the name.
+set_teammate() {
+  AGENT_ID="a${1}-0123456789abcdef"
+  SIDECAR="${SUBAGENTS}/agent-${AGENT_ID}.meta.json"
+}
+
+# Run the hook on the Agent call that starts teammate $1 as agent type $2.
+run_call_hook() {
+  local shims="${BATS_TEST_TMPDIR}/shims"
+  mkdir -p "${shims}"
+  printf '#!/bin/bash\nprintf 201\n' >"${shims}/curl"
+  chmod +x "${shims}/curl"
+  jq -nc --arg n "${1}" --arg t "${2}" --arg s "${SESSION_ID}" \
+    '{hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_01", session_id: $s,
+      tool_input: {name: $n, subagent_type: $t, description: "build", prompt: "go"}}' \
+    >"${BATS_TEST_TMPDIR}/call.json"
+  run env PATH="${shims}:${PATH}" ATRIUM_MONITOR_PORT=19999 \
+    bash "${HOOKS_DIR}/telemetry-activation.sh" <"${BATS_TEST_TMPDIR}/call.json"
+  assert_eq "${status}" 0 && assert_eq "${output}" ""
+}
+
 ctx_of() {
   printf '%s' "${output}" | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null
 }
@@ -108,6 +130,58 @@ count_lines() {
   printf '%s\n' "${count:-0}"
 }
 
+# ---------------------------------------------------------------------------
+# The host's order: the Agent call, the start hooks, then the sidecar
+# ---------------------------------------------------------------------------
+
+@test "a teammate's first start gets its registered type's rules, meter and arm, and the sidecar written after it changes nothing" {
+  set_teammate "${TEAMMATE}"
+  run_call_hook "${TEAMMATE}" "${REGISTERED}"
+  run_start_hook inject-scope-part-01.sh "${TEAMMATE}"
+  assert_has "$(ctx_of)" "${RULE_NEEDLE}"
+  run_start_hook inject-scope-rules.sh "${TEAMMATE}"
+  assert_has "$(ctx_of)" "37"
+  manifest="$(cat "${MANIFEST_LOG}")"
+  assert_has "${manifest}" " agent=${REGISTERED} "
+  assert_has "${manifest}" " salt_id=7 "
+  assert_lacks "${manifest}" " arm=none "
+
+  write_sidecar "${TEAMMATE}" "${REGISTERED}"
+  run_start_hook inject-scope-part-01.sh "${TEAMMATE}"
+  assert_has "$(ctx_of)" "${RULE_NEEDLE}"
+}
+
+@test "a teammate named like another registered type is handled under the type its call asks for" {
+  local other="glass-atrium-qa-debugger" registry="${ROOT}/agent-registry.json" listed row name asked wants rules_ctx
+  listed="$(jq -c --arg a "${other}" '.agents[$a] = {rules: {scope: "scoped/qa.md"}, tools: ["Read"]}' "${registry}")"
+  printf '%s\n' "${listed}" >"${registry}"
+  printf '%s\n' '---' 'maxTurns: 53' '---' >"${ROOT}/agents/${other}.md"
+  printf '# qa\n\n## Section\n\nRULE-NEEDLE-qa-scope-body\n' >"${ROOT}/scoped/qa.md"
+  printf '{"salt": 9}\n' >"${GA_DATA_ROOT}/data/learning/canary/${other}.json"
+  local rows=(
+    "the call asks for a listed type|${REGISTERED}|agent=${REGISTERED} "
+    "the call asks for a type the registry does not list|glass-atrium-not-installed|agent=unknown "
+  )
+  set_teammate "${other}"
+  mkdir -p "${MANIFEST_LOG%/*}"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name asked wants <<<"${row}"
+    SESSION_ID="sess-${asked}"
+    AGENT_ID="${AGENT_ID%-*}-$(printf '%s' "${asked}" | cksum | cut -d' ' -f1)"
+    : >"${MANIFEST_LOG}"
+    run_call_hook "${other}" "${asked}"
+    run_start_hook inject-scope-part-01.sh "${other}"
+    rules_ctx="$(ctx_of)"
+    run_start_hook inject-scope-rules.sh "${other}"
+    { assert_lacks "${rules_ctx}" "RULE-NEEDLE-qa-scope-body" \
+      && assert_lacks "$(ctx_of)" "53" \
+      && assert_has "$(cat "${MANIFEST_LOG}")" " ${wants}" \
+      && assert_lacks "$(cat "${MANIFEST_LOG}")" " salt_id=9 "; } || {
+      echo "${name}" >&2
+      return 1
+    }
+  done
+}
 
 # ---------------------------------------------------------------------------
 # Injector slot

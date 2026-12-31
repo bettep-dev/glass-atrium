@@ -353,16 +353,22 @@ fi
 # The spawn's registered type. A registered agent started as a named teammate carries the teammate's
 # name in agent_type; lib/spawn_type.py is the one derivation of the registered type (the part
 # slots, the budget hook and the recorder ask it too). It answers `registered` with a type only when
-# the registry lists that type: the envelope's own, or the one the spawn's sidecar names when that
-# file is already written at start. Every block below, the canary arm and the MANIFEST then go by
-# that type. A spawn whose type is not known at start keeps the envelope's name — the emit block
-# alone, no arm — and the owner writes one UNRESOLVED line to ${HOOK_LOG_DIR}/spawn-type.diag.log.
+# the registry lists that type: the envelope's own, or the one the spawn's Agent call or sidecar
+# names. Every block below, the canary arm and the MANIFEST then go by that type. A spawn whose type
+# is not known at start keeps the envelope's name — the emit block alone, no arm — and the owner
+# writes one UNRESOLVED line to ${HOOK_LOG_DIR}/spawn-type.diag.log. Such a name goes as `unknown`
+# unless the owner says that no registered type is called so: every lookup below would take it as one.
 # No python3, no library or any other answer leaves AGENT_TYPE as the envelope gave it.
 set_registered_agent_type() {
-  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" registered=""
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" registered="" listed=""
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -f "${owner}" ]] || return 0
   answer="$(python3 -I -S "${owner}" --bind --log --envelope <<<"${INPUT}" 2>/dev/null || true)"
+  if [[ "${answer}" == unresolved$'\n'* ]]; then
+    listed="$(python3 -I -S "${owner}" -- "${AGENT_TYPE}" "" "" "" 2>/dev/null || true)"
+    [[ "${listed}" == unresolved$'\n'* ]] || AGENT_TYPE="unknown"
+    return 0
+  fi
   [[ "${answer}" == registered$'\n'* ]] || return 0
   rest="${answer#*$'\n'}"
   registered="${rest%%$'\n'*}"

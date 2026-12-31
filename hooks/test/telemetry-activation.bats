@@ -36,6 +36,11 @@ setup() {
   LOG_FILE="${LOG_DIR}/telemetry-activation.log"
   PAYLOAD_LOG="${TEST_TMP}/curl-payloads.txt"
   mkdir -p "${SHIM_DIR}"
+  # The registry the hook reads and the type records it writes are the sandbox's.
+  export HOME="${TEST_TMP}/home" GA_DATA_ROOT="${TEST_TMP}/ga"
+  unset CLAUDE_CONFIG_DIR
+  mkdir -p "${HOME}/.glass-atrium"
+  printf '%s\n' '{"agents": {"glass-atrium-dev-shell": {}}}' >"${HOME}/.glass-atrium/agent-registry.json"
 
   # curl shim: record the -d payload, optionally stall / mark done, then emit the
   # http_code the worker captures via -w. CURL_SHIM_HTTP_CODE uses ${VAR-default} so an
@@ -132,6 +137,43 @@ _wait_grep() {
   grep -q '"source":"subagent"' "${PAYLOAD_LOG}" || return 1
   # Two distinct selected records — neither deduped nor merged.
   [ "$(grep -c '"selected":true' "${PAYLOAD_LOG}")" -eq 2 ] || return 1
+}
+
+# The Agent call that starts teammate seat-one, and that teammate's start.
+CALL_JSON='{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_use_id":"toolu_01","session_id":"sess-1","tool_input":{"name":"seat-one","subagent_type":"glass-atrium-dev-shell","prompt":"go"}}'
+MATE_JSON='{"hook_event_name":"SubagentStart","agent_type":"seat-one","agent_id":"aseat-one-0123456789abcdef","session_id":"sess-1"}'
+
+@test "a teammate's start is posted under its registered type and names the teammate" {
+  local posted
+  _fire "${CALL_JSON}"
+  [ "${status}" -eq 0 ] || return 1
+  _fire "${MATE_JSON}"
+  [ "${status}" -eq 0 ] || return 1
+  _wait_lines "${PAYLOAD_LOG}" 2 5 || return 1
+  posted="$(jq -c 'select(.source == "subagent") | [.agent_name, .metadata.name]' "${PAYLOAD_LOG}")"
+  [ "${posted}" = '["glass-atrium-dev-shell","seat-one"]' ] || {
+    echo "posted: ${posted}" >&2
+    return 1
+  }
+}
+
+@test "the type of an Agent call is kept where jq and curl are missing" {
+  local bare="${TEST_TMP}/bare" tool path answer
+  mkdir -p "${bare}"
+  for tool in bash cat python3 dirname sed grep tr head date mkdir awk uname readlink id; do
+    path="$(command -v "${tool}")" && ln -s "${path}" "${bare}/${tool}"
+  done
+  run env PATH="${bare}" ATRIUM_MONITOR_PORT=19999 bash "${HOOK_SH}" <<<"${CALL_JSON}"
+  [ "${status}" -eq 0 ] || return 1
+  [[ "${output}" == *"jq not found"* ]] || {
+    echo "jq was found: ${output}" >&2
+    return 1
+  }
+  answer="$(python3 -I -S "${BATS_TEST_DIRNAME}/../lib/spawn_type.py" --bind --envelope <<<"${MATE_JSON}")"
+  [[ "${answer}" == $'registered\nglass-atrium-dev-shell\n'* ]] || {
+    echo "the start was answered: ${answer}" >&2
+    return 1
+  }
 }
 
 @test "http_code 201 diagnostic lands in the log sink" {
