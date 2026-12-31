@@ -44,10 +44,10 @@
 - **Required in every DEV brief**: one `[VERIFY]` line naming the spawn's verification scope, in one of two forms:
   - `[VERIFY] scope=affected tests=<paths | none> guards=<names | none>` — every step but the next one.
   - `[VERIFY] scope=main` — the one spawn right before a merge into main: full suites, every structure guard, lint.
-- Fill `tests=` and `guards=` from `scoped/shared-testing.md` → **Verification scope**; `none` is a valid value, and a small, simple fix carries `guards=none`.
-- Never write "suite + guards + lint" into any other brief.
-- A brief without the line means `scope=affected`; the agent finds the tests itself.
-- Honest backing: honor-system — no gate parses `[VERIFY]` (grep of the tree for the token — no hit).
+- Fill `tests=` from `scoped/shared-testing.md` → **Verification scope** and `guards=` from its `## 3-Tier Test Hierarchy`; `none` is a valid value, and a small, simple fix carries `guards=none`.
+- Never write "suite + guards + lint" into any other brief; `guards=` still names those the change can move.
+- A brief without the line means `scope=affected`; the agent finds the tests and guards itself.
+- Honest backing: honor-system — no gate parses `[VERIFY]` (grep of `hooks/` for the token — no hit).
 
 ## Sec-guard input
 

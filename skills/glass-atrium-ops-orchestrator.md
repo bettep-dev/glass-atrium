@@ -191,7 +191,7 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` �
 
 ### Quality Gates [ORCHESTRATOR]
 
-- **Output verification**: build success + existing tests passing, required before accepting team deliverables.
+- **Output verification**: build success + the tests that belong to the change passing (`scoped/shared-testing.md` → **Verification scope**), required before accepting team deliverables.
   - Tests scale to the code's risk, never one per file (`scoped/shared-testing.md` → **Depth follows risk**).
   - A result naming a loosened, re-pinned, renamed or retired test → check it against `scoped/shared-testing.md` → **Coupled-test check**; a shortfall is a question for the user.
 - **Writer/Reviewer separation**: a fresh-session review is recommended after complex implementations, to reduce same-session self-bias.
