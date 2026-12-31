@@ -436,7 +436,7 @@ describe("deleting subscriptions", () => {
     await runRolledBack(async (tx) => {
       const { browser, device } = await createFour(tx);
       await tx.remoteDevice.update({ where: { id: device.first.deviceId }, data: { revokedAt: new Date() } });
-      await deleteEveryDeviceSubscription(tx);
+      await deleteEveryDeviceSubscription(tx, () => true);
       assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second]);
     });
   });
@@ -576,7 +576,7 @@ describe("removing a device on the monitor's own client", () => {
     test(`${name}: a removal that meets a deletion of every device's subscription waits for it before it locks one, and both end`, async () => {
       await runCommitted(async (deviceId) => {
         await putDeviceSubscription(getPrisma(), deviceId, buildPushInput(2));
-        const deletion = await openTransaction((tx) => deleteEveryDeviceSubscription(tx));
+        const deletion = await openTransaction((tx) => deleteEveryDeviceSubscription(tx, () => true));
         const removal = remove(getPrisma(), deviceId);
         await waitForWaiter("storing");
         await deletion.commit();
@@ -586,7 +586,7 @@ describe("removing a device on the monitor's own client", () => {
   }
 
   const deletions: readonly { name: string; remove: (db: Tx) => Promise<unknown>; left: (bigint | null)[] }[] = [
-    { name: "every device's subscription", remove: deleteEveryDeviceSubscription, left: [null] },
+    { name: "every device's subscription", remove: (db) => deleteEveryDeviceSubscription(db, () => true), left: [null] },
     { name: "every subscription", remove: deleteAllSubscriptions, left: [] },
   ];
   for (const { name, remove, left } of deletions) {
@@ -608,6 +608,19 @@ describe("removing a device on the monitor's own client", () => {
       });
     });
   }
+
+  test("a deletion of every device's subscription that began while remote access was off and waited past an on leaves the row stored meanwhile", async () => {
+    await runCommitted(async (deviceId) => {
+      let isOff = true;
+      const turningOn = await openTransaction((tx) => putDeviceSubscription(tx, deviceId, buildPushInput(2)));
+      const deletion = deleteEveryDeviceSubscription(getPrisma(), () => isOff);
+      await waitForWaiter("storing");
+      isOff = false;
+      await turningOn.commit();
+      await deletion;
+      assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: [null, deviceId] });
+    });
+  });
 });
 
 describe("the page's routes on the stored rows", () => {

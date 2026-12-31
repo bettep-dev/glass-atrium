@@ -43,7 +43,7 @@ export interface PushSenderDeps {
     readonly findSubscription: (id: bigint) => Promise<PushTarget | null>;
     readonly setLastAnnouncedItem: (id: bigint, itemId: bigint) => Promise<void>;
     readonly deleteSubscription: (id: bigint) => Promise<boolean>;
-    /** every registered device's; this computer's stay */
+    /** every registered device's, unless access is not off any more once it can begin; this computer's stay */
     readonly deleteEveryDeviceSubscription: () => Promise<void>;
   };
   /** A registered device is sent to only while this is `on`; this computer's browsers do not depend on it. */
@@ -62,7 +62,7 @@ export function getPushSenderDeps(getRemoteState: () => AccessState, getDb: () =
       findSubscription: (id) => findSubscription(getDb(), id),
       setLastAnnouncedItem: (id, itemId) => setLastAnnouncedItem(getDb(), id, itemId),
       deleteSubscription: (id) => deleteSubscription(getDb(), id),
-      deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(getDb()),
+      deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(getDb(), () => getRemoteState() === "off"),
     },
     getRemoteState,
     findWaitingItems: () => findWaitingItems(getDb()),

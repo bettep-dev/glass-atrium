@@ -8,6 +8,7 @@ import { inspect } from "node:util";
 
 import type { PrismaClient } from "../src/generated/prisma/client.js";
 import { CONNECTION_TIMEOUT_MS, STATEMENT_TIMEOUT_MS } from "../src/server/db.js";
+import { getPushSenderDeps } from "../src/server/queue/push-sender.js";
 import {
   PUSH,
   deleteAllSubscriptions,
@@ -24,6 +25,7 @@ import {
   putSubscription,
   setLastAnnouncedItem,
 } from "../src/server/queue/push-subscriptions.js";
+import type { AccessState } from "../src/server/remote/start.js";
 import { APPLE_PUSH_HOST, COMPUTER_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
 
 /** A client whose every call fails with `error` → a function that answers all the same never reached the database. */
@@ -117,15 +119,21 @@ describe("a deletion of many rows beside a subscribe", () => {
     readonly limits: { maxWait?: number; timeout?: number }[];
   }
 
-  /** What `work` asks of a client; a statement outside a transaction fails the case. */
-  async function see(work: (db: PrismaClient) => Promise<unknown>): Promise<Seen> {
+  /**
+   * What `work` asks of a client; a statement outside a transaction fails the case.
+   * @param onLock - what happens while the lock is waited for
+   */
+  async function see(work: (db: PrismaClient) => Promise<unknown>, onLock: () => void = () => undefined): Promise<Seen> {
     const seen: Seen = { steps: [], limits: [] };
     const getRows = <T>(answer: T) => async (): Promise<T> => {
       seen.steps.push("rows");
       return answer;
     };
     const tx = {
-      $executeRaw: async (text: TemplateStringsArray) => seen.steps.push(text.join("?")),
+      $executeRaw: async (text: TemplateStringsArray) => {
+        seen.steps.push(text.join("?"));
+        onLock();
+      },
       $queryRaw: getRows([]),
       queuePushSubscription: { deleteMany: getRows({ count: 0 }), count: async () => 0, create: async () => ({ id: 1n }) },
       queueItem: { aggregate: async () => ({ _max: { id: null } }) },
@@ -142,7 +150,11 @@ describe("a deletion of many rows beside a subscribe", () => {
     return seen;
   }
 
-  const deletions = { deleteAllSubscriptions, deleteForNewKey, deleteEveryDeviceSubscription };
+  const deletions = {
+    deleteAllSubscriptions,
+    deleteForNewKey,
+    deleteEveryDeviceSubscription: (db: PrismaClient) => deleteEveryDeviceSubscription(db, () => true),
+  };
   // the caller's transaction, which has written the devices' rows and has its own limits
   const ofRemovedDevices = (db: PrismaClient): Promise<void> => db.$transaction((tx) => deleteDeviceSubscriptions(tx, [3n, 4n]));
   for (const [name, remove] of Object.entries({ ...deletions, deleteDeviceSubscriptions: ofRemovedDevices })) {
@@ -156,6 +168,20 @@ describe("a deletion of many rows beside a subscribe", () => {
   for (const [name, remove] of Object.entries(deletions)) {
     test(`${name} has as long for a connection and for its work as one statement of the pool has`, async () => {
       assert.deepEqual((await see(remove)).limits, [{ maxWait: CONNECTION_TIMEOUT_MS, timeout: STATEMENT_TIMEOUT_MS }]);
+    });
+  }
+
+  const meanwhile: readonly { state: AccessState; stepCount: number }[] = [
+    { state: "on", stepCount: 1 },
+    { state: "unknown", stepCount: 1 },
+    { state: "off", stepCount: 2 },
+  ];
+  for (const { state, stepCount } of meanwhile) {
+    test(`the sender's deletion begins while remote access is off and waits for the lock; ${state} by then → ${stepCount === 1 ? "no row is touched" : "the devices' rows go"}`, async () => {
+      let current: AccessState = "off";
+      const remove = (db: PrismaClient): Promise<void> => getPushSenderDeps(() => current, () => db).store.deleteEveryDeviceSubscription();
+      const { steps } = await see(remove, () => (current = state));
+      assert.equal(steps.length, stepCount);
     });
   }
 });
@@ -180,7 +206,7 @@ describe("a failed database call", () => {
     deleteBrowserSubscription: () => deleteBrowserSubscription(db, input.address),
     deleteAllSubscriptions: () => deleteAllSubscriptions(db),
     deleteDeviceSubscriptions: () => deleteDeviceSubscriptions(db, [4n]),
-    deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(db),
+    deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(db, () => true),
   };
   for (const [name, call] of Object.entries(calls)) {
     test(`${name} fails with the error's class and code, never the address or a key`, async () => {

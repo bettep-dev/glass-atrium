@@ -323,11 +323,15 @@ export async function deleteDeviceSubscriptions(tx: PushDb, remoteDeviceIds: rea
   });
 }
 
-/** While remote access is off: every registered device's, whether or not it was removed; this computer's stay. */
-export async function deleteEveryDeviceSubscription(db: PushDb): Promise<void> {
+/**
+ * While remote access is off: every registered device's, whether or not it was removed; this computer's stay.
+ * @param isStillOff - asked once the lock is held → a deletion that waited past an on takes no row stored after it
+ */
+export async function deleteEveryDeviceSubscription(db: PushDb, isStillOff: () => boolean): Promise<void> {
   await runInStore(() =>
     runWithPoolLimits(db, async (tx) => {
       await lockStoring(tx);
+      if (!isStillOff()) return;
       await tx.queuePushSubscription.deleteMany({ where: { remoteDeviceId: { not: null } } });
     }),
   );
