@@ -98,7 +98,7 @@ print_digest() (
 }
 
 @test "a saved pass is found by its digest alone, and only the user can read it" {
-  local record open want
+  local record open want long
   mkdir -p "${STORE}"
   chmod 755 "${STORE}"
   run bash -c 'set -Eeuo pipefail
@@ -113,6 +113,9 @@ print_digest() (
   record="$(cat "${STORE}/${ONE}")"
   want="^${ONE}"$'\t[0-9]+\t'"${TIME}"$'\t12\tscripts/test/a b\\.bats$'
   [[ "${record}" =~ ${want} ]] || { echo "record: ${record}"; return 1; }
+  # a digest has 64 characters in a repository of git's sha256 format
+  printf -v long '%064d' 1
+  passes_save "${long}" a.bats 3 && passes_find "${long}" || { echo "a digest of 64 characters: not found"; return 1; }
   open="$(find "${STORE}" \( -type d ! -perm 700 \) -o \( -type f ! -perm 600 \))"
   [[ -z "${open}" ]] || { echo "open to others: ${open}"; return 1; }
 }
@@ -196,6 +199,8 @@ print_digest() (
     'cut short|0|printf %s "${whole}" >"${file}"'
     'empty|0|: >"${file}"'
     'with a second line|0|echo more >>"${file}"'
+    'a command in the epoch|0|printf "%s\ta[\$(touch ran)]\t2027-01-01T00:00:00Z\t1\ta.bats\n" "${ONE}" >"${file}"'
+    'a time of another shape|0|printf "%s\t%s\t2027-01-01 00:00:00\t1\ta.bats\n" "${ONE}" "$(date +%s)" >"${file}"'
     'a word for the duration|0|printf "%s\t%s\t2027-01-01T00:00:00Z\tone\ta.bats\n" "${ONE}" "$(date +%s)" >"${file}"'
     'of another digest|0|cp "${STORE}/${TWO}" "${file}"'
     'a link to a whole record|0|mv "${file}" kept; ln -s "${PWD}/kept" "${file}"'
@@ -211,6 +216,8 @@ print_digest() (
     whole="$(<"${file}")"
     eval "${change}"
     ! passes_find "${ONE}" || { echo "${name}: found"; cat "${file}"; return 1; }
+    # arithmetic evaluates a subscript, and with it a command inside one
+    [[ ! -e ran ]] || { echo "${name}: its command ran"; return 1; }
     got=0
     passes_save "${ONE}" c.bats 1 || got=$?
     [[ "${got}" == "${saved}" ]] || { echo "${name}: saved with status ${got}"; return 1; }
