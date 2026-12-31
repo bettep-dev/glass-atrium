@@ -26,7 +26,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
   of the install's data folder, the oldest cleared first. A failure takes the
-  pass away. Passes of a CI runner and of a local run are kept apart.
+  pass away. Passes of a CI runner that sets `CI` and of a local run are kept
+  apart.
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
   line and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
