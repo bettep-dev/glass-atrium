@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 # enforce-heavy-command.sh — PreToolUse(Bash) gate: a heavy command started outside a heavy slot of scripts/ga-wait.sh
-# is refused on a full machine and pointed to that helper on any other. Which machine is full: lib/machine-state.sh →
-# machine_get_full_reason. A session, its agents and those of a workflow are judged alike.
+# is refused whatever the state of the machine, so that every heavy run holds a slot and is counted; the refusal names
+# the call to use. A session, its agents and those of a workflow are judged alike.
 #
 # Which commands are heavy: heavy_commands of [load_limit] in config.toml, without it the list of config.toml.example.
 # How the command is read, and what that reading does not see: lib/heavy_command.py. FIRST_LOOK_AWK spares most calls
 # the start of that judge.
-# A test run is judged for its width as well, inside a heavy slot too: what is wide, and where a wide one is refused or
-# only advised against, lib/wide_tests.py; wide_tests of [load_limit] sets it. The machine's refusal comes first.
-# Never refused: a call this hook could not judge — no reading, a failed one, a list or a judge that cannot be read, no
-# folder in the call, a fault of its own — and any call on an install without the helper.
+# A test run that is not refused as a heavy command is judged for its width, inside a heavy slot too: what is wide, and
+# where a wide one is refused or only advised against, lib/wide_tests.py; wide_tests of [load_limit] sets it.
+# Never refused: a call this hook could not judge — a list or a judge that cannot be read, no folder in the call, a
+# fault of its own — and any call on an install without the helper. A helper that is there and cannot start is not
+# looked for: the call that the refusal names then ends in the helper's own error.
 #
 # Log: one line per test run judged for its width in WIDTH_LOG — time and the judge's line, or UNJUDGED_LINE where that
 # judge failed on a command that can hold a test run; never a part of the command.
 # Off switch of the whole hook: GA_MACHINE_GATE_OFF, as for enforce-machine-load.sh.
-# Exit codes: 0 = the call goes on, a heavy one with the helper's line and a wide one with the advice as
-# additionalContext · 2 = refused, with the reason and the way out as plain text on stderr.
+# Exit codes: 0 = the call goes on, a wide one with the advice as additionalContext · 2 = refused, with the reason and
+# the way out as plain text on stderr.
 # shellcheck disable=SC2310,SC2312  # a command that fails here is a call that could not be judged: it goes on
 
 set -Eeuo pipefail
@@ -31,8 +32,6 @@ source "${BASH_SOURCE%/*}/hook-utils.sh"
 [[ -z "${GA_MACHINE_GATE_OFF:-}" ]] || exit 0
 # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
 source "${BASH_SOURCE%/*}/lib/bounded-wait.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/machine-state.sh
-source "${BASH_SOURCE%/*}/lib/machine-state.sh"
 # shellcheck source-path=SCRIPTDIR source=../scripts/lib/atrium-config.sh
 source "${_HOOK_UTILS_SCRIPTS_LIB}/atrium-config.sh"
 
@@ -72,6 +71,19 @@ refuse() {
   _hook_emit_line "$1"
   trap - EXIT
   exit 2
+}
+
+# Ends the hook for a heavy command outside a heavy slot. The helper stands with its whole path: no session needs it on
+# its PATH.
+refuse_heavy() {
+  local wait_tool refusal
+  printf -v wait_tool '%q' "${root}/scripts/ga-wait.sh"
+  refusal="Heavy commands run in a slot of this machine, so this one was not started."
+  refusal+=" Use ${wait_tool} run heavy -- <command>; it starts once a slot is free and the machine has room."
+  refusal+=" <command> is one program with its words; a longer shell line goes in as bash -c '<line>'."
+  refusal+=" A new call joins the line at its end. For a wait that may pass ten minutes, start this call once in the"
+  refusal+=" background with a longer --max-wait (run --max-wait <seconds> heavy), and wait for it without ending your turn."
+  refuse "${refusal}"
 }
 
 # <list of commands> → "light" where FIRST_LOOK_AWK finds no entry of the list in the command
@@ -146,14 +158,7 @@ first_look="$(get_first_look "${heavy},${TEST_CALLS}")"
 
 if run_with_deadline "${JUDGE_SECS}" python3 -I -S "${BASH_SOURCE%/*}/lib/heavy_command.py" "${heavy}" \
   <<<"${command}" 2>/dev/null; then
-  printf -v wait_call '%q run heavy -- <command>' "${root}/scripts/ga-wait.sh"
-  reason="$(machine_get_full_reason)"
-  if [[ -n "${reason}" ]]; then
-    printf -v refusal 'This machine is full: %s. The command was not started. Use %s; it starts when there is room.' \
-      "${reason}" "${wait_call}"
-    refuse "${refusal}"
-  fi
-  hook_add_advisory "Heavy commands wait for a place: ${wait_call}."
+  refuse_heavy
 fi
 
 width_line="$(get_width_line)"
