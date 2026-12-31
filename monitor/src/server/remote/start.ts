@@ -84,19 +84,17 @@ export class AccessFlag {
     return this.#state;
   }
 
-  /** Read before a start or an on begins, given to its setOn. */
-  get offCount(): number {
-    return this.#offCount;
-  }
-
   setOff(): void {
     this.#state = "off";
     this.#offCount += 1;
   }
 
-  /** @param offCount - the count before the start or the on began → an off asked for since then holds */
-  setOn(offCount: number): void {
-    if (this.#offCount === offCount) this.#state = "on";
+  /** Called as a start or an on begins. @returns what marks access on once it has worked → an off asked for since the beginning holds */
+  beginOn(): () => void {
+    const offCount = this.#offCount;
+    return () => {
+      if (this.#offCount === offCount) this.#state = "on";
+    };
   }
 
   /** The listener could not be opened again; an off holds. */
@@ -294,10 +292,10 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   async boot(): Promise<void> {
-    const offsBefore = this.deps.flag.offCount;
+    const markOn = this.deps.flag.beginOn();
     this.#controller = await this.deps.boot(this.#settings);
     // an access-state file that cannot be read may hold a device's off → the listener opens on config, the state stays unknown
-    if (this.#controller !== null && (await this.deps.readDeviceOff()) === false) this.deps.flag.setOn(offsBefore);
+    if (this.#controller !== null && (await this.deps.readDeviceOff()) === false) markOn();
   }
 
   async getConfirmFacts(): Promise<ConfirmFacts> {
@@ -312,13 +310,13 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   async turnOn(confirm: string | null): Promise<TurnOnResult> {
     const offCount = this.#offCount;
-    const offsBefore = this.deps.flag.offCount;
+    const markOn = this.deps.flag.beginOn();
     const shown = this.#takeShown(confirm);
     if (shown === null) return { outcome: "confirm_stale", trustedCount: null, trust: null };
     const refusal = await this.#getChange(shown);
     if (refusal !== null) return { outcome: refusal, trustedCount: null, trust: null };
     const on = await this.#write({ act: "on" }, offCount);
-    if (on.outcome === "written" && this.#controller !== null) this.deps.flag.setOn(offsBefore);
+    if (on.outcome === "written" && this.#controller !== null) markOn();
     if (on.outcome !== "written" || isTrustedNetwork(this.#settings.trusted, shown)) return { ...on, trust: null };
     return { ...on, trust: await this.#trustShown(shown, offCount) };
   }
