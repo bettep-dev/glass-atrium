@@ -105,7 +105,7 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
     getHosts: () => new Set([HOST]),
     getPageOrigins: () => new Set([ORIGIN]),
     findDevice: async (presented) => devices.get(presented) ?? null,
-    getRouteClass: (method, path) => (path.startsWith(READ) ? "remote-device" : getRouteClass(method, path)),
+    getRouteClass,
     preAuthRoutes: new Set(),
     connections,
     audit,

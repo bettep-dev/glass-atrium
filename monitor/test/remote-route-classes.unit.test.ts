@@ -162,6 +162,14 @@ const SIGNED_PUSH_LINES = [
   "POST /api/queue/owner/push/subscribe remote-admin",
   "POST /api/queue/owner/push/unsubscribe remote-admin",
 ];
+// a registered device's three notification rows appended after this computer's three, nine reasons re-signed in place for the subscription a device can now hold
+// (two reads, the store and the routes)
+const DEVICE_PUSH_CIDS = ["2026-12-31T2115_sec-l386_fee5", "2026-12-31T2341_sec-l387_583b"];
+const SIGNED_DEVICE_PUSH_LINES = [
+  "GET /api/remote/push remote-device",
+  "POST /api/remote/push/subscribe remote-device",
+  "POST /api/remote/push/unsubscribe remote-device",
+];
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 // the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
@@ -182,7 +190,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, browser-notification, held-call, line-raise, held-ask and waiting-mark sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits, permission-prompt, browser-notification, held-call, line-raise, held-ask, waiting-mark and device-notification sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -539,20 +547,78 @@ const RESIGNED_CLAUSES = [
     signed:
       "refused while the session's earlier resume has not registered, until a sign-off naming another process than the registered one or a sweep pass clears the waiting mark, the pass only once 30 minutes have gone since that resume's claim and since the session's last ack and no item of the session is in delivery; a resumed process that runs on unregistered can then get a second one started beside it",
   },
+  // a registered device can hold a push subscription: one clause added at the end of each
+  {
+    route: "DELETE /api/remote/devices/:id",
+    replaced: "one device_not_found",
+    signed:
+      "one device_not_found; the transaction that revokes the device also deletes its push subscription, so a deletion that fails fails the revoke and the device stays registered; no other subscription is touched",
+  },
+  {
+    route: "POST /api/remote/devices/revoke-all",
+    replaced: "remote.revoke with the count only",
+    signed:
+      "remote.revoke with the count only; the transaction that revokes the devices also deletes their push subscriptions, so a deletion that fails fails the revoke and every device stays registered; this computer's subscriptions stay",
+  },
+  {
+    route: "POST /api/remote/logout",
+    replaced: "one Set-Cookie expiring it",
+    signed:
+      "one Set-Cookie expiring it; the transaction that revokes the device also deletes its push subscription, so a deletion that fails fails the logout and the device stays registered; no other subscription is touched",
+  },
+  {
+    route: "POST /api/remote/off",
+    replaced: "closes the listener even on a failed revoke or audit",
+    signed:
+      "closes the listener even on a failed revoke or audit; marks remote access off in this process before the revoke begins, and until an on begun later has worked or the monitor restarts, its sender starts no push message to a registered device, also when the revoke or the persist fails; the transaction that revokes the devices also deletes their push subscriptions, and while the mark is off each pass of the sender tries to delete any that are left; this computer's subscriptions stay",
+  },
+  {
+    route: "DELETE /api/remote/cli/devices/:id",
+    replaced: "one device_not_found",
+    signed:
+      "one device_not_found; as in the page's act, the transaction that revokes the device also deletes its push subscription, and a deletion that fails fails the revoke",
+  },
+  {
+    route: "POST /api/remote/cli/devices/revoke-all",
+    replaced: "the count only",
+    signed:
+      "the count only; as in the page's act, the transaction that revokes the devices also deletes their push subscriptions, and a deletion that fails fails the revoke; it does not mark remote access off",
+  },
+  {
+    route: "POST /api/remote/access/on",
+    replaced: "page-origin stamp recorded, not a check",
+    signed:
+      "page-origin stamp recorded, not a check; marks remote access on in this process once the reopened listener's network watch has started, whether or not the listener could open on the present network, and from then on the sender serves each registered device that holds a push subscription; an off asked for since the act began keeps the mark off; an apply that fails, that of its trust included, turns a mark of on into not known, in which the sender starts no push message to a registered device and does not clear the devices' subscriptions as it does while the mark is off, and leaves a mark of off as it is",
+  },
+  {
+    route: "POST /api/remote/access/off",
+    replaced: "a failed step → 500 naming it",
+    signed:
+      "a failed step → 500 naming it; marks remote access off in this process before any of these steps, and until an on begun later has worked or the monitor restarts, its sender starts no push message to a registered device, also when a step fails; the transaction that revokes the devices also deletes their push subscriptions, and while the mark is off each pass of the sender tries to delete any that are left; this computer's subscriptions stay",
+  },
+  {
+    route: "POST /api/remote/access/trust",
+    replaced: "remote.network_trusted with outcome and trusted count only, an act that throws still gets its error outcome row",
+    signed:
+      "remote.network_trusted with outcome and trusted count only, an act that throws still gets its error outcome row; never marks remote access on in this process, but an apply that fails turns a mark of on into not known, and no registered device is then sent a push message until a later on or a restart marks it on again; it deletes no push subscription",
+  },
 ];
 /** SHA-256 over `route reason` lines (getReasonsDigest), each reason as its sign-off signed it. */
 const REASONS_SHA256 = {
   // the rows the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE)
   scan: "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6",
   // every row of the live table → changes only with a sign-off that signs the changed reason
-  live: "41f35be5dcdcdbba684091a43e907696110da8ec0c08a0da92456ec7e5dbeaca",
+  live: "5632322e6ad9612b5ddf6ef83211e011bc9226cefb9e899787874e3e812317b2",
 };
-// SHA-256 over each whole reason the browser-notification sign-off signed on a row past the scan digest's rows, taken from the approved texts
+// SHA-256 over each whole reason the browser-notification and device-notification sign-offs signed on a row past the scan digest's rows, taken from the approved texts
 const SIGNED_PUSH_REASONS = [
   { route: "GET /api/queue/owner/push", sha256: "61e4f3adb263de35b4e3a0ee9ef2a813cc406d947ab59f00cf89ef1486f3270d" },
   { route: "POST /api/queue/owner/push/subscribe", sha256: "03d643022e2b2ef918928abd099157827f315f5f2e6d6df7da14a3b849b50400" },
   { route: "POST /api/queue/owner/push/unsubscribe", sha256: "cd4d09cff4841ec13e16b6507211213511a01d4186b0da1e7acdf37e9f432c38" },
   { route: "POST /api/queue/permission-prompts", sha256: "81ba491eb23c9f8b1ce453ba6797536712498b375a7764dfac518507900498de" },
+  { route: "GET /api/remote/push", sha256: "6bfdd1777e698151355de00b88f06b8e640cc9b667ca7a22504775ec866e979e" },
+  { route: "POST /api/remote/push/subscribe", sha256: "caee5ac92445e4c9c74de17a7be5d9cb403932a13c1f382a63d943e88ba34853" },
+  { route: "POST /api/remote/push/unsubscribe", sha256: "b920d35e2145d53e6e13eade7c016442157c913cb9df8dc9ba48da8b811453d7" },
 ];
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
@@ -592,8 +658,10 @@ const LINE_RAISE_TABLE = { rowCount: 132, sha256: "10d5b74b8e5513a9de66885eb51cd
 const CHANGE_STREAM_TABLE = { rowCount: 133, sha256: "d211269fd5e993b12ec48144d9e6f4f08e2866163db8ffbb5e4d79e7109e124a" };
 // the 128-row table of the browser-notification sign-off, its rows right after the 125 → not a prefix of the live table
 const PUSH_TABLE = { rowCount: 128, sha256: "249746cf3e221946bb76726388cbb583ef38106a9c5cb6673389f39b68b0754e" };
+// the 136-row joined table a registered device's rows extend → its digest still verifies over the live table's leading rows
+const PUSH_JOIN_TABLE = { rowCount: 136, sha256: "c782b3bb1ee5484deeb0ecbae9be09cc31fbf8a57033882d3e71ac6dd821f16a" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 136, sha256: "c782b3bb1ee5484deeb0ecbae9be09cc31fbf8a57033882d3e71ac6dd821f16a" };
+const SIGNED_TABLE = { rowCount: 139, sha256: "9e06149a19db697d8062a202d9e75152e5a149e8ced30a58c801a4810aff6f8e" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -669,9 +737,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the joined table and its one joined reason it rests on", () => {
+  test("the latest sign-off names the reviewer and the two reads it rests on, a device's store and its three routes", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PUSH_JOIN_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: DEVICE_PUSH_CIDS });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -683,7 +751,7 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual([signedCounts, getReasonsDigest(reverted)], [RESIGNED_CLAUSES.map(() => 1), REASONS_SHA256.scan]);
   });
 
-  test("each reason the browser-notification sign-off signed on a row the scan-reasons digest leaves out is the approved text whole, so one changed character fails", () => {
+  test("each reason the browser-notification and device-notification sign-offs signed on a row the scan-reasons digest leaves out is the approved text whole, so one changed character fails", () => {
     const live = SIGNED_PUSH_REASONS.map(({ route }) => {
       const reason = REVIEWED_ROUTES.find((entry) => entry.route === route)?.reason ?? "";
       return { route, sha256: createHash("sha256").update(reason).digest("hex") };
@@ -707,6 +775,7 @@ describe("reviewer sign-offs", () => {
       { name: "before the line-raise append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: WAITING_LINE_TABLE },
       { name: "before the change-stream append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: LINE_RAISE_TABLE },
       { name: "before the browser-notification append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: CHANGE_STREAM_TABLE },
+      { name: "before the device-notification append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: PUSH_JOIN_TABLE },
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(row.routes.slice(0, row.table.rowCount)), row.table.sha256, row.name);
   });
@@ -760,13 +829,14 @@ describe("reviewer sign-offs", () => {
         [[HELD_ASK_CID], CHANGE_STREAM_TABLE.rowCount, CHANGE_STREAM_TABLE.sha256, WAITING_MARK_CID],
         [[WAITING_MARK_CID], CHANGE_STREAM_TABLE.rowCount, CHANGE_STREAM_TABLE.sha256, PUSH_JOIN_CID],
         [[PUSH_ROWS_CID], PUSH_TABLE.rowCount, PUSH_TABLE.sha256, PUSH_JOIN_CID],
+        [[PUSH_JOIN_CID], PUSH_JOIN_TABLE.rowCount, PUSH_JOIN_TABLE.sha256, DEVICE_PUSH_CIDS[0]],
       ],
     );
   });
 
   test("every row past the first 94 of the table with the two uncalled rows put back is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES, ...HELD_CALL_LINES, SIGNED_WAITING_LINE_LINE, SIGNED_LINE_RAISE_LINE, SIGNED_CHANGE_STREAM_LINE, ...SIGNED_PUSH_LINES]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES, ...HELD_CALL_LINES, SIGNED_WAITING_LINE_LINE, SIGNED_LINE_RAISE_LINE, SIGNED_CHANGE_STREAM_LINE, ...SIGNED_PUSH_LINES, ...SIGNED_DEVICE_PUSH_LINES]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {
