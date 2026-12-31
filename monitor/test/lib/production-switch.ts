@@ -57,8 +57,7 @@ const ADDRESS = "192.168.0.24";
 const HOST = `${ADDRESS}:${PORT.REMOTE}`;
 const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "a4:2b:b0:11:22:33", interface: "en0" };
 const CAFE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "3c:22:fb:9a:01:7e", interface: "en0" };
-/** what the on step renders: on, with the home network trusted */
-const RENDERED = { FILE: ".env", TEXT: `ATRIUM_REMOTE_ACCESS=on\nATRIUM_REMOTE_PORT=${PORT.REMOTE}\nATRIUM_REMOTE_TRUSTED_NETWORKS=${HOME.gateway}@${HOME.hardwareAddress}\n` } as const;
+const RENDERED_FILE = ".env";
 
 interface Listener {
   readonly app: FastifyInstance;
@@ -69,6 +68,8 @@ interface Listener {
 let listeners: Listener[] = [];
 /** what this Mac is connected to now */
 let network = HOME;
+/** what a step renders of config's access, the home network being trusted */
+let renderedAccess: "on" | "off" = "on";
 
 // what start.ts gets in place of its own imports
 
@@ -83,7 +84,9 @@ export function execFile(_file: string, _args: readonly string[], _options: obje
 
 /** The access-state file is read from the case's own directory. */
 export function readFile(file: string, encoding?: "utf8"): Promise<string | Buffer> {
-  return path.basename(file) === RENDERED.FILE ? Promise.resolve(Buffer.from(RENDERED.TEXT)) : files.readFile(file, encoding);
+  if (path.basename(file) !== RENDERED_FILE) return files.readFile(file, encoding);
+  const lines = [`ATRIUM_REMOTE_ACCESS=${renderedAccess}`, `ATRIUM_REMOTE_PORT=${PORT.REMOTE}`, `ATRIUM_REMOTE_TRUSTED_NETWORKS=${HOME.gateway}@${HOME.hardwareAddress}`];
+  return Promise.resolve(Buffer.from(`${lines.join("\n")}\n`));
 }
 
 export const networkInterfaces = (): object => ({ [HOME.interface]: [{ address: ADDRESS, family: "IPv4", internal: false }] });
@@ -116,10 +119,17 @@ const store = {
  * Boots main.ts's switch with settings that say on or off.
  * @param input.dataDir - holds the access-state file
  * @param input.isAway - this Mac is not on the network the settings trust
+ * @param input.isOnPressedFirst - the Mac page's on is asked for before the start looks at the settings, and goes on beside it
  */
-export async function bootSwitch(input: { readonly isOn: boolean; readonly dataDir: string; readonly isAway?: boolean }): Promise<RemoteAccessSwitch> {
+export async function bootSwitch(input: {
+  readonly isOn: boolean;
+  readonly dataDir: string;
+  readonly isAway?: boolean;
+  readonly isOnPressedFirst?: boolean;
+}): Promise<RemoteAccessSwitch> {
   listeners = [];
   network = input.isAway === true ? CAFE : HOME;
+  renderedAccess = "on";
   const { buildRemoteAccessSwitch } = await import("../../src/server/remote/start.js");
   const missed = REPLACED.filter((specifier) => !replaced.has(specifier));
   // before any act → the real write step never runs
@@ -134,7 +144,10 @@ export async function bootSwitch(input: { readonly isOn: boolean; readonly dataD
     dataDir: input.dataDir,
     push: IDLE_REMOTE_PUSH,
   });
+  const { confirm } = await access.getConfirmFacts();
+  const pressed = input.isOnPressedFirst === true ? access.turnOn(confirm) : null;
   await access.boot();
+  await pressed;
   return access;
 }
 
@@ -148,6 +161,14 @@ export async function turnOn(access: RemoteAccessSwitch): Promise<void> {
   const { confirm } = await access.getConfirmFacts();
   const { outcome } = await access.turnOn(confirm);
   if (outcome !== "written") throw new Error(`the on did not work: ${outcome}`);
+}
+
+/** Config says off and nothing told the monitor, as after a hand edit; then the Mac page's trust, whose step renders config as it stands. */
+export async function trustAfterConfigOff(access: RemoteAccessSwitch): Promise<void> {
+  renderedAccess = "off";
+  const { confirm } = await access.getConfirmFacts();
+  const { outcome } = await access.trust(confirm);
+  if (outcome !== "written") throw new Error(`the trust did not work: ${outcome}`);
 }
 
 /** This Mac joins another network. Resolves once a check of the network watch has closed the listener. */

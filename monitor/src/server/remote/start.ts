@@ -71,9 +71,12 @@ export const CONFIRM_TTL_MS = 120_000;
 const CONFIRM_VALUE_BYTES = 16;
 
 /**
- * `unknown`: no start has settled it (a start that failed does not, nor one that finds an access-state file it cannot read or that
- * holds neither word), or an on or a trust that could not be applied ended a mark of on. Such a failure leaves a mark of off as it is.
- * → Neither deletes what an off deletes nor allows what an on allows.
+ * `unknown`, for one of:
+ * - no start has settled it: one that failed does not, nor one that finds an access-state file it cannot read or that holds neither word
+ * - an on or a trust that could not be applied ended a mark of on, or kept a start still running from making one
+ * - a trust that found access off in the settings or in the access-state file did the same: nobody asked this process for an off
+ *
+ * None of these changes a mark of off. → Neither deletes what an off deletes nor allows what an on allows.
  */
 export type AccessState = "on" | "off" | "unknown";
 
@@ -84,7 +87,7 @@ export type AccessState = "on" | "off" | "unknown";
  */
 export class AccessFlag {
   #state: AccessState = "unknown";
-  // offs and failed acts so far → what began before one of them marks nothing on
+  // offs and acts that opened nothing so far → what began before one of them marks nothing on
   #endCount = 0;
 
   get state(): AccessState {
@@ -105,10 +108,10 @@ export class AccessFlag {
   }
 
   /**
-   * An on or a trust wrote its step and could not be applied: ends a mark of on, that of a start still running too, whose listener
-   * the act let go of; an off holds.
+   * An on or a trust wrote its step, closed the listener and opened none, as it failed or as access reads as off: ends a mark of on,
+   * that of a start still running too, whose listener the act let go of; an off holds.
    */
-  setFailed(): void {
+  endOn(): void {
     this.#endCount += 1;
     if (this.#state === "on") this.#state = "unknown";
   }
@@ -489,10 +492,13 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
         const opened = await this.#openWithin(settings);
         // an on ends the off only once it has worked, and never an off asked for since it began
         if (act === "on" && opened !== null && this.#offCount === offCount) this.#isTurnedOff = false;
+      } else {
+        // access reads as off, or an off holds → no device may be sent to on the word of the listener closed above
+        this.deps.flag.endOn();
       }
       return { outcome: "written", trustedCount: settings.trusted.length };
     } catch (error) {
-      this.deps.flag.setFailed();
+      this.deps.flag.endOn();
       this.deps.log.error({ err: error, act }, "remote access written but not applied: the listener stays closed until the next restart");
       await getWithin(this.#closeCurrent(), this.deps).catch(() => undefined);
       return { outcome: "start_failed", trustedCount: null };

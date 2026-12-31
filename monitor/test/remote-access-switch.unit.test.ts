@@ -1021,9 +1021,10 @@ describe("whether remote access is off, as this process knows it", () => {
     { name: "an on that could not open the listener again", input: { booted: ON, isReadFailing: true }, act: turnOn, expected: "unknown" },
     { name: "a trust that opened the listener again", input: { booted: ON, written: ON }, act: trust, expected: "on" },
     { name: "a trust that could not open the listener again", input: { booted: ON, isReadFailing: true }, act: trust, expected: "unknown" },
+    { name: "a trust that finds access off in the settings it reads", input: { booted: ON, written: OFF }, act: trust, expected: "unknown" },
     { name: "a trust after an off", input: { booted: ON, written: ON }, act: offThen(trust), expected: "off" },
     {
-      name: "a trust after a registered device's off that left no file",
+      name: "a trust between a registered device's off being marked and its listener closing",
       input: { booted: ON, written: ON },
       act: async (built) => {
         built.flag.setOff();
@@ -1091,6 +1092,38 @@ describe("whether remote access is off, as this process knows it", () => {
     start.release();
     await built.booting;
     assert.deepEqual([built.access.state, built.opened.map((controller) => controller.isListening)], ["unknown", [false]]);
+  });
+
+  test("a start that worked while a trust was reading settings that say off → unknown", { timeout: 5_000 }, async () => {
+    const start = buildHold();
+    const reading = buildHold();
+    const read = buildHold();
+    const built = await buildSwitch({ booted: ON, written: OFF, bootHold: start.released, readHold: { entered: reading.release, released: read.released } });
+    const trusting = trust(built);
+    await reading.released;
+    start.release();
+    await built.booting;
+    read.release();
+    await trusting;
+    assert.deepEqual([built.access.state, built.opened.map((controller) => controller.isListening)], ["unknown", [false]]);
+  });
+
+  test("a start that worked only after a trust had let go of its listener and found the settings off → unknown", async () => {
+    const start = buildHold();
+    const built = await buildSwitch({ booted: ON, written: OFF, bootHold: start.released });
+    await trust(built);
+    start.release();
+    await built.booting;
+    assert.deepEqual([built.access.state, built.opened.map((controller) => controller.isListening)], ["unknown", [false]]);
+  });
+
+  test("a trust that finds a device's off in the access-state file → unknown", async () => {
+    const dataDir = await createDataDir("on\n");
+    const built = await buildSwitch({ booted: ON, written: ON, dataDir });
+    const before = built.access.state;
+    await writeFile(path.join(dataDir, "access-state"), "off\n");
+    await trust(built);
+    assert.deepEqual([before, built.access.state, built.opened.map((controller) => controller.isListening)], ["on", "unknown", [false]]);
   });
 });
 

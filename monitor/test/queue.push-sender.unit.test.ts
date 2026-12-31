@@ -21,7 +21,7 @@ import { PUSH_PACE, PushSender, type PushSenderDeps, getPaceKey } from "../src/s
 import { PushStoreError, type PushTarget } from "../src/server/queue/push-subscriptions.js";
 import { getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import type { AccessState, RemoteAccessSwitch } from "../src/server/remote/start.js";
-import { DEVICE_ID, bootSwitch, leaveTrustedNetwork, resolveForSwitch, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
+import { DEVICE_ID, bootSwitch, leaveTrustedNetwork, resolveForSwitch, trustAfterConfigOff, turnOffFromDevice, turnOn } from "./lib/production-switch.js";
 import { APPLE_PUSH_HOST, buildBrowserKeys, buildPushAddress, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -421,6 +421,8 @@ describe("a registered device's browser, by what the production switch says of r
     readonly isMarkerUnreadable?: boolean;
     /** the network the settings trust is not there at the start */
     readonly isAway?: boolean;
+    /** the page's on is asked for before the start has looked */
+    readonly isOnPressedFirst?: boolean;
     readonly act?: (access: RemoteAccessSwitch, t: TestContext) => Promise<void>;
     /** the listener, as the sender's passes begin */
     readonly isListenerOpen: boolean;
@@ -433,6 +435,9 @@ describe("a registered device's browser, by what the production switch says of r
     { name: "a start that is off", isOn: false, isListenerOpen: false, state: "off" },
     { name: "a start away from the trusted network", isOn: true, isAway: true, isListenerOpen: false, state: "on" },
     { name: "an on that worked", isOn: false, act: turnOn, isListenerOpen: true, state: "on" },
+    // the start's off counts as asked for after the on began → sent nothing until the next on, though the listener is open
+    { name: "an on pressed before a start that then finds access off", isOn: false, isOnPressedFirst: true, isListenerOpen: true, state: "off" },
+    { name: "a trust that finds access off in the settings", isOn: true, act: trustAfterConfigOff, isListenerOpen: false, state: "unknown" },
     {
       name: "this Mac has left the trusted network",
       isOn: true,
@@ -452,13 +457,13 @@ describe("a registered device's browser, by what the production switch says of r
       state: "off",
     },
   ];
-  for (const { name, isOn, isMarkerUnreadable = false, isAway = false, act, isListenerOpen, state } of rows) {
+  for (const { name, isOn, isMarkerUnreadable = false, isAway = false, isOnPressedFirst = false, act, isListenerOpen, state } of rows) {
     const [isTold, isKept] = [state === "on", state !== "off"];
     const title = `after ${name} it is ${isTold ? "told" : "not told"} and its row ${isKept ? "stays" : "goes"}, the listener being ${isListenerOpen ? "open" : "closed"}`;
     test(title, { timeout: 10_000 }, async (t) => {
       // the network watch's clock
       t.mock.timers.enable({ apis: ["setInterval"] });
-      const access = await bootSwitch({ isOn, isAway, dataDir: await createDataDir(isMarkerUnreadable) });
+      const access = await bootSwitch({ isOn, isAway, isOnPressedFirst, dataDir: await createDataDir(isMarkerUnreadable) });
       t.after(() => access.stop());
       await act?.(access, t);
       assert.equal((await access.getSetupFacts()).isAnswering, isListenerOpen);
