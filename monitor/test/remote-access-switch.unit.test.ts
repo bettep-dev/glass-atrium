@@ -112,6 +112,8 @@ interface SwitchCase {
   readonly openHold?: Promise<void>;
   /** the start answers only when the test resolves it → buildSwitch returns while it still runs */
   readonly bootHold?: Promise<void>;
+  /** the start finds access off whatever its settings say, as after a device's off */
+  readonly isOffAtBoot?: boolean;
   /** runs before the start begins, which waits for it */
   readonly beforeBoot?: (access: RemoteAccessSwitch) => Promise<unknown> | void;
   readonly isReadFailing?: boolean;
@@ -155,7 +157,7 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
   const deps: AccessSwitchDeps = {
     boot: async (settings, onDeviceOff) => {
       await input.bootHold;
-      return input.bootedListener ?? (settings.enabled ? land(settings, onDeviceOff, input.bootedClose) : null);
+      return input.bootedListener ?? (settings.enabled && input.isOffAtBoot !== true ? land(settings, onDeviceOff, input.bootedClose) : null);
     },
     runStep: async (step) => {
       steps.push(step.act);
@@ -485,6 +487,16 @@ describe("turning access off from the Mac page", () => {
     const listeningBefore = opened.map((controller) => controller.isListening);
     await access.close();
     assert.deepEqual([listeningBefore, opened.map((controller) => controller.isListening), access.isListening], [[false, true], [false, false], false]);
+  });
+
+  test("a start that finds access off closes the listener of a turn-on finished before it", async () => {
+    const { access, opened } = await buildSwitch({
+      booted: OFF,
+      written: ON,
+      isOffAtBoot: true,
+      beforeBoot: (before) => confirmThen(before, (confirm) => before.turnOn(confirm)),
+    });
+    assert.deepEqual([opened.map((controller) => controller.isListening), access.isListening], [[false], false]);
   });
 
   test("a turn-on that worked while a start that finds access off still runs stays in force, so a later trust opens its own listener", async () => {
