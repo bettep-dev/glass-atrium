@@ -2063,6 +2063,38 @@ describe("how the page hears of a change", () => {
       assert.deepEqual(getShown(), [NEWER]);
     });
 
+    test("a session just ticked shows its own orders alone, also when a return's read of them lands before the tick's", async () => {
+      const [OWN, OTHERS] = ["Words to harbor", "Words to the others"];
+      const getDrawn = () => [OWN, OTHERS].filter((words) => document.body.textContent!.includes(words));
+      page.fixture.orders = page.fixture.orders.map((copy) => ({ ...copy, body: copy.session.name === "harbor" ? OWN : OTHERS, title: copy.session.name === "harbor" ? OWN : OTHERS }));
+      await openTimed();
+      const unticked = getDrawn();
+      const land = holdReads(isOrdersRead);
+      await press("Select harbor");
+      page.read = getRead;
+
+      await comeBack();
+      const returned = getDrawn();
+      await land();
+
+      assert.deepEqual({ unticked, returned, landed: getDrawn() }, { unticked: [OWN, OTHERS], returned: [OWN], landed: [OWN] });
+    });
+
+    test("the line on refusals not listed stands, also when a return's read of the relays lands before the page's first one", async () => {
+      const CUT_LINE = /Refusals before .+ not listed\./;
+      page.fixture.relays = { ...getRelayThreadFixture(), isRefusalListCut: true };
+      const land = holdReads(isRelayRead);
+      await openTimed();
+      page.read = getRead;
+
+      await comeBack();
+      await land();
+      const landed = CUT_LINE.test(document.body.textContent!);
+      await passTime(CHECK_MS);
+
+      assert.deepEqual({ landed, checked: CUT_LINE.test(document.body.textContent!) }, { landed: true, checked: true });
+    });
+
     test("the browser's word that the page has loaded, however late, starts no second read of the list", async () => {
       addReport(1);
       const land = holdReads(parts[0]!.isIt);

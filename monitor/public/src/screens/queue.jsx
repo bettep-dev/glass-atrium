@@ -331,7 +331,7 @@ async function getLimitedAnswer(ask) {
  * The order of reads of one thing that may be asked for beside each other: a read is left out once a later one has landed, never for a later
  * one still on its way, which may hear nothing.
  * Counted, not timed → a clock set back shuts no later answer out.
- * @returns the call that starts a read `{ isPassed, putLanded }`: whether a later one has landed · says that this one has
+ * @returns the call that starts a read `{ isPassed, hasLanded, putLanded }`: whether a later one has landed · whether any one has · says that this one has
  */
 function createReadOrder() {
 	let asked = 0;
@@ -339,12 +339,12 @@ function createReadOrder() {
 	return () => {
 		asked += 1;
 		const own = asked;
-		return { isPassed: () => own < landed, putLanded: () => { landed = own; } };
+		return { isPassed: () => own < landed, hasLanded: () => landed > 0, putLanded: () => { landed = own; } };
 	};
 }
 
-// a read that stands in no order
-const LONE_READ_Q = Object.freeze({ isPassed: () => false, putLanded: () => undefined });
+// a read that stands in no order → it joins what is held
+const LONE_READ_Q = Object.freeze({ isPassed: () => false, hasLanded: () => true, putLanded: () => undefined });
 
 // a read of items, it and each item stamped with when it was asked for → an act taken after that is not in it (getItemBusyQ)
 async function getStampedItemsQ(path) {
@@ -1684,7 +1684,7 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
 
 /**
  * One page of the history read (getReadThreadQ says how it joins the thread).
- * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no loaded order leaves
+ * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no order loaded in this scope leaves
  * @param read - its place among the reads of the newest page (createReadOrder) → passed, it is left out; an earlier page stands in no order, since it only adds rows
  */
 async function getThreadQ({ ids, before, setThread, read = LONE_READ_Q, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "" }) {
@@ -1692,21 +1692,23 @@ async function getThreadQ({ ids, before, setThread, read = LONE_READ_Q, limit = 
 	const answer = await getStampedItemsQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
 	if (read.isPassed()) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
+		// nothing landed in this scope yet → the thread still holds another scope's rows, which a merge would keep
+		const isMerged = isQuiet && read.hasLanded();
 		read.putLanded();
-		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
+		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isMerged), error: null }));
 	}
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "error", error: getReadFailureQ(answer) }));
 }
 
-// an earlier page joins the thread, the page's own re-read merges into it, any other first page replaces it · the relay
+// an earlier page joins the thread, a merged re-read of the page's own keeps what lies past it, any other first page replaces it · the relay
 // thread's refusals (its page's time span) join, merge or replace the same way, and the newest cut page's hole is kept (getRefusalCutAtQ)
 // ponytail: a re-read sets no cut of its own — the span below its cut was listed by the pages that loaded it; upgrade = refusals by their own cursor
-function getReadThreadQ(prev, page, before, isQuiet) {
+function getReadThreadQ(prev, page, before, isMerged) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
 		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: putNextPageQ(refusals, prev.refusals ?? [], getRefusalIdQ), refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
-	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
+	if (isMerged) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
 }
 
