@@ -17,14 +17,13 @@
     - Every test the change renames or retires is named in `concerns` with its own reason: a **Deletion duty** subsumption, stale or obsolete under this check, the **ID ban**, or a **Fold-back** merge.
     - "To make it pass" or a bare "by design" is never a reason.
   - Why: agents fix what fails and miss what stays green, so a stale test survives every run.
-- **Verification scope**: after a change, run the tests that belong to it, see them pass, and run no others.
+- **Verification scope**: after a change, run the tests that belong to it, see them pass, and run no others, except to find the cause of a failure they showed.
   - This is the scope when a brief names none, in work without a brief, at a job's last step, before a push, and before a PR; only a brief that says `[VERIFY] scope=main` widens it (`## 3-Tier Test Hierarchy` → **Incremental commits**).
   - Tests that belong to a change: the tests of the changed files, plus every test that exercises changed code or that the change makes stale (**Coupled-test check**).
-    - A change to a safety control (a hook, a guard, the secret scan, an auth check, the remote listener's route table) also owns every test that asserts what the control blocks or lets through, whether or not a name or import links them.
-    - `~/.glass-atrium/scripts/ga-tests.sh` helps find them for shell and Python files; its list is a start, never a limit: on an error, an empty list, a missing test or any other file, find them yourself by this definition.
-    - None found → never a silent pass: name the changed files in `concerns`, and a changed safety control there as "untested control".
+    - A change to a safety control (a hook, a guard, the secret scan, an auth check, a route allowlist) also owns every test that asserts what the control blocks or lets through, whether or not a name or import links them.
+    - `~/.glass-atrium/scripts/ga-tests.sh` helps find them for shell and Python files; its list is a start, never a limit: on an error, an empty list, a missing test or any other file, find them yourself.
+    - None found → never a silent pass: one `concerns` item, "no test covers <changed code>" or "untested control: <name>"; prose and rule text outside a safety control owe none.
   - This narrows tests only: lint and typecheck, the structure guards the change can move (`## 3-Tier Test Hierarchy`), the secret scan, git hooks and every review or security verdict stay owed.
-  - Run more than your scope only to find the cause of a failure it showed.
 
 ## Test Quality
 
