@@ -46,8 +46,9 @@
 - **One-agent-budget sizing**: an over-packed delegation truncates — the sub-agent runs out of budget mid-work and emits no `[COMPLETION]`.
   - The cause is per-delegation size, not the number of workflow stages.
 - **DEV-mode split shape**: order each kept implementation+tests unit tests-first.
-  - Peel off run-full-suite / report-consolidation.
-  - Worked (≈ figures illustrative): 4-category request → A = implement + its new tests (≈25 tool_uses) → orchestrator cheap-verify → B = full-suite + report (≈15).
+  - Peel off report-consolidation.
+  - No part carries a full-suite run: each part runs the tests of its change, and the full suite has its own spawn, right before a merge into main (`references/delegation-prompt.md` → `## Verification-scope line`).
+  - Worked (≈ figures illustrative): 3-category request → A = implement + its new tests (≈25 tool_uses) → orchestrator cheap-verify → B = report (≈10).
   - Each is ≤2 bundles and under the HARD SECONDARY ceiling.
   - Never split B finer: `skills/glass-atrium-ops-orchestrator-role.md` → `#### Delegation-size discipline` → **COUNTER-CAVEAT (over-fragmentation)**.
     - Why: each extra spawn re-tokenizes the system prompt, tool schemas and handoff, inflating session cost.

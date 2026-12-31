@@ -17,6 +17,13 @@
     - Every test the change renames or retires is named in `concerns` with its own reason: a **Deletion duty** subsumption, stale or obsolete under this check, the **ID ban**, or a **Fold-back** merge.
     - "To make it pass" or a bare "by design" is never a reason.
   - Why: agents fix what fails and miss what stays green, so a stale test survives every run.
+- **Verification scope**: after a change, run the tests that belong to it, see them pass, and run no others, except to find the cause of a failure they showed.
+  - This is the scope when a brief names none, in work without a brief, at a job's last step, before a push, and before a PR; only a brief that says `[VERIFY] scope=main` widens it (`## 3-Tier Test Hierarchy` → **Incremental commits**).
+  - Tests that belong to a change: the tests of the changed files, plus every test that exercises changed code or that the change makes stale (**Coupled-test check**).
+    - A change to a safety control (a hook, a guard, the secret scan, an auth check, a route allowlist) also owns every test that asserts what the control blocks or lets through, whether or not a name or import links them.
+    - `~/.glass-atrium/scripts/ga-tests.sh` helps find them for shell and Python files; its list is a start, never a limit: on an error, an empty list, a missing test or any other file, find them yourself.
+    - None found → never a silent pass: one `concerns` item, "no test covers <changed code>" or "untested control: <name>"; prose and rule text outside a safety control owe none.
+  - This narrows tests only: lint and typecheck, the structure guards the change can move (`## 3-Tier Test Hierarchy`), the secret scan, git hooks and every review or security verdict stay owed.
 
 ## Test Quality
 
@@ -202,28 +209,21 @@ Each kind is legitimate when the stated purpose is the whole reason the test exi
 |------|---------|------|-------------|
 | T1 Static | lint + typecheck | Free | On the changed files, after each change |
 | T2 Unit | Related unit tests | Low | For changed files |
-| T3 E2E/Integration | Full test suite | High | Once per job, at its final gate; before any push or PR |
+| T3 E2E/Integration | Full test suite | High | Once, right before a merge into main; an E2E or integration test that belongs to a change runs with T2 |
 
 - Execute in T1 → T2 → T3 order (fast feedback first).
-- Diff-based: run the T2 tests related to changed files first, selected per that project's test structure (`src/foo.ts` → `test/foo.spec.ts` / `foo.test.ts`).
-- **Verification scope**: before a job's final gate, run only what the change can affect; the full pass runs once per job, at that gate.
-  - Job: the delegated work as a whole, which the orchestrator may split into work-units, one per spawn.
-  - Final gate: the one step the delegation brief names as final — a last work-unit or a separate gate spawn.
-    - A spawn whose brief names no final gate, and work done without a brief, is its own job's final gate.
-    - Why: one unit per spawn must not turn every spawn's last commit into a full-suite commit.
-  - Affected tests: the T2 tests for the changed files, plus every test that exercises changed code or that the change makes stale (**Coupled-test check**).
+- Diff-based: select the T2 tests by that project's test structure (`src/foo.ts` → `test/foo.spec.ts` / `foo.test.ts`).
+- What runs when: `## Agent Injection Core` → **Verification scope**. Beside the tests it covers:
   - Lint and typecheck: on the changed files, or the narrowest target the tool offers — a whole-project `tsc --noEmit` is already that target.
   - Structure guards (dependency graph, function or file length, size audits, manifest): only where the change can move what the guard measures — a file added, moved or removed, an import edge changed, a function or file grown.
   - A small, simple fix — a few lines, no file added, no import changed, no public signature changed — needs no structure guard.
   - A change no test exercises (prose, rule text) runs no suite.
-  - Running more than this before the final gate is waste: it spends the turn budget and buys no evidence the final gate does not.
-    - Widen a run before the final gate only to diagnose a failure the scoped run showed.
-  - The final gate runs the full T3 suite, every structure guard and lint over the whole project, once for the job.
-- **Incremental commits**: a full T3 pass is REQUIRED before the commit of the job's final gate (**Verification scope**), and before any push or PR.
-  - Each earlier per-work-unit commit (`rules/glass-atrium/core-git-workflow.md` → **Who commits**) needs its affected test paths passing.
-  - Why: a full suite per work-unit exhausts the turn budget; which commit is the working base: `rules/glass-atrium/core-git-workflow.md` → `## Commits`.
-  - A final gate that ends before that full pass names "full suite not run since the last full pass" in `concerns`.
+- **Incremental commits**: every commit needs the tests that belong to its change passing (**Verification scope**); a merge into main also needs the one full T3 pass.
+  - That pass is one step, whose brief says `[VERIFY] scope=main`: it runs the whole suite on the commit to be merged, with every structure guard and lint over the whole project.
+  - Which commit is the working base: `rules/glass-atrium/core-git-workflow.md` → `## Commits`.
+  - A `scope=main` step that ends before that full pass names "full suite not run since the last full pass" in `concerns`, and the merge stops (`rules/glass-atrium/core-git-workflow.md` → **Merge authorization**).
 - A test you add or change counts as run only when the run's output shows it executed; a suite command that does not select it (a separate e2e target, an excluded directory) is not its run.
+- An agent without a shell runs none: it names the tests that belong to its change in `concerns`.
 - A test class that no CI job runs is named in `concerns` as "not run in CI".
 
 ## Mechanical Success Metrics

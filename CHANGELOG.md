@@ -17,6 +17,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `scripts/ga-agent-note.sh <agent id> <text>`. The agent sees it once, at its
   next tool call and not only after its turn, as information that approves
   nothing and changes none of its tools or permissions.
+- `scripts/ga-tests.sh` lists the shell and Python tests that belong to a change
+  and prints the call that runs them; it runs nothing itself. It names what it
+  left out, what no test covers and what it could not judge; `--help` says how it
+  finds them.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
@@ -76,6 +80,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   passes, and a missing reading refuses nothing. `heavy_commands` of
   `[load_limit]` lists the commands that count, and `GA_MACHINE_GATE_OFF=1` turns
   this off too.
+- A shell or Python test run of an agent that takes a whole suite, a folder or a
+  pattern of tests, or more than 20 test files, is not started in a repository
+  with a `.ga-tests` file where the command's text shows it; in any other
+  repository, and for JavaScript or TypeScript tests, the agent gets advice.
+  `GA_WIDE_TESTS='<reason>'` in front of the test command starts it all the same.
+  `wide_tests` of `[load_limit]` sets the refusal, the advice alone or neither, and
+  `logs/test-width.log` keeps one line per judged test run, without its command.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -201,6 +212,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- Agents run the tests that belong to a change and no others — also at a job's
+  last step, before a push and before a pull request. The whole suite runs
+  once, right before a merge into main. Lint, structure guards, the secret
+  scan and reviews stay owed as before.
 - The test runner `scripts/run-bats-parallel.sh` waits for a heavy slot of
   `scripts/ga-wait.sh`, an hour at most, and runs as many jobs side by side as
   `GA_HEAVY_JOBS` says, so the other cores stay free. When no slot comes free it

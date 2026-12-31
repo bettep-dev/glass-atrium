@@ -1,6 +1,6 @@
 ---
 name: glass-atrium-ops-verify-gate
-description: Pre-commit 6-stage sequential verification covering build, types, lint, tests, console cleanup, and git audit — changed-files scope before an intermediate commit, full scope at a job's final gate or PR. Invoke with /verify.
+description: Pre-commit 6-stage sequential verification covering build, types, lint, tests, console cleanup, and git audit — changed-files scope after a change, full scope right before a merge into main. Invoke with /verify.
 ---
 
 ## Overview
@@ -14,7 +14,7 @@ Sequentially verifies code quality in 6 stages before committing, enforcing evid
 ## When to Use
 
 - Right before a commit or after completing a feature implementation — `changed` scope (`### Scope argument`)
-- Before creating a PR, and at a job's final gate — `full` scope
+- Right before a merge into main — `full` scope
 - When any agent claims a task is "done" or "fixed"
 - After refactoring to confirm no behavioral changes
 - **Exclusions**: Documentation-only changes, configuration file edits with no code impact, memory/ file updates
@@ -42,9 +42,9 @@ Success Criteria:
 - `/verify` or `/verify changed` (the default): every stage runs on the change's affected set, as `scoped/shared-testing.md` → **Verification scope** defines it.
   - Build and Types: the narrowest target the tool offers — the changed module (`./gradlew :<module>:compileKotlin`); a whole-project `tsc --noEmit` is already that target.
   - Lint: the changed files (`npx biome check <files>` / `npx eslint <files>` / `./gradlew :<module>:detekt`).
-  - Tests: the affected tests only (`npm test -- <test files>` / `./gradlew :<module>:test --tests <Class>`).
+  - Tests: the affected tests only, by the runner's own call (`npx tsx --test <test files>` / `./gradlew :<module>:test --tests <Class>`); a package's `test` script may carry a file pattern of its own and then runs everything.
   - Console.log residuals: the changed files.
-- `/verify full`: only at a job's final gate and before a PR — every stage on the whole project, with the commands of `### Verification Order (halt on failure)`.
+- `/verify full`: only right before a merge into main — every stage on the whole project, with the commands of `### Verification Order (halt on failure)`.
 
 ### Verification Order (halt on failure)
 
@@ -90,8 +90,8 @@ See [red-flag.md](references/red-flag.md) for the evidence each claim requires a
 | Excuse | Rebuttal |
 |--------|----------|
 | "Linter passed, so the build is fine" | Linting checks style/patterns, not compilation — a file can lint clean and fail to build |
-| "One more full-suite run before this intermediate commit can't hurt" | Beyond the affected set it is waste — it spends the turn budget and proves nothing the final gate's full run does not |
-| "I only changed one line, so I can skip its tests" | A one-line change can still break its callers — its affected tests run before the commit; only the full suite waits for the final gate |
+| "One more full-suite run before this intermediate commit can't hurt" | Beyond the affected set it is waste — it spends the turn budget and proves nothing the full run before the merge into main does not |
+| "I only changed one line, so I can skip its tests" | A one-line change can still break its callers — its affected tests run before the commit; only the full suite waits for the merge into main |
 | "Tests are slow, I'll run them after the commit" | Post-commit test failure means a broken commit in history — run before, not after |
 | "The type checker is too strict, this `any` is fine for now" | Type failures are real errors masked by `any` — fix the type, don't skip the stage |
 | "Console.logs are just for debugging, I'll remove them later" | "Later" is never — stage 5 catches them now so they don't ship to production |
