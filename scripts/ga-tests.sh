@@ -41,8 +41,8 @@ Usage, inside a repository: ga-tests.sh [<base> [<head>]] or ga-tests.sh run [<b
 
 Lists the tests that belong to a change and prints the call that runs them. Without "run" it runs nothing. With "run" it
 runs them, except a test that passed before on the same content. GA_TESTS_REUSE=off in front of the command runs all of
-them, as any value but "on" does. Without a base it reads the working tree, with one the branch since that base. The
-branch ends with what is not committed yet; with a head it ends there, and only commits are read.
+them, as any value but "on" or an empty one does. Without a base it reads the working tree, with one the branch since
+that base. The branch ends with what is not committed yet; with a head it ends there, and only commits are read.
 
 These tests belong to a changed shell or Python file, the nearest first:
   the file itself, where it is a test, and the tests of the same name
@@ -266,7 +266,7 @@ relate() {
       tokens[kept_count] = token
     }
 
-    function read_line(line,    count, i, token, name, words, is_load, loaded) {
+    function read_line(line,    count, i, words, is_load, loaded) {
       is_read[file]
       if (line ~ /^[ \t]*#/) return
       if (exported != "") { read_needs(line); read_open(line) }
@@ -275,20 +275,22 @@ relate() {
       if (exported == "" && !is_load && line !~ /\.[a-z]|\//) return
       loaded = is_load ? get_loaded(line) : ""
       count = split(line, words, /[][ \t"\047`$(){}<>|&;,=:*?!#%^+~\\]+/)
-      for (i = 1; i <= count; i++) {
-        token = words[i]
-        sub(/\.+$/, "", token)
-        name = get_name(token)
-        if (is_load && name !~ /\.(sh|bash)$/) {
-          # any other word of the line only may be a helper
-          if (token == loaded) is_named[file, token ".bash"]
-          keep("name", token ".bash")
-        } else if (has_ending(name) || (token ~ /\// && name in script_name)) {
-          is_named[file, token]
-          keep("name", token)
-        }
-        if (name in by_other) keep("other", token)
+      for (i = 1; i <= count; i++) read_word(words[i], is_load, loaded)
+    }
+
+    # keeps a word that can name a file; on a line that loads, every word can, without an ending too
+    function read_word(token, is_load, loaded,    name) {
+      sub(/\.+$/, "", token)
+      name = get_name(token)
+      if (is_load && name !~ /\.(sh|bash)$/) {
+        # any other word of the line only may be a helper
+        if (token == loaded) is_named[file, token ".bash"]
+        keep("name", token ".bash")
+      } else if (has_ending(name) || (token ~ /\// && name in script_name)) {
+        is_named[file, token]
+        keep("name", token)
       }
+      if (name in by_other) keep("other", token)
     }
 
     # the last word of what a load command of the line loads
@@ -323,10 +325,11 @@ relate() {
     }
 
     # the line with $ for each variable, * for a list in braces and ? for one in brackets, and without what names no file to
-    # read: a condition between [[ and ]] with no command in it, and the folders that mkdir makes
+    # read: a condition between [[ and ]] with no command in it and no test of a file on its line, and the folders that
+    # mkdir makes
     function get_signs(line) {
       gsub(/mkdir [^;&|]*/, " ", line)
-      gsub(/\[\[[ \t]([^](`]|\][^](`])*\]\]/, " ", line)
+      if (line !~ /\[\[.*[ \t]-([a-hkprsuwxGLNOS]|[no]t|ef)[ \t]/) gsub(/\[\[[ \t]([^](`]|\][^](`])*\]\]/, " ", line)
       while (gsub(/\$[{][^{}]*[}]/, "$", line)) continue
       gsub(/\$[A-Za-z0-9_]+/, "$", line)
       gsub(/[{][^{} \t"\047]*(,|\.\.)[^{} \t"\047]*[}]/, "*", line)
@@ -593,7 +596,8 @@ relate() {
         "sqlite3?|psycopg2?|docker|ps|pgrep|pkill|kill|lsof|launchctl|sysctl|uptime|nohup|disown|wait|date|sleep|time|" \
         "datetime|mmin|mtime|newer|SECONDS|EPOCHSECONDS|EPOCHREALTIME|RANDOM|" \
         "httpx|aiohttp|asyncpg|mysql|redis(-cli)?|npm|pip3?|ping|dig|rsync|killall|" \
-        "git([^A-Za-z0-9_-].*)?[^A-Za-z0-9_-](fetch|clone|push|ls-remote)"
+        "git([^A-Za-z0-9_-].*)?[^A-Za-z0-9_-](fetch|pull|clone|push|ls-remote|submodule|" \
+        "remote([^A-Za-z0-9_-].*)?[^A-Za-z0-9_-]update)"
       outward = "(^|[^A-Za-z0-9_-])(" outward ")([^A-Za-z0-9_-]|$)|https?://|127\\.0\\.0\\.1|\\$!|[^&>|]&[ \t]*$"
       searching = "find|ls|ls-files|ls-tree|rg|tar|glob|rglob|iterdir|listdir|scandir|walk|copytree|" \
         "(cp|diff|grep)[^A-Za-z0-9_-]+(-[^ \t]+[ \t]+)*(-[A-Za-z]*[Rra][A-Za-z]*|--recursive)"

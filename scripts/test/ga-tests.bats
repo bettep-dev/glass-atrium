@@ -643,6 +643,8 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
     'cat rules/core-[ab].md'
     'cat rules/core-{a,b}.md'
     'for name in a b; do cat "${ROOT}/rules/core-${name}.md"; done'
+    'for name in a b; do [[ -f "${ROOT}/rules/core-${name}.md" ]] || exit 1; done'
+    'for name in a b; do [[ "${ROOT}/rules/core-${name}.md" -nt tool.sh ]] || exit 1; done'
     'cd rules && cat *'
     'cat core-?.md'
     'find "${ROOT}" -type f'
@@ -661,7 +663,7 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
   put test/all.bash 'all() { cat rules/*; }'
   put test/loaded.bats 'load all'
   put test/test_parts.py 'x = sorted((ROOT / "rules").iterdir())\n#> 1 passed in 0.01s'
-  # no way to a file: a condition, a pattern that nothing fits, a folder that a line makes, a file by its name
+  # no way to a file: a condition on a text, a pattern that nothing fits, a folder that a line makes, a file by its name
   put test/a.bats '[[ "${output}" == rules/* ]] || cat "${TMP}"/none-*.txt notes.txt'
   put test/setup_suite.bash 'setup_suite() { mkdir -p "${BATS_SUITE_TMPDIR}/rules"; }'
   run_form 0
@@ -669,22 +671,44 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
   keeps_all_but "test/loaded.bats: ${reason}" "${wanted[@]}" "test/test_parts.py: ${reason}"
 }
 
-@test "each word for something outside counts, in the set-up of a folder too, and git counts where it goes to another repository" {
+@test "each word for something outside counts, and git counts where it goes to another repository" {
+  local first nth outward='it uses the network, a database, other processes or the clock'
+  local -a part words=(
+    curl wget ssh scp nc gh http urllib socket requests localhost httpx aiohttp ping dig rsync npm pip pip3 https://a.invalid
+    127.0.0.1 psql initdb createdb pg_ctl postgres sqlite sqlite3 psycopg psycopg2 asyncpg mysql redis redis-cli docker ps
+    pgrep pkill kill killall lsof launchctl sysctl uptime nohup disown wait 'a $! b' 'a &' date sleep time datetime mmin mtime
+    newer SECONDS EPOCHSECONDS EPOCHREALTIME RANDOM 'git fetch' 'git -C "${REPO}" clone a' 'git push' 'git ls-remote' 'git pull'
+    'git submodule update' 'git -C "${REPO}" remote -v update'
+  )
+  set_run_form
+  put local.bats 'git diff; git -C "${REPO}" status; git log --oneline; git remote get-url origin'
+  run_form 0
+  [[ "${output}" == *'Running: local.bats'* && "${output}" != *'not kept for reuse'* ]] || tell 'git in its own repository'
+  # a run takes 20 files at most, so each part of the words is a change of its own
+  for ((first = 0; first < ${#words[@]}; first += 20)); do
+    part=("${words[@]:first:20}")
+    save
+    for nth in "${!part[@]}"; do put "t${nth}.bats" "${part[nth]}"; done
+    run_form 0
+    for nth in "${!part[@]}"; do
+      says "Passed, not kept for reuse: t${nth}.bats, because ${outward}" || {
+        echo "the word: ${part[nth]}"
+        return 1
+      }
+    done
+  done
+}
+
+@test "a word for something outside in the set-up of a folder, or in what that loads, counts for the tests of the folder" {
   local outward='it uses the network, a database, other processes or the clock'
   set_run_form
-  put local.bats 'git diff; git -C "${REPO}" status; git log --oneline'
-  put npm.bats 'npm view name'
-  put redis.bats 'redis-cli get name'
-  put fetch.bats 'git -C "${REPO}" fetch origin'
-  put listed.bats 'git ls-remote origin'
   put suite/setup_suite.bash 'setup_suite() { curl "$1"; }'
   put suite/a.bats 'true'
   put suites/setup_suite.bash 'load far'
   put suites/far.bash 'date'
   put suites/b.bats 'true'
   run_form 0
-  keeps_all_but "fetch.bats: ${outward}" "listed.bats: ${outward}" "npm.bats: ${outward}" "redis.bats: ${outward}" \
-    "suite/a.bats: ${outward}" "suites/b.bats: ${outward}"
+  keeps_all_but "suite/a.bats: ${outward}" "suites/b.bats: ${outward}"
 }
 
 @test "a variable with the name of a secret makes a test that names it run each time, by itself or in a helper, and its value stays out" {
