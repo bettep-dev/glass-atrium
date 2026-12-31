@@ -4,7 +4,7 @@
 
 ## Per-cycle order
 
-`implementation → simplify → review of the modified files → local deploy of the combined unmerged tree → empirical verification on the live install → PR → CI → merge → sha-parity + recovery-snapshot reconcile`
+`implementation → simplify → review of the modified files → local deploy of the combined unmerged tree → empirical verification on the live install → PR into main → CI → merge → sha-parity + recovery-snapshot reconcile`
 
 - A prompt-file cycle inserts steps into this order: the pointer site, step 6's **Prompt-file tail**.
 - Why pre-merge: a defect found before the merge is fixed on its branch, one found after is already in `main`; a fix delivered to the repo alone leaves live agents running the defect until a later deploy or release delivers it.
@@ -22,8 +22,8 @@
   - **Why the live suite is the threshold** (the threshold itself: the pointer site):
     - The daemon's green-suite gate (`autoagent/daemon-apply.sh` → `verify_green_suite`) runs the same runner and re-entry sentinel, so a red run here aborts a daemon cycle there after one retry.
     - The runner recurses the test roots on disk, so a stale `.bats` the repo no longer ships fails only on the live install.
-- **Only on green, open and merge the PRs.**
-  - A defect the probes surface is fixed on its branch, and deploy + verify repeats before the PR is opened.
+- **Only on green, open the PR into main and merge it.**
+  - A defect the probes surface after a green suite run is fixed on its branch and deployed again before that PR is opened; the fix's own tests, the rule and behavior probes, and the doctor and monitor state are repeated, not the whole suite; a fix to a safety control repeats the whole suite too.
   - Merging still needs the explicit per-cycle approval: `rules/glass-atrium/core-git-workflow.md` → `## Pull Requests` → **Merge authorization**.
 - **After merge, reconcile sha parity** — merged `main` and the deployed tree must be content-identical.
   - A divergence means something landed that was never on the verified tree, or the deploy drifted; a follow-up deploy from merged `main` closes it.

@@ -18,7 +18,7 @@ Maintainer-facing material for that rule file. Nothing here binds a running agen
   - The Tier-3 row's `subset` tokens: `scoped/maintainers/core-compliance-matrix.md` → **Tier-3 subset tokens**.
   - glass-atrium-qa-debugger is left out, so the reviewer's entry is a hand-add: `registry_ops.py` → the comment above `RULE_FILES`.
   - glass-atrium-meta-prompt-engineer is left out: it holds no Bash, so it never runs a suite.
-- Inbound pointer: `skills/glass-atrium-ops-orchestrator-role.md` → `## Document-Driven Workflow` step 6 → **Live-suite instrument**, for the session that runs the live suite before a PR.
+- Inbound pointer: `skills/glass-atrium-ops-orchestrator-role.md` → `## Document-Driven Workflow` step 6 → **Live-suite instrument**, for the session that runs the live suite before the PR into main.
   - Its phrase "pointer only, the procedure is single-sited there" is why the whole procedure stays in the rule file: moving any part out would put content out from under that pointer.
   - `scoped/maintainers/orchestrator-role.md` records the same coupling, so reword both or neither.
 - **Heading stability**: `## Destructive-Path Suite Safety (live-postgres reach)` is named verbatim by this note only; the step-6 pointer and `scoped/maintainers/orchestrator-role.md` cite the file by path.
