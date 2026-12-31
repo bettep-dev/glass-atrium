@@ -26,6 +26,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   they pass. Passes are reused only in a project whose `.ga-tests` says at which
   step its whole suite runs; `GA_TESTS_REUSE=off` in front of the command runs
   every test.
+- Each `scripts/ga-tests.sh run` adds a line to `logs/test-runs.log` in the
+  install's data folder: how long it took, how many of all test files it ran or
+  reused, and the machine's load at its start. The line holds no command and no
+  value of a variable; `--help` names its parts.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
