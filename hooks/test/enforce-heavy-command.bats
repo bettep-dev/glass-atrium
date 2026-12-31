@@ -404,10 +404,22 @@ answers_width() {
     "unittest, into it|${BLOG}|python3 -m unittest discover -v --start-directory=../shop/tests|refused" \
     "unittest, a folder from a variable|${SHOP}|python3 -m unittest discover -s \"\${ELSEWHERE}\"|advised" \
     "a folder below a variable|${SHOP}|bats \"\${ELSEWHERE}/test\"|advised" \
-    "a folder below a command|${SHOP}|pytest -q \"\$(pwd)/tests/unit\"|advised"; do
+    "a folder below a command|${SHOP}|pytest -q \"\$(pwd)/tests/unit\"|advised" \
+    "a relative folder with a variable|${SHOP}|cd \"packages/\${NAME}\" && bats test|advised" \
+    "a relative folder with a variable, in a loop|${SHOP}|for p in blog; do (cd \"packages/\$p\" && bats test); done|advised" \
+    "a relative folder with a command|${SHOP}|cd \"./\$(cat name)\" && bats test|advised" \
+    "env, to a relative folder with a variable|${SHOP}|env -C \"packages/\${NAME}\" bats test|advised" \
+    "unittest, a relative folder with a variable|${SHOP}|python3 -m unittest discover -s \"packages/\${NAME}/tests\"|advised" \
+    "a relative folder with a variable, as an operand|${SHOP}|bats \"packages/\${NAME}/\"|advised"; do
     IFS='|' read -r name folder command answer <<<"${row}"
     answers_width "${name}" "${folder}" "${command}" "${answer}" || return 1
   done
+  answers_width "behind a change of folder in the background" "${BLOG}" "cd ../shop & bats test" advised || return 1
+  answers_width "behind a change of folder in the background, out of it" "${SHOP}" "cd ../blog & bats test" refused || return 1
+  answers_width "behind a change of folder in a pipe" "${BLOG}" "cd ../shop | true; bats test" advised || return 1
+  answers_width "behind a change of folder with a way out" "${BLOG}" "cd ../shop || exit 1; bats test" refused || return 1
+  chmod 000 "${linked}/.git"
+  answers_width "a linked worktree whose link cannot be read" "${linked}" "bats test" refused || return 1
   answers "a call that names no folder" "$(bash_call "bats ${SHOP}/test")" silent
 }
 
@@ -458,9 +470,12 @@ answers_width() {
 @test "each judged test run leaves one line, without its command" {
   local row wanted=""
   set_projects
-  mkdir -p "${BATS_TEST_TMPDIR}/linked"
-  printf 'gitdir: %s/.git/worktrees/linked\n' "${BLOG}" >"${BATS_TEST_TMPDIR}/linked/.git"
-  for row in "shop|bats test -f secret-price|verdict=refused kind=shell width=whole word=none project=shop" \
+  mkdir -p "${BATS_TEST_TMPDIR}/linked" "${BATS_TEST_TMPDIR}/locked"
+  printf 'gitdir: %s/.git/worktrees/linked\n' "${BLOG}" | tee "${BATS_TEST_TMPDIR}/locked/.git" >"${BATS_TEST_TMPDIR}/linked/.git"
+  : >"${BATS_TEST_TMPDIR}/locked/.ga-tests"
+  chmod 000 "${BATS_TEST_TMPDIR}/locked/.git"
+  for row in "locked|bats test|verdict=refused kind=shell width=whole word=none project=-" \
+    "shop|bats test -f secret-price|verdict=refused kind=shell width=whole word=none project=shop" \
     "blog|pytest -k secret-price|verdict=advised kind=python width=whole word=none project=blog" \
     "linked|bats test/secret-price.bats|verdict=passed kind=shell width=1 word=none project=blog" \
     "shop|bats $(suites 21)|verdict=refused kind=shell width=21 word=none project=shop" \
@@ -518,6 +533,58 @@ answers_width() {
   : >"${GA_DATA_ROOT}/logs"
   answers_width "no place for the record" "${SHOP}" "bats test" refused || return 1
   answers_width "no place for the record, a named file" "${SHOP}" "bats test/a.bats" passed
+}
+
+@test "a test run that the width judge gave no answer to leaves one line of fixed words, another command none" {
+  local row name text judge="${STAND_IN_TREE}/hooks/lib/wide_tests.py"
+  set_projects
+  set_machine free
+  printf '[load_limit]\nheavy_commands = "make check"\n' >"${ATRIUM_CONFIG_TOML}"
+  mkdir -p "${WIDTH_LOG%/*}"
+  mv -- "${judge}" "${BATS_TEST_TMPDIR}/aside"
+  for row in 'is missing|' 'does not parse|def (' 'breaks|raise ValueError("secret-price")' \
+    'runs past its time|import time; time.sleep(60)'; do
+    IFS='|' read -r name text <<<"${row}"
+    [[ -z "${text}" ]] || printf '%s\n' "${text}" >"${judge}"
+    : >"${WIDTH_LOG}"
+    answers_width "a judge that ${name}" "${SHOP}" "bats -f secret-price test" passed || return 1
+    [[ "$(cut -d' ' -f2- "${WIDTH_LOG}")" == "verdict=unjudged kind=- width=- word=- project=-" ]] || {
+      echo "a judge that ${name} left [$(<"${WIDTH_LOG}")]"
+      return 1
+    }
+  done
+  printf 'raise SystemExit(3)\n' >"${judge}"
+  : >"${WIDTH_LOG}"
+  answers "another command" "$(call_in "${SHOP}" "make check")" pointed || return 1
+  [[ ! -s "${WIDTH_LOG}" ]] || {
+    echo "a command without a test run left [$(<"${WIDTH_LOG}")]"
+    return 1
+  }
+}
+
+@test "no call that ga-tests.sh prints is refused, since its limit is the cap of this guard" {
+  local cap limit call calls count=0 lister="${STAND_IN_CHECKOUT}/scripts/ga-tests.sh"
+  set_projects
+  cap="$(sed -n 's/^readonly WIDE_CAP=//p' "${GUARD}")"
+  limit="$(sed -n 's/^readonly LIMIT=//p' "${lister}")"
+  [[ "${cap}" =~ ^[0-9]+$ && "${limit}" == "${cap}" ]] || {
+    echo "the cap of the guard is [${cap}], the limit of ga-tests.sh [${limit}]"
+    return 1
+  }
+  git init -q "${SHOP}"
+  git -C "${SHOP}" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first
+  # shellcheck disable=SC2046  # one word per file
+  (cd -- "${SHOP}" && touch tests/test_a.py $(suites $((2 * cap + 1))))
+  calls="$(cd -- "${SHOP}" && "${lister}" | sed -n -E 's/^  ((bats|python3) .*)/\1/p')"
+  while IFS= read -r call; do
+    answers_width "a printed call" "${SHOP}" "${call}" passed || return 1
+    count=$((count + 1))
+  done <<<"${calls}"
+  [[ "${count}" -eq 4 ]] || {
+    printf 'wanted three calls of bats and one of pytest, got:\n%s\n' "${calls}"
+    return 1
+  }
+  answers_width "all of them as one command" "${SHOP}" "${calls}" refused
 }
 
 @test "an interrupted refusal of a wide test run still exits 2 with its text once on stderr" {

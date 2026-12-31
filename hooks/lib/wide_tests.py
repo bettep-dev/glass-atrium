@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from collections import namedtuple
+from types import SimpleNamespace
 
 # -I drops the script dir from sys.path → the sibling modules are loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,11 +42,13 @@ WIDE_WORD = "GA_WIDE_TESTS="
 # the verb with which unittest looks for its modules itself, and the options that name the folder it looks in
 DISCOVER = "discover"
 START_OPTIONS = ("-s", "--start-directory")
-# the starters that can change the folder of what they start, with the options that name it
-FOLDER_OPTIONS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
+FOLDER = SimpleNamespace(
+    # the starters that can change the folder of what they start, with the options that name it
+    OPTIONS={"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")},
+    # a last name that the text gives whole, without an ending
+    NAME=re.compile(r"/[\w-]+$"),
+)
 BRACE_LIST = re.compile(r"\{.*(,|\.\.).*\}")
-# a last name that the text gives whole, without an ending
-FOLDER_NAME = re.compile(r"/[\w-]+$")
 # the list of test calls names the interpreter without a version
 PYTHON = re.compile(r"^python[\d.]+$")
 
@@ -124,7 +127,11 @@ class FolderScanner(Scanner):
         self.folder = outer
 
     def end_command(self, separator=""):
+        outer = self.folder
         self.set_folder(self.command)
+        if separator in ("&", "|", "|&"):
+            # a job in the background and a part of a pipe change the folder of a shell of their own
+            self.folder = outer
         super().end_command(separator)
 
     def set_folder(self, command):
@@ -148,10 +155,10 @@ def get_changed_folder(words, folder):
 
 def get_started_folder(program, words, child, folder):
     """The folder of what a starter starts, given the words behind the starter's name."""
-    if program not in FOLDER_OPTIONS:
+    if program not in FOLDER.OPTIONS:
         return folder
     options, _ = split_words(words[: len(words) - len(child.words)], PREFIXES[program])
-    return get_option_folder(options, FOLDER_OPTIONS[program], folder)
+    return get_option_folder(options, FOLDER.OPTIONS[program], folder)
 
 
 def get_option_folder(options, names, folder):
@@ -160,10 +167,11 @@ def get_option_folder(options, names, folder):
 
 
 def get_path(text, folder):
-    """Where a word points to; no absolute path where the text does not tell it."""
-    if text[:1] in ("$", MARK):
+    """Where a word points to; no absolute path where the text does not tell it: a variable or a substitution anywhere in
+    it can lead into another repository."""
+    if "$" in text or MARK in text:
         return ""
-    return os.path.normpath(os.path.join(folder, os.path.expanduser(text.replace(MARK, "$"))))
+    return os.path.normpath(os.path.join(folder, os.path.expanduser(text)))
 
 
 def get_text_calls(text, entries, place):
@@ -239,7 +247,7 @@ def get_named_paths(runner, operands, folder):
             files.append(path or text)
         elif word.has_expansion():
             is_unknown = True
-            folders += [""] if FOLDER_NAME.search(text) else []
+            folders += [""] if FOLDER.NAME.search(text) else []
     if not (folders or files or is_unknown):
         folders = [folder]
     return folders, files
@@ -326,11 +334,15 @@ def get_repository(path):
 
 
 def get_project_name(repository):
-    """The folder name of the repository, of the main one for a linked worktree, as one word; - for none."""
+    """The folder name of the repository, of the main one for a linked worktree, as one word; - for none and for one whose
+    link cannot be read: the verdict stands without the name."""
     link = os.path.join(repository, ".git")
     if repository and os.path.isfile(link):
-        with open(link, encoding="utf-8", errors="replace") as file:
-            main_folder, is_linked, _ = file.read().partition("/.git/worktrees/")
+        try:
+            with open(link, encoding="utf-8", errors="replace") as file:
+                main_folder, is_linked, _ = file.read().partition("/.git/worktrees/")
+        except OSError:
+            return "-"
         repository = main_folder if is_linked else repository
     return re.sub(r"[^\w.-]", "_", os.path.basename(repository)) or "-"
 

@@ -11,7 +11,8 @@
 # Never refused: a call this hook could not judge — no reading, a failed one, a list or a judge that cannot be read, no
 # folder in the call, a fault of its own — and any call on an install without the helper.
 #
-# Log: one line per test run judged for its width in WIDTH_LOG — time and the judge's line; never a part of the command.
+# Log: one line per test run judged for its width in WIDTH_LOG — time and the judge's line, or UNJUDGED_LINE where that
+# judge failed on a command that can hold a test run; never a part of the command.
 # Off switch of the whole hook: GA_MACHINE_GATE_OFF, as for enforce-machine-load.sh.
 # Exit codes: 0 = the call goes on, a heavy one with the helper's line and a wide one with the advice as
 # additionalContext · 2 = refused, with the reason and the way out as plain text on stderr.
@@ -44,6 +45,7 @@ readonly TEST_CALLS="bats, pytest, python -m pytest, python -m unittest, node --
 npm test, npm run test, pnpm test, yarn test, npx vitest, npx jest, npx playwright test"
 # ponytail: grows without a limit, by some megabytes a year; rotate it once something reads the count
 readonly WIDTH_LOG="${HOOK_LOG_DIR}/test-width.log"
+readonly UNJUDGED_LINE="verdict=unjudged kind=- width=- word=- project=-"
 # Prints "light" for a command that a judge cannot find on its list: no entry of the list has all its words in the text.
 # A judge drops quotes, backslashes, the $ ahead of a quote, line ends and tabs out of a word and nothing else, so the
 # text without them still holds every word that the judge reads. Where that does not hold it stays silent and the judge
@@ -72,7 +74,19 @@ refuse() {
   exit 2
 }
 
-# Prints the judge's line on the width of the test run, nothing where there is none or it could not be judged.
+# <list of commands> → "light" where FIRST_LOOK_AWK finds no entry of the list in the command
+# 2>/dev/null, here and below: an error text could carry a part of the command
+get_first_look() {
+  LC_ALL=C awk "${FIRST_LOOK_AWK}" "$1" <<<"${command}" 2>/dev/null || true
+}
+
+# Prints UNJUDGED_LINE for a command that can hold a test run: with no line at all a judge that fails would look like a
+# session that runs no tests.
+print_unjudged_line() {
+  [[ "$(get_first_look "${TEST_CALLS}")" == light ]] || (printf '%s\n' "${UNJUDGED_LINE}") || true
+}
+
+# Prints the line on the width of the test run, nothing where there is none.
 get_width_line() {
   local folder mode
   mode="$(atrium_toml_get '[load_limit]' wide_tests)"
@@ -81,7 +95,7 @@ get_width_line() {
   [[ "${mode}" != off && -n "${folder}" ]] || return 0
   [[ "${mode}" == advise ]] || mode=refuse
   run_with_deadline "${JUDGE_SECS}" python3 -I -S "${BASH_SOURCE%/*}/lib/wide_tests.py" \
-    "${TEST_CALLS}" "${WIDE_CAP}" "${mode}" "${folder}" <<<"${command}" 2>/dev/null || true
+    "${TEST_CALLS}" "${WIDE_CAP}" "${mode}" "${folder}" <<<"${command}" 2>/dev/null || print_unjudged_line
 }
 
 # <the judge's line>. A record that cannot be written changes no verdict.
@@ -127,8 +141,7 @@ heavy="$(atrium_toml_get '[load_limit]' heavy_commands)"
 heavy="${heavy//[\"\']/}"
 [[ -n "${heavy}" && "${heavy}" != \[* ]] \
   || heavy="$(ATRIUM_CONFIG_TOML="${root}/config.toml.example" atrium_toml_get '[load_limit]' heavy_commands)"
-# 2>/dev/null, here and below: an error text could carry a part of the command
-first_look="$(LC_ALL=C awk "${FIRST_LOOK_AWK}" "${heavy},${TEST_CALLS}" <<<"${command}" 2>/dev/null || true)"
+first_look="$(get_first_look "${heavy},${TEST_CALLS}")"
 [[ "${first_look}" != light ]] || exit 0
 
 if run_with_deadline "${JUDGE_SECS}" python3 -I -S "${BASH_SOURCE%/*}/lib/heavy_command.py" "${heavy}" \
