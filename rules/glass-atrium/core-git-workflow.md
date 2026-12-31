@@ -77,7 +77,7 @@ Applies to all agents.
     - No `--admin` / branch-protection bypass of any kind.
     - Merge-commit method (`--merge`) unless the user asks otherwise.
     - For a merge into main: the `[VERIFY] scope=main` step passed on what is merged — whole suite, every structure guard, lint; no such pass, or one cut short, stops the merge.
-      - A fix made after that run passed its own tests.
+      - A fix made after that run passed its own tests; a fix to a safety control repeats the run.
 
 ## Dangerous Commands
 
