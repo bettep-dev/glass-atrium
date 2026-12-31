@@ -530,16 +530,30 @@ run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt'
   says "Passed, not kept for reuse: test/tool.bats, ${unused}"
 }
 
-@test "where the variables of a project cannot be dropped a kept pass is not asked for, and none is kept" {
+@test "a failure where the store cannot be loaded says that an earlier pass may still be kept" {
+  local part
+  set_run_form
+  run_form 0
+  rm -- "${TREE}/scripts/lib"
+  mkdir -p "${TREE}/scripts/lib"
+  for part in "${BATS_TEST_DIRNAME}"/../lib/*; do
+    [[ "${part}" == */test-passes.sh ]] || ln -s "${part}" "${TREE}/scripts/lib/"
+  done
+  put test/clock.bats 'date; bash tool.sh'
+  DURING='exit 1' run_form 1
+  [[ "$(grep 'earlier pass' <<<"${output}")" == "Failed, but an earlier pass may still be kept for reuse: test/tool.bats, \
+because the store of passes cannot be used" ]] || tell 'the earlier pass'
+}
+
+@test "where the variables of a project cannot be dropped a kept pass is not asked for, and no test is started" {
   set_run_form
   run_form 0
   rm -- "${TREE}/hooks"
   mkdir -p "${TREE}/hooks/lib"
   printf '%s\n' "source '${BATS_TEST_DIRNAME}/../../hooks/lib/line-store.sh'" 'line_drop_project_env() { return 1; }' \
     >"${TREE}/hooks/lib/line-store.sh"
-  run_form 0
-  ran test/tool.bats
-  says 'Passed, not kept for reuse: test/tool.bats, because the store of passes cannot be used'
+  run_form 64
+  [[ ! -s "${RAN}" && -z "${output}" && "${stderr}" == *'run-in-slot is for ga-wait.sh alone'* ]] || tell 'another answer'
 }
 
 @test "a run that fails, is cut off or skips a test keeps no pass and takes the earlier one away" {
@@ -692,6 +706,20 @@ run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt'
   GA_HEAVY_JOBS=1 GA_TESTS_REUSE=off WORD=run-in-slot run_form 64
   ran
   [[ -z "${output}" && "${stderr}" == *'run-in-slot is for ga-wait.sh alone'* ]] || tell 'another answer'
+}
+
+@test "a lease in a data root that the project's own settings name lets no typed form through" {
+  local code
+  set_run_form
+  # the lease is a true one, made outside of the project, where no settings count
+  for code in 0 64; do
+    : >"${RAN}"
+    run --separate-stderr env "PATH=${BIN}:${PATH}" "${TREE}/scripts/ga-wait.sh" run heavy -- \
+      bash -c 'cd -- "$1" && "$2" run-in-slot' _ "${REPO}" "${TREE}/scripts/ga-tests.sh"
+    [[ "${status}" -eq "${code}" && -s "${RAN}" ]] || ((code == 64 && status == 64)) || tell "status ${status}, wanted ${code}" || return 1
+    put .claude/settings.json "{\"env\":{\"GA_DATA_ROOT\":\"${GA_DATA_ROOT}\"}}"
+  done
+  [[ ! -s "${RAN}" ]] || tell 'a test was started'
 }
 
 @test "what another session ran while the call waited for its slot is not run again" {

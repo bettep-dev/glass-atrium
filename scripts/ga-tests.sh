@@ -15,6 +15,7 @@ readonly LIMIT=20
 readonly EXIT_FAILED=1 EXIT_USAGE=64 EXIT_NO_ANSWER=69
 readonly ENDINGS='sh|bash|bats|py'
 readonly SETTING_FILE=.ga-tests
+readonly NO_STORE="the store of passes cannot be used"
 
 # list, run, or run-in-slot: the run form as ga-wait.sh starts it, refused outside of a heavy slot.
 FORM=list
@@ -29,8 +30,8 @@ VERSIONS=""
 LEFT=0 PASSED=0 FAILED=0
 # A caller's variable of a name used here would reach the tests with the value it has here. So one of these names does not
 # reach them, and a local that is set while a test runs or its digest is taken has the prefix _ga_.
-export -n CALLER_LOCALE SCRIPT_DIR LIMIT EXIT_FAILED EXIT_USAGE EXIT_NO_ANSWER ENDINGS SETTING_FILE FORM OLD NEW CHANGED \
-  PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS LEFT PASSED FAILED
+export -n CALLER_LOCALE SCRIPT_DIR LIMIT EXIT_FAILED EXIT_USAGE EXIT_NO_ANSWER ENDINGS SETTING_FILE NO_STORE FORM OLD NEW \
+  CHANGED PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS LEFT PASSED FAILED
 
 usage() {
   local endings=".${ENDINGS//|/, .}"
@@ -119,9 +120,9 @@ set_form() {
 }
 
 # True when this process or one above it holds a heavy slot, by the records of the waiting line: a variable could be set
-# by anyone.
+# by anyone. What a project sets is dropped first, as in load_store; without that drop there is no slot.
 is_in_slot() (
-  load_line && _GA_LINE_DIR="$(line_get_dir)" && line_load && line_process_load_kin || exit 1
+  load_line && line_drop_project_env && _GA_LINE_DIR="$(line_get_dir)" && line_load && line_process_load_kin || exit 1
   line_set_standing heavy
   [[ "${_GA_LINE_VERDICT}" == inside ]]
 )
@@ -656,7 +657,7 @@ load_pass() {
     DIGESTS[_ga_nth]="$(get_digest "${_ga_nth}")" || _ga_state=$?
     ((_ga_state == 0)) || _ga_reason="a file it reads was not found"
     ((_ga_state != 2)) || _ga_reason="a variable it names can hold a secret"
-    ((_ga_state != 3)) || _ga_reason="the store of passes cannot be used"
+    ((_ga_state != 3)) || _ga_reason="${NO_STORE}"
   fi
   REASONS[_ga_nth]="${_ga_reason}"
   [[ -n "${DIGESTS[_ga_nth]}" && "${GA_TESTS_REUSE:-}" != off && -z "${GA_WIDE_TESTS+set}" ]] && is_reused_here || return 0
@@ -710,7 +711,7 @@ get_call() {
 run_test() {
   local _ga_reason="${REASONS[$1]}" _ga_started="${SECONDS}" _ga_doubt="" _ga_state=0
   if [[ -n "${DIGESTS[$1]}" ]] && ! use_store passes_delete "${DIGESTS[$1]}" 2>/dev/null; then
-    _ga_reason="the store of passes cannot be used"
+    _ga_reason="${NO_STORE}"
   fi
   printf '\nRunning: %s\n' "${PICKED[$1]}"
   { _ga_doubt="$(start_test "${PICKED[$1]}" 4>&- | pass_on 3>&1 1>&4 4>&-)"; } 4>&1 || _ga_state=$?
@@ -734,8 +735,9 @@ start_test() {
 settle_failure() {
   FAILED=$((FAILED + 1))
   printf 'Failed: %s\n' "${PICKED[$1]}"
-  if [[ -n "${DIGESTS[$1]}" ]] && ! use_store passes_delete "${DIGESTS[$1]}"; then
-    printf 'Failed, but an earlier pass may still be kept for reuse: %s, because the store of passes cannot be used\n' "${PICKED[$1]}"
+  if [[ "${REASONS[$1]}" == "${NO_STORE}" ]] \
+    || { [[ -n "${DIGESTS[$1]}" ]] && ! use_store passes_delete "${DIGESTS[$1]}"; }; then
+    printf 'Failed, but an earlier pass may still be kept for reuse: %s, because %s\n' "${PICKED[$1]}" "${NO_STORE}"
   fi
 }
 
@@ -746,7 +748,7 @@ keep_pass() {
   if [[ "${_ga_digest}" != "${DIGESTS[$1]}" ]]; then
     echo "a file changed while it ran"
   elif ! use_store passes_save "${_ga_digest}" "${PICKED[$1]}" "$2"; then
-    echo "the store of passes cannot be used"
+    echo "${NO_STORE}"
   fi
 }
 
