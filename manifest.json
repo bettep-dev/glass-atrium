@@ -1936,7 +1936,7 @@
     "hooks/lib/process_listing.py": "0a5418cdddf70d691355cb3e4a416184ca2658fbaa3162acfd65f48011622778",
     "hooks/lib/project-env-drop.sh": "0cc09290dc6b274c3e1f8f3dabb2c6ef999403d43da2beb171d2cb9177ad2458",
     "hooks/lib/project-settings-guard.sh": "42fd45f46a1894a84a60d816d50a5ab404e404f231d0ff8f250573dc7f9c51e7",
-    "hooks/lib/reading_command.py": "a27b181823bb0e706c141ebc2a2c6237eace9e1f0f8692323c347cfb507ac7bc",
+    "hooks/lib/reading_command.py": "c3a42d1b71c947d5e30311cb2831ad10f9e177ef0612f621771aab0a7163cb11",
     "hooks/lib/reply_language.py": "f291471a0a4718c0782058ed69bb4f7940655f6458bea503632574bccdccf9d7",
     "hooks/lib/review-flag-reasons.sh": "8a1ffe4edb09746cde36cb7f120e496b8f49d6e57d1b68f812603ab4fae5d1a1",
     "hooks/lib/scan-approval.sh": "196c1972c711e67529d698f0bdd48da8965385ff0ef7d8f477e39386ef8020e1",
