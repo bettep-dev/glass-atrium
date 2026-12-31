@@ -511,7 +511,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
   one of its checks unanswered: that check ends as failed after 20 seconds, as do
-  the reads behind the menu's counts. Coming back to the page checks at once,
+  the read of the machine's waiting line, the reads behind the menu's counts and
+  the page's renewal of its session. Coming back to the page checks at once,
   however short the absence.
 - A subagent that polls by reading, such as a repeated `tail` of a log or a
   `gh pr checks`, is not held by the no-progress brake; other identical calls in

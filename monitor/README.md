@@ -45,6 +45,9 @@ routing key, `label` the displayed (English UI) name.
 
 - Only a web push can tell the owner in the last two cases, and the monitor
   sends none.
+- **A check's read that gets no answer** ends as failed after 20 seconds, the read
+  of the machine's waiting line and the page's renewal of its session included,
+  and a later check reads again. A send has no such limit.
 - **Tests**: a change to how the page reads keeps one test for each case a page
   can serve, never for the page in front alone
   (`test/queue.page.client.test.ts` → `a new item while the page is not in front`).
