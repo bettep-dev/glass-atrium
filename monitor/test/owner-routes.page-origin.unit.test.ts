@@ -154,6 +154,7 @@ const OPEN_ROUTES: ReadonlyArray<{ route: string; reason: string }> = [
   { route: "POST /api/remote/register", reason: "remote gate, pre-auth code entry (remote/gate.ts)" },
   { route: "POST /api/remote/logout", reason: "remote gate, registered device (remote/gate.ts)" },
   { route: "POST /api/remote/off", reason: "remote gate, registered device (remote/gate.ts)" },
+  { route: "POST /api/remote/push/subscribe", reason: "remote gate, registered device (remote/gate.ts)" },
 ];
 
 describe("every live state-changing route", () => {

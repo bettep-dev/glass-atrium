@@ -284,7 +284,7 @@ describe("making the key pair", () => {
     t.after(() => deleteTempDirectory(box, TEMP_PREFIX));
     const dir = path.join(box, "web-push");
     const { db, deletions, audits } = buildPushKeyDb();
-    const harness = await buildHarness(t, { key: { get: () => getPushPublicKey(dir), create: () => createPushKey(db, dir, () => Promise.resolve()) } });
+    const harness = await buildHarness(t, { key: { get: () => getPushPublicKey(dir), create: (actor) => createPushKey(db, dir, actor, () => Promise.resolve()) } });
     return { harness, dir, deletions, audits };
   }
 
@@ -301,7 +301,7 @@ describe("making the key pair", () => {
     const [first, second, third] = [...pressed, later].map((response) => response.json().key);
     assert.equal(first.state, "ready");
     assert.deepEqual([second, third], [first, first]);
-    assert.deepEqual([await readdir(dir), deletions(), audits.length], [[PUSH_KEY.FILE], 1, 1]);
+    assert.deepEqual([await readdir(dir), deletions(), audits.map(({ actor }) => actor)], [[PUSH_KEY.FILE], 1, ["monitor-web"]]);
   });
 });
 

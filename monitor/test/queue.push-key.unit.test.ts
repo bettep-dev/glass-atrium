@@ -18,6 +18,7 @@ import { buildPushKeyDb, buildPushVerifier } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const TEMP_PREFIX = "push-key-";
+const PRESSED_BY = "remote:3@192.168.0.31";
 const noExclusion = (): Promise<void> => Promise.resolve();
 
 /** A folder path nothing exists at yet, below a temporary one. */
@@ -30,7 +31,7 @@ async function getFreshDir(t: TestContext): Promise<string> {
 const getKeyPath = (dir: string): string => path.join(dir, PUSH_KEY.FILE);
 
 async function createKeyOrFail(dir: string): Promise<string> {
-  const made = await createPushKey(buildPushKeyDb().db, dir, noExclusion);
+  const made = await createPushKey(buildPushKeyDb().db, dir, PRESSED_BY, noExclusion);
   if (made.state !== "ready") throw new Error(`no key was made: ${made.state}`);
   return made.key;
 }
@@ -58,27 +59,27 @@ describe("making the key pair", () => {
     const { db, deletions, audits } = buildPushKeyDb();
     const exclude = t.mock.fn(noExclusion);
 
-    assert.deepEqual(await createPushKey(db, dir, exclude), { state: "ready", key: publicKey });
+    assert.deepEqual(await createPushKey(db, dir, PRESSED_BY, exclude), { state: "ready", key: publicKey });
 
     assert.ok((await readFile(getKeyPath(dir), "utf8")) === before, "the key file changed");
     assert.deepEqual([deletions(), audits, exclude.mock.callCount()], [0, [], 0]);
   });
 
-  test("a new pair leaves one audit row with the count of what it deleted and of the devices among it, written before the key exists", async (t) => {
+  test("a new pair leaves one audit row naming who pressed, how many it deleted and the devices among them, written before the key exists", async (t) => {
     const dir = await getFreshDir(t);
     const wasThere: boolean[] = [];
     const { db, audits } = buildPushKeyDb({ stored: [null, 5n, null], onAudit: () => wasThere.push(existsSync(getKeyPath(dir))) });
 
-    await createPushKey(db, dir, noExclusion);
+    await createPushKey(db, dir, PRESSED_BY, noExclusion);
 
-    assert.deepEqual(audits, [{ actor: "monitor-web", actionKind: "queue-push.make-key", resultCode: "success", payload: { count: 3, deviceCount: 1 } }]);
+    assert.deepEqual(audits, [{ actor: PRESSED_BY, actionKind: "queue-push.make-key", resultCode: "success", payload: { count: 3, deviceCount: 1 } }]);
     assert.deepEqual(wasThere, [false]);
   });
 
   test("two creations at once make one key and delete the old subscriptions once", async (t) => {
     const dir = await getFreshDir(t);
     const { db, deletions } = buildPushKeyDb();
-    const [first, second] = await Promise.all([createPushKey(db, dir, noExclusion), createPushKey(db, dir, noExclusion)]);
+    const [first, second] = await Promise.all([createPushKey(db, dir, PRESSED_BY, noExclusion), createPushKey(db, dir, PRESSED_BY, noExclusion)]);
     assert.equal(first.state, "ready");
     assert.deepEqual(second, first);
     assert.equal(deletions(), 1);
@@ -91,7 +92,7 @@ describe("making the key pair", () => {
     const wasThere: boolean[] = [];
     const { db } = buildPushKeyDb({ onDelete: () => wasThere.push(existsSync(getKeyPath(dir))) });
 
-    const made = await createPushKey(db, dir, noExclusion);
+    const made = await createPushKey(db, dir, PRESSED_BY, noExclusion);
 
     assert.ok(made.state === "ready" && made.key !== old, "the pair is not a new one");
     assert.deepEqual(wasThere, [false]);
@@ -108,7 +109,7 @@ describe("making the key pair", () => {
     test(`${name} makes no key, and the next creation does`, async (t) => {
       const dir = await getFreshDir(t);
       // the database's own class and code, never its text
-      await assert.rejects(createPushKey(db, dir, noExclusion), { name: PushStoreError.name, message: "push subscription store failed: PrismaClientKnownRequestError P1001" });
+      await assert.rejects(createPushKey(db, dir, PRESSED_BY, noExclusion), { name: PushStoreError.name, message: "push subscription store failed: PrismaClientKnownRequestError P1001" });
       assert.deepEqual(await getPushPublicKey(dir), { state: "absent" });
       await createKeyOrFail(dir);
     });
@@ -119,7 +120,7 @@ describe("making the key pair", () => {
     // the deletion runs after the look and before the write
     const { db } = buildPushKeyDb({ onDelete: () => writeFile(getKeyPath(dir), "another program's file") });
 
-    await assert.rejects(createPushKey(db, dir, noExclusion), (error: Error) => {
+    await assert.rejects(createPushKey(db, dir, PRESSED_BY, noExclusion), (error: Error) => {
       assert.ok(error instanceof PushKeyError);
       assert.match(error.message, /EEXIST/);
       assert.doesNotMatch(inspect(error, { showHidden: true }), new RegExp(path.basename(path.dirname(dir))));
@@ -130,7 +131,7 @@ describe("making the key pair", () => {
 
   test("nothing a caller gets back holds the private key", async (t) => {
     const dir = await getFreshDir(t);
-    const made = await createPushKey(buildPushKeyDb().db, dir, noExclusion);
+    const made = await createPushKey(buildPushKeyDb().db, dir, PRESSED_BY, noExclusion);
     const answers = [made, await getPushPublicKey(dir), await getPushSigner(dir)];
     const pem = await readFile(getKeyPath(dir), "utf8");
     const secrets = [createPrivateKey(pem).export({ format: "jwk" }).d ?? pem, ...pem.split("\n").slice(1, 3)];
@@ -186,7 +187,7 @@ function createOverRefused(dir: string): ReturnType<typeof createPushKey> {
   const refuse = (): never => {
     throw new Error("a refused key file led to a new one");
   };
-  return createPushKey(buildPushKeyDb({ onDelete: refuse }).db, dir, refuse);
+  return createPushKey(buildPushKeyDb({ onDelete: refuse }).db, dir, PRESSED_BY, refuse);
 }
 
 /** @param nth - which owner check sees another user: the folder is checked first, then the file */
@@ -224,7 +225,7 @@ describe("keeping the folder out of Time Machine", () => {
       seen.push([existsSync(folder), existsSync(getKeyPath(folder))]);
       return new Promise(() => undefined);
     };
-    assert.equal((await createPushKey(buildPushKeyDb().db, dir, neverEnds)).state, "ready");
+    assert.equal((await createPushKey(buildPushKeyDb().db, dir, PRESSED_BY, neverEnds)).state, "ready");
     assert.deepEqual(seen, [[true, false]]);
   });
 

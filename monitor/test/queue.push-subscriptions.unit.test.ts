@@ -153,7 +153,7 @@ describe("a deletion of many rows beside a subscribe", () => {
 
   const deletions = {
     deleteAllSubscriptions,
-    deleteForNewKey,
+    deleteForNewKey: (db: PrismaClient) => deleteForNewKey(db, "monitor-web"),
     deleteEveryDeviceSubscription: (db: PrismaClient) => deleteEveryDeviceSubscription(db, () => true),
   };
   // the caller's transaction, which has written the devices' rows and has its own limits

@@ -8,7 +8,7 @@ import { ECDH, createHash } from "node:crypto";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { type TransactionOpener, runWithPoolLimits } from "../db.js";
 import { getErrorFacts } from "../errno.js";
-import { AUDIT_ACTOR, buildRemoteAuditWriter } from "../middleware/audit-log.js";
+import { buildRemoteAuditWriter } from "../middleware/audit-log.js";
 
 export const PUSH = {
   /** This computer's browsers alone; a registered device holds at most one row of its own and is not among them. */
@@ -313,14 +313,14 @@ export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
 
 /**
  * The same deletion for a new key pair, with the audit row that counts it: both commit or neither does.
- * A page's read asks for the key, and the audit hook skips reads → the row is written here, before the key exists.
+ * This computer's page asks for the key with a read, and the audit hook skips reads → the row is written here, before the key exists.
  */
-export function deleteForNewKey(db: PushTransactions): Promise<PushCount> {
+export function deleteForNewKey(db: PushTransactions, actor: string): Promise<PushCount> {
   return runInStore(() =>
     runWithPoolLimits(db, async (tx) => {
       const deleted = await deleteEveryRow(tx);
       const payload = { count: deleted.all, deviceCount: deleted.device };
-      await buildRemoteAuditWriter(tx).insertEvent({ actor: AUDIT_ACTOR, actionKind: "queue-push.make-key", result: "success", payload });
+      await buildRemoteAuditWriter(tx).insertEvent({ actor, actionKind: "queue-push.make-key", result: "success", payload });
       return deleted;
     }),
   );

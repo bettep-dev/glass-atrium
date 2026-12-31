@@ -6,26 +6,28 @@
 import test, { type TestContext, describe } from "node:test";
 import assert from "node:assert/strict";
 import { Writable } from "node:stream";
+import { inspect } from "node:util";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
 import { LOGGER_OPTIONS } from "../src/server/logger.js";
 import type { PushKeyState } from "../src/server/queue/push-key.js";
 import type { PushTrouble } from "../src/server/queue/push-sender.js";
-import { getAddressDigest } from "../src/server/queue/push-subscriptions.js";
+import { type DevicePushStoring, PushStoreError, getAddressDigest } from "../src/server/queue/push-subscriptions.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
-import { registerRemoteGate } from "../src/server/remote/gate.js";
+import { type RemoteAuditWriter, registerRemoteGate } from "../src/server/remote/gate.js";
 import { getRouteClass } from "../src/server/remote/route-classes.js";
 import { registerRemoteDeviceRoutes } from "../src/server/remote/routes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import type { AccessState } from "../src/server/remote/start.js";
-import { buildBrowserKeys, buildPushAddress } from "./lib/push-fixtures.js";
+import { buildBrowserKeys, buildPushAddress, buildPushInput } from "./lib/push-fixtures.js";
 
 const HOST = "owner-mac.local:16146";
 const ORIGIN = `https://${HOST}`;
 const SOURCE = "192.168.0.31";
 const READ = "/api/remote/push";
+const SUBSCRIBE = "/api/remote/push/subscribe";
 const PUBLIC_KEY = buildBrowserKeys(9).p256dh;
 
 /** Two registered devices; the cookie value of each is what its browser presents. */
@@ -43,6 +45,17 @@ interface Setup {
   /** by device */
   readonly rows?: readonly (readonly [bigint, Row])[];
   readonly troubles?: ReadonlyMap<bigint, PushTrouble>;
+  /** what the store answers to a turning on, in place of storing it */
+  readonly put?: () => Promise<DevicePushStoring>;
+  readonly isAuditDown?: boolean;
+}
+
+/** One mutation's audit row, as the gate writes and closes it. */
+interface AuditRow {
+  readonly actor: string;
+  readonly route: string;
+  result?: string;
+  target?: unknown;
 }
 
 interface Harness {
@@ -50,6 +63,8 @@ interface Harness {
   /** every call that reached the store, the key or the sender beyond a plain read, in order */
   readonly calls: string[];
   readonly devices: Map<string, DeviceSummary>;
+  readonly audits: readonly AuditRow[];
+  setState(state: AccessState): void;
   getLog(): string;
 }
 
@@ -67,7 +82,16 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
   const devices = new Map<string, DeviceSummary>([PHONE, TABLET].map(({ presented, device }) => [presented, device]));
   const rows = new Map(setup.rows);
   const held = setup.key ?? { state: "ready", key: PUBLIC_KEY };
-  const audit = { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined };
+  let state = setup.state ?? "on";
+  const audits: AuditRow[] = [];
+  const audit: RemoteAuditWriter = {
+    insertIntent: async ({ actor, route }) => {
+      if (setup.isAuditDown) throw new Error("the audit table is away");
+      return BigInt(audits.push({ actor, route }) - 1);
+    },
+    setResult: async (id, result, target) => void Object.assign(audits[Number(id)] ?? {}, { result, target }),
+    insertEvent: async () => undefined,
+  };
   const connections = new DeviceConnections();
   await registerRemoteGate(app, {
     getHosts: () => new Set([HOST]),
@@ -90,16 +114,23 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
         sender: { requestTest: (id) => void calls.push(`test ${id}`), getTrouble: (id) => setup.troubles?.get(id) ?? null },
         key: {
           get: async () => held,
-          create: async () => {
-            calls.push("make a key");
+          create: async (actor) => {
+            calls.push(`make a key for ${actor}`);
             return held;
           },
         },
-        getRemoteState: () => setup.state ?? "on",
+        getRemoteState: () => state,
         store: {
           find: async (deviceId) => {
             const row = rows.get(deviceId);
             return row === undefined ? null : { id: row.id, digest: getAddressDigest(row.address) };
+          },
+          put: async (deviceId, { address }) => {
+            calls.push(`store for ${deviceId}`);
+            if (setup.put !== undefined) return setup.put();
+            const row = { id: 41_000n + deviceId, address };
+            rows.set(deviceId, row);
+            return { outcome: "stored", id: row.id };
           },
         },
       },
@@ -108,18 +139,27 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
     audit,
   });
   await app.ready();
-  return { app, calls, devices, getLog: () => lines.join("") };
+  return { app, calls, devices, audits, setState: (next) => void (state = next), getLog: () => lines.join("") };
 }
 
-type Caller = Pick<typeof PHONE | typeof TABLET, "presented">;
-
 /** The headers the device's own page sends with a press; a read needs the cookie alone. */
-function getPageHeaders({ presented }: Caller): Record<string, string> {
+function getPageHeaders({ presented }: { readonly presented: string }): Record<string, string> {
   return { host: HOST, cookie: `${DEVICE_COOKIE.NAME}=${presented}`, "sec-fetch-site": "same-origin", [CSRF_HEADER]: getCsrfToken(presented) };
 }
 
 function read(harness: Harness, headers: Record<string, string>, url: string = READ) {
   return harness.app.inject({ method: "GET", url, headers, remoteAddress: SOURCE });
+}
+
+/** @param payload - text goes out as it is, under the type of a JSON body */
+function press(harness: Harness, url: string, payload: object | string, headers: Record<string, string> = getPageHeaders(PHONE)) {
+  return harness.app.inject({ method: "POST", url, headers: { "content-type": "application/json", ...headers }, payload, remoteAddress: SOURCE });
+}
+
+/** Fails when a reply, an audit row or a log line holds any of `secrets`; the assertion itself quotes none. */
+function assertNotShown(harness: Harness, replies: readonly { readonly body: string }[], secrets: readonly string[]): void {
+  const shown = [...replies.map(({ body }) => body), inspect(harness.audits, { depth: null }), harness.getLog()].join("\n");
+  assert.deepEqual(secrets.map((secret) => shown.includes(secret)), secrets.map(() => false));
 }
 
 describe("the read", () => {
@@ -183,4 +223,139 @@ describe("the read", () => {
       assert.equal((await read(harness, withoutMetadata, url)).statusCode, 200);
     });
   }
+});
+
+describe("turning on", () => {
+  const input = buildPushInput(6);
+  const secrets = [input.address, input.keys.p256dh, input.keys.auth];
+  const PRESSES = { "a browser's subscription": input, "a press that makes the key": { makeKey: true } } as const;
+
+  test("stores for the device of the session, asks for one test message, and the audit row names the subscription's number", async (t) => {
+    const harness = await buildHarness(t);
+    const phone = await press(harness, `${SUBSCRIBE}?remoteDeviceId=${TABLET.device.id}`, input);
+    const tablet = await press(harness, SUBSCRIBE, buildPushInput(7), getPageHeaders(TABLET));
+    assert.deepEqual([phone, tablet].map((response) => [response.statusCode, response.json()]), [[200, { ok: true }], [200, { ok: true }]]);
+    assert.deepEqual(harness.calls, ["store for 3", "test 41003", "store for 5", "test 41005"]);
+    const shared = { route: SUBSCRIBE, result: "success" };
+    assert.deepEqual(harness.audits, [
+      { ...shared, actor: `remote:3@${SOURCE}`, target: { subscriptionId: 41_003 } },
+      { ...shared, actor: `remote:5@${SOURCE}`, target: { subscriptionId: 41_005 } },
+    ]);
+    assertNotShown(harness, [phone, tablet], secrets);
+  });
+
+  const { [CSRF_HEADER]: _csrf, ...withoutCsrf } = getPageHeaders(PHONE);
+  const callers: Readonly<Record<string, { headers: Record<string, string>; status: number; error: string }>> = {
+    "no device": { headers: { host: HOST, "sec-fetch-site": "same-origin" }, status: 401, error: "not_registered" },
+    "a removed device": { headers: getPageHeaders({ presented: "a-removed-phone" }), status: 401, error: "not_registered" },
+    "a page of another origin": { headers: { ...getPageHeaders(PHONE), "sec-fetch-site": "cross-site", origin: "https://elsewhere.example" }, status: 403, error: "not_page_origin" },
+    "a page without the CSRF value": { headers: withoutCsrf, status: 403, error: "not_page_origin" },
+    "a page with another device's CSRF value": { headers: { ...withoutCsrf, [CSRF_HEADER]: getCsrfToken(TABLET.presented) }, status: 403, error: "not_page_origin" },
+  };
+  for (const [caller, { headers, status, error }] of Object.entries(callers)) {
+    test(`refuses ${caller}: nothing is stored and no key is made`, async (t) => {
+      const harness = await buildHarness(t);
+      for (const body of Object.values(PRESSES)) {
+        const response = await press(harness, SUBSCRIBE, body, headers);
+        assert.deepEqual([response.statusCode, response.json()], [status, { error }]);
+      }
+      assert.deepEqual(harness.calls, []);
+    });
+  }
+
+  const bodies: Readonly<Record<string, { body: object | string; status?: number }>> = {
+    "a device's number": { body: { ...input, remoteDeviceId: 5 } },
+    "an unknown key among the browser's": { body: { ...input, keys: { ...input.keys, other: "x" } } },
+    "an address without its keys": { body: { address: input.address } },
+    "a key longer than any is": { body: { ...input, keys: { ...input.keys, auth: `${input.keys.auth}x` } } },
+    "a subscription and the key's making at once": { body: { ...input, makeKey: true } },
+    "a key that is not to be made": { body: { makeKey: false } },
+    "a turning off of everything": { body: { all: true } },
+    "nothing": { body: {} },
+    "text that is no JSON": { body: `{"address":"${input.address}"` },
+    "more than 4 KB": { body: { ...input, address: `${input.address}${"x".repeat(4 * 1024)}` }, status: 413 },
+  };
+  for (const [name, { body, status = 400 }] of Object.entries(bodies)) {
+    test(`refuses a body holding ${name}, and repeats none of it`, async (t) => {
+      const harness = await buildHarness(t);
+      const response = await press(harness, SUBSCRIBE, body);
+      assert.deepEqual([response.statusCode, harness.calls], [status, []]);
+      assertNotShown(harness, [response], secrets);
+    });
+  }
+
+  for (const [name, body] of Object.entries(PRESSES)) {
+    for (const state of ["off", "unknown"] as const) {
+      test(`refuses ${name} while remote access is ${state}: a stored row would be deleted again`, async (t) => {
+        const harness = await buildHarness(t, { state });
+        const response = await press(harness, SUBSCRIBE, body);
+        assert.deepEqual([response.statusCode, response.json(), harness.calls], [409, { error: "access_not_on" }, []]);
+        assert.deepEqual(harness.audits.map(({ result, target }) => [result, target]), [["blocked", { refusal: "access_not_on" }]]);
+      });
+    }
+
+    test(`refuses ${name} whose audit row cannot be written`, async (t) => {
+      const harness = await buildHarness(t, { isAuditDown: true });
+      const response = await press(harness, SUBSCRIBE, body);
+      assert.deepEqual([response.statusCode, response.json(), harness.calls], [503, { error: "audit_unavailable" }, []]);
+    });
+  }
+
+  test("never says stored when remote access went off meanwhile; the audit row still names the number", async (t) => {
+    const harness: Harness = await buildHarness(t, {
+      put: async () => {
+        harness.setState("off");
+        return { outcome: "stored", id: 41_003n };
+      },
+    });
+    const response = await press(harness, SUBSCRIBE, input);
+    assert.deepEqual([response.statusCode, response.json(), harness.calls], [409, { error: "access_not_on" }, ["store for 3"]]);
+    assert.deepEqual(harness.audits.map(({ target }) => target), [{ refusal: "access_not_on", subscriptionId: 41_003 }]);
+  });
+
+  test("a press makes the key under the device's own name and answers the public one; the page then subscribes with it", async (t) => {
+    const harness = await buildHarness(t);
+    const response = await press(harness, SUBSCRIBE, { makeKey: true });
+    assert.deepEqual([response.statusCode, response.json()], [200, { ok: true, publicKey: PUBLIC_KEY }]);
+    assert.deepEqual(harness.calls, [`make a key for remote:3@${SOURCE}`]);
+    assert.deepEqual(harness.audits, [{ route: SUBSCRIBE, actor: `remote:3@${SOURCE}`, result: "success", target: { key: "ready" } }]);
+  });
+
+  const keys: readonly PushKeyState<string>[] = [{ state: "absent" }, { state: "refused", reason: "file_mode" }];
+  for (const key of keys) {
+    test(`stores nothing without a key to sign with: ${key.state}`, async (t) => {
+      const harness = await buildHarness(t, { key });
+      const subscribed = await press(harness, SUBSCRIBE, input);
+      const made = await press(harness, SUBSCRIBE, { makeKey: true });
+      const refusal = { error: `key_${key.state}` };
+      assert.deepEqual([subscribed, made].map((response) => [response.statusCode, response.json()]), [[409, refusal], [409, refusal]]);
+      assert.deepEqual(harness.calls, [`make a key for remote:3@${SOURCE}`]);
+    });
+  }
+
+  const refusals: Readonly<Record<Exclude<DevicePushStoring["outcome"], "stored">, number>> = {
+    address_invalid: 400,
+    host_refused: 400,
+    keys_invalid: 400,
+    device_removed: 401,
+    address_conflict: 409,
+  };
+  for (const [outcome, status] of Object.entries(refusals) as [keyof typeof refusals, number][]) {
+    test(`answers ${status} ${outcome} and no word more, and sends no test`, async (t) => {
+      const harness = await buildHarness(t, { put: async () => ({ outcome }) });
+      const response = await press(harness, SUBSCRIBE, input);
+      assert.deepEqual([response.statusCode, response.json(), harness.calls], [status, { error: outcome }, ["store for 3"]]);
+      assert.deepEqual(harness.audits.map(({ result, target }) => [result, target]), [["blocked", { refusal: outcome }]]);
+      assertNotShown(harness, [response], secrets);
+    });
+  }
+
+  test("a database error reaches neither the reply nor the log with its text", async (t) => {
+    const harness = await buildHarness(t, {
+      put: () => Promise.reject(new PushStoreError(Object.assign(new Error(`Key (address)=(${secrets.join(", ")}) already exists.`), { code: "P2002" }))),
+    });
+    const response = await press(harness, SUBSCRIBE, input);
+    assert.deepEqual([response.statusCode, harness.calls, harness.audits.map(({ result }) => result)], [503, ["store for 3"], ["error"]]);
+    assertNotShown(harness, [response], secrets);
+  });
 });

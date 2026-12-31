@@ -67,16 +67,22 @@ export function getPushPublicKey(dir: string): Promise<PushKeyState<string>> {
 /**
  * Makes the pair when no file exists, and otherwise answers what is there → only for the owner's own press.
  * Every stored subscription goes first: each is bound to the pair that is gone, and a failed deletion or audit row leaves no new key behind.
+ * @param actor - who pressed, as the audit row names it
  * @param exclude - started before the key is written and not waited for; must not reject
  * @throws PushStoreError when the deletion or its audit row fails · PushKeyError when the file cannot be written
  */
-export function createPushKey(db: PushTransactions, dir: string, exclude: (dir: string) => Promise<void> = setBackupExclusion): Promise<PushKeyState<string>> {
+export function createPushKey(
+  db: PushTransactions,
+  dir: string,
+  actor: string,
+  exclude: (dir: string) => Promise<void> = setBackupExclusion,
+): Promise<PushKeyState<string>> {
   return runInTurn(async () => {
     const found = await readPublicKey(dir);
     if (found.state !== "absent") return found;
     await runOnDisk(() => mkdir(dir, { recursive: true, mode: 0o700 }));
     void exclude(dir);
-    const deleted = await deleteForNewKey(db);
+    const deleted = await deleteForNewKey(db, actor);
     await runOnDisk(() => putKeyFile(path.join(dir, PUSH_KEY.FILE)));
     logger.info({ deleted }, "push_key_created");
     return readPublicKey(dir);

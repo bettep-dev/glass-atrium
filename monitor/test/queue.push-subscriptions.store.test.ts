@@ -465,9 +465,10 @@ describe("deleting subscriptions", () => {
   });
 
   test("a new key pair: every row goes, a device's too, and one audit row counts them; a creation that finds the key leaves the rows stored since", async (t) => {
+    const PRESSED_BY = "remote:3@192.168.0.31";
     const box = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
     t.after(() => deleteTempDirectory(box, TEMP_PREFIX));
-    const createKey = (tx: Tx) => createPushKey(within(tx), path.join(box, "web-push"), () => Promise.resolve());
+    const createKey = (tx: Tx) => createPushKey(within(tx), path.join(box, "web-push"), PRESSED_BY, () => Promise.resolve());
     await runRolledBack(async (tx) => {
       await createFour(tx);
       const made = await createKey(tx);
@@ -478,7 +479,7 @@ describe("deleting subscriptions", () => {
       assert.deepEqual(await getStoredIds(tx), [later]);
       // no suite commits a row of this kind
       const audits = await tx.auditLog.findMany({ where: { actionKind: "queue-push.make-key" }, select: { actor: true, resultCode: true, payload: true } });
-      assert.deepEqual(audits, [{ actor: "monitor-web", resultCode: "success", payload: { count: 4, deviceCount: 2 } }]);
+      assert.deepEqual(audits, [{ actor: PRESSED_BY, resultCode: "success", payload: { count: 4, deviceCount: 2 } }]);
     });
   });
 });

@@ -225,6 +225,9 @@ export const pushSubscribeBodySchema = z.strictObject({
   keys: z.strictObject({ p256dh: base64UrlText(PUSH.KEY_BYTES.p256dh), auth: base64UrlText(PUSH.KEY_BYTES.auth) }),
 });
 
+/** A registered device's turning on: its browser, or the making of the key its browser subscribes with. */
+export const remotePushSubscribeBodySchema = z.union([pushSubscribeBodySchema, z.strictObject({ makeKey: z.literal(true) })]);
+
 /** One browser of this computer, or every subscription there is. */
 export const pushUnsubscribeBodySchema = z.union([z.strictObject({ address: pushAddress }), z.strictObject({ all: z.literal(true) })]);
 
