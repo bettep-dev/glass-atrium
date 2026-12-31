@@ -119,6 +119,16 @@ class World {
   }
 }
 
+/** @returns the log lines so far about whole passes, oldest first, never those about one browser */
+function recordProblems(t: TestContext): () => unknown[][] {
+  const lines: unknown[][] = [];
+  const record = (...line: unknown[]): void => {
+    if (!inspect(line).includes("subscriptionId")) lines.push(line);
+  };
+  for (const level of ["info", "warn"] as const) t.mock.method(logger, level, record);
+  return () => lines;
+}
+
 describe("what waits for the owner", () => {
   const row = { id: 41n, kind: "decision", isApprovalClass: false, secretRequestId: null, promptReportId: null } as const;
   const rows = [
@@ -355,24 +365,24 @@ describe("a registered device's browser beside one of this computer", () => {
     });
   }
 
-  test("a device's row that cannot be deleted while remote access is off: this computer's browser is told, a later pass deletes the row, and each time it begins to fail is one log line", async (t) => {
-    const warn = t.mock.method(logger, "warn", () => undefined);
+  test("a device's row that cannot be deleted while remote access is off: this computer's browser is told, a later pass deletes the row, and each time it begins or ends is one log line", async (t) => {
+    const getLines = recordProblems(t);
     const failure = new PushStoreError(new Error("down"));
     const world = buildBoth("off");
     const { deleteEveryDeviceSubscription } = world.deps.store;
     let isDown = true;
     t.mock.method(world.deps.store, "deleteEveryDeviceSubscription", () => (isDown ? Promise.reject(failure) : deleteEveryDeviceSubscription()));
-    const line = [{ reason: failure.message }, "push_devices_not_deleted"];
-    const getLines = () => warn.mock.calls.map((call) => call.arguments);
+    const begun = [{ reason: failure.message }, "push_devices_not_deleted"];
+    const ended = ["push_devices_not_deleted_over"];
 
     await world.pass(MINUTE_MS);
-    assert.deepEqual([world.calls.map((call) => call.browser), [...world.rows.keys()], getLines()], [[COMPUTER], [1n, 2n], [line]]);
+    assert.deepEqual([world.calls.map((call) => call.browser), [...world.rows.keys()], getLines()], [[COMPUTER], [1n, 2n], [begun]]);
     isDown = false;
-    await world.pass(PUSH_PACE.TICK_MS);
-    assert.deepEqual([[...world.rows.keys()], getLines()], [[1n], [line]]);
+    await world.pass(MINUTE_MS);
+    assert.deepEqual([[...world.rows.keys()], getLines()], [[1n], [begun, ended]]);
     isDown = true;
     await world.pass(MINUTE_MS);
-    assert.deepEqual(getLines(), [line, line]);
+    assert.deepEqual(getLines(), [begun, ended, begun]);
   });
 
   test("turned on, off and on again within a minute: one message, though the device's row is a new one", async () => {
@@ -414,22 +424,23 @@ describe("a registered device's browser, by what the production switch says of r
     readonly act?: (access: RemoteAccessSwitch, t: TestContext) => Promise<void>;
     /** the listener, as the sender's passes begin */
     readonly isListenerOpen: boolean;
-    readonly isTold: boolean;
+    /** what the sender has to take it for: only `on` tells the device, only `off` deletes its row */
+    readonly state: AccessState;
   }
   const rows: readonly SwitchCase[] = [
-    { name: "a start that is on", isOn: true, isListenerOpen: true, isTold: true },
-    { name: "a start whose access-state file cannot be read", isOn: true, isMarkerUnreadable: true, isListenerOpen: true, isTold: false },
-    { name: "a start that is off", isOn: false, isListenerOpen: false, isTold: false },
-    { name: "a start away from the trusted network", isOn: true, isAway: true, isListenerOpen: false, isTold: true },
-    { name: "an on that worked", isOn: false, act: turnOn, isListenerOpen: true, isTold: true },
+    { name: "a start that is on", isOn: true, isListenerOpen: true, state: "on" },
+    { name: "a start whose access-state file cannot be read", isOn: true, isMarkerUnreadable: true, isListenerOpen: true, state: "unknown" },
+    { name: "a start that is off", isOn: false, isListenerOpen: false, state: "off" },
+    { name: "a start away from the trusted network", isOn: true, isAway: true, isListenerOpen: false, state: "on" },
+    { name: "an on that worked", isOn: false, act: turnOn, isListenerOpen: true, state: "on" },
     {
       name: "this Mac has left the trusted network",
       isOn: true,
       act: (_access, t) => leaveTrustedNetwork(() => t.mock.timers.tick(MINUTE_MS)),
       isListenerOpen: false,
-      isTold: true,
+      state: "on",
     },
-    { name: "the device's off through the listener that a start opened", isOn: true, act: turnOffFromDevice, isListenerOpen: false, isTold: false },
+    { name: "the device's off through the listener that a start opened", isOn: true, act: turnOffFromDevice, isListenerOpen: false, state: "off" },
     {
       name: "the device's off through the listener that an on opened",
       isOn: false,
@@ -438,11 +449,13 @@ describe("a registered device's browser, by what the production switch says of r
         await turnOffFromDevice();
       },
       isListenerOpen: false,
-      isTold: false,
+      state: "off",
     },
   ];
-  for (const { name, isOn, isMarkerUnreadable = false, isAway = false, act, isListenerOpen, isTold } of rows) {
-    test(`after ${name} it is ${isTold ? "told" : "not told"}, the listener being ${isListenerOpen ? "open" : "closed"}`, { timeout: 10_000 }, async (t) => {
+  for (const { name, isOn, isMarkerUnreadable = false, isAway = false, act, isListenerOpen, state } of rows) {
+    const [isTold, isKept] = [state === "on", state !== "off"];
+    const title = `after ${name} it is ${isTold ? "told" : "not told"} and its row ${isKept ? "stays" : "goes"}, the listener being ${isListenerOpen ? "open" : "closed"}`;
+    test(title, { timeout: 10_000 }, async (t) => {
       // the network watch's clock
       t.mock.timers.enable({ apis: ["setInterval"] });
       const access = await bootSwitch({ isOn, isAway, dataDir: await createDataDir(isMarkerUnreadable) });
@@ -454,7 +467,7 @@ describe("a registered device's browser, by what the production switch says of r
       world.sender = new PushSender({ ...world.deps, getRemoteState: () => access.state });
       world.add("approval", 41);
       await world.pass(HOUR_MS);
-      assert.deepEqual(world.calls.map((call) => call.browser), isTold ? [PHONE] : []);
+      assert.deepEqual([world.calls.map((call) => call.browser), world.rows.size], [isTold ? [PHONE] : [], Number(isKept)]);
     });
   }
 });
@@ -587,18 +600,22 @@ describe("what never leads to a call", () => {
     assert.deepEqual(world.calls, []);
   });
 
-  const unusable: readonly PushKeyState<PushSigner>[] = [{ state: "absent" }, { state: "refused", reason: "file_mode" }];
-  for (const key of unusable) {
-    test(`a key file that is ${key.state}: one log line, not one per pass; once it is good again the item is announced`, async (t) => {
-      const warn = t.mock.method(logger, "warn", () => undefined);
+  const unusable: readonly { key: PushKeyState<PushSigner>; reason: string }[] = [
+    { key: { state: "absent" }, reason: "key_absent" },
+    { key: { state: "refused", reason: "file_mode" }, reason: "key_file_mode" },
+  ];
+  for (const { key, reason } of unusable) {
+    test(`a key file that is ${key.state}: one log line, not one per pass; once it is good again the item is announced, and that is one line more`, async (t) => {
+      const getLines = recordProblems(t);
       const world = new World(1);
       world.key = key;
       world.add("approval", 41);
       await world.pass(HOUR_MS);
-      assert.deepEqual([world.calls, warn.mock.callCount()], [[], 1]);
+      const begun = [{ reason }, "push_not_sending"];
+      assert.deepEqual([world.calls, getLines()], [[], [begun]]);
       world.key = { state: "ready", key: signer };
-      await world.pass(PUSH_PACE.TICK_MS);
-      assert.equal(world.calls.length, 1);
+      await world.pass(HOUR_MS);
+      assert.deepEqual([world.calls.length, getLines()], [1, [begun, ["push_not_sending_over"]]]);
     });
   }
 

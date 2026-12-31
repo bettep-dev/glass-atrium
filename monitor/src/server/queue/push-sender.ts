@@ -90,8 +90,9 @@ interface Notice {
   readonly lastItemId: bigint | null;
 }
 
-/** The lines about a whole pass, not about one subscription. */
-type ProblemLine = "push_not_sending" | "push_devices_not_deleted";
+/** The lines about a whole pass, not about one subscription, each with the one that says it no longer holds. */
+const PROBLEM_OVER = { push_not_sending: "push_not_sending_over", push_devices_not_deleted: "push_devices_not_deleted_over" } as const;
+type ProblemLine = keyof typeof PROBLEM_OVER;
 
 const NO_TROUBLE: Trouble = { failureCount: 0, pausedUntil: 0, heldUntil: 0 };
 
@@ -268,8 +269,10 @@ export class PushSender {
 
   /** Once per change, not once per pass. */
   #logProblem(line: ProblemLine, problem: string | null): void {
-    if (problem !== null && problem !== this.#loggedProblem[line]) logger.warn({ reason: problem }, line);
+    if (problem === this.#loggedProblem[line]) return;
     this.#loggedProblem[line] = problem;
+    if (problem === null) logger.info(PROBLEM_OVER[line]);
+    else logger.warn({ reason: problem }, line);
   }
 }
 
