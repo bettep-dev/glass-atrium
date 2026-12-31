@@ -16,7 +16,8 @@ import type { PrismaClient } from "../src/generated/prisma/client.js";
 import { LOGGER_OPTIONS } from "../src/server/logger.js";
 import type { AuditChangeCarrier, AuditTarget } from "../src/server/middleware/audit-log.js";
 import { createOwnerSession, setOwnerSession } from "../src/server/owner-session.js";
-import { PUSH_KEY, PushKeyError, type PushKeyState, createPushKey, getPushPublicKey } from "../src/server/queue/push-key.js";
+import { PushKeyError } from "../src/server/queue/errors.js";
+import { PUSH_KEY, type PushKeyState, createPushKey, getPushPublicKey } from "../src/server/queue/push-key.js";
 import type { PushTrouble } from "../src/server/queue/push-sender.js";
 import { type PushOverview, type PushStoring, PUSH, getAddressDigest, putSubscription } from "../src/server/queue/push-subscriptions.js";
 import { getPageOrigins } from "../src/server/queue/request-gate.js";
@@ -408,10 +409,10 @@ describe("what never leaves the routes", () => {
     });
   }
 
-  test("a key file that cannot be made answers 503 with a fixed code, and neither the reply nor the log names its path", async (t) => {
+  test("a key file that cannot be made answers 503 with a code of its own, and neither the reply nor the log names its path", async (t) => {
     const harness = await buildHarness(t, { key: failingKey });
     const response = await send(harness, "GET", `${PUSH_PATH.STATE}?makeKey=true`);
-    assert.deepEqual([response.statusCode, Object.keys(response.json())], [503, ["error"]]);
+    assert.deepEqual([response.statusCode, response.json()], [503, { error: "key_not_made" }]);
     assert.match(harness.getLog(), /push key file not made: EACCES/);
     assert.ok(![response.body, harness.getLog()].join("\n").includes("/Users/owner/web-push"));
   });

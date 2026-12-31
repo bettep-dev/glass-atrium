@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
 
-import { PUSH_KEY, PushKeyError, createPushKey, getPushPublicKey, getPushSigner, setBackupExclusion } from "../src/server/queue/push-key.js";
+import { PushKeyError } from "../src/server/queue/errors.js";
+import { PUSH_KEY, createPushKey, getPushPublicKey, getPushSigner, setBackupExclusion } from "../src/server/queue/push-key.js";
 import { PushStoreError } from "../src/server/queue/push-subscriptions.js";
 import { buildPushKeyDb, buildPushVerifier } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";

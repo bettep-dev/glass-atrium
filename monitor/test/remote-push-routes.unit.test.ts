@@ -11,6 +11,7 @@ import { inspect } from "node:util";
 import Fastify, { type FastifyInstance } from "fastify";
 
 import { LOGGER_OPTIONS } from "../src/server/logger.js";
+import { PushKeyError } from "../src/server/queue/errors.js";
 import type { PushKeyState } from "../src/server/queue/push-key.js";
 import type { PushTrouble } from "../src/server/queue/push-sender.js";
 import { type DevicePushStoring, PushStoreError, getAddressDigest } from "../src/server/queue/push-subscriptions.js";
@@ -44,6 +45,8 @@ interface Row {
 
 interface Setup {
   readonly key?: PushKeyState<string>;
+  /** what making the key ends with, in place of answering `key` */
+  readonly makeKey?: () => Promise<PushKeyState<string>>;
   readonly state?: AccessState;
   /** by device */
   readonly rows?: readonly (readonly [bigint, Row])[];
@@ -121,7 +124,7 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
           get: async () => held,
           create: async (actor) => {
             calls.push(`make a key for ${actor}`);
-            return held;
+            return setup.makeKey === undefined ? held : setup.makeKey();
           },
         },
         getRemoteState: () => state,
@@ -450,6 +453,16 @@ describe("turning on", () => {
       assert.deepEqual(harness.calls, [`make a key for remote:3@${SOURCE}`]);
     });
   }
+
+  test("a key file that cannot be made has a code of its own, and its path is shown nowhere", async (t) => {
+    const cause = Object.assign(new Error("EACCES: /Users/owner/web-push"), { code: "EACCES" });
+    const harness = await buildHarness(t, { makeKey: () => Promise.reject(new PushKeyError(cause)) });
+    const response = await press(harness, SUBSCRIBE, { makeKey: true });
+    assert.deepEqual([response.statusCode, response.json()], [503, { error: "key_not_made" }]);
+    assert.deepEqual(harness.audits.map(({ result, target }) => [result, target]), [["error", undefined]]);
+    assert.match(harness.getLog(), /push key file not made: EACCES/);
+    assertNotShown(harness, [response], ["/Users/owner/web-push"]);
+  });
 
   const refusals: Readonly<Record<Exclude<DevicePushStoring["outcome"], "stored">, number>> = {
     address_invalid: 400,

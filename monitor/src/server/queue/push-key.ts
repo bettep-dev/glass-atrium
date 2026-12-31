@@ -14,6 +14,7 @@ import { errnoCode, getErrorFacts } from "../errno.js";
 import { readExecFileFailure } from "../exec-failure.js";
 import { logger } from "../logger.js";
 import { TurnLine } from "../turn-line.js";
+import { PushKeyError } from "./errors.js";
 import { PUSH, type PushTransactions, deleteForNewKey } from "./push-subscriptions.js";
 
 /** Fixed places → no request, config key or environment variable moves the key; `DIR` is handed in, so no test can reach it unasked. */
@@ -45,14 +46,6 @@ export interface PushSigner {
   readonly publicKey: string;
   /** ECDSA with SHA-256, both halves side by side, as a signed token carries it */
   sign(data: Uint8Array): Buffer;
-}
-
-/** The key file could not be made; the file system's code alone, because its message names the path. */
-export class PushKeyError extends Error {
-  constructor(cause: unknown) {
-    super(`push key file not made: ${errnoCode(cause) ?? "without a code"}`);
-    this.name = "PushKeyError";
-  }
 }
 
 /** For the sender alone; every call reads and checks the file again, so a file moved away or damaged stops the next send. */
