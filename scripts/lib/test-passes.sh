@@ -142,13 +142,14 @@ _passes_load() {
 }
 
 # Clears folder $1 down to the limits, the oldest first, with the drafts of writers that were cut off. By the files'
-# own times, since passes_find judges the age of a record itself.
+# own times, since passes_find judges the age of a record itself. Files of any other name are not the store's: the root
+# comes from the environment, so the folder can hold them.
 _passes_clear() {
   local file files name surplus
-  files="$(find "$1" -maxdepth 1 -type f \( -name '[0-9a-f]*' -o -name '.draft.*' \) \
-    -mmin "+$((_GA_PASSES_DAYS * 24 * 60))")" || return 1
+  files="$(find "$1" -maxdepth 1 -type f -mmin "+$((_GA_PASSES_DAYS * 24 * 60))")" || return 1
   while IFS= read -r file; do
-    [[ -z "${file}" ]] || _passes_delete_file "${file}"
+    name="${file##*/}"
+    if _passes_is_digest "${name}" || [[ "${name}" == .draft.* ]]; then _passes_delete_file "${file}"; fi
   done <<<"${files}"
   files="$(ls -tr -- "$1")" || return 1
   surplus=$(($(wc -l <<<"${files}") - _GA_PASSES_LIMIT))

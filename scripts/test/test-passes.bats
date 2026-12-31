@@ -118,6 +118,9 @@ print_digest() (
 }
 
 @test "a failure takes the pass of its own content away and no other" {
+  # a first run that fails finds no store yet
+  run passes_delete "${ONE}"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "without a store: status ${status}: ${output}"; return 1; }
   passes_save "${ONE}" a.bats 1
   passes_save "${TWO}" b.bats 2
   passes_delete "${ONE}"
@@ -144,13 +147,15 @@ print_digest() (
 }
 
 @test "a save clears the passes and drafts that are too old, and nothing else" {
+  local want
   passes_save "${ONE}" a.bats 1
-  : >"${STORE}/.draft.killed"
-  : >"${STORE}/notes"
-  backdate 700000 "${STORE}/${ONE}" "${STORE}/.draft.killed" "${STORE}/notes"
+  # files of others: two begin like a digest, one does not
+  touch "${STORE}"/{.draft.killed,"${ONE}.bak",archive.txt,notes}
+  backdate 700000 "${STORE}"/{"${ONE}",.draft.killed,"${ONE}.bak",archive.txt,notes}
   : >"${STORE}/.draft.at-work"
   passes_save "${TWO}" b.bats 2
-  [[ "$(LC_ALL=C ls -A "${STORE}")" == ".draft.at-work"$'\n'"${TWO}"$'\n'"notes" ]] || { ls -A "${STORE}"; return 1; }
+  want="$(printf '%s\n' .draft.at-work "${ONE}.bak" "${TWO}" archive.txt notes)"
+  [[ "$(LC_ALL=C ls -A "${STORE}")" == "${want}" ]] || { ls -A "${STORE}"; return 1; }
 }
 
 @test "a save over the limit of 5000 clears the oldest pass" {
