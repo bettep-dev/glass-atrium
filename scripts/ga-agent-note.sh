@@ -36,6 +36,9 @@ stops nothing, approves nothing and changes none of the agent's tools or permiss
   <text>      ${NOTE_LIMIT} characters at most, line breaks included. A control character or an invisible one is shown as a
               space, < and > as ‹ and ›
 
+No secret belongs in a note. A text given as an argument stands in the process list while the command runs; the stdin
+form keeps it off the command line.
+
 One note waits per agent: a new one takes the place of one the agent has not seen. An agent that makes no further tool
 call never sees it, and a note still waiting when its agent ends is removed: what must not be lost goes as a message too.
 
