@@ -633,6 +633,42 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
     "test/unfound.bats: ${unread}"
 }
 
+@test "a test that may read files through a folder or a pattern, by itself or in a helper, runs again after a change of one" {
+  local number=10 text reason='it may read files through a folder or a pattern'
+  local -a wanted=() texts=(
+    'cat rules/*.md'
+    'cat "${ROOT}"/rules/*'
+    'cat "${ROOT}/rules/"*'
+    'cat "${ROOT}/rules/core-"*'
+    'cat rules/core-[ab].md'
+    'cat rules/core-{a,b}.md'
+    'for name in a b; do cat "${ROOT}/rules/core-${name}.md"; done'
+    'cd rules && cat *'
+    'cat core-?.md'
+    'find "${ROOT}" -type f'
+    'cp -R "${ROOT}" copy'
+    'grep -rn x .'
+    'bash tool.sh "${ROOT}/rules"'
+  )
+  set_run_form
+  put rules/core-a.md 'a'
+  put notes.txt 'notes'
+  for text in "${texts[@]}"; do
+    put "test/t${number}.bats" "${text}"
+    wanted+=("test/t${number}.bats: ${reason}")
+    number=$((number + 1))
+  done
+  put test/all.bash 'all() { cat rules/*; }'
+  put test/loaded.bats 'load all'
+  put test/test_parts.py 'x = sorted((ROOT / "rules").iterdir())\n#> 1 passed in 0.01s'
+  # no way to a file: a condition, a pattern that nothing fits, a folder that a line makes, a file by its name
+  put test/a.bats '[[ "${output}" == rules/* ]] || cat "${TMP}"/none-*.txt notes.txt'
+  put test/setup_suite.bash 'setup_suite() { mkdir -p "${BATS_SUITE_TMPDIR}/rules"; }'
+  run_form 0
+  put rules/core-a.md 'b'
+  keeps_all_but "test/loaded.bats: ${reason}" "${wanted[@]}" "test/test_parts.py: ${reason}"
+}
+
 @test "each word for something outside counts, in the set-up of a folder too, and git counts where it goes to another repository" {
   local outward='it uses the network, a database, other processes or the clock'
   set_run_form

@@ -221,8 +221,7 @@ relate() {
     # git alone says what is gone: a file without a line to read can also be an empty one or a link
     function read_change(line) {
       if (sub(/^= /, "", line)) {
-        is_listed[line]
-        if (!has_ending(line)) by_other[get_name(line)] = by_other[get_name(line)] line "\n"
+        add_listed(line)
         return
       }
       if (line ~ /^ /) { if (sub(/^ delete mode [0-7]+ /, "", line)) gone[line]; return }
@@ -230,6 +229,15 @@ relate() {
       sub(/^[^\t]*\t[^\t]*\t/, "", line)
       if (!(line in changed)) changes[++change_count] = line
       changed[line]
+    }
+
+    # a folder counts by every end of its path, since a variable can hold what stands in front
+    function add_listed(path,    end) {
+      is_listed[path]
+      listed = listed "\n" path
+      if (!has_ending(path)) by_other[get_name(path)] = by_other[get_name(path)] path "\n"
+      while (sub(/\/[^\/]*$/, "", path) && !(path in is_folder))
+        for (end = path; !(end in is_folder); sub(/^[^\/]*\//, "", end)) is_folder[end]
     }
 
     function start_file(heading) {
@@ -258,7 +266,7 @@ relate() {
     function read_line(line,    count, i, token, name, words, is_load, loaded) {
       is_read[file]
       if (line ~ /^[ \t]*#/) return
-      if (exported != "") read_needs(line)
+      if (exported != "") { read_needs(line); read_open(line) }
       if (statement != "" || line ~ /import/) read_imports(line)
       is_load = file ~ /\.(bats|bash)$/ && line ~ /(^|[ \t;{])load[ \t]/
       if (exported == "" && !is_load && line !~ /\.[a-z]|\//) return
@@ -292,6 +300,37 @@ relate() {
       if (line ~ outward) uses_outward[file]
       count = split(line, words, /[^A-Za-z0-9_]+/)
       for (i = 1; i <= count; i++) if (words[i] in is_exported) names_variable[file, words[i]]
+    }
+
+    # what can lead to more files than it names: a search, a folder, and a name that a pattern or a variable completes
+    function read_open(line,    count, i, words, word, is_path) {
+      if (line ~ searching) searches[file]
+      if (line !~ /[*?[{\/]/) return
+      count = split(get_signs(line), words, /[][ \t"\047`(){}<>|&;,=:!#%^+~\\]+/)
+      for (i = 1; i <= count; i++) {
+        word = words[i]
+        is_path = word ~ /\//
+        sub(/^.*\.\.?\//, "", word)
+        sub(/^\$?\/+/, "", word)
+        sub(/\/+$/, "", word)
+        if (is_path && word in is_folder) names_folder[file]
+        if (word ~ (is_path ? "[*?]|[$].*[A-Za-z0-9]|[A-Za-z0-9].*[$]" : "[*?].*[A-Za-z0-9]|[A-Za-z0-9].*[*?]"))
+          open_names[file] = open_names[file] word "\n"
+      }
+    }
+
+    # the line with $ for each variable, * for a list in braces and ? for one in brackets, and without what names no file to
+    # read: a condition between [[ and ]] with no command in it, and the folders that mkdir makes
+    function get_signs(line) {
+      gsub(/mkdir [^;&|]*/, " ", line)
+      gsub(/\[\[[ \t]([^](`]|\][^](`])*\]\]/, " ", line)
+      while (gsub(/\$[{][^{}]*[}]/, "$", line)) continue
+      gsub(/\$[A-Za-z0-9_]+/, "$", line)
+      gsub(/[{][^{} \t"\047]*(,|\.\.)[^{} \t"\047]*[}]/, "*", line)
+      gsub(/\[[^][ \t"\047\/*.]*\]/, "?", line)
+      # a pattern goes on with the path in quotes in front of it
+      while (match(line, /\/[^ \t"\047\/]*["\047][*?]/)) line = substr(line, 1, RSTART + RLENGTH - 3) substr(line, RSTART + RLENGTH - 1)
+      return line
     }
 
     # Python in a file of its own, in a here-document or behind -c; a bracket or a backslash carries a statement on
@@ -434,17 +473,42 @@ relate() {
     }
 
     # the words and the variables that count are those of the test and of its helpers
-    function get_needs(test,    i, nth, count, own, reason, names) {
+    function get_needs(test,    i, nth, count, own, names) {
       count = get_own(test, own)
       for (nth = 1; nth <= exported_count; nth++)
         for (i = 1; i <= count; i++) if ((own[i], exported_names[nth]) in names_variable) { names = names " " exported_names[nth]; break }
-      for (i = 1; i <= count; i++) {
-        # a link or an empty file has no line to read
-        if ((own[i] in names_unknown || !(own[i] in is_read)) && reason == "") reason = "a file it reads was not found"
-        if (own[i] in uses_outward) reason = "it uses the network, a database, other processes or the clock"
-      }
       set_ties(test)
-      return "\t" (reason == "" ? "-" : reason) "\t" (names == "" ? "-" : substr(names, 2)) ties
+      return "\t" get_reason(own, count) "\t" (names == "" ? "-" : substr(names, 2)) ties
+    }
+
+    # why the pass of a test is not kept, by the files that count as its own; - for no reason
+    function get_reason(own, count,    i, reason) {
+      reason = "-"
+      for (i = 1; i <= count; i++) {
+        if (own[i] in uses_outward) return "it uses the network, a database, other processes or the clock"
+        # a link or an empty file has no line to read
+        if (own[i] in names_unknown || !(own[i] in is_read)) reason = "a file it reads was not found"
+        else if (reason == "-" && leads_on(own[i])) reason = "it may read files through a folder or a pattern"
+      }
+      return reason
+    }
+
+    # true when a word of the file can lead to files of the repository that it does not name
+    function leads_on(path,    count, i, words) {
+      if (path in searches || path in names_folder) return 1
+      count = split(open_names[path], words, "\n")
+      for (i = 1; i < count; i++) if (is_met(words[i])) return 1
+      return 0
+    }
+
+    # true when a file or a folder of the repository fits the open name
+    function is_met(name,    pattern) {
+      if (name in met) return met[name]
+      pattern = name
+      gsub(/\./, "[.]", pattern)
+      gsub(/[*$]+/, "[^/\n]*", pattern)
+      gsub(/\?/, "[^/\n]", pattern)
+      return met[name] = listed ~ ("[/\n]" pattern "([/\n]|$)")
     }
 
     # lists in own the test and its helpers, those of a helper too, and returns how many they are
@@ -528,6 +592,9 @@ relate() {
         "httpx|aiohttp|asyncpg|mysql|redis(-cli)?|npm|pip3?|ping|dig|rsync|killall|" \
         "git([^A-Za-z0-9_-].*)?[^A-Za-z0-9_-](fetch|clone|push|ls-remote)"
       outward = "(^|[^A-Za-z0-9_-])(" outward ")([^A-Za-z0-9_-]|$)|https?://|127\\.0\\.0\\.1|\\$!|[^&>|]&[ \t]*$"
+      searching = "find|ls|ls-files|ls-tree|rg|tar|glob|rglob|iterdir|listdir|scandir|walk|copytree|" \
+        "(cp|diff|grep)[^A-Za-z0-9_-]+(-[^ \t]+[ \t]+)*(-[A-Za-z]*[Rra][A-Za-z]*|--recursive)"
+      searching = "(^|[^A-Za-z0-9_-])(" searching ")([^A-Za-z0-9_-]|$)|[ \t][*]([ \t;|<]|$)"
     }
     /^$/ { if (title != "") stop(""); is_change = 0; is_heading = 1; next }
     is_change { read_change($0); next }
