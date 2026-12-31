@@ -267,6 +267,7 @@
     - Approving the Xcode Command Line Tools install dialog (macOS)
     - Logging in with `claude` (the install stops here if that does not go through)
   - On Linux, install Node.js 24+ and bun yourself first: the stock apt repositories carry neither, so the installer names them and stops. A distribution without apt gets the full list of what to install by hand.
+  - On Ubuntu 23.10 and later, HTML export needs one system setting that is yours to make: see [HTML export on Linux](#html-export-on-linux).
 - What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries at pinned versions (`psycopg` · `psycopg2-binary` · `PyYAML`)
   - Anything already present is skipped.
   - The Python libraries go into the harness's own virtual environment (`~/.glass-atrium/venv`, built with `python3 -m venv`), not into your user or system site-packages. Where `python3` cannot build one, the installer says so and falls back to `pip install --user`; `glass-atrium doctor` shows which of the two is in use and with which versions, and `glass-atrium update` keeps an existing environment at the pinned versions.
@@ -294,6 +295,37 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - Any other config directory you use through `CLAUDE_CONFIG_DIR` (for example `~/.claude-work`) must symlink `agents`, `rules`, `skills`, and `settings.json` to their `~/.claude` counterparts.
 - To check that a branch session loads the Atrium rules, open a Claude session from a directory outside `$HOME` — inside `$HOME` a missing link can be masked.
 - A profile branch's links and settings are yours to maintain. The Atrium neither checks nor repairs branches, so a branch whose `settings.json` is not linked to `~/.claude/settings.json` runs without the Atrium hooks (secret scan, commit guard), and nothing is reported.
+
+### HTML export on Linux
+
+- The browser that draws an HTML export runs with its sandbox on. The monitor never starts it without.
+- The sandbox needs unprivileged user namespaces, which Ubuntu 23.10 and later forbid by default. They are forbidden where `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` prints `1`.
+- There the HTML download fails, and the rest of the monitor works on.
+  - The monitor's log and `http://127.0.0.1:16145/api/health` (`browser_reason`) give the reason: `chromium could not start with its sandbox`.
+- Allow it in one of two ways. Both loosen a protection of your system, so read first what each changes.
+- **For this browser alone** (the narrower way): an AppArmor profile lets the browser in your `~/.cache/ms-playwright` folder use user namespaces. The limit stays for every other program, but whatever is put in that browser's place gets the same right.
+
+```sh
+sudo tee /etc/apparmor.d/glass-atrium-export-browser >/dev/null <<EOF
+abi <abi/4.0>,
+include <tunables/global>
+
+profile glass-atrium-export-browser $HOME/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/glass-atrium-export-browser
+```
+
+- **For the whole system**: a kernel setting lifts the limit for every program of every account. The first line keeps it after a restart, the second applies it now.
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -p /etc/sysctl.d/60-glass-atrium-userns.conf
+```
+
+- The next HTML download starts the browser again; the monitor needs no restart.
+- A monitor that runs as root gives the same reason, and neither way helps there: run it from an ordinary account.
 
 ### Update
 
