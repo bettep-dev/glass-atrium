@@ -458,10 +458,8 @@ relate() {
       return count
     }
 
-    # a file that lies elsewhere is what the test is about; setup_suite.bash names variables to set them for every test alike
-    function is_helper(path) {
-      return (path ~ /(\.bash|(^|\/)conftest\.py)$/ || is_among_tests(path)) && path !~ /(^|\/)setup_suite\.bash$/
-    }
+    # a file that lies elsewhere is what the test is about
+    function is_helper(path) { return path ~ /(\.bash|(^|\/)conftest\.py)$/ || is_among_tests(path) }
 
     # below a folder that holds a test, the top for its own files alone, or below one with the name of tests
     function is_among_tests(path,    folder) {
@@ -521,7 +519,9 @@ relate() {
       for (i = 1; i <= exported_count; i++) if (exported_names[i] != "_") is_exported[exported_names[i]]
       outward = "curl|wget|ssh|scp|nc|gh|http|urllib|socket|requests|localhost|psql|initdb|createdb|pg_ctl|postgres|" \
         "sqlite3?|psycopg2?|docker|ps|pgrep|pkill|kill|lsof|launchctl|sysctl|uptime|nohup|disown|wait|date|sleep|time|" \
-        "datetime|mmin|mtime|newer|SECONDS|EPOCHSECONDS|EPOCHREALTIME|RANDOM"
+        "datetime|mmin|mtime|newer|SECONDS|EPOCHSECONDS|EPOCHREALTIME|RANDOM|" \
+        "httpx|aiohttp|asyncpg|mysql|redis(-cli)?|npm|pip3?|ping|dig|rsync|killall|" \
+        "git([^A-Za-z0-9_-].*)?[^A-Za-z0-9_-](fetch|clone|push|ls-remote)"
       outward = "(^|[^A-Za-z0-9_-])(" outward ")([^A-Za-z0-9_-]|$)|https?://|127\\.0\\.0\\.1|\\$!|[^&>|]&[ \t]*$"
     }
     /^$/ { if (title != "") stop(""); is_change = 0; is_heading = 1; next }

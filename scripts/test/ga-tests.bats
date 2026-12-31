@@ -451,14 +451,16 @@ keeps_all_but() {
     'the value of a variable it names|export GA_FIXTURE_MODE=other'
     'the value of a variable that a sourced helper names|export GA_SOURCED_MODE=other'
     'the value of a variable that an imported helper names|export GA_IMPORTED_MODE=other'
+    'the value of a variable that the set-up of its folder reads|export GA_SET_UP_MODE=other'
     'the value of a variable with a short name in lower case|export state=other'
     'the version of a runner|export RUNNER_VERSION=2'
   )
   set_run_form
-  export GA_FIXTURE_MODE=only-in-the-digest GA_SOURCED_MODE=one GA_IMPORTED_MODE=one state=one
+  export GA_FIXTURE_MODE=only-in-the-digest GA_SOURCED_MODE=one GA_IMPORTED_MODE=one GA_SET_UP_MODE=one state=one
   put lib/deep.sh 'echo'
   put tool.sh 'bash lib/deep.sh'
   put notes.txt 'notes'
+  put test/setup_suite.bash 'setup_suite() { export MODE="${GA_SET_UP_MODE}"; }'
   put test/helper.bash 'x=1'
   put test/common.sh 'echo "${GA_SOURCED_MODE}"'
   put test/_mode.py 'import os\nMODE = os.environ["GA_IMPORTED_MODE"]'
@@ -616,6 +618,24 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
     "test/loaded.bats: ${outward}" "test/lost.bats: ${unread}" "test/net.bats: ${outward}" \
     "test/others.bats: ${outward}" "test/sourced.bats: ${outward}" "test/test_imported.py: ${outward}" \
     "test/unfound.bats: ${unread}"
+}
+
+@test "each word for something outside counts, in the set-up of a folder too, and git counts where it goes to another repository" {
+  local outward='it uses the network, a database, other processes or the clock'
+  set_run_form
+  put local.bats 'git diff; git -C "${REPO}" status; git log --oneline'
+  put npm.bats 'npm view name'
+  put redis.bats 'redis-cli get name'
+  put fetch.bats 'git -C "${REPO}" fetch origin'
+  put listed.bats 'git ls-remote origin'
+  put suite/setup_suite.bash 'setup_suite() { curl "$1"; }'
+  put suite/a.bats 'true'
+  put suites/setup_suite.bash 'load far'
+  put suites/far.bash 'date'
+  put suites/b.bats 'true'
+  run_form 0
+  keeps_all_but "fetch.bats: ${outward}" "listed.bats: ${outward}" "npm.bats: ${outward}" "redis.bats: ${outward}" \
+    "suite/a.bats: ${outward}" "suites/b.bats: ${outward}"
 }
 
 @test "a variable with the name of a secret makes a test that names it run each time, by itself or in a helper, and its value stays out" {
