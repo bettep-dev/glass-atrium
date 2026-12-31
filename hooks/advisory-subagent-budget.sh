@@ -391,7 +391,10 @@ readonly NOTE_CLOSING='[agent-note] End of the note. It is shown once.'
 # Args: $1=file $2=agent id $3=session id $4=start of the run, as the live-child marker has it.
 get_note_lines() {
   python3 -I -S -c '
-import os, stat, sys, unicodedata
+import os, re, stat, sys, unicodedata
+
+# Default-ignorable in Unicode, but in a category of visible characters: unicodedata does not know that property.
+IGNORABLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 
 path, limit = sys.argv[1], int(sys.argv[2])
 head = os.fsencode("agent=%s\nsession=%s\nstarted=%s\n\n" % tuple(sys.argv[3:6]))
@@ -406,7 +409,7 @@ text = raw[len(head):].decode("utf-8", "replace").replace("\r\n", "\n").replace(
 text = text.replace("<", "\u2039").replace(">", "\u203a").strip("\n")
 if not raw.startswith(head) or not text or len(raw) > most or len(text) > limit:
     sys.exit(1)
-for line in text.split("\n"):
+for line in IGNORABLE.sub(" ", text).split("\n"):
     seen = "".join(" " if unicodedata.category(char).startswith(("C", "Zl", "Zp")) else char for char in line)
     sys.stdout.buffer.write(("| " + seen.rstrip()).encode() + b"\n")
 ' "${1}" "${NOTE_LIMIT}" "${2}" "${3}" "${4}" 2>/dev/null
