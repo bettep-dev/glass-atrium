@@ -194,6 +194,7 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` �
 - **Output verification**: build success + the tests that belong to the change passing (`scoped/shared-testing.md` → **Verification scope**), required before accepting team deliverables.
   - Tests scale to the code's risk, never one per file (`scoped/shared-testing.md` → **Depth follows risk**).
   - A result naming a loosened, re-pinned, renamed or retired test → check it against `scoped/shared-testing.md` → **Coupled-test check**; a shortfall is a question for the user.
+  - A result that names an "untested control" is accepted only after a test for it exists or a security verdict covers the change.
 - **Writer/Reviewer separation**: a fresh-session review is recommended after complex implementations, to reduce same-session self-bias.
 - **Confidence-based routing**:
 
