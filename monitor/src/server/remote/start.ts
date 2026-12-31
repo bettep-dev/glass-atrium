@@ -412,7 +412,8 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       await getWithin(this.#closeCurrent(), this.deps);
       this.#stage = null;
       const settings = await this.deps.readSettings();
-      this.#settings = this.#canOpen(act, offCount) ? settings : { ...settings, enabled: false };
+      // an off since the act began may write after this read → off; else what config says, also where a trust may not open
+      this.#settings = this.#offCount === offCount ? settings : { ...settings, enabled: false };
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
       const { enabled } = await getEffectiveSettings(settings, this.deps.isDeviceOff);
       // asked again after the last read, no await before the open → an off during the reads opens nothing

@@ -905,6 +905,32 @@ describe("the setup facts", () => {
       deleteDirectory(dataDir);
     }
   });
+
+  test("after an off, a turn-on that wrote but opened nothing within the bound, and then a trust, the facts say on and not answering, as config does", { timeout: 5_000 }, async () => {
+    const hold = buildHold();
+    const { access } = await buildSwitch({ booted: ON, written: ON, openHold: hold.released });
+    await access.close();
+    await access.setOff();
+    await confirmThen(access, (confirm) => access.turnOn(confirm));
+    hold.release();
+    await confirmThen(access, (confirm) => access.trust(confirm));
+    const { enabled, listenReason, isAnswering } = await access.getSetupFacts();
+    assert.deepEqual({ enabled, listenReason, isAnswering }, { enabled: true, listenReason: "trusted", isAnswering: false });
+  });
+
+  test("after an off that came while a trust was reading settings written before it, the facts say off", async () => {
+    const reading = buildHold();
+    const hold = buildHold();
+    const { access } = await buildSwitch({ booted: ON, written: ON, readHold: { entered: reading.release, released: hold.released } });
+    const trust = confirmThen(access, (confirm) => access.trust(confirm));
+    await reading.released;
+    await access.close();
+    await access.setOff();
+    hold.release();
+    await trust;
+    const { enabled, listenReason, isAnswering } = await access.getSetupFacts();
+    assert.deepEqual({ enabled, listenReason, isAnswering }, { enabled: false, listenReason: "disabled", isAnswering: false });
+  });
 });
 
 test("setup reads that overlap share one network read, and a read after them reads again", async () => {
