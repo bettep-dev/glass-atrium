@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- A session can leave a note for one of its running agents:
+  `scripts/ga-agent-note.sh <agent id> <text>`. The agent sees it once, at its
+  next tool call and not only after its turn, as information that approves
+  nothing and changes none of its tools or permissions.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
