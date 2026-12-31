@@ -16,7 +16,7 @@ import { ScreenImprovement } from "./screens/improvement.js";
 import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
-import { ScreenQueue, QueueNav, getLimitedAnswer } from "./screens/queue.js";
+import { ScreenQueue, QueueNav, createReadOrder, getLimitedAnswer } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
@@ -553,8 +553,16 @@ function App() {
 	// one read in flight at a time: the poll, the Dashboard's re-read and the shared Refresh/Retry all join it
 	const isHarnessMountedRef = useR(true);
 	const harnessReadRef = useR(null);
+	// the poll and the Queue page's checks may ask for the count beside each other → one order for both
+	const [startCountRead] = useS(createReadOrder);
+	const putQueueCount = useC((read, settled) => {
+		if (!isHarnessMountedRef.current || read.isPassed()) return;
+		if (settled.status === "fulfilled") read.putLanded();
+		setQueueCountState((prev) => toStoreState(settled, prev));
+	}, []);
 	const pollHarness = useC(() => {
 		if (harnessReadRef.current) return harnessReadRef.current;
+		const countRead = startCountRead();
 		harnessReadRef.current = Promise.allSettled([readHarnessSources(), fetchJson(AGENT_SUMMARY_URL), fetchJson(QUEUE_COUNT_URL)])
 			.then(([harnessRead, agentsRead, queueCountRead]) => {
 				if (!isHarnessMountedRef.current) return;
@@ -573,13 +581,13 @@ function App() {
 				setHookState((prev) => toStoreState(settled.hookState, prev));
 				setHookFailState((prev) => toStoreState(settled.hookFailState, prev));
 				setAgentsState((prev) => toStoreState(agentsRead, prev));
-				setQueueCountState((prev) => toStoreState(queueCountRead, prev));
+				putQueueCount(countRead, queueCountRead);
 			})
 			.finally(() => {
 				harnessReadRef.current = null;
 			});
 		return harnessReadRef.current;
-	}, []);
+	}, [startCountRead, putQueueCount]);
 	useE(() => {
 		isHarnessMountedRef.current = true;
 		pollHarness();
@@ -591,12 +599,10 @@ function App() {
 	}, [pollHarness]);
 
 	// the Queue page's own tick reads the count too → its nav badge follows the page's 15 s read, not the 60 s poll
-	const readQueueCount = useC(
-		() => Promise.allSettled([fetchJson(QUEUE_COUNT_URL)]).then(([queueCountRead]) => {
-			if (isHarnessMountedRef.current) setQueueCountState((prev) => toStoreState(queueCountRead, prev));
-		}),
-		[],
-	);
+	const readQueueCount = useC(() => {
+		const countRead = startCountRead();
+		return Promise.allSettled([fetchJson(QUEUE_COUNT_URL)]).then(([queueCountRead]) => putQueueCount(countRead, queueCountRead));
+	}, [startCountRead, putQueueCount]);
 	// a background Queue tab shows what waits in its title (screens/queue.jsx → getQueueTitle)
 	useE(() => {
 		document.title = active === "queue" ? QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;

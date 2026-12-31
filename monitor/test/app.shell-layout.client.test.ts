@@ -9,7 +9,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { getUnlimitedAnswer, IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
+import { IDLE_QUEUE_NAV, QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import {
   collectText,
   createStatefulReact,
@@ -106,8 +106,7 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
     },
     ScreenDashboard: function ScreenDashboard() { return react.createElement("time", null, displayTimezone); },
     ScreenCost: screen("Cost & usage"),
-    QueueNav: IDLE_QUEUE_NAV,
-    getLimitedAnswer: getUnlimitedAnswer,
+    ...QUEUE_PAGE_NAMES,
     TweaksPanel,
     ...screens?.(react, ui),
   });
@@ -402,6 +401,53 @@ describe("a shell read that never answers", () => {
       assert.deepEqual({ isEnded, isEachRequestEnded, asksAgain: counts.length - asked.length }, { isEnded: true, isEachRequestEnded: true, asksAgain: 1 });
     });
   }
+});
+
+describe("the queue count read twice beside each other", () => {
+  type Settle = (count: number | null) => Promise<void>;
+  // the count reads in the order they were asked for, each answered when the test says so (null → refused); the harness sources answer at once
+  async function mountCount() {
+    const asked: Settle[] = [];
+    let page: { onReadQueueCount?: () => Promise<unknown> } = {};
+    let shown: unknown;
+    const { createReadOrder } = await loadScreenModule(QUEUE_SRC, { UI: {} });
+    const { render } = await mountShell({
+      fetch: (url) => (url === "/api/queue/count" ? new Promise((answer) => {
+        asked.push(async (count) => {
+          answer({ ok: count !== null, status: count === null ? 503 : 200, json: async () => count });
+          await new Promise((settle) => setImmediate(settle));
+        });
+      }) : Promise.resolve({ ok: true, json: async () => ({}) })),
+      screens: () => ({
+        createReadOrder,
+        QueueNav: { ...IDLE_QUEUE_NAV, getQueueNavBadge: (state: { data: unknown }) => { shown = state.data; return {}; } },
+        ScreenDashboard: (props: typeof page) => { page = props; return null; },
+      }),
+    });
+    render();
+    void page.onReadQueueCount!();
+    // `shell` = the shell's own poll, asked for first · `check` = a check of the Queue page
+    const [shell, check] = asked as [Settle, Settle];
+    return { shell, check, getShown: () => { render(); return shown; } };
+  }
+
+  test("an earlier answer never takes the place of a later one, however late it comes", async () => {
+    const { shell, check, getShown } = await mountCount();
+
+    await check(7);
+    await shell(3);
+
+    assert.equal(getShown(), 7);
+  });
+
+  test("an earlier answer shows when the later read has brought none", async () => {
+    const { shell, check, getShown } = await mountCount();
+
+    await check(null);
+    await shell(3);
+
+    assert.equal(getShown(), 3);
+  });
 });
 
 describe("the Queue nav item", () => {

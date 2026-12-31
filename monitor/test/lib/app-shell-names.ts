@@ -14,8 +14,12 @@ export const IDLE_QUEUE_NAV = {
   getQueueTitle: (_countState: unknown, appTitle: string): string => appTitle,
 };
 
-/** screens/queue.js → getLimitedAnswer with no limit: a shell mounted for other matters leaves no timer behind. */
-export const getUnlimitedAnswer = <T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> => ask(new AbortController().signal);
+/** screens/queue.js → every name the shell takes from it, for a shell mounted for other matters: no read limit, so no timer stays behind, and no order of reads. */
+export const QUEUE_PAGE_NAMES = {
+  QueueNav: IDLE_QUEUE_NAV,
+  getLimitedAnswer: <T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> => ask(new AbortController().signal),
+  createReadOrder: () => () => ({ isPassed: (): boolean => false, putLanded: (): void => undefined }),
+};
 
 /** tweaks-panel.js → a panel that draws nothing, its sections and controls included. */
 export const TweaksPanel = (): null => null;

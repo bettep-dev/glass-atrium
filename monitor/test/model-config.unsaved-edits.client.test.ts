@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { getUnlimitedAnswer, IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
+import { QUEUE_PAGE_NAMES, TweaksPanel } from "./lib/app-shell-names.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -106,8 +106,7 @@ async function openModelsPage(t: TestContext) {
   const { ScreenModelConfig } = await loadScreenModule(getSource("screens/model-config.jsx"), env);
   Object.assign(page, {
     ScreenModelConfig,
-    QueueNav: IDLE_QUEUE_NAV,
-    getLimitedAnswer: getUnlimitedAnswer,
+    ...QUEUE_PAGE_NAMES,
     TweaksPanel,
     useTweaks: () => [{ density: "comfortable" }, () => undefined],
     HealthModel: { foldHarness: () => ({ status: "loading" }) },

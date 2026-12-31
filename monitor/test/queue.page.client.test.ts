@@ -1931,10 +1931,12 @@ describe("how the page hears of a change", () => {
   // the page's timers alone from here on: a monitor with no place for a stream
   const openTimed = (Screen = ScreenQueue) => openLive(createServer(refuse(429, "too_many_streams")), Screen);
 
-  async function tellWindow(...events: string[]): Promise<void> {
-    await React.act(async () => { for (const event of events) window.dispatchEvent(new window.Event(event)); });
+  async function tellWindow(...events: Array<string | Event>): Promise<void> {
+    await React.act(async () => { for (const event of events) window.dispatchEvent(typeof event === "string" ? new window.Event(event) : event); });
     await settle();
   }
+  // persisted → the browser shows a page it had put aside, else one it has just loaded
+  const buildPageShow = (persisted: boolean) => new window.PageTransitionEvent("pageshow", { persisted });
 
   describe("a read that never answers", () => {
     const reads = [
@@ -1995,19 +1997,82 @@ describe("how the page hears of a change", () => {
       assert.match(document.body.textContent ?? "", /This file's text could not be loaded; download it instead\./);
     });
 
-    test("for the list lands nothing once a return has read a newer one, however late its answer", async () => {
+  });
+
+  describe("reads of one part asked beside each other", () => {
+    const OLDER = "Words of the older answer";
+    const NEWER = "Words of the newer answer";
+    const getShown = () => [OLDER, NEWER].filter((words) => document.body.textContent!.includes(words));
+    const isOrdersRead = (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind");
+    const putOrderWords = (words: string) => { page.fixture.orders = page.fixture.orders.map((copy) => ({ ...copy, title: words, body: words })); };
+    // `put` changes what the monitor answers for the part from then on
+    const parts = [
+      { name: "the list", isIt: (url: URL) => getPath(url) === "/items", put: (words: string) => { page.fixture.items = [{ ...report, title: words }]; } },
+      { name: "the sessions", isIt: (url: URL) => getPath(url) === "/sessions", put: (words: string) => { page.fixture.sessions = page.fixture.sessions.map((row) => ({ ...row, name: words })); } },
+      // one read behind the Orders thread, the Done part and the relays
+      { name: "the Orders thread", isIt: isOrdersRead, put: putOrderWords },
+    ];
+    async function comeBack(): Promise<void> {
+      page.now = new Date(PageDate.now() + 1_500).toISOString();
+      await tellWindow("focus");
+    }
+
+    for (const part of parts) {
+      test(`an answer for ${part.name} shows although a later return has asked again and hears nothing`, async () => {
+        await openTimed();
+        part.put(OLDER);
+        const land = holdReads(part.isIt);
+        await comeBack();
+        page.read = (url) => (part.isIt(url) ? neverAnswer() : getRead(url));
+        await comeBack();
+
+        await land();
+
+        assert.deepEqual(getShown(), [OLDER]);
+      });
+
+      test(`an answer for ${part.name} never takes the place of a later return's, however late it comes`, async () => {
+        await openTimed();
+        part.put(OLDER);
+        const land = holdReads(part.isIt);
+        await passTime(CHECK_MS);
+        page.read = getRead;
+        part.put(NEWER);
+        await comeBack();
+
+        await land();
+
+        assert.deepEqual(getShown(), [NEWER]);
+      });
+    }
+
+    test("an answer for a thread whose ticks changed since shows nothing, not even once the same ticks are back", async () => {
       await openTimed();
-      addReport(1);
-      const land = holdReads((url) => getPath(url) === "/items");
+      putOrderWords(OLDER);
+      const land = holdReads(isOrdersRead);
       await passTime(CHECK_MS);
       page.read = getRead;
-      page.fixture.items = page.fixture.items.filter((item) => item.id !== 1001);
-      addReport(2);
-      await tellWindow("focus");
+      putOrderWords(NEWER);
+      const [{ name }] = page.fixture.sessions;
+      const tick = () => press(new RegExp(name));
+      await tick();
+      await tick();
 
       await land();
 
-      assert.deepEqual({ isOldShown: isListed(1), isNewShown: isListed(2) }, { isOldShown: false, isNewShown: true });
+      assert.deepEqual(getShown(), [NEWER]);
+    });
+
+    test("the browser's word that the page has loaded, however late, starts no second read of the list", async () => {
+      addReport(1);
+      const land = holdReads(parts[0]!.isIt);
+      const getReads = countReads("/items");
+      await openTimed();
+
+      await tellWindow(buildPageShow(false));
+      await land();
+
+      assert.deepEqual({ isShown: isListed(1), reads: getReads() }, { isShown: true, reads: 1 });
     });
   });
 
@@ -2054,8 +2119,8 @@ describe("how the page hears of a change", () => {
     const returns = [
       { name: "the tab is shown again", leave: () => setTab("hidden"), come: () => setTab("visible") },
       { name: "its window is in front again", leave: () => tellWindow("blur"), come: () => tellWindow("focus") },
-      { name: "the browser shows the page it had put aside", leave: () => tellWindow("pagehide"), come: () => tellWindow("pageshow") },
-      { name: "all of these come together", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, come: async () => { await setTab("visible"); await tellWindow("pageshow", "focus"); } },
+      { name: "the browser shows the page it had put aside", leave: () => tellWindow("pagehide"), come: () => tellWindow(buildPageShow(true)) },
+      { name: "all of these come together", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, come: async () => { await setTab("visible"); await tellWindow(buildPageShow(true), "focus"); } },
     ];
     const absences = [
       { name: "seconds after the last read", ms: 2_000 },
