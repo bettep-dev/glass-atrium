@@ -97,7 +97,8 @@ passes_find() (
 passes_save() (
   LC_ALL=C
   umask 077
-  dir="$(passes_get_dir)" && _passes_is_digest "${1:-}" && _passes_open "${dir}" || exit 1
+  dir="$(passes_get_dir)" && _passes_is_digest "${1:-}" || exit 1
+  mkdir -p -- "${dir}" && _passes_is_usable "${dir}" && chmod -- 700 "${dir}" || exit 1
   # mv would put the draft into a folder that stands there, a linked one too
   [[ ! -d "${dir}/$1" ]] || exit 1
   draft="$(mktemp "${dir}/.draft.XXXXXX")" || exit 1
@@ -126,14 +127,11 @@ _passes_is_digest() { [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
 
 _passes_is_usable() { [[ -d "$1" && ! -L "$1" && -O "$1" && -r "$1" && -w "$1" && -x "$1" ]]; }
 
-# Makes folder $1 where it is missing; status 1 = it cannot be used.
-_passes_open() { mkdir -p -- "$1" && _passes_is_usable "$1" && chmod -- 700 "$1"; }
-
-# Reads record $1 of digest $2 into epoch, ended_at, seconds and test_file. The digest inside tells a record under
-# another one's name.
+# Reads record $1 of digest $2 into epoch, ended_at and seconds. The digest inside tells a record under another one's
+# name.
 _passes_load() {
-  local digest="" rest=""
-  epoch="" ended_at="" seconds="" test_file=""
+  local digest="" test_file="" rest=""
+  epoch="" ended_at="" seconds=""
   [[ -f "$1" && ! -L "$1" && -O "$1" && -r "$1" ]] || return 1
   {
     IFS=$'\t' read -r -n "${_GA_PASSES_RECORD_LIMIT}" digest epoch ended_at seconds test_file || return 1
