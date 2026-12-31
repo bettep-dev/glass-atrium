@@ -2806,7 +2806,7 @@
     "scripts/lib/queue-session.sh": "21263badc560692072c340406a428fc48b185ecdb1ed88b1ebc684ca00e39637",
     "scripts/lib/recovery-repos.sh": "6dad15b792daf1b22eadac007c5fecadbcdc4765a40205b2ebe5ef65c27fd82d",
     "scripts/lib/secret-scan.sh": "5a881f1b9d459969046b86b3870d45f12dc674240b55af01b0044c3f748b26ba",
-    "scripts/lib/test-passes.sh": "e4ff5502442d1c036e9ddc5e1bff748e8a67244fa39d74a998a669b8f106bf9a",
+    "scripts/lib/test-passes.sh": "37467c35679f8ad021dc733c33db1bf524bed2e5ae053da38942313ad5c07faa",
     "scripts/lib/tracked-paths.sh": "47e7d9be6afca45f950f200bd24c721a308ad7b1b04a1865e67771cdd6ae4ba3",
     "scripts/lib/wiki-compile-lock.sh": "b1565c1265da0c1a5a993cc080c6b027bd5858e4487c6b6cf627684e4eae3ee4",
     "scripts/lib/wiki-envelope.sh": "3fc0e8941b830323fbebbd263232fcaacc0fb7b5ec1e4bf54601aaa67a290f30",
