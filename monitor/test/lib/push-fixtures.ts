@@ -35,7 +35,7 @@ export function buildPushInput(seed: number): { address: string; keys: { p256dh:
 export const IDLE_REMOTE_PUSH: RemotePushParts = {
   sender: { requestTest: () => undefined, getTrouble: () => null },
   key: { get: async () => ({ state: "absent" }), create: async () => ({ state: "absent" }) },
-  store: { find: async () => null, put: async () => ({ outcome: "device_removed" }) },
+  store: { find: async () => null, put: async () => ({ outcome: "device_removed" }), delete: async () => null },
 };
 
 /** The same browser as the store keeps it, on this computer and told about nothing yet. */

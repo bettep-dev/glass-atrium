@@ -72,8 +72,8 @@ const SIGN_IN_PAGE = "/sign-in.html";
 const ACTOR_MAX_LENGTH = 64;
 // an unmatched path is caller-chosen → bounded before it reaches the audit payload
 const ROUTE_MAX_LENGTH = 256;
-// reduce-only closes → they run even when their intent row cannot be written
-const REDUCE_ONLY_ROUTES = new Set(["POST /api/remote/off", "POST /api/remote/logout"]);
+// reduce-only: each only closes or deletes what the caller holds → it runs even when its intent row cannot be written
+const REDUCE_ONLY_ROUTES = new Set(["POST /api/remote/off", "POST /api/remote/logout", "POST /api/remote/push/unsubscribe"]);
 // request → admitted device; a WeakMap, not a decoration → nothing outside this module can mark a request registered
 const ADMITTED = new WeakMap<FastifyRequest, DeviceState>();
 
@@ -198,7 +198,7 @@ async function writeAuditIntent(request: FastifyRequest, reply: FastifyReply, au
     state.auditId = await audit.insertIntent({ actor, method: request.method, route, targetId: extractTargetId(request) });
   } catch (error) {
     if (REDUCE_ONLY_ROUTES.has(`${request.method} ${route}`)) {
-      request.log.warn({ err: error, method: request.method, route }, "remote close runs without its audit intent row");
+      request.log.warn({ err: error, method: request.method, route }, "remote reduce-only request runs without its audit intent row");
       return undefined;
     }
     request.log.error({ err: error, method: request.method, route }, "remote mutation refused: audit intent row not written");

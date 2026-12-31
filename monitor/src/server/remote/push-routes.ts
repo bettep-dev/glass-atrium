@@ -1,4 +1,4 @@
-// A registered device's own notifications: what its page may know of them, turn on. Registered by the remote app alone, behind the gate
+// A registered device's own notifications: what its page may know of them, turn on, turn off. Registered by the remote app alone, behind the gate
 // (routes.ts → registerRemoteDeviceRoutes) → the loopback listener has none of these routes.
 // SECURITY: the device is the one the gate admitted, never a value of the request → nothing here reaches another device's
 // subscription or one of this computer. A reply holds a digest, a fixed word or a fixed code, never an address or a browser's key.
@@ -11,6 +11,7 @@ import {
   type DevicePushStoring,
   type PushListing,
   type PushSubscriptionInput,
+  deleteOwnDeviceSubscription,
   findDeviceSubscription,
   putDeviceSubscription,
 } from "../queue/push-subscriptions.js";
@@ -29,11 +30,13 @@ import {
 } from "../routes/queue-push.js";
 import { handleParsed, handleQueueRequest } from "../routes/queue-request.js";
 import { getAdmittedDeviceOrThrow, getRemoteActor, getSourceAddress, refuseOtherOrigin } from "./gate.js";
+import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 import type { AccessState } from "./start.js";
 
 export const REMOTE_PUSH_PATH = {
   STATE: "/api/remote/push",
   SUBSCRIBE: "/api/remote/push/subscribe",
+  UNSUBSCRIBE: "/api/remote/push/unsubscribe",
 } as const;
 
 export interface RemotePushDeps extends Pick<PushRouteDeps, "sender" | "key"> {
@@ -43,6 +46,8 @@ export interface RemotePushDeps extends Pick<PushRouteDeps, "sender" | "key"> {
   readonly store: {
     readonly find: (remoteDeviceId: bigint) => Promise<PushListing | null>;
     readonly put: (remoteDeviceId: bigint, input: PushSubscriptionInput) => Promise<DevicePushStoring>;
+    /** @returns the subscription's number, null when the device had none */
+    readonly delete: (remoteDeviceId: bigint) => Promise<bigint | null>;
   };
 }
 
@@ -57,6 +62,7 @@ export function getRemotePushParts(sender: RemotePushDeps["sender"], keyDir: str
     store: {
       find: (remoteDeviceId) => findDeviceSubscription(getPrisma(), remoteDeviceId),
       put: (remoteDeviceId, input) => putDeviceSubscription(getPrisma(), remoteDeviceId, input),
+      delete: (remoteDeviceId) => deleteOwnDeviceSubscription(getPrisma(), remoteDeviceId),
     },
   };
 }
@@ -72,6 +78,10 @@ export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushD
       input: request.body,
       work: (body) => ("makeKey" in body ? makeKey(request, reply, deps) : turnOn(request, reply, { deps, input: body })),
     }),
+  );
+  // no state asked and no audit row needed (gate.ts → REDUCE_ONLY_ROUTES) → a device can always turn itself off
+  app.post(REMOTE_PUSH_PATH.UNSUBSCRIBE, { bodyLimit: EMPTY_BODY_LIMIT_BYTES, onRequest: refuseBody }, (request, reply) =>
+    handleQueueRequest(request, reply, { route: REMOTE_PUSH_PATH.UNSUBSCRIBE, work: () => turnOff(request, reply, deps) }),
   );
 }
 
@@ -118,4 +128,9 @@ async function subscribe({ sender, key, getRemoteState, store }: RemotePushDeps,
   if (getRemoteState() !== "on") return { refusal: "access_not_on", subscriptionId };
   sender.requestTest(stored.id);
   return { subscriptionId };
+}
+
+async function turnOff(request: FastifyRequest, reply: FastifyReply, { store }: RemotePushDeps): Promise<SwitchReply> {
+  const id = await store.delete(getAdmittedDeviceOrThrow(request).id);
+  return sendSwitched(request, reply, { switched: id === null ? { refusal: "not_subscribed" } : { subscriptionId: Number(id) } });
 }

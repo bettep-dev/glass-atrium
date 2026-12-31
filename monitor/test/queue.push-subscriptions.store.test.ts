@@ -29,6 +29,7 @@ import {
   deleteBrowserSubscription,
   deleteDeviceSubscriptions,
   deleteEveryDeviceSubscription,
+  deleteOwnDeviceSubscription,
   deleteSubscription,
   findDeviceSubscription,
   findSubscription,
@@ -434,6 +435,16 @@ describe("deleting subscriptions", () => {
     });
   });
 
+  test("a device's own: that row alone, the device stays registered, and a second time none", async () => {
+    await runRolledBack(async (tx) => {
+      const { browser, device } = await createFour(tx);
+      const { id, deviceId } = device.first;
+      assert.deepEqual([await deleteOwnDeviceSubscription(tx, deviceId), await deleteOwnDeviceSubscription(tx, deviceId)], [id, null]);
+      assert.deepEqual(await getStoredIds(tx), [browser.first, browser.second, device.second.id]);
+      assert.equal((await tx.remoteDevice.findUniqueOrThrow({ where: { id: deviceId } })).revokedAt, null);
+    });
+  });
+
   test("those of the devices named: their rows alone, whether or not a device is removed yet", async () => {
     await runRolledBack(async (tx) => {
       const { browser, device } = await createFour(tx);
@@ -622,6 +633,17 @@ describe("removing a device on the monitor's own client", () => {
       });
     });
   }
+
+  test("a device's turning off that meets its own turning on waits for it and deletes the row it stored", async () => {
+    await runCommitted(async (deviceId) => {
+      const turningOn = await openTransaction((tx) => putDeviceSubscription(tx, deviceId, buildPushInput(2)));
+      const turningOff = deleteOwnDeviceSubscription(getPrisma(), deviceId);
+      await waitForWaiter("storing");
+      await turningOn.commit();
+      assert.notEqual(await turningOff, null);
+      assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: [null] });
+    });
+  });
 
   test("a deletion of every device's subscription that began while remote access was off and waited past an on leaves the row stored meanwhile", async () => {
     await runCommitted(async (deviceId) => {

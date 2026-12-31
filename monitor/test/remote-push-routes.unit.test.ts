@@ -28,6 +28,7 @@ const ORIGIN = `https://${HOST}`;
 const SOURCE = "192.168.0.31";
 const READ = "/api/remote/push";
 const SUBSCRIBE = "/api/remote/push/subscribe";
+const UNSUBSCRIBE = "/api/remote/push/unsubscribe";
 const PUBLIC_KEY = buildBrowserKeys(9).p256dh;
 
 /** Two registered devices; the cookie value of each is what its browser presents. */
@@ -132,6 +133,12 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
             rows.set(deviceId, row);
             return { outcome: "stored", id: row.id };
           },
+          delete: async (deviceId) => {
+            calls.push(`delete for ${deviceId}`);
+            const id = rows.get(deviceId)?.id ?? null;
+            rows.delete(deviceId);
+            return id;
+          },
         },
       },
     },
@@ -151,9 +158,10 @@ function read(harness: Harness, headers: Record<string, string>, url: string = R
   return harness.app.inject({ method: "GET", url, headers, remoteAddress: SOURCE });
 }
 
-/** @param payload - text goes out as it is, under the type of a JSON body */
-function press(harness: Harness, url: string, payload: object | string, headers: Record<string, string> = getPageHeaders(PHONE)) {
-  return harness.app.inject({ method: "POST", url, headers: { "content-type": "application/json", ...headers }, payload, remoteAddress: SOURCE });
+/** @param payload - text goes out as it is, under the type of a JSON body; undefined → no body and no type */
+function press(harness: Harness, url: string, payload: object | string | undefined, headers: Record<string, string> = getPageHeaders(PHONE)) {
+  const type = payload === undefined ? {} : { "content-type": "application/json" };
+  return harness.app.inject({ method: "POST", url, headers: { ...type, ...headers }, payload, remoteAddress: SOURCE });
 }
 
 /** Fails when a reply, an audit row or a log line holds any of `secrets`; the assertion itself quotes none. */
@@ -162,12 +170,13 @@ function assertNotShown(harness: Harness, replies: readonly { readonly body: str
   assert.deepEqual(secrets.map((secret) => shown.includes(secret)), secrets.map(() => false));
 }
 
-describe("the read", () => {
-  const rows = [
-    [PHONE.device.id, { id: 41_207n, address: buildPushAddress(1) }],
-    [TABLET.device.id, { id: 41_208n, address: buildPushAddress(2) }],
-  ] as const;
+/** A subscription of each device. */
+const rows = [
+  [PHONE.device.id, { id: 41_207n, address: buildPushAddress(1) }],
+  [TABLET.device.id, { id: 41_208n, address: buildPushAddress(2) }],
+] as const;
 
+describe("the read", () => {
   test("gives the caller the public key, the state of remote access and its own subscription by digest and trouble; neither device sees the other", async (t) => {
     const harness = await buildHarness(t, { rows, troubles: new Map([[41_208n, "retrying"]]) });
     const phone = await read(harness, getPageHeaders(PHONE));
@@ -225,11 +234,72 @@ describe("the read", () => {
   }
 });
 
-describe("turning on", () => {
-  const input = buildPushInput(6);
-  const secrets = [input.address, input.keys.p256dh, input.keys.auth];
-  const PRESSES = { "a browser's subscription": input, "a press that makes the key": { makeKey: true } } as const;
+const input = buildPushInput(6);
+const secrets = [input.address, input.keys.p256dh, input.keys.auth];
+const TURNING_ON = { "a browser's subscription": input, "a press that makes the key": { makeKey: true } } as const;
 
+describe("a press that is not one of a registered device's own page", () => {
+  const { [CSRF_HEADER]: _csrf, ...withoutCsrf } = getPageHeaders(PHONE);
+  const callers: Readonly<Record<string, { headers: Record<string, string>; status: number; error: string }>> = {
+    "no device": { headers: { host: HOST, "sec-fetch-site": "same-origin" }, status: 401, error: "not_registered" },
+    "a removed device": { headers: getPageHeaders({ presented: "a-removed-phone" }), status: 401, error: "not_registered" },
+    "a page of another origin": { headers: { ...getPageHeaders(PHONE), "sec-fetch-site": "cross-site", origin: "https://elsewhere.example" }, status: 403, error: "not_page_origin" },
+    "a page without the CSRF value": { headers: withoutCsrf, status: 403, error: "not_page_origin" },
+    "a page with another device's CSRF value": { headers: { ...withoutCsrf, [CSRF_HEADER]: getCsrfToken(TABLET.presented) }, status: 403, error: "not_page_origin" },
+  };
+  for (const [caller, { headers, status, error }] of Object.entries(callers)) {
+    test(`${caller}: nothing is stored or deleted and no key is made`, async (t) => {
+      const harness = await buildHarness(t, { rows });
+      const presses = [...Object.values(TURNING_ON).map((body) => press(harness, SUBSCRIBE, body, headers)), press(harness, UNSUBSCRIBE, undefined, headers)];
+      for (const response of await Promise.all(presses)) assert.deepEqual([response.statusCode, response.json()], [status, { error }]);
+      assert.deepEqual(harness.calls, []);
+    });
+  }
+});
+
+describe("turning off", () => {
+  test("deletes the subscription of the session's device alone, and the audit row names its number", async (t) => {
+    const harness = await buildHarness(t, { rows });
+    const response = await press(harness, `${UNSUBSCRIBE}?remoteDeviceId=${TABLET.device.id}`, undefined);
+    assert.deepEqual([response.statusCode, response.json(), harness.calls], [200, { ok: true }, ["delete for 3"]]);
+    assert.deepEqual(harness.audits, [{ route: UNSUBSCRIBE, actor: `remote:3@${SOURCE}`, result: "success", target: { subscriptionId: 41_207 } }]);
+    const left = await Promise.all([PHONE, TABLET].map((device) => read(harness, getPageHeaders(device))));
+    assert.deepEqual(left.map((state) => state.json().subscription?.digest ?? null), [null, getAddressDigest(buildPushAddress(2))]);
+  });
+
+  test("a device that holds none is told so, whatever the others hold", async (t) => {
+    const harness = await buildHarness(t, { rows: rows.slice(1) });
+    const response = await press(harness, UNSUBSCRIBE, undefined);
+    assert.deepEqual([response.statusCode, response.json()], [404, { error: "not_subscribed" }]);
+    assert.deepEqual(harness.audits.map(({ result, target }) => [result, target]), [["blocked", { refusal: "not_subscribed" }]]);
+  });
+
+  const bodies = [{}, { address: buildPushAddress(2) }, { all: true }, { remoteDeviceId: 5 }, "x", { ...input, padding: "x".repeat(8 * 1024) }];
+  for (const [index, body] of bodies.entries()) {
+    test(`takes no body: ${JSON.stringify(body).slice(0, 30)} (${index + 1})`, async (t) => {
+      const harness = await buildHarness(t, { rows });
+      const response = await press(harness, UNSUBSCRIBE, body);
+      assert.deepEqual([response.statusCode, response.json(), harness.calls], [400, { error: "body_not_allowed" }, []]);
+    });
+  }
+
+  test("runs even when its audit row cannot be written, unlike a turning on", async (t) => {
+    const harness = await buildHarness(t, { rows, isAuditDown: true });
+    const off = await press(harness, UNSUBSCRIBE, undefined);
+    const on = await press(harness, SUBSCRIBE, input);
+    assert.deepEqual([off, on].map((response) => [response.statusCode, response.json()]), [[200, { ok: true }], [503, { error: "audit_unavailable" }]]);
+    assert.deepEqual(harness.calls, ["delete for 3"]);
+  });
+
+  for (const state of ["off", "unknown"] as const) {
+    test(`runs while remote access is ${state}`, async (t) => {
+      const harness = await buildHarness(t, { rows, state });
+      assert.deepEqual([(await press(harness, UNSUBSCRIBE, undefined)).statusCode, harness.calls], [200, ["delete for 3"]]);
+    });
+  }
+});
+
+describe("turning on", () => {
   test("stores for the device of the session, asks for one test message, and the audit row names the subscription's number", async (t) => {
     const harness = await buildHarness(t);
     const phone = await press(harness, `${SUBSCRIBE}?remoteDeviceId=${TABLET.device.id}`, input);
@@ -243,25 +313,6 @@ describe("turning on", () => {
     ]);
     assertNotShown(harness, [phone, tablet], secrets);
   });
-
-  const { [CSRF_HEADER]: _csrf, ...withoutCsrf } = getPageHeaders(PHONE);
-  const callers: Readonly<Record<string, { headers: Record<string, string>; status: number; error: string }>> = {
-    "no device": { headers: { host: HOST, "sec-fetch-site": "same-origin" }, status: 401, error: "not_registered" },
-    "a removed device": { headers: getPageHeaders({ presented: "a-removed-phone" }), status: 401, error: "not_registered" },
-    "a page of another origin": { headers: { ...getPageHeaders(PHONE), "sec-fetch-site": "cross-site", origin: "https://elsewhere.example" }, status: 403, error: "not_page_origin" },
-    "a page without the CSRF value": { headers: withoutCsrf, status: 403, error: "not_page_origin" },
-    "a page with another device's CSRF value": { headers: { ...withoutCsrf, [CSRF_HEADER]: getCsrfToken(TABLET.presented) }, status: 403, error: "not_page_origin" },
-  };
-  for (const [caller, { headers, status, error }] of Object.entries(callers)) {
-    test(`refuses ${caller}: nothing is stored and no key is made`, async (t) => {
-      const harness = await buildHarness(t);
-      for (const body of Object.values(PRESSES)) {
-        const response = await press(harness, SUBSCRIBE, body, headers);
-        assert.deepEqual([response.statusCode, response.json()], [status, { error }]);
-      }
-      assert.deepEqual(harness.calls, []);
-    });
-  }
 
   const bodies: Readonly<Record<string, { body: object | string; status?: number }>> = {
     "a device's number": { body: { ...input, remoteDeviceId: 5 } },
@@ -284,7 +335,7 @@ describe("turning on", () => {
     });
   }
 
-  for (const [name, body] of Object.entries(PRESSES)) {
+  for (const [name, body] of Object.entries(TURNING_ON)) {
     for (const state of ["off", "unknown"] as const) {
       test(`refuses ${name} while remote access is ${state}: a stored row would be deleted again`, async (t) => {
         const harness = await buildHarness(t, { state });

@@ -16,6 +16,7 @@ import {
   deleteDeviceSubscriptions,
   deleteEveryDeviceSubscription,
   deleteForNewKey,
+  deleteOwnDeviceSubscription,
   deleteSubscription,
   findDeviceSubscription,
   findSubscription,
@@ -155,6 +156,7 @@ describe("a deletion of many rows beside a subscribe", () => {
     deleteAllSubscriptions,
     deleteForNewKey: (db: PrismaClient) => deleteForNewKey(db, "monitor-web"),
     deleteEveryDeviceSubscription: (db: PrismaClient) => deleteEveryDeviceSubscription(db, () => true),
+    deleteOwnDeviceSubscription: (db: PrismaClient) => deleteOwnDeviceSubscription(db, 3n),
   };
   // the caller's transaction, which has written the devices' rows and has its own limits
   const ofRemovedDevices = (db: PrismaClient): Promise<void> => db.$transaction((tx) => deleteDeviceSubscriptions(tx, [3n, 4n]));
@@ -207,6 +209,7 @@ describe("a failed database call", () => {
     deleteSubscription: () => deleteSubscription(db, 7n),
     deleteBrowserSubscription: () => deleteBrowserSubscription(db, input.address),
     deleteAllSubscriptions: () => deleteAllSubscriptions(db),
+    deleteOwnDeviceSubscription: () => deleteOwnDeviceSubscription(db, 4n),
     deleteDeviceSubscriptions: () => deleteDeviceSubscriptions(db, [4n]),
     deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(db, () => true),
   };

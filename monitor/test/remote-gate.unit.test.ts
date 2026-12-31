@@ -30,6 +30,8 @@ const CLASSES = new Map<string, RouteClass>([
   ["GET /api/remote/session", "remote-device"],
   ["POST /api/remote/logout", "remote-device"],
   ["POST /api/remote/off", "remote-device"],
+  ["POST /api/remote/push/subscribe", "remote-device"],
+  ["POST /api/remote/push/unsubscribe", "remote-device"],
   ["GET /api/failing", "page"],
   ["GET /*", "page"],
 ]);
@@ -96,6 +98,8 @@ async function buildHarness(options: { isAuditDown?: boolean; isDeviceStoreDown?
   });
   app.post("/api/remote/logout", record("logout"));
   app.post("/api/remote/off", record("off"));
+  app.post("/api/remote/push/subscribe", record("push-on"));
+  app.post("/api/remote/push/unsubscribe", record("push-off"));
   // the static wildcard → an /api path no route claims falls through to it
   app.get("/*", record("static"));
   app.get("/api/failing", async () => {
@@ -340,14 +344,14 @@ describe("mutations from a registered device", () => {
     assert.deepEqual(harness.handled, []);
   });
 
-  test("logout and off still run when their audit row cannot be written, unlike any other mutation", async () => {
+  test("logout, off and the turning off of notifications still run when their audit row cannot be written, unlike any other mutation", async () => {
     const harness = await buildHarness({ isAuditDown: true });
     const presented = harness.issueDevice();
     const statuses: number[] = [];
-    for (const url of ["/api/remote/logout", "/api/remote/off", "/api/queue/owner/items/7/answer"]) {
+    for (const url of ["/api/remote/logout", "/api/remote/off", "/api/remote/push/unsubscribe", "/api/remote/push/subscribe", "/api/queue/owner/items/7/answer"]) {
       statuses.push((await send(harness, { method: "POST", url, headers: asPageMutation(presented), payload: {} })).statusCode);
     }
-    assert.deepEqual([statuses, harness.handled], [[200, 200, 503], ["logout", "off"]]);
+    assert.deepEqual([statuses, harness.handled], [[200, 200, 200, 503, 503], ["logout", "off", "push-off"]]);
   });
 
   test("a read writes no audit row", async () => {

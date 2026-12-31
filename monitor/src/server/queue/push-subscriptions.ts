@@ -306,6 +306,23 @@ export async function deleteBrowserSubscription(db: PushDb, address: string): Pr
   return deleted?.id ?? null;
 }
 
+/**
+ * Turns one registered device's own subscription off; the device stays registered.
+ * Under a subscribe's lock → a turning on of the same device that is under way ends first, and its row goes too.
+ * @param remoteDeviceId - from the caller's session, never from its request
+ * @returns the row's id for the audit, null when the device had none
+ */
+export function deleteOwnDeviceSubscription(db: PushDb, remoteDeviceId: bigint): Promise<bigint | null> {
+  return runInStore(() =>
+    runWithPoolLimits(db, async (tx) => {
+      await lockStoring(tx);
+      const [deleted] = await tx.$queryRaw<Array<{ id: bigint }>>`
+        DELETE FROM "monitor"."queue_push_subscriptions" WHERE "remote_device_id" = ${remoteDeviceId} RETURNING "id"`;
+      return deleted?.id ?? null;
+    }),
+  );
+}
+
 /** @returns how many went, the registered devices' among them; their registrations stay */
 export function deleteAllSubscriptions(db: PushDb): Promise<PushCount> {
   return runInStore(() => runWithPoolLimits(db, deleteEveryRow));
