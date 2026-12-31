@@ -997,7 +997,8 @@ function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatu
  * record, whose foot button has no other read to keep it current. Each lands as it answers → a slow one holds the open list back by nothing.
  * An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
- * @param isReturn - the owner came back to the page → its list read waits for no earlier one (useListReadQ)
+ * @param isReturn - the owner came back to the page → its list read waits for no earlier one (useListReadQ); the waiting line joins a read
+ * under way and is read at once only after that one has ended
  * @returns true when the list read landed
  */
 async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isReturn = false }) {
@@ -1099,7 +1100,8 @@ function putNextTickQ(clock) {
 	if (!clock.isLive) return;
 	clearTimeout(clock.timer);
 	const { isDue, settledAt } = clock.change;
-	const delay = isDue ? Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now()) : getPollDelayQ(clock.fails);
+	// never longer than the rest itself → a machine's clock set back holds no check up until it has caught up
+	const delay = isDue ? Math.min(STREAM_Q.GAP_MS, Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now())) : getPollDelayQ(clock.fails);
 	clock.timer = setTimeout(() => putTickQ(clock, false), delay);
 }
 

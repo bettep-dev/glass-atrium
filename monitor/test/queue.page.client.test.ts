@@ -1781,6 +1781,25 @@ describe("how the page hears of a change", () => {
     assert.ok(getReads() >= 2 && getReads() <= 4, `reads of the list: ${getReads()}`);
   });
 
+  test("a change shows within a minute after the machine's clock was set back by an hour, and the page goes on checking", async () => {
+    const server = createServer();
+    await openLive(server);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(REST_MS, server);
+    page.now = new Date(PageDate.now() - 60 * MINUTE_MS).toISOString();
+
+    addReport(1);
+    server.send(STREAM_MARK.CHANGE);
+    await settle();
+    await passTime(MINUTE_MS, server);
+    const changed = isListed(1);
+    addReport(2);
+    await passTime(MINUTE_MS, server);
+
+    assert.deepEqual({ changed, checked: isListed(2) }, { changed: true, checked: true });
+  });
+
   test("beside an open stream the page still checks every 15 seconds, for what no change is sent for", async () => {
     const server = createServer();
     await openLive(server);
