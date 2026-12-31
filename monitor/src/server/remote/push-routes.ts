@@ -30,6 +30,7 @@ import {
 } from "../routes/queue-push.js";
 import { handleParsed, handleQueueRequest } from "../routes/queue-request.js";
 import { getAdmittedDeviceOrThrow, getRemoteActor, getSourceAddress, refuseOtherOrigin } from "./gate.js";
+import { WindowLimiter, buildWindowLimitHook } from "./limits.js";
 import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 import type { AccessState } from "./start.js";
 
@@ -67,11 +68,13 @@ export function getRemotePushParts(sender: RemotePushDeps["sender"], keyDir: str
   };
 }
 
-export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushDeps): void {
+export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushDeps, now: () => number): void {
+  // one window of each device for on and off, asked before the body, the audit row and the database → a refused press holds no connection
+  const limitPresses = buildWindowLimitHook(new WindowLimiter(PUSH_SWITCH.LIMIT, now), (request) => String(getAdmittedDeviceOrThrow(request).id));
   app.get(REMOTE_PUSH_PATH.STATE, { onRequest: refuseOtherOrigin }, (request, reply) =>
     handleQueueRequest(request, reply, { route: REMOTE_PUSH_PATH.STATE, work: () => getState(deps, getAdmittedDeviceOrThrow(request).id) }),
   );
-  app.post(REMOTE_PUSH_PATH.SUBSCRIBE, { bodyLimit: PUSH_SWITCH.BODY_BYTES_MAX }, (request, reply) =>
+  app.post(REMOTE_PUSH_PATH.SUBSCRIBE, { bodyLimit: PUSH_SWITCH.BODY_BYTES_MAX, onRequest: limitPresses }, (request, reply) =>
     handleParsed(request, reply, {
       route: REMOTE_PUSH_PATH.SUBSCRIBE,
       schema: remotePushSubscribeBodySchema,
@@ -79,8 +82,8 @@ export function registerRemotePushRoutes(app: FastifyInstance, deps: RemotePushD
       work: (body) => ("makeKey" in body ? makeKey(request, reply, deps) : turnOn(request, reply, { deps, input: body })),
     }),
   );
-  // no state asked and no audit row needed (gate.ts → REDUCE_ONLY_ROUTES) → a device can always turn itself off
-  app.post(REMOTE_PUSH_PATH.UNSUBSCRIBE, { bodyLimit: EMPTY_BODY_LIMIT_BYTES, onRequest: refuseBody }, (request, reply) =>
+  // no state asked and no audit row needed (gate.ts → REDUCE_ONLY_ROUTES) → neither keeps a device from turning itself off
+  app.post(REMOTE_PUSH_PATH.UNSUBSCRIBE, { bodyLimit: EMPTY_BODY_LIMIT_BYTES, onRequest: [limitPresses, refuseBody] }, (request, reply) =>
     handleQueueRequest(request, reply, { route: REMOTE_PUSH_PATH.UNSUBSCRIBE, work: () => turnOff(request, reply, deps) }),
   );
 }

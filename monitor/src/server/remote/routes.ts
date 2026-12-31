@@ -104,7 +104,7 @@ export async function registerRemoteDeviceRoutes(app: FastifyInstance, deps: Rem
   app.post(REMOTE_DEVICE_PATH.OFF, { ...EMPTY_BODY_OPTIONS, onResponse: (request) => finishOff(request, deps) }, (request, reply) =>
     turnOff(request, reply, deps),
   );
-  if (deps.device.push !== undefined) registerRemotePushRoutes(app, deps.device.push);
+  if (deps.device.push !== undefined) registerRemotePushRoutes(app, deps.device.push, now);
 }
 
 /** The only files a pre-auth key may serve (signed sign-in rows) → the shared stylesheets name the feature set. */

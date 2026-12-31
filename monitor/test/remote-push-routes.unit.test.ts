@@ -65,6 +65,7 @@ interface Harness {
   readonly calls: string[];
   readonly devices: Map<string, DeviceSummary>;
   readonly audits: readonly AuditRow[];
+  readonly clock: { now: number };
   setState(state: AccessState): void;
   getLog(): string;
 }
@@ -83,6 +84,7 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
   const devices = new Map<string, DeviceSummary>([PHONE, TABLET].map(({ presented, device }) => [presented, device]));
   const rows = new Map(setup.rows);
   const held = setup.key ?? { state: "ready", key: PUBLIC_KEY };
+  const clock = { now: 0 };
   let state = setup.state ?? "on";
   const audits: AuditRow[] = [];
   const audit: RemoteAuditWriter = {
@@ -144,9 +146,10 @@ async function buildHarness(t: TestContext, setup: Setup = {}): Promise<Harness>
     },
     connections,
     audit,
+    now: () => clock.now,
   });
   await app.ready();
-  return { app, calls, devices, audits, setState: (next) => void (state = next), getLog: () => lines.join("") };
+  return { app, calls, devices, audits, clock, setState: (next) => void (state = next), getLog: () => lines.join("") };
 }
 
 /** The headers the device's own page sends with a press; a read needs the cookie alone. */
@@ -255,6 +258,42 @@ describe("a press that is not one of a registered device's own page", () => {
       assert.deepEqual(harness.calls, []);
     });
   }
+});
+
+describe("ten presses a minute for each device", () => {
+  /** What each request of the phone's page answers, one after the other. */
+  async function getStatuses(harness: Harness, presses: readonly (readonly [string, object | undefined])[]): Promise<number[]> {
+    const statuses: number[] = [];
+    for (const [url, body] of presses) statuses.push((await press(harness, url, body)).statusCode);
+    return statuses;
+  }
+
+  test("on and off share them; a press past them reaches neither the audit nor the store, and the next minute takes presses again", async (t) => {
+    const harness = await buildHarness(t);
+    const five = Array.from({ length: 5 }, () => [[SUBSCRIBE, input], [UNSUBSCRIBE, undefined]] as const).flat();
+    assert.deepEqual(await getStatuses(harness, five), five.map(() => 200));
+    const [calls, audits] = [harness.calls.length, harness.audits.length];
+
+    const refused = [await press(harness, SUBSCRIBE, input), await press(harness, SUBSCRIBE, { makeKey: true }), await press(harness, UNSUBSCRIBE, undefined)];
+    for (const response of refused) assert.deepEqual([response.statusCode, response.json()], [429, { error: "too_many_requests" }]);
+    assert.deepEqual([harness.calls.length, harness.audits.length], [calls, audits]);
+
+    harness.clock.now = 60_000;
+    assert.deepEqual(await getStatuses(harness, five.slice(0, 2)), [200, 200]);
+  });
+
+  test("one device's flood stops neither its own read nor another device's presses", async (t) => {
+    const harness = await buildHarness(t);
+    await getStatuses(harness, Array.from({ length: 11 }, () => [UNSUBSCRIBE, undefined] as const));
+    const [own, other] = [await read(harness, getPageHeaders(PHONE)), await press(harness, SUBSCRIBE, input, getPageHeaders(TABLET))];
+    assert.deepEqual([own.statusCode, other.statusCode], [200, 200]);
+  });
+
+  test("a press whose body is refused counts too", async (t) => {
+    const harness = await buildHarness(t);
+    const wrong = Array.from({ length: 5 }, () => [[SUBSCRIBE, { all: true }], [UNSUBSCRIBE, { all: true }]] as const).flat();
+    assert.deepEqual(await getStatuses(harness, [...wrong, [SUBSCRIBE, input]]), [...wrong.map(() => 400), 429]);
+  });
 });
 
 describe("turning off", () => {

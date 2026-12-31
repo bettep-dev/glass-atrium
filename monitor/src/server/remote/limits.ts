@@ -84,9 +84,15 @@ export class WindowLimiter {
   }
 }
 
-/** A route hook answering 429 past the limiter's one window for every caller → a route's preHandler, or an onRequest hook. */
-export function buildWindowLimitHook(limiter: WindowLimiter): (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined> {
-  return async (_request, reply) => (limiter.hit("all") ? undefined : reply.code(429).send({ error: "too_many_requests" }));
+/**
+ * A route hook answering 429 past the limiter's window → a route's preHandler, or an onRequest hook.
+ * @param getKey - whose window a request counts in; one for every caller when none is given
+ */
+export function buildWindowLimitHook(
+  limiter: WindowLimiter,
+  getKey: (request: FastifyRequest) => string = () => "all",
+): (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined> {
+  return async (request, reply) => (limiter.hit(getKey(request)) ? undefined : reply.code(429).send({ error: "too_many_requests" }));
 }
 
 /**
