@@ -33,13 +33,23 @@ teardown() {
   eph_pg_stop "${EPH_DATADIR:-}"
 }
 
-# $1=hook_event_name $2=agent_id
+# $1=payload · HOME is a sandbox: the hook looks agent types up in the registry below it
+fire_payload() {
+  run bash -c 'printf "%s" "$1" | HOME="$2" GA_DATA_ROOT="$3" PGHOST="/nonexistent-socket-xyzzy" bash "$4" 2>&1' \
+    _ "${1}" "${BATS_TEST_TMPDIR}/home" "${GA_DATA}" "${HOOK_SH}"
+}
+
+# $1=hook_event_name $2=agent_id $3=agent_type (default: a plain spawn's) $4=session_id (default: none)
 fire() {
-  local payload
-  payload="$(jq -n --arg e "${1}" --arg a "${2}" --arg t "glass-atrium-dev-shell" \
-    '{hook_event_name:$e, agent_id:$a, agent_type:$t}')"
-  run bash -c 'printf "%s" "$1" | GA_DATA_ROOT="$2" PGHOST="/nonexistent-socket-xyzzy" bash "$3" 2>&1' \
-    _ "${payload}" "${GA_DATA}" "${HOOK_SH}"
+  fire_payload "$(jq -n --arg e "${1}" --arg a "${2}" --arg t "${3:-glass-atrium-dev-shell}" --arg s "${4:-}" \
+    '{hook_event_name:$e, agent_id:$a, agent_type:$t, session_id:$s}')"
+}
+
+# Two registered agent types in the sandbox registry.
+write_registry() {
+  mkdir -p "${BATS_TEST_TMPDIR}/home/.glass-atrium"
+  printf '%s\n' '{"agents": {"glass-atrium-dev-shell": {}, "glass-atrium-qa-debugger": {}}}' \
+    >"${BATS_TEST_TMPDIR}/home/.glass-atrium/agent-registry.json"
 }
 
 # $1=hook_event_name $2=agent_id — the hook's psycopg connections go through the sandbox recorder,
@@ -59,16 +69,53 @@ fire_on_sandbox() {
 }
 
 @test "the marker a Start writes holds what the event says of the agent, one line a value" {
-  local payload before wanted
+  local before wanted
   before="$(date +%s)"
-  payload="$(jq -n --arg a "${AID}" '{hook_event_name:"SubagentStart", agent_id:$a, agent_type:"mate\nstarted=1",
+  fire_payload "$(jq -n --arg a "${AID}" '{hook_event_name:"SubagentStart", agent_id:$a, agent_type:"mate\nstarted=1",
     session_id:"S1", cwd:"/work/my project", transcript_path:"/home/u/.claude-two/projects/p/S1.jsonl"}')"
-  run bash -c 'printf "%s" "$1" | GA_DATA_ROOT="$2" PGHOST="/nonexistent-socket-xyzzy" bash "$3" 2>&1' \
-    _ "${payload}" "${GA_DATA}" "${HOOK_SH}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  wanted=$'type=mate started=1\nsession=S1\nproject=/work/my project\ntranscript=/home/u/.claude-two/projects/p/S1.jsonl'
+  wanted=$'type=mate started=1\nname=mate started=1\nsession=S1\nproject=/work/my project\ntranscript=/home/u/.claude-two/projects/p/S1.jsonl'
   [[ "$(sed '$d' "${MARKER_DIR}/${AID}")" == "${wanted}" ]] || { cat "${MARKER_DIR}/${AID}"; return 1; }
   (($(sed -n '$s/^started=//p' "${MARKER_DIR}/${AID}") >= before)) || { cat "${MARKER_DIR}/${AID}"; return 1; }
+}
+
+# The start of a teammate as the host orders it: the Agent call's type is kept, the sidecar is not there yet.
+@test "a teammate's marker and lifecycle event hold the type its call asked for, and the marker its own name" {
+  local row label name asked wanted id
+  local rows=(
+    "an alias|seat-one|glass-atrium-dev-shell|glass-atrium-dev-shell"
+    "a name that is another registered type|glass-atrium-qa-debugger|glass-atrium-dev-shell|glass-atrium-dev-shell"
+    "a name that is a registered type, asked for as an unlisted one|glass-atrium-qa-debugger|not-installed|unknown"
+    "an alias of an unlisted type|seat-two|not-installed|seat-two"
+  )
+  write_registry
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name asked wanted <<<"${row}"
+    id="a${name}-0123456789abcdef"
+    jq -nc --arg n "${name}" --arg t "${asked}" --arg s "${label}" \
+      '{hook_event_name:"PreToolUse", tool_name:"Agent", tool_use_id:"toolu_01", session_id:$s, tool_input:{name:$n, subagent_type:$t}}' \
+      | HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${GA_DATA}/${label}" \
+        python3 -I -S "${BATS_TEST_DIRNAME}/../lib/spawn_type.py" --record-call || return 1
+    GA_DATA="${GA_DATA}/${label}" fire "SubagentStart" "${id}" "${name}" "${label}"
+    [[ "$(head -n 2 "${GA_DATA}/${label}/data/live-children/${id}")" == "type=${wanted}"$'\n'"name=${name}" ]] || {
+      echo "${label}: $(cat "${GA_DATA}/${label}/data/live-children/${id}")"
+      return 1
+    }
+    [[ "${output//\\/}" == *"\"agent_type\":\"${wanted}\""* ]] || {
+      echo "${label}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a teammate's stop is recorded under the type its sidecar holds" {
+  local id="aseat-one-0123456789abcdef" subagents="${BATS_TEST_TMPDIR}/home/.claude/projects/p/S1/subagents"
+  write_registry
+  mkdir -p "${subagents}"
+  printf '%s\n' '{"agentType":"seat-one","name":"seat-one","customAgentType":"glass-atrium-dev-shell"}' \
+    >"${subagents}/agent-${id}.meta.json"
+  CLAUDE_CONFIG_DIR="" fire "SubagentStop" "${id}" "seat-one" "S1"
+  [[ "${output//\\/}" == *'"agent_type":"glass-atrium-dev-shell"'* ]] || { echo "${output}"; return 1; }
 }
 
 @test "a marker written again with nothing said of the agent keeps what it holds and gets a new time" {
