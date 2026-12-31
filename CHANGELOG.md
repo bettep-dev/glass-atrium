@@ -192,6 +192,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   that change no stored row.
 - `scripts/ga-page-look.sh` saves a picture of a page of the monitor, for a look
   after an update.
+- The monitor's page is the owner's: the harness refuses an agent's browser tool
+  that would open it.
 
 ### Changed
 
