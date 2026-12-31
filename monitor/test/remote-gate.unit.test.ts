@@ -31,6 +31,7 @@ const CLASSES = new Map<string, RouteClass>([
   ["POST /api/remote/logout", "remote-device"],
   ["POST /api/remote/off", "remote-device"],
   ["GET /api/failing", "page"],
+  ["GET /*", "page"],
 ]);
 
 interface Harness {
@@ -214,6 +215,21 @@ describe("route classes", () => {
       assert.equal(response.statusCode, 403);
       assert.deepEqual(response.json(), { error: "route_not_available" });
       assert.deepEqual([harness.handled, harness.events.map((event) => event.actionKind)], [[], ["remote.route_denied"]]);
+    });
+  }
+});
+
+describe("an /api path no route claims", () => {
+  const rows = [
+    { name: "the plain path", url: "/api/unknown" },
+    { name: "an encoded prefix", url: "/%61pi/unknown" },
+    { name: "an encoded slash", url: "/api%2Funknown" },
+  ];
+  for (const row of rows) {
+    test(`${row.name} is refused as an unknown route, never served by the page wildcard`, async () => {
+      const harness = await buildHarness();
+      const response = await send(harness, { method: "GET", url: row.url, headers: asDevice(harness.issueDevice()) });
+      assert.deepEqual([response.statusCode, response.json(), harness.handled], [403, { error: "route_not_available" }, []]);
     });
   }
 });
@@ -406,6 +422,20 @@ describe("response headers", () => {
       assert.equal(response.headers["cache-control"], "no-store");
     }
   });
+
+  const cacheRows = [
+    { name: "an API read at an encoded address is never stored", method: "GET", url: "/%61pi/he%61lth?days=7", status: 200, cacheControl: "no-store" },
+    { name: "a refusal of an encoded API path is never stored", method: "GET", url: "/%61pi/unknown", status: 403, cacheControl: "no-store" },
+    { name: "a refusal where no route matched an encoded API path is never stored", method: "POST", url: "/%61pi/unknown", status: 403, cacheControl: "no-store" },
+    { name: "a page file is revalidated on each load", method: "GET", url: "/index.html", status: 200, cacheControl: "no-cache" },
+  ] as const;
+  for (const row of cacheRows) {
+    test(row.name, async () => {
+      const harness = await buildHarness();
+      const response = await send(harness, { method: row.method, url: row.url, headers: asPageMutation(harness.issueDevice()) });
+      assert.deepEqual([response.statusCode, response.headers["cache-control"]], [row.status, row.cacheControl]);
+    });
+  }
 
   test("a handler's own CSP is kept", async () => {
     const harness = await buildHarness();

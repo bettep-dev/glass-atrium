@@ -7,10 +7,12 @@
 //   - gate leg · origin fallback rows (absent / the page's own origin / loopback on another port /
 //     foreign / opaque / unparseable)
 //   - read gate · an Origin-only read (no fetch metadata) passes only from the page's own origin
+//   - read gate · judged by the route or path the router reached, so an encoded address is refused like the plain one
 //   - gate leg · header-absence pass-through (curl + agent paths)
 //   - read gate · API GET/HEAD from another site, or as an image/script/frame load, refused; page fetch, typed address, curl pass
 //   - form leg · a form content type (urlencoded, multipart, text/plain), empty or filled → 415 before any handler,
 //     on every method the gate judges and every POST route of the route table; JSON still passes
+//   - approval names · they and the declared routes admit only each other; there only the request's own name is its page origin
 //   - body-limit leg · over-limit JSON → 413
 //   - production assembly · guards ahead of the routes (queue owner route: text/plain → 415) and attached (cross-site → 403)
 //
@@ -274,6 +276,37 @@ describe("read gate on API GET and HEAD", () => {
     assert.strictEqual((await read({})).statusCode, 200);
   });
 
+  // each reaches READ_URL's handler → the page's own fetch of it answers 200
+  for (const url of ["/%61pi/test/read", "/a%70i/test/re%61d?days=7"]) {
+    test(`the read answers and refuses at ${url} as at its plain address`, async () => {
+      const crossSite = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
+      const statuses = {
+        page: (await read({ "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" }, "GET", url)).statusCode,
+        crossSite: (await read(crossSite, "GET", url)).statusCode,
+        crossSiteHead: (await read(crossSite, "HEAD", url)).statusCode,
+        foreignOrigin: (await read({ origin: EVIL_ORIGIN }, "GET", url)).statusCode,
+        image: (await read({ "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" }, "GET", url)).statusCode,
+      };
+      assert.deepEqual(statuses, { page: 200, crossSite: 403, crossSiteHead: 403, foreignOrigin: 403, image: 403 });
+    });
+  }
+
+  test("a cross-site read of an API path no route claims is refused, with or without the static wildcard; a page file is not", async () => {
+    const staticApp = Fastify({ logger: false });
+    registerRequestGuards(staticApp);
+    staticApp.get("/*", async () => ({ ok: true }));
+    const headers = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
+    try {
+      for (const url of ["/api/test/none", "/%61pi/test/none", "/api%2Ftest%2Fnone"]) {
+        const replies = await Promise.all([app, staticApp].map((target) => target.inject({ method: "GET", url, headers })));
+        assert.deepEqual(replies.map((reply) => [reply.statusCode, reply.json<{ error: string }>().error]), Array(2).fill([403, "cross_origin_read_blocked"]), url);
+      }
+      assert.strictEqual((await staticApp.inject({ method: "GET", url: "/index.html", headers })).statusCode, 200);
+    } finally {
+      await staticApp.close();
+    }
+  });
+
   test("the queue image route stays an <img> target for the page", async () => {
     const imageApp = Fastify({ logger: false });
     registerRequestGuards(imageApp);
@@ -285,10 +318,119 @@ describe("read gate on API GET and HEAD", () => {
       assert.strictEqual(ok.statusCode, 200);
       const cross = await imageApp.inject({ method: "GET", url: "/api/queue/owner/images/abc", headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" } });
       assert.strictEqual(cross.statusCode, 403);
+      for (const url of ["/%61pi/queue/owner/images/abc", "/api/queue/owner/im%61ges/abc"]) {
+        const respelled = await imageApp.inject({ method: "GET", url, headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" } });
+        assert.strictEqual(respelled.statusCode, 403, `only the plain address is an <img> target: ${url}`);
+      }
       const asset = await imageApp.inject({ method: "GET", url: "/static/x.png", headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" } });
       assert.strictEqual(asset.statusCode, 200, "a non-API path is outside the read gate");
     } finally {
       await imageApp.close();
+    }
+  });
+});
+
+describe("the approval names", () => {
+  const ONE_TIME_NAME = "0f8c2b6e1d4a49539a7be3c05d61f284.queue-answer.localhost";
+  const APPROVAL = { HOST: `${ONE_TIME_NAME}:${MONITOR_PORT}`, URL: "/approval-page", READ_URL: "/api/approval-read" };
+  const DECLARED_ROUTES = [`GET ${APPROVAL.URL}`, `POST ${APPROVAL.URL}`, `GET ${APPROVAL.READ_URL}`];
+  const REFUSAL = { status: 403, error: "host_not_allowed" };
+  let shippedApp: FastifyInstance;
+  let declaredApp: FastifyInstance;
+
+  async function buildGuardedApp(...approvalRoutes: [] | [ReadonlySet<string>]): Promise<FastifyInstance> {
+    const guarded = Fastify({ logger: false });
+    registerRequestGuards(guarded, getLoopbackPageOrigins(MONITOR_PORT), ...approvalRoutes);
+    for (const url of ["/", READ_URL, APPROVAL.URL, APPROVAL.READ_URL]) guarded.get(url, async () => ({ ok: true }));
+    for (const url of [MUTATION_URL, APPROVAL.URL]) guarded.post(url, async () => ({ ok: true }));
+    await guarded.ready();
+    return guarded;
+  }
+
+  async function send(target: FastifyInstance, route: string, headers: Record<string, string>): Promise<{ status: number; error?: string }> {
+    const [method, url] = route.split(" ") as ["GET" | "POST", string];
+    const response = await target.inject({ method, url, headers, ...(method === "POST" ? { payload: {} } : {}) });
+    const { error } = response.json<{ error?: string }>();
+    return { status: response.statusCode, ...(error === undefined ? {} : { error }) };
+  }
+
+  before(async () => {
+    shippedApp = await buildGuardedApp();
+    declaredApp = await buildGuardedApp(new Set([APPROVAL.URL, APPROVAL.READ_URL]));
+  });
+
+  after(async () => {
+    await Promise.all([shippedApp.close(), declaredApp.close()]);
+  });
+
+  const everyRoute = ["GET /", `GET ${READ_URL}`, `POST ${MUTATION_URL}`, "GET /no-such-page", ...DECLARED_ROUTES];
+  const spellings = [
+    { name: "a one-time name", host: APPROVAL.HOST },
+    { name: "the fixed part alone", host: `queue-answer.localhost:${MONITOR_PORT}` },
+    { name: "a name two levels below the fixed part", host: `a.${APPROVAL.HOST}` },
+    { name: "a one-time name in capitals", host: APPROVAL.HOST.toUpperCase() },
+    { name: "a one-time name with the root dot", host: `${ONE_TIME_NAME}.:${MONITOR_PORT}` },
+    { name: "a one-time name without a port", host: ONE_TIME_NAME },
+  ];
+  for (const { name, host } of spellings) {
+    test(`${name} reaches no page and no route while none is declared`, async () => {
+      for (const route of everyRoute) {
+        assert.deepEqual(await send(shippedApp, route, { host, "sec-fetch-site": "same-origin" }), REFUSAL, route);
+      }
+    });
+  }
+
+  test("a declared route admits a one-time name, and that name reaches nothing else", async () => {
+    const headers = { host: APPROVAL.HOST, "sec-fetch-site": "same-origin" };
+    for (const route of everyRoute) {
+      const expected = DECLARED_ROUTES.includes(route) ? { status: 200 } : REFUSAL;
+      assert.deepEqual(await send(declaredApp, route, headers), expected, route);
+    }
+  });
+
+  const otherHosts = [
+    { name: "127.0.0.1", host: `127.0.0.1:${MONITOR_PORT}` },
+    { name: "localhost", host: `localhost:${MONITOR_PORT}` },
+    { name: "[::1]", host: `[::1]:${MONITOR_PORT}` },
+    { name: "the fixed part alone", host: `queue-answer.localhost:${MONITOR_PORT}` },
+    { name: "a name two levels below the fixed part", host: `a.${APPROVAL.HOST}` },
+    { name: "a one-time name on another port", host: `${ONE_TIME_NAME}:3000` },
+    { name: "a one-time name without a port", host: ONE_TIME_NAME },
+  ];
+  for (const { name, host } of otherHosts) {
+    test(`no declared route is served at ${name}`, async () => {
+      for (const route of DECLARED_ROUTES) {
+        assert.deepEqual(await send(declaredApp, route, { host, "sec-fetch-site": "same-origin" }), REFUSAL, route);
+      }
+    });
+  }
+
+  const originGates = [
+    { name: "post", route: `POST ${APPROVAL.URL}`, error: "cross_origin_blocked" },
+    { name: "API read", route: `GET ${APPROVAL.READ_URL}`, error: "cross_origin_read_blocked" },
+  ];
+  for (const { name, route, error } of originGates) {
+    test(`an Origin-only ${name} at a one-time name passes only from that same name`, async () => {
+      const origins = [
+        { name: "its own name", origin: `http://${APPROVAL.HOST}`, expected: { status: 200 } },
+        { name: "another one-time name", origin: `http://b${APPROVAL.HOST}`, expected: { status: 403, error } },
+        { name: "the monitor page", origin: LOOPBACK_ORIGIN, expected: { status: 403, error } },
+        { name: "its own name on another port", origin: `http://${ONE_TIME_NAME}:3000`, expected: { status: 403, error } },
+      ];
+      for (const { name: source, origin, expected } of origins) {
+        assert.deepEqual(await send(declaredApp, route, { host: APPROVAL.HOST, origin }), expected, source);
+      }
+    });
+  }
+
+  test("a one-time name is no origin of the monitor page", async () => {
+    const headers = { host: `127.0.0.1:${MONITOR_PORT}`, origin: `http://${APPROVAL.HOST}` };
+    assert.deepEqual(await send(declaredApp, `POST ${MUTATION_URL}`, headers), { status: 403, error: "cross_origin_blocked" });
+  });
+
+  test("the ordinary names, and names that only resemble the fixed part, are not judged as approval names", async () => {
+    for (const name of ["127.0.0.1", "localhost", "[::1]", "x.localhost", "myqueue-answer.localhost", "queue-answer.localhost.example"]) {
+      assert.deepEqual(await send(shippedApp, "GET /", { host: `${name}:${MONITOR_PORT}` }), { status: 200 }, name);
     }
   });
 });

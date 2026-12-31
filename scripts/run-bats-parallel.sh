@@ -5,13 +5,17 @@
 # in its OWN `bats --jobs <N> --no-parallelize-within-files` call: files of a root run
 # concurrently while tests WITHIN a file stay sequential, preserving setup_file-once and
 # ordered-side-effect semantics. One call per root because bats runs ONE setup_suite.bash
-# per call (rationale at run_bats_roots). The job count derives from the host core count at
+# per call (rationale at run_bats_roots). The job count is GA_HEAVY_JOBS, which
+# scripts/ga-wait.sh hands to a command in a heavy slot; without it, the host core count at
 # runtime (macOS sysctl first, GNU nproc fallback for Linux).
 # Stages 2 and 3 run the TWO unittest roots — hooks/test and autoagent/test — each in
 # its OWN sandbox HOME with the data-root env scrubbed alongside it (see the stages
 # themselves); stage 4 runs the scripts/test pytest suites under the SAME data-root
 # scrub but WITHOUT a sandbox HOME (measured reason at the stage), and only when pytest
 # is importable. Every python stage runs on a dead PGHOST (reason at PG_ROUTING_SCRUB).
+#
+# The stages run in one of the machine's heavy slots: the script starts itself again behind
+# scripts/ga-wait.sh and passes that run's rc on (run_in_heavy_slot).
 #
 # TWO unittest roots because `unittest discover` takes a single -s — the same reason CI's
 # test-python job runs one matrix leg per root. They are separate STAGES rather than
@@ -34,7 +38,7 @@
 # daemon reaches the suite ONLY through this script and consumes only its exit code
 # (autoagent/daemon-apply.sh green-suite gate), so a python-stage failure becomes a
 # gate failure with no extra wiring. The ONE rc that is not a stage verdict is
-# TOOLCHAIN_PRECONDITION_RC, raised before stage 1 (rationale at the constant).
+# TOOLCHAIN_PRECONDITION_RC, which stands for no verdict (rationale at the constant).
 #
 # Every stage prints a banner carrying its DURATION, because that gate re-runs the
 # WHOLE runner once on a first failure (daemon-apply.sh green_gate_flaky_retry): the
@@ -67,13 +71,20 @@ readonly HOOKS_TEST_ROOT=hooks/test
 readonly AUTOAGENT_TEST_ROOT=autoagent/test
 readonly SCRIPTS_TEST_ROOT=scripts/test
 
-# The exit code RESERVED for a toolchain precondition failure — a tool present but
-# UNUSABLE, which is neither an absent binary nor a red suite. Chosen outside every
-# rc a stage can fold into WORST_RC (pytest returns 1-5, bats and unittest 1) and
-# below the shell's 126+ band, so no suite can produce it. autoagent/daemon-apply.sh
+# The exit code RESERVED for a run that gives no verdict: a toolchain precondition
+# failure — a tool present but UNUSABLE, which is neither an absent binary nor a red
+# suite — no heavy slot for the stages, or a run in the slot whose final rc is unsure
+# (run_in_heavy_slot). Chosen outside every rc a stage can fold into WORST_RC (pytest
+# returns 1-5, bats and unittest 1) and below the shell's 126+ band, so no suite can
+# produce it. autoagent/daemon-apply.sh
 # mirrors the value to pick its abort clause, and scripts/test/run-bats-parallel.bats
 # pins it, so a probe later moved into a folding position cannot promote it silently.
 readonly TOOLCHAIN_PRECONDITION_RC=17
+# TUNE: the longest wait for a heavy slot. A whole run outlasts a session's foreground call anyway, so the bound is
+# set for the unattended one: long enough for a few whole runs ahead in the line, short beside the day between cycles.
+readonly HEAVY_WAIT_SECS=3600
+# Internal first argument of the run in the slot; the second is the folder it leaves as its sign (run_in_heavy_slot).
+readonly IN_SLOT_OPTION=--in-heavy-slot
 
 # The env autoagent/daemon-cycle.sh EXPORTS before daemon-apply.sh shells this runner,
 # scrubbed from every stage so the gate verifies each suite against its own fixture rather
@@ -117,6 +128,8 @@ SANDBOX_ROOT=""
 GIT_PROBE_DIR=""
 # Stage 1's cwd, declared here for the same EXIT-trap coverage.
 BATS_CWD_DIR=""
+# Where the run in the heavy slot leaves its sign, declared here for the same EXIT-trap coverage.
+SLOT_SIGN_DIR=""
 # The highest exit code any stage has returned so far, folded by run_stage itself. The
 # fold lives THERE rather than at each call site: a `run_stage … || rc=$?` site would
 # disable set -e for the whole call (SC2310), and the rc is data to be folded, not a
@@ -127,7 +140,7 @@ WORST_RC=0
 # shellcheck disable=SC2329
 cleanup() {
   local dir
-  for dir in "${SANDBOX_ROOT}" "${GIT_PROBE_DIR}" "${BATS_CWD_DIR}"; do
+  for dir in "${SANDBOX_ROOT}" "${GIT_PROBE_DIR}" "${BATS_CWD_DIR}" "${SLOT_SIGN_DIR}"; do
     # A dir the run never created is still empty, which the guard skips silently.
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${dir}"; then
@@ -205,6 +218,39 @@ probe_test_python() {
   exit "${TOOLCHAIN_PRECONDITION_RC}"
 }
 
+# exit_without_verdict — say why the run gives no verdict and exit with the rc reserved for that.
+# $1 = the reason
+exit_without_verdict() {
+  (printf 'run-bats-parallel: %s\n' "${1}") >&2 || true
+  exit "${TOOLCHAIN_PRECONDITION_RC}"
+}
+
+# run_in_heavy_slot — run this script again in a heavy slot of the machine and exit with that run's rc, or with
+# TOOLCHAIN_PRECONDITION_RC when it gave no verdict. Returns only on an install without the helper: the stages then run
+# without a slot. The helper knows a caller that stands in a slot already and starts the command at once.
+# Its own statuses for "nothing started" can equal a stage's, so the sign of the inner run tells the two apart. The
+# final rc in that sign has to match the one passed on: a red run whose rc got lost on the way must not read as green.
+run_in_heavy_slot() {
+  local wait_script="${SCRIPT_DIR}/ga-wait.sh" rc=0 left_rc="" sign
+  if [[ ! -x "${wait_script}" ]]; then
+    printf 'run-bats-parallel: WARN — %s is not there or not executable; starting without a heavy slot\n' \
+      "${wait_script}" >&2
+    return 0
+  fi
+  SLOT_SIGN_DIR="$(mktemp -d -t run-bats-parallel-slot.XXXXXX)"
+  sign="${SLOT_SIGN_DIR}/began"
+  "${wait_script}" run --max-wait "${HEAVY_WAIT_SECS}" heavy -- \
+    "${BASH}" "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" "${IN_SLOT_OPTION}" "${sign}" || rc=$?
+  if [[ ! -e "${sign}" ]]; then
+    exit_without_verdict "no heavy slot (ga-wait.sh exit ${rc}, rc ${TOOLCHAIN_PRECONDITION_RC}) — the suite never ran; this is NOT a red suite"
+  fi
+  left_rc="$(cat -- "${sign}/rc" 2>/dev/null || true)" # GA-ABSORB[handled@the comparison below]: no file reads as no rc
+  if [[ "${left_rc}" != "${rc}" ]]; then
+    exit_without_verdict "the run in the heavy slot left rc ${left_rc:-none}, ga-wait.sh passed on ${rc} (rc ${TOOLCHAIN_PRECONDITION_RC}) — the two do not match, so there is no verdict"
+  fi
+  exit "${rc}"
+}
+
 # raise_open_file_limit — lift the soft open-file limit to the hard limit, capped at
 # kern.maxfilesperproc where sysctl reports it, so stage 1's --jobs fan-out does not run
 # out of descriptors. A soft limit already at or above that target is kept, never lowered.
@@ -231,6 +277,13 @@ raise_open_file_limit() {
 }
 
 main() {
+  local sign=""
+  if [[ "${1:-}" == "${IN_SLOT_OPTION}" ]]; then
+    sign="${2:?}"
+    # mkdir, not a redirect: a path given by hand is never emptied
+    mkdir -- "${sign}"
+  fi
+
   # Exported at main entry so EVERY child — bats, unittest, pytest and anything they
   # spawn — inherits it. Without it a child that imports a module drops __pycache__
   # into a corpus directory, which the live recovery-repo snapshot screen refuses as
@@ -259,11 +312,17 @@ main() {
   # in the same block so a toolchain verdict is reached before any stage costs time.
   probe_git_usable
   probe_test_python
+  # Behind the probes, so an unusable toolchain is refused without a wait.
+  if [[ -z "${sign}" ]]; then run_in_heavy_slot; fi
   raise_open_file_limit
 
+  local job_count="${GA_HEAVY_JOBS:-}"
+  if [[ -n "${job_count}" && ! "${job_count}" =~ ^[1-9][0-9]{0,4}$ ]]; then
+    printf 'run-bats-parallel: WARN — GA_HEAVY_JOBS is not a job count; using the host core count\n' >&2
+    job_count=""
+  fi
   # macOS ships no nproc (GNU coreutils only); sysctl hw.ncpu is the BSD core source.
-  local job_count=""
-  if command -v sysctl >/dev/null 2>&1; then
+  if [[ -z "${job_count}" ]] && command -v sysctl >/dev/null 2>&1; then
     job_count="$(sysctl -n hw.ncpu 2>/dev/null || true)"
   fi
   if [[ -z "${job_count}" ]] && command -v nproc >/dev/null 2>&1; then
@@ -358,6 +417,8 @@ main() {
 
   printf 'run-bats-parallel: stages complete rc=%s (total %ss)\n' \
     "${WORST_RC}" "$((SECONDS - total_t0))" >&2
+  # left at the end alone, so a run cut short leaves no rc
+  if [[ -n "${sign}" ]]; then printf '%s\n' "${WORST_RC}" >"${sign}/rc"; fi
   exit "${WORST_RC}"
 }
 

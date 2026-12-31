@@ -15,6 +15,7 @@ CORE="${GA}/lib/ga-env.sh"
 # convenience — the set membership must name, so a vanished binding fails by name.
 SECURITY_CRITICAL_HOOKS=(
   block-dangerous-commands.sh
+  block-monitor-browser.sh
   block-owner-impersonation.sh
   detect-secret-file-write.sh
   validate-pre-write-raw.sh
@@ -42,7 +43,7 @@ array_rows() {
 
 # Run one engine function inside the initialized engine; stdout = its output.
 drive_engine() {
-  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
+  env HOME="${BATS_TEST_TMPDIR}/home" GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
     set -Eeuo pipefail
     source "$1/lib/ga-core.sh"
     ga_init_env "$1"
@@ -71,6 +72,34 @@ drive_engine() {
   fi
 }
 
+@test "each gate on the machine's load is bound once, to the calls it judges" {
+  local rows
+  rows="$(array_rows | grep -F -e enforce-heavy-command.sh -e enforce-machine-load.sh)" || true
+  [[ "${rows}" == $'PreToolUse\tenforce-heavy-command.sh\tBash\nPreToolUse\tenforce-machine-load.sh\tAgent|Workflow' ]] || {
+    echo "binding rows: ${rows:-none}"
+    return 1
+  }
+}
+
+@test "wiring binds the monitor page gate once, to every tool of a tool server, so that a failed run of it blocks, and unwiring takes it out" {
+  local settings="${BATS_TEST_TMPDIR}/settings.json" bound
+  mkdir -p "${BATS_TEST_TMPDIR}/home"
+  printf '{}\n' >"${settings}"
+  run drive_engine wire_hooks
+  bound="$(jq -cS '[.hooks | to_entries[] | .key as $event | .value[]
+    | select(any(.hooks[]; .command | endswith("/block-monitor-browser.sh")))
+    | {$event, matcher, hooks: (.hooks | map(del(.command)))}]' "${settings}")"
+  [[ "${status}" -eq 0 && "${bound}" == '[{"event":"PreToolUse","hooks":[{"onFailure":"block","type":"command"}],"matcher":"mcp__.*"}]' ]] || {
+    echo "wired as ${bound}: ${output}"
+    return 1
+  }
+  run drive_engine unwire_hooks
+  [[ "${status}" -eq 0 && "$(cat -- "${settings}")" != *block-monitor-browser* ]] || {
+    echo "after unwiring: ${output}"
+    return 1
+  }
+}
+
 @test "every binding-options row is a JSON object of managed keys for an expected (event, hook) pair" {
   local rows expected event hook options bad=""
   rows="$(drive_engine get_expected_binding_option_rows)" || {
@@ -80,7 +109,7 @@ drive_engine() {
   expected="$(drive_engine _get_expected_binding_keys)"
   while IFS=$'\t' read -r event hook options; do
     [[ -n "${event}" ]] || continue
-    jq -e 'type == "object" and length > 0 and ((keys - ["asyncRewake", "timeout"]) | length) == 0' \
+    jq -e 'type == "object" and length > 0 and ((keys - ["asyncRewake", "onFailure", "timeout"]) | length) == 0' \
       <<<"${options}" >/dev/null 2>&1 || bad="${bad} ${event}/${hook}:unmanaged-or-not-an-object"
     [[ $'\n'"${expected}" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]] || bad="${bad} ${event}/${hook}:no-binding-row"
   done <<<"${rows}"
@@ -91,18 +120,24 @@ drive_engine() {
 }
 
 @test "the queue listener is bound asyncRewake on SessionStart and Stop, with a timeout its own lifetime ends inside" {
-  local rows lifetime poll_s max_s event options bad=""
+  local rows lifetime poll_s hold_s max_s event options bad=""
   rows="$(drive_engine get_expected_binding_option_rows)"
-  # the CLI's own constants: the host SIGTERMs the hook at the timeout, so the last poll must end before it
+  # the CLI's own constants: the host SIGTERMs the hook at the timeout, so the last poll, its hold included, must end before it
   lifetime="$(sed -n 's/^readonly LISTEN_LIFETIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
   poll_s="$(sed -n 's/^readonly WAIT_POLL_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
-  max_s="$(sed -n 's/^readonly CLI_MAX_TIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
+  hold_s="$(sed -n 's/^readonly WAIT_HOLD_S=\([0-9]*\)$/\1/p' "${GA}/scripts/atrium-queue.sh")"
+  max_s="$(sed -n 's/^readonly QUEUE_OPS_MAX_TIME_S=\([0-9]*\)$/\1/p' "${GA}/scripts/lib/queue-ops.sh")"
+  # a constant under another name reads as empty, and an empty one would count as no time at all
+  [[ -n "${lifetime}" && -n "${poll_s}" && -n "${hold_s}" && -n "${max_s}" ]] || {
+    echo "a constant was not found: lifetime=${lifetime} poll=${poll_s} hold=${hold_s} limit=${max_s}"
+    return 1
+  }
   for event in SessionStart Stop; do
     options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-listener.sh" { print $3 }' <<<"${rows}")"
-    jq -e --argjson floor "$((lifetime + poll_s + max_s))" '.asyncRewake == true and .timeout > $floor' \
+    jq -e --argjson floor "$((lifetime + poll_s + hold_s + max_s))" '.asyncRewake == true and .timeout > $floor' \
       <<<"${options}" >/dev/null 2>&1 || bad="${bad} ${event}:${options:-unbound}"
   done
-  [[ -n "${lifetime}" && -z "${bad}" ]] || {
+  [[ -z "${bad}" ]] || {
     echo "lifetime=${lifetime} listener binding options:${bad}"
     return 1
   }

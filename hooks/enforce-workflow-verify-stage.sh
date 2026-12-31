@@ -248,11 +248,17 @@
 #   Judging or planning → agent-registry.json phase `review` or `planning`, read at run time (no second
 #     roster). Type → the first argument when it is a quoted glass-atrium-* name, else a quoted
 #     agentType value in the call. Pin → the `model:` key of the live agents/<type>.md frontmatter.
-#   Silent → no `model` key in the call, a value that is an object or array (a schema property, not the
-#     option), an option equal to the pin (case-insensitive), a non-judging type, or the registry or
-#     python3 unreadable. A non-literal value never equals a pin, so it fires.
-#   Not modelled (text scan, no JS parse) → an options object built elsewhere and passed by name, and a
-#     type chosen at run time; the manual Agent tool call's `model` input, which the rule does not bind.
+#   Silent → no `model` key in the call, one inside the value of another option key (a schema field, a
+#     data key), a value that is an object or array, an option equal to the pin (case-insensitive), a
+#     non-judging type, or the registry or python3 unreadable. A non-literal value never equals a pin,
+#     so it fires. Option keys are told from nested ones only in an object that is a whole argument of
+#     the call: every `model` key counts in an object that is spread in, merged or picked from by an
+#     index, in a call with a slash in its code (a division, a regular expression), and in one whose
+#     options have a `__proto__` key.
+#   Not modelled (text scan, no JS parse) → an options object built elsewhere and passed by name, one
+#     assigned inside a named option and spread in by that name, a lone brace in a template literal
+#     nested in another when a later one holds its match, and a type chosen at run time; the manual
+#     Agent tool call's `model` input, which the rule does not bind.
 #   Honest limit: a pin written as a full id never equals an option written as a family alias, so that
 #     pair fires; dropping the option is the remedy either way.
 #
@@ -908,6 +914,43 @@ def call_end(keys, start):
                 return k
     return len(keys)
 
+ITEM_KEY_RE = re.compile(r"\s*(?:[\w$]+|'[^']*'|\"[^\"]*\"|\[[^\]]*\])\s*:")
+# The object under __proto__ hands its keys down to the options; an escape can spell that name too.
+PROTO_KEY_RE = re.compile(r"__proto__|\\")
+CLOSER = {"(": ")", "[": "]", "{": "}"}
+
+def get_own_keys(code, keys):
+    # The call text with the nested part of every named option blanked: a key in there belongs to that
+    # option. Read so only in an object that is a whole argument of the call, as written there. Any
+    # other object can be a table the options are picked from, where a named entry becomes the options.
+    # Nesting unknown, or an option inherited → the text comes back whole: a slash may open a regular
+    # expression with a lone brace in it, and brackets that do not pair up are no readable call.
+    if "/" in keys:
+        return keys
+    # is_options: the open object is such an argument; is_named: the item being read there has a key.
+    own, stack, is_options, is_named, last = list(keys), [], False, False, ""
+    for k, c in enumerate(keys):
+        if c.isspace():
+            continue
+        if len(stack) == 1:
+            if is_options and c != ",":
+                return keys
+            is_options = c == "{" and last in "(,"
+        elif is_options and is_named and len(stack) > 2:
+            own[k] = " "
+        if c in CLOSER:
+            stack.append(c)
+        elif c in CLOSER.values():
+            if CLOSER[stack.pop()] != c:
+                return keys
+        if is_options and len(stack) == 2 and c in "{,":
+            key = ITEM_KEY_RE.match(keys, k + 1)
+            if key and PROTO_KEY_RE.search(code, key.start(), key.end()):
+                return keys
+            is_named = bool(key)
+        last = c
+    return "".join(own) if len(stack) == 1 else keys
+
 def pin_of(agents_dir, agent):
     try:
         with open(os.path.join(agents_dir, agent + ".md"), encoding="utf-8") as fh:
@@ -945,7 +988,7 @@ try:
         agent = first.group(2) if first else (typed.group(2) if typed else "")
         if agent not in judging:
             continue
-        for m in re.finditer(r"(?<![\w$.])model\s*:", span_keys):
+        for m in re.finditer(r"(?<![\w$.])model\s*:", get_own_keys(span_code, span_keys)):
             rest = span_code[m.end():].lstrip()
             if not rest or rest[0] in "{[":
                 continue
@@ -1317,8 +1360,8 @@ def arm_time_limit(raw):
 
 # --- plan-ref / attestation literals (entry + size + docroute) ---
 # The plan-reference shapes, as enforce-verification-gate.sh → references_plan greps them
-# (hooks/test/plan-reference-parity.bats holds the two to one table): the id shapes of PLAN_ID_RE, and
-#   [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
+# (hooks/test/plan-reference-parity.bats holds them to one table): the id shapes of PLAN_ID_RE, and
+#   (^|[^A-Za-z0-9_])plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
 # grep decides these two in one pass. A backtracking matcher retries them from every position of a
 # long run of path characters, so its time grows with the square of the run: has_plan_ref reads them
 # run by run instead.
@@ -1330,6 +1373,7 @@ PLAN_ID_RE = re.compile(
 PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 DOCUMENTS_LEAD = "documents/"
 HTML_TAIL = ".html"
+PLAN_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])plan")
 
 
 def has_html_plan_ref(run):
@@ -1345,7 +1389,7 @@ def has_html_plan_ref(run):
     tail = run.find(HTML_TAIL)
     while tail >= 0:
         start = max(run.rfind(".", floor, tail), run.rfind("/", floor, tail)) + 1
-        if "plan" in run[start:tail]:
+        if PLAN_WORD_RE.search(run[start:tail]):
             return True
         floor = tail
         tail = run.find(HTML_TAIL, tail + 1)
@@ -2832,7 +2876,7 @@ try:
         # (e) the referenced plan id must be cited by a plan-ref token in the BODY; a digit after it
         # makes it another id.
         ref = decl["upstream_ref_text"] or ""
-        idm = re.search(r"clauded-docs/([0-9]+)", ref)
+        idm = re.search(r"clauded-docs/([0-9]+)", ref, re.IGNORECASE)
         if idm:
             upstream_ok = bool(re.search("clauded-docs/" + idm.group(1) + r"(?![0-9])", body_only_src))
         else:

@@ -13,6 +13,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,7 +36,14 @@ class ShapeError(RosterMergeError):
 
 
 class VocabularyError(RosterMergeError):
-    """A resolved member lies outside the closed vocabulary."""
+    """A resolved member lies outside the closed vocabulary.
+
+    ``notices`` holds what the declined merge had to say: no candidate carries it.
+    """
+
+    def __init__(self, message: str, notices: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.notices = notices
 
 
 # -- shape selection ---------------------------------------------------------
@@ -59,13 +67,14 @@ def get_shape(roster_path: str) -> str:
 # -- base@install content store (the roster namespace) -----------------------
 
 
-# Sibling directory of the flat agent store, mirroring the write side in
-# update.sh::update_roster_base_store_dir; the flat basename read side in
-# editable_merge stays untouched.
 def roster_base_store_dir(state_dir: str | None = None) -> Path:
-    """Echo the roster base-content store dir (mirrors ``spine_baseline_dir``)."""
-    root = state_dir or str(Path.home() / ".claude" / "data" / "update")
-    return Path(root) / "base-roster"
+    """Echo the roster base-content store dir, the agent base store's sibling."""
+    if not state_dir:
+        # deferred: loads the daemon, which a caller naming its state dir never needs
+        import editable_merge
+
+        state_dir = editable_merge.state_root()
+    return Path(state_dir) / "base-roster"
 
 
 def load_roster_base_text(roster_path: str, state_dir: str | None = None) -> str | None:
@@ -139,7 +148,7 @@ def _get_markdown_slots(text: str) -> dict[str, dict[str, object]]:
 
 
 def _get_anchor_slots(
-    text: str, shape: str, anchor: str, *, seeding: bool = False
+    text: str, shape: str, anchor: str
 ) -> dict[str, dict[str, object]]:
     """Read one anchor's slots, naming the anchor and its remedy on a refusal.
 
@@ -156,11 +165,8 @@ def _get_anchor_slots(
     try:
         return get_slot_members(text, shape)
     except ShapeError as exc:
-        # A seeding run's base IS the release, so pointing at the store would send
-        # the operator to an entry that does not exist yet.
-        source = "release" if anchor == "base" and seeding else anchor
         raise ShapeError(
-            f"the {source} anchor does not parse: {exc} — {remedies[source]}"
+            f"the {anchor} anchor does not parse: {exc} — {remedies[anchor]}"
         ) from exc
 
 
@@ -306,6 +312,81 @@ def _get_member_key(value: object) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+# -- the stand-in base of a first merge ---------------------------------------
+
+
+def _get_shared_members(
+    live: dict[str, object], release: dict[str, object]
+) -> dict[str, object]:
+    """Reduce the live members to those the release carries too, at live payloads.
+
+    With no base entry nothing tells a user's addition from a vendor row the
+    release removed. Left in the base, a live-only name would be dropped as the
+    second; left out, it is kept as the first.
+    """
+    return {
+        name: _get_shared_value(live_value, release[name])
+        for name, live_value in live.items()
+        if name in release
+    }
+
+
+def _get_shared_value(live_value: object, release_value: object) -> object:
+    if isinstance(live_value, dict) and isinstance(release_value, dict):
+        return _get_shared_members(live_value, release_value)
+    if isinstance(live_value, list) and isinstance(release_value, list):
+        release_keys = {_get_member_key(value) for value in release_value}
+        return [value for value in live_value if _get_member_key(value) in release_keys]
+    return live_value
+
+
+def _get_bootstrap_notice(
+    roster_path: str,
+    live_slots: dict[str, dict[str, object]],
+    release_slots: dict[str, dict[str, object]],
+) -> str:
+    """Say what a first merge does and name each difference inside the slots.
+
+    A slot the release retired is left out: the merge keeps none of its names.
+    """
+    differences = [
+        difference
+        for slot, members in release_slots.items()
+        for difference in _find_differences(live_slots.get(slot, {}), members, slot)
+    ]
+    changed = ", ".join(path for path, is_live_only in differences if not is_live_only)
+    live_only = ", ".join(path for path, is_live_only in differences if is_live_only)
+    notice = (
+        f"ROSTER BOOTSTRAP: {roster_path} had no base entry — the installed file "
+        "stands in as the base: a value that differs takes the release's, and a "
+        "name only the installed file carries is kept, even one the release removed."
+        + (f" Values that differ: {changed}." if changed else "")
+        + (f" Names only the installed file carries: {live_only}." if live_only else "")
+        + " If this run declines the file, a later run merges it that way without "
+        "another notice"
+    )
+    # the names are the installed file's own text → no line break may reach the log
+    return "".join(char if char.isprintable() else "?" for char in notice)
+
+
+def _find_differences(
+    live: object, release: object, path: str
+) -> Iterator[tuple[str, bool]]:
+    """Yield each difference's dotted path and whether only the live side holds it."""
+    if isinstance(live, list) and isinstance(release, list):
+        live = {_get_member_key(value): value for value in live}
+        release = {_get_member_key(value): value for value in release}
+    if not (isinstance(live, dict) and isinstance(release, dict)):
+        if live != release:
+            yield path, False
+        return
+    for name, live_value in live.items():
+        if name in release:
+            yield from _find_differences(live_value, release[name], f"{path}.{name}")
+        else:
+            yield f"{path}.{name}", True
+
+
 # -- closed-vocabulary validation ---------------------------------------------
 
 
@@ -313,6 +394,7 @@ def _assert_vocabulary(
     resolved: dict[str, dict[str, object]],
     release: dict[str, dict[str, object]],
     agent_names: object,
+    notices: tuple[str, ...],
 ) -> None:
     """Refuse a resolved member outside the release roster ∪ the on-disk bodies.
 
@@ -328,7 +410,8 @@ def _assert_vocabulary(
             if name not in allowed:
                 raise VocabularyError(
                     f"{slot}: resolved member {name!r} is outside the release "
-                    "roster united with the on-disk agent bodies"
+                    "roster united with the on-disk agent bodies",
+                    notices,
                 )
 
 
@@ -356,41 +439,36 @@ def build_roster_candidate(
     """Merge one roster file from its three anchors, seeding a missing base.
 
     ``roster_path`` is the manifest-relative path, which selects both the shape
-    and the base entry's key. ``base_text`` overrides the store lookup.
+    and the base entry's key. ``base_text`` overrides the store lookup. A path
+    with no entry takes what the installed file shares with the release as its base
+    and writes that as the entry, so a run declined after this point leaves the next
+    one a real base.
     """
     shape = get_shape(roster_path)
     notices: list[str] = []
-    bootstrapped = False
     if base_text is None:
         base_text = load_roster_base_text(roster_path, state_dir)
-    seeding = base_text is None
-    if seeding:
-        base_text = release_text
-    # PARSE all three anchors before persisting anything. A seed written ahead of
-    # the parse survives the refusal it caused: the store then holds text no anchor
-    # reading accepts, and every later run — healthy release and healthy live
-    # included — refuses on the base it wrote itself.
-    base_slots = _get_anchor_slots(base_text, shape, "base", seeding=seeding)
+    bootstrapped = base_text is None
     live_slots = _get_anchor_slots(local_text, shape, "live")
     release_slots = _get_anchor_slots(release_text, shape, "release")
-    if seeding:
-        # Seed the base from the release on first sight rather than declining
-        # forever or unioning silently. The cost is named where it is paid: the
-        # seeded base equals the release, so a release-side removal cannot be
-        # honoured on this run, and the entry left behind honours one on the next.
-        set_roster_base_text(roster_path, release_text, state_dir)
-        bootstrapped = True
-        notices.append(
-            f"ROSTER BOOTSTRAP: {roster_path} had no base entry — base seeded from "
-            "the release; a release-side removal is not honoured on this run"
+    if base_text is not None:
+        base_slots = _get_anchor_slots(base_text, shape, "base")
+    else:
+        base_slots = {
+            slot: _get_shared_members(members, release_slots.get(slot, {}))
+            for slot, members in live_slots.items()
+        }
+        set_roster_base_text(
+            roster_path, set_slot_members(local_text, base_slots, shape), state_dir
         )
+        notices.append(_get_bootstrap_notice(roster_path, live_slots, release_slots))
     resolved = {
         slot: _resolve_members(
             base_slots.get(slot, {}), live_slots.get(slot, {}), members
         )
         for slot, members in release_slots.items()
     }
-    _assert_vocabulary(resolved, release_slots, agent_names)
+    _assert_vocabulary(resolved, release_slots, agent_names, tuple(notices))
     return RosterCandidate(
         path=roster_path,
         text=set_slot_members(release_text, resolved, shape),
@@ -428,6 +506,11 @@ def _get_agent_names(agents_dir: str | None) -> list[str]:
     return sorted(path.stem for path in Path(agents_dir).glob("*.md"))
 
 
+def _print_notices(notices: tuple[str, ...]) -> None:
+    for notice in notices:
+        print(notice, file=sys.stderr)
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     try:
         candidate = build_roster_candidate(
@@ -441,13 +524,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             state_dir=args.state_dir,
         )
     except VocabularyError as exc:
+        _print_notices(exc.notices)
         print(f"ROSTER REFUSED: {args.target}: {exc}", file=sys.stderr)
         return EXIT_VOCABULARY
     except ShapeError as exc:
         print(f"ROSTER REFUSED: {args.target}: {exc}", file=sys.stderr)
         return EXIT_SHAPE
-    for notice in candidate.notices:
-        print(notice, file=sys.stderr)
+    _print_notices(candidate.notices)
     Path(args.out).write_text(candidate.text, encoding="utf-8")
     print(f"verdict=ok path={candidate.path} bootstrap={int(candidate.bootstrapped)}")
     return EXIT_OK

@@ -296,6 +296,7 @@ capture_install_baseline() {
   # (base/vendor/local) instead of the gated-2-way fallback. Advisory — a seeding miss only widens the
   # next update's merge gate, never aborts the install.
   capture_base_agent_store
+  capture_base_roster_store
 }
 
 # T24: base@install EDITABLE-region content store (post-install)
@@ -373,6 +374,52 @@ capture_base_agent_store() {
   else
     log "baseline: base-content store seeded (${copied} agent bodies -> ${store}; ${refused} existing entries refused)"
   fi
+}
+
+# Replace one base entry by a copy of $1, judged on the copy: the source can change, or turn into a link,
+# while it is read. $2 = entry · $3 = the release's hash, empty when unknown. rc 1 → not copied · 2 → not
+# the release's own file; the entry stays as it was on both.
+set_base_roster_entry() {
+  local src="$1" dst="$2" shipped="$3" copy="$2.tmp.$$" rc=1
+  [[ -n "${shipped}" && -f "${src}" && ! -L "${src}" ]] || return 2
+  # shellcheck disable=SC2310  # copy in a condition by design — verdict branched on
+  if mkdir -p -- "${dst%/*}" && spine_copy_entry "${src}" "${copy}"; then
+    # shellcheck disable=SC2311,SC2312  # no hash → empty → not the release's
+    if [[ -L "${copy}" || "$(spine_sha256_of "${copy}")" != "${shipped}" ]]; then
+      rc=2
+    elif mv -f -- "${copy}" "${dst}"; then
+      return 0
+    fi
+  fi
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal leaves the copy, never aborts
+  if ga_guard_path "${copy}"; then rm -f -- "${copy:?}"; fi
+  return "${rc}"
+}
+
+# Seed the roster base store: each roster file under <state-dir>/base-roster/<manifest path>, the entry
+# autoagent/lib/roster_merge.py reads as the base of the next update.
+# - only a file at its manifest hash: a user's own name inside the base reads as a vendor row the release
+#   removed → the next update drops it
+# - at that hash an older entry is replaced: the store outlives an uninstall, a re-install lays a new release
+# - ADVISORY + loud: a file left out is named, never fatal; the merge handles a file with no entry
+capture_base_roster_store() {
+  local store rel shipped rc copied=0 left=""
+  # shellcheck disable=SC2311
+  store="$(spine_baseline_dir)/base-roster"
+  # shellcheck disable=SC2311,SC2312
+  while IFS= read -r rel; do
+    # shellcheck disable=SC2310,SC2311  # an unreadable manifest or no hash tool → not provably shipped → left out
+    shipped="$(spine_get_manifest_hash "${MANIFEST}" "${rel}")" || shipped=""
+    rc=0
+    # shellcheck disable=SC2310  # rc branched on below — one miss never aborts the install
+    set_base_roster_entry "${GA_ROOT}/${rel}" "${store}/${rel}" "${shipped}" || rc=$?
+    case "${rc}" in
+      0) copied=$((copied + 1)) ;;
+      2) left="${left:+${left}, }${rel}" ;;
+      *) log "  warn : roster base-content copy failed for ${rel} — the next update merges it from the entry it had, or from the installed file" ;;
+    esac
+  done <<<"$(spine_get_roster_paths)"
+  log "baseline: roster base store seeded (${copied} roster file(s) -> ${store}; not the release's body, base entry left as it was: ${left:-none})"
 }
 
 # agents-only symlink farm (agent add/delete scope)

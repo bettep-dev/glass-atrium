@@ -20,6 +20,7 @@ import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
+const LINE_SRC = resolve(__dirname, "../public/src/screens/queue-line.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
 const realUiModule = (await loadScreenModule(UI_SRC)) as { UI: Record<string, unknown>; React: { createElement: (t: unknown, p: unknown) => unknown } };
 const realUi = realUiModule.UI;
@@ -56,7 +57,7 @@ type Busy = Map<number, { isBusy: boolean; error: string | null }>;
 const screen = (await loadScreenModule(QUEUE_SRC, {
   URLSearchParams,
   window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
-})) as ScreenModule;
+}, [LINE_SRC])) as ScreenModule;
 // vm-realm values → this realm's prototypes, so deepEqual compares content
 const getPlain = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 // the page's busy state (queue.busy) with one item's act refused
@@ -500,7 +501,7 @@ describe("sheet precedence notes", () => {
   const markedLine = [
     "Waiting on personal · wt/owner-queue · ",
     { machine: "9b2e7c41" },
-    ", whose resume has not registered. This one waits until that session registers or is resumed. It resumes by itself once that session ends.",
+    ", whose resume has not registered. This one waits until that session registers or is resumed. Without a sign, the wait ends after 30 minutes. It resumes by itself once that session ends.",
   ];
   const generic = ["another session is live or resuming in this worktree. This one resumes once it ends."];
   const capturedIdNote = [
@@ -626,7 +627,7 @@ describe("automatic resume record", () => {
 });
 
 describe("the page's tick", () => {
-  test("reads the list, the sessions, the count, the thread and both Done reads", async () => {
+  test("reads the list, the sessions, the count, the thread, both Done reads and the waiting line", async () => {
     const reads: string[] = [];
     const read = (name: string, answer: unknown = undefined) => async () => { reads.push(name); return answer; };
     const isGood = await (screen.getPageReadQ as (deps: unknown) => Promise<boolean>)({
@@ -635,10 +636,11 @@ describe("the page's tick", () => {
       orders: { reread: read("thread") },
       done: { reread: read("done items") },
       relays: { reread: read("done relays") },
+      line: { read: read("waiting line") },
       onReadQueueCount: read("count"),
       setStatus: () => undefined,
     });
-    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread"]]);
+    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread", "waiting line"]]);
   });
 });
 
@@ -718,55 +720,23 @@ describe("relay refusals and redaction", () => {
     ]);
   });
 
-  // layout §2 → Foot: the open list leaves a redacted copy out and the relay read brings it back → the two land together or the row drops for a render
-  test("a redaction's re-read lands the list and both Done reads at once: a relay on its way keeps its row and its sheet while the relay read is late", async () => {
-    const redacted = fixture.items.find((item) => item.id === 415)!;
-    const kept = { ...redacted, relay: { ...redacted.relay!, redaction: null } };
-    let isRedacted = false;
-    let releaseRelays: () => void = () => undefined;
-    const relaysLate = new Promise<void>((resolve) => { releaseRelays = resolve; });
-    const answer = (body: unknown) => ({ status: 200, json: async () => body });
-    const stateful = createStatefulReact();
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      React: stateful.react, URLSearchParams, window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
-      fetch: async (url: string) => {
-        const isAfter = isRedacted;
-        if (url.includes("kind=relay")) {
-          if (isAfter) await relaysLate;
-          return answer({ items: [isAfter ? redacted : kept], nextCursor: null, refusals: [] });
-        }
-        if (url.includes("kind=item")) return answer({ items: [], nextCursor: null, refusals: [] });
-        return answer({ items: isAfter ? [] : [kept], nextCursor: null });
-      },
-    })) as ScreenModule;
-    type Reread = (options?: unknown) => Promise<unknown>;
-    type Thread = { thread: unknown; read: Reread; reread: Reread };
-    const run = () => {
-      stateful.resetCursor();
-      const [list, setList] = (stateful.react.useState as (initial: unknown) => [{ data: { items: unknown[] } | null }, unknown])({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
-      const readList = (module.useListReadQ as (list: unknown, setList: unknown) => Reread)(list, setList);
-      const useThread = module.useThreadQ as (scope: unknown) => Thread;
-      return { list, readList, done: useThread({ selectedIds: [], kind: "item" }), relays: useThread({ selectedIds: [], kind: "relay" }) };
-    };
-    const held = { item: kept, copies: [kept] };
-    const getShown = () => {
-      const { list, done, relays } = run();
-      const groups = call<Array<{ rows: Array<{ id: number; copies: Array<{ relay: { redaction: unknown } }> }> }>>("getListGroupsQ", getPlain(list.data?.items ?? []), getPlain({ done: done.thread, relays: relays.thread }), { profile: "" }, []);
-      const row = groups.flatMap((group) => group.rows).find((one) => one.id === 415);
-      return [call<{ kind: string }>("getSheetStateQ", groups, "415", held).kind, row?.copies.some((copy) => copy.relay.redaction !== null) ?? null];
-    };
-    const seeded = run();
-    await Promise.all([seeded.readList({ isFresh: true }), seeded.done.read(), seeded.relays.read()]);
-    const before = getShown();
-    isRedacted = true;
-    const reads = run();
-    const reread = (module.getListsRereadQ as (readList: Reread, rereadDone: Reread, rereadRelays: Reread) => Promise<unknown>)(reads.readList, reads.done.reread, reads.relays.reread);
-    await new Promise((resolve) => setImmediate(resolve));
-    const whileLate = getShown();
-    releaseRelays();
-    await reread;
-    assert.deepEqual([before, whileLate, getShown()], [["item", false], ["item", false], ["item", true]]);
-  });
+  // unredacted and on its way, the loaded list would hold it → it ended or was redacted since the relay read, which has yet to say so
+  const { relay: redactedRelay, ...redactedCopy } = fixture.items.find((item) => item.id === 415)!;
+  const onWay = { ...redactedCopy, relay: { ...redactedRelay!, redaction: null } };
+  const pastRead = call<{ items: unknown[] }>("getKeptBeyondQ", { items: [onWay], nextCursor: null }, { items: [], nextCursor: null, readStartedAt: 2_000 }, () => true);
+  const absences = [
+    { name: "at the last place the loaded list covers keeps its row", copy: onWay, listEnd: onWay.queuePosition, rows: [415] },
+    { name: "past the end of the loaded list has none", copy: onWay, listEnd: onWay.queuePosition - 1, rows: [] },
+    { name: "past the relay read's end too, where no read corrects it, has none", copy: pastRead.items[0], listEnd: Infinity, rows: [] },
+    { name: "has none before the list was read", copy: onWay, listEnd: -Infinity, rows: [] },
+  ];
+  for (const absence of absences) {
+    test(`a relay the relay read shows on its way and the open list does not hold: ${absence.name}`, () => {
+      const reads = { done: { items: [], nextCursor: null }, relays: { items: [absence.copy], nextCursor: null, refusals: [] }, listEnd: absence.listEnd };
+      const groups = call<Array<{ rows: Array<{ id: number }> }>>("getListGroupsQ", [], reads, { profile: "" }, []);
+      assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), absence.rows);
+    });
+  }
 });
 
 describe("screen", () => {
@@ -1571,13 +1541,13 @@ describe("relays in the Done part", () => {
   const sends = [
     { name: "a send with a copy on its way is drawn in the open part alone", open: onWay.filter((copy) => copy.id === 413), relayItems: kept(onWay), expected: [[false, "forwarded"], [true, "received"]] },
     { name: "an ended send the open read still holds stays in the open part", open: relays.items.filter((copy) => copy.id === 412), relayItems: kept(relays.items), expected: [[false, "forwarded"], [true, "received"]] },
-    { name: "a send on its way that the open read leaves out has no row", open: [], relayItems: kept(onWay), expected: [[true, "received"]] },
+    { name: "a send the relay read shows on its way and the open read no longer holds stays in the open part alone", open: [], relayItems: kept(onWay), expected: [[false, "forwarded"], [true, "received"]] },
     { name: "a redacted send on its way, which the open list leaves out, is drawn under In delivery from the relay read", open: [], relayItems: relays.items, expected: [[false, "redacted"], [true, "forwarded"], [true, "received"]] },
   ];
   const sendNames = new Map(relays.items.map((copy) => [copy.sendId, copy.id >= 415 ? "redacted" : copy.id >= 412 ? "forwarded" : "received"]));
   for (const row of sends) {
     test(`one send, one row: ${row.name}`, () => {
-      const drawn = getGroups(row.open, { done: thread(), relays: relayRead({ items: row.relayItems, refusals: [] }) })
+      const drawn = getGroups(row.open, { done: thread(), relays: relayRead({ items: row.relayItems, refusals: [] }), listEnd: Infinity })
         .flatMap((group) => group.rows.map((entry) => [group.isDone === true, sendNames.get(entry.item!.sendId)]));
       assert.deepEqual(drawn, row.expected);
     });
@@ -2596,16 +2566,20 @@ describe("the page re-reads itself", () => {
     });
   }
 
-  test("a read asked for while one is in flight joins it; a fresh one runs after it", async () => {
+  test("a read asked for while one is in flight runs after it", async () => {
     const flight = { current: null as Promise<unknown> | null };
     const started: string[] = [];
-    const start = (label: string) => () => { started.push(label); return Promise.resolve(label); };
-    const join = screen.getJoinedReadQ as (flight: unknown, start: () => Promise<unknown>, isFresh?: boolean) => Promise<unknown>;
-    const first = join(flight, start("action"), true);
-    const joined = join(flight, start("tick"));
-    const fresh = join(flight, start("next action"), true);
-    assert.deepEqual(await Promise.all([first, joined, fresh]), ["action", "action", "next action"]);
-    assert.deepEqual(started, ["action", "next action"]);
+    let release: () => void = () => undefined;
+    const firstLate = new Promise<void>((resolve) => { release = resolve; });
+    const put = screen.getQueuedReadQ as (flight: unknown, start: () => Promise<unknown>) => Promise<unknown>;
+    const reads = [
+      put(flight, async () => { started.push("action"); await firstLate; return "action"; }),
+      put(flight, async () => { started.push("tick"); return "tick"; }),
+    ];
+    await new Promise((resolve) => setImmediate(resolve));
+    const whileFirst = [...started];
+    release();
+    assert.deepEqual([whileFirst, await Promise.all(reads), started], [["action"], ["action", "tick"], ["action", "tick"]]);
     assert.equal(flight.current, null);
   });
 
@@ -2781,6 +2755,7 @@ describe("page header freshness", () => {
     { name: "a failed list read with rows loaded says the page is not updated, when it last read and when it tries again", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
     { name: "three failed checks in a row say the slower step", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 3 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 60s$/ },
     { name: "a landed read shows the page's cadence", queue: { list: list() }, stamp: /^Checks every 15s$/ },
+    { name: "a failed list read says so beside an open stream too", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1, isStreamOpen: true }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
   ];
   for (const row of rows) {
     test(row.name, () => {
@@ -2805,6 +2780,12 @@ describe("page header freshness", () => {
       assert.deepEqual(regions, [[stamp, `Last read ${(realUi.formatKstFull as (iso: string) => string)("2026-11-13T12:30:15.000Z")}`]]);
     });
   }
+
+  // the checks go on beside the stream for what no change is sent for → the title says so
+  test("beside an open stream the line's title names the last read and the cadence that goes on", () => {
+    const { regions } = getHeader({ list: list({ readAt: "2026-11-13T12:30:15.000Z" }), isStreamOpen: true });
+    assert.deepEqual(regions, [["Shows changes at once", `Last read ${(realUi.formatKstFull as (iso: string) => string)("2026-11-13T12:30:15.000Z")} · also checks every 15s`]]);
+  });
 });
 
 const ENDED_ID = "3d8a5f20-7c41-4b9e-8e2d-5a1c6b0f9e37";
@@ -4920,6 +4901,21 @@ describe("the permission-prompt card", () => {
     for (const control of controls) (control.props.onClick as () => void)();
     assert.deepEqual(calls, [["settle", 91, "seen"], ["later", 91]]);
     assert.match(textOf(foot), /Mark as read closes this item\. It answers nothing in the terminal\./);
+  });
+
+  describe("nothing on the sheet answers the prompt, whatever the server hands with it", () => {
+    const press = { state: "sent", notice: "Deny sent.", card: { tool: "Bash", program: "git", since: "2026-11-13T05:12:00.000Z" } };
+    for (const [name, facts] of [["a held call", { heldCall: { id: "5ca1ab1e-0000-4000-8000-000000000091" } }], ["a press on record", { press }]] as const) {
+      test(name, () => {
+        const item = promptItem(facts);
+        const { queue, calls } = buildQueue();
+        const foot = render("SheetFootQ", { item, draft: {}, queue, isBusy: false, error: null });
+        const controls = [renderCard(item), foot].flatMap((tree) => findNodes(tree, (node) => ["button", "input", "textarea", "select", "a"].includes(String(node.type))));
+        assert.deepEqual(controls.map((node) => textOf(node)), ["Mark as read", "Read later"]);
+        for (const control of controls) (control.props.onClick as () => void)();
+        assert.deepEqual(calls, [["settle", 91, "seen"], ["later", 91]]);
+      });
+    }
   });
 
   test("a refused act is said in the foot", () => {

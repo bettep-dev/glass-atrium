@@ -6,10 +6,11 @@
 import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import "dotenv/config";
 
@@ -23,7 +24,9 @@ import { UNUSED_IMAGE_TTL_MS, createImage, createSessionUpload } from "../src/se
 import { createItem } from "../src/server/queue/items.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
+import { HELD_CALL_LIMIT, heldCalls } from "../src/server/queue/held-calls.js";
 import { deregisterSession, registerSession } from "../src/server/queue/registry.js";
+import { claimResume } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { BATCH_LIMIT, type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
@@ -482,10 +485,34 @@ describe("a failure of one session in a pass", () => {
     assert.ok(settled.every((status) => status !== "delivering"), `another session's overdue item did not settle: ${settled.join(", ")}`);
     assert.deepEqual(getLoggedSessionIds(warn.mock.calls), [[failing], [failing]]);
   });
+
+  test("a waiting mark whose check fails stays for the next pass, and the other session's old mark is cleared", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const [failing, other] = [await seedSession({ state: "exited" }), await seedSession({ state: "exited" })];
+    for (const sessionId of [failing, other]) {
+      await seedItem(sessionId, "resume_pending");
+      await claimResume(sessionId, new Date(Date.now() - 31 * MINUTE_MS));
+    }
+    // this pass gives the items back and leaves both marks to the next one
+    await runSweepPass(buildDeps([failing, other]));
+    refuseRowLock(t, failing);
+
+    await runSweepPass(buildDeps([failing, other]));
+
+    const marked = await getPrisma().queueSession.findMany({ where: { sessionId: { in: [failing, other] }, resumeAwaitingRegisterAt: { not: null } }, select: { sessionId: true } });
+    assert.deepEqual(marked, [{ sessionId: failing }]);
+  });
 });
 
 describe("relay settlement", () => {
   const DAY_MS = 24 * 60 * MINUTE_MS;
+  const seedRelay = async (recipient: SessionSeed, status: QueueItemStatus): Promise<{ recipient: string; relay: bigint }> => {
+    const id = { sender: await seedSession(), recipient: await seedSession(recipient) };
+    const relay = await getPrisma().queueItem.create({
+      data: { kind: "relay", sessionId: id.recipient, fromSessionId: id.sender, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status },
+    });
+    return { recipient: id.recipient, relay: relay.id };
+  };
   const rows: Array<{ name: string; recipient: SessionSeed; status: QueueItemStatus; missedCount?: number; expected: QueueItemStatus }> = [
     { name: "an undelivered relay on a row that died stays answered and never turns resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "answered", expected: "answered" },
     { name: "a relay claim past its deadline on an exited row goes back to answered, never resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "delivering", missedCount: 1, expected: "answered" },
@@ -498,16 +525,35 @@ describe("relay settlement", () => {
   ];
   for (const row of rows) {
     test(row.name, async () => {
-      const [senderId, recipientId] = [await seedSession(), await seedSession(row.recipient)];
-      const { id: itemId } = await getPrisma().queueItem.create({
-        data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status: row.status },
-      });
-      for (let missed = 0; missed < (row.missedCount ?? 0); missed += 1) await seedDelivery(itemId, "pull", -MINUTE_MS);
+      const id = await seedRelay(row.recipient, row.status);
+      for (let missed = 0; missed < (row.missedCount ?? 0); missed += 1) await seedDelivery(id.relay, "pull", -MINUTE_MS);
 
-      await runSweepPass(buildDeps([senderId, recipientId]));
+      await runSweepPass(buildDeps([id.recipient]));
 
-      const settled = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId }, select: { status: true, relayClosedAt: true } });
+      const settled = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: id.relay }, select: { status: true, relayClosedAt: true } });
       assert.deepEqual([settled.status, settled.relayClosedAt !== null], [row.expected, row.expected === "withdrawn"], row.name);
+    });
+  }
+
+  const ends: Array<{ name: string; getPid: () => Promise<number>; end: (sessionId: string, pid: number) => Promise<unknown> }> = [
+    { name: "signs off", getPid: async () => livePid.pid, end: (sessionId, pid) => deregisterSession({ sessionId, pid }) },
+    { name: "is found dead by a pass", getPid: getGonePid, end: (sessionId) => runSweepPass(buildDeps([sessionId])) },
+  ];
+  for (const row of ends) {
+    test(`a relay to a session of four days that ${row.name} stays for three days from that end, then lapses`, async () => {
+      const pid = await row.getPid();
+      const id = await seedRelay({ pid, lastSeenAt: new Date(Date.now() - 4 * DAY_MS) }, "answered");
+      await row.end(id.recipient, pid);
+      const endedMs = Date.now();
+      const getStatusAfter = async (ms: number): Promise<QueueItemStatus> => {
+        await runSweepPass(buildDeps([id.recipient], { now: () => new Date(endedMs + ms) }));
+        return getStatus(id.relay);
+      };
+
+      const statuses = [await getStatusAfter(0), await getStatusAfter(3 * DAY_MS - MINUTE_MS), await getStatusAfter(3 * DAY_MS)];
+
+      assert.equal((await getSession(id.recipient)).state, "exited");
+      assert.deepEqual(statuses, ["answered", "answered", "withdrawn"]);
     });
   }
 });
@@ -546,6 +592,26 @@ describe("scan-approval expiry", () => {
     await scheduler.stop();
 
     assert.deepEqual([secretRequests.find(approvedId), secretRequests.find(pendingId)?.state], [null, "pending"]);
+  });
+});
+
+describe("held-call lapse", () => {
+  test("on a monitor nobody asks, a pass removes the call whose hook stopped asking and leaves the one record of its end", async (t) => {
+    const sessionId = randomUUID();
+    const bytes = Buffer.from(JSON.stringify({ session_id: sessionId, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } }));
+    const { id } = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
+    const where = { actionKind: "queue-held-call.close", payload: { path: ["change", "callId"], equals: id } };
+    const getElapsedMs = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => getElapsedMs() + HELD_CALL_LIMIT.LAPSE_MS);
+
+    const scheduler = startQueueScheduler(buildDeps([]), 60 * MINUTE_MS);
+    await scheduler.stop();
+
+    // read from the record alone: any call to the store would itself remove what lapsed
+    for (let attempt = 0; attempt < 80 && (await getPrisma().auditLog.count({ where })) === 0; attempt += 1) await delay(25);
+    const rows = await getPrisma().auditLog.findMany({ where, select: { payload: true } });
+    await getPrisma().auditLog.deleteMany({ where });
+    assert.deepEqual(rows, [{ payload: { change: { sessionId, callId: id, reason: "lapse" } } }]);
   });
 });
 

@@ -105,7 +105,11 @@ setup() {
 @test "eph-pg locale pin: cluster locale is C regardless of caller locale" {
   run psql -h "${EPH_SOCKDIR}" -p "${EPH_PORT}" -d "${EPH_DB}" -Atc \
     "SELECT datcollate || '|' || datctype FROM pg_database WHERE datname = current_database()"
-  [[ "${status}" -eq 0 ]] && [[ "${output}" == "C|C" ]]
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == "C|C" ]] || return 1
   run psql -h "${EPH_SOCKDIR}" -p "${EPH_PORT}" -d "${EPH_DB}" -Atc "SHOW lc_messages"
   [[ "${status}" -eq 0 ]] && [[ "${output}" == "C" ]]
 }

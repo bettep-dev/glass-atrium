@@ -611,6 +611,17 @@ run_cmd_with_broken() {
     <<<"$(jq -cn --arg c "${3}" '{tool_name:"Bash",tool_input:{command:$c}}')"
 }
 
+@test "beside a hook-utils.sh without the list of reading tools the guard still judges, and nothing is a plain read" {
+  local copy="${BATS_TEST_TMPDIR}/mixed"
+  cp -R "${BATS_TEST_DIRNAME}/.." "${copy}"
+  grep -v '^readonly READ_ONLY_TOOLS=' "${BATS_TEST_DIRNAME}/../hook-utils.sh" >"${copy}/hook-utils.sh"
+  if cmp -s "${BATS_TEST_DIRNAME}/../hook-utils.sh" "${copy}/hook-utils.sh"; then echo "the copy still holds the list"; return 1; fi
+  HOOK_SH="${copy}/block-owner-impersonation.sh"
+  blocked 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve' owner-route
+  blocked 'cat ~/.glass-atrium/data/monitor-port.pin' owner-trust
+  passed 'ls'
+}
+
 @test "a check that cannot run blocks: a grep failure is not read as no match" {
   # grep status 2 is an error, not "no match"; read as no match, every row passes and the call goes through.
   run_cmd_with_broken grep 2 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'

@@ -124,7 +124,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _split_fragment_lines,
     _diff_is_replace_shape,
     _editable_spans as _editable_spans,
-    _build_difflib_append_diff,
+    _build_unplaced_diff,
     _diff_header_target_basename as _diff_header_target_basename,
     _get_foreign_header_basename,
     _diff_deletes_file,
@@ -502,6 +502,7 @@ from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pi
     _OVERAGE_ROWS_SELECT_SQL,
 )
 from daemon_cycle_parts.applied_edit import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _has_unfinished_apply,
     _is_applied_edit_gone,
     _get_revert_hint,
 )
@@ -2122,7 +2123,8 @@ def _run_haiku_with_retry(
 
 
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
-GENERATOR_INPUT_VERSION = "gen-inputs-2"
+# The apply reads the number too: lib/landing_zone_guard.py → has_placed_edges.
+GENERATOR_INPUT_VERSION = "gen-inputs-3"
 
 
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
@@ -2130,12 +2132,12 @@ def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
 
     Line-oriented rather than JSON because the apply script consumes it directly:
     a removal line can never contain a newline, so the framing is unambiguous and
-    the shell needs no parser. A read failure is reported as the UNREADABLE
-    verdict rather than raised — the caller fails closed on it either way.
+    the shell needs no parser. A read failure, a non-UTF-8 body included, is reported
+    as the UNREADABLE verdict rather than raised — the caller fails closed on it either way.
     """
     try:
         target_text = target_file.read_bytes().decode("utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         evidence = RemovalEvidence(
             False, REMOVAL_VERDICT_UNREADABLE, (), f"{type(exc).__name__}"
         )
@@ -2266,9 +2268,9 @@ def _gate_validated_diff(
       1. `git apply --check` passes (rc != 128) → return diff unchanged.
       2. rc=128 → recompute @@ counts via `_recount_hunk_header`, re-check.
          Repair succeeded → return repaired diff (logs what was repaired).
-      3. Repair still rc=128 AND target on disk → rebuild from scratch against
-         the CURRENT file via the difflib append builder (always-parseable),
-         re-check. Success → return rebuilt diff.
+      3. Repair still rc=128 AND target on disk → keep the added lines alone, as a
+         parseable diff without a place, re-check. Success → return it: the
+         landing-zone guard refuses it, and the row still shows the text.
       4. All paths exhausted → log the final stderr excerpt + return "" so the
          caller stores an EMPTY diff (caught downstream as nothing-to-apply)
          rather than a known-broken one that funnels to rc=128 on every drain.
@@ -2339,7 +2341,8 @@ def _gate_validated_diff(
             return repaired
         stderr_excerpt = re_stderr
 
-    # Step 3 — full rebuild against the current file (added-only lines).
+    # Step 3 — the added lines without a place: a hunk git cannot read says nothing
+    # reliable about where they belong.
     if target_file.exists():
         try:
             target_lines = target_file.read_text(encoding="utf-8").splitlines(
@@ -2360,16 +2363,17 @@ def _gate_validated_diff(
             )
             return ""
         if added_lines:
-            rebuilt = _build_difflib_append_diff(
+            rebuilt = _build_unplaced_diff(
                 rel_name=target_file.name,
-                target_lines=target_lines,
+                line_count=len(target_lines),
                 added_lines=added_lines,
             )
             rb_parseable, rb_stderr = _validate_unified_diff(rebuilt, agents_dir)
             if rb_parseable:
                 sys.stderr.write(
-                    f"[daemon-cycle] DIFF GATE: rebuilt diff from current file "
-                    f"for {target_file.name} (counts unrecoverable in-place)\n"
+                    f"[daemon-cycle] DIFF GATE: kept only the added lines of the diff "
+                    f"for {target_file.name} (counts unrecoverable in-place) — it names "
+                    f"no place, so the landing-zone guard refuses it\n"
                 )
                 return rebuilt
             stderr_excerpt = rb_stderr
@@ -2439,8 +2443,8 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     storage, which:
       - Strips ```diff / ``` markdown fences the LLM keeps emitting,
       - Detects whether the LLM-emitted body is already a valid unified diff,
-      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching
-        or difflib append-to-EOF.
+      - Otherwise synthesizes proper --- / +++ / @@ headers via anchor-matching,
+        or for an addition without a place, which the landing-zone guard refuses.
     This eliminates the rc=128 "No valid patches in input" funnel that routes
     a malformed patch into the pending-resolver target_drift bucket.
 
@@ -3421,8 +3425,8 @@ def alert_post_apply_regression() -> None:
 # referencing the agent file as it was when authored. Later file drift shifts
 # line numbers, so the stored diff applies at the wrong location — or fails —
 # even after count-fixups, because the start offset is now stale. Re-derive the
-# diff against the current file via difflib so the drain applies it mid-file,
-# not at EOF.
+# diff against the current file from the line its context names; a context that
+# names no line gives no new diff.
 
 
 def regenerate_stale_proposals(
@@ -3434,7 +3438,7 @@ def regenerate_stale_proposals(
 
     For each `core.autoagent_proposals` row with status='pending' whose stored
     diff context no longer 100%-exact-matches its target agent file:
-      1. re-derive a correct diff via `_rederive_diff_against_file` (difflib),
+      1. re-derive a diff at the line its context names (`_rederive_diff_against_file`),
       2. validate it through the diff gate (`_gate_validated_diff`),
       3. UPDATE only `proposed_diff` (id / pattern_label / cycle_date untouched).
 
@@ -3452,10 +3456,15 @@ def regenerate_stale_proposals(
     text — and is reported "skipped-in-trial"; once its trial is decided, the next
     sweep takes it back.
 
+    A stale row whose text is already in the file, or whose target an unfinished apply
+    still holds, keeps its diff too: a re-derived one would add the same lines again. The
+    sweep writes no status — marking such a row applied is an approval, and the stored
+    diff takes it there: approve → stale → `_classify_single_regen` → already_applied.
+
     Returns a list of per-row result dicts:
         {id, target_file, action, ...}  where action ∈
         {"regenerated", "skipped-fresh", "skipped-unrecoverable", "skipped-in-trial",
-        "dry-run"}.
+        "skipped-already-applied", "skipped-unfinished", "dry-run"}.
     """
     if not pg_access.HAS_PG_LOOP_WRITE:
         # _pg_connect import rides on the same try-block as the loop-write helper.
@@ -3500,6 +3509,19 @@ def regenerate_stale_proposals(
                     results.append(
                         {"id": proposal_id, "target_file": target_file_str,
                          "action": "skipped-fresh"}
+                    )
+                    continue
+
+                landed = _get_landed_text_answer(stored_diff, target_file)
+                if landed is not None:
+                    action, reason = f"skipped-{landed[0].replace('_', '-')}", landed[1]
+                    sys.stderr.write(
+                        f"[daemon-cycle] stale-regen: id={proposal_id} "
+                        f"{target_file.name} {action} — left pending ({reason})\n"
+                    )
+                    results.append(
+                        {"id": proposal_id, "target_file": target_file_str,
+                         "action": action, "reason": reason}
                     )
                     continue
 
@@ -3551,6 +3573,23 @@ def regenerate_stale_proposals(
         f"proposals re-derived{' (dry-run)' if dry_run else ''}\n"
     )
     return results
+
+
+def _get_landed_text_answer(
+    stored_diff: str, target_file: Path
+) -> tuple[Literal["unfinished", "already_applied"], str] | None:
+    """(answer, reason) that keeps a stored diff from being re-derived; None = re-derive it.
+
+    A cut-off apply answers first: the text it left in the file may still be undone.
+    """
+    if _has_unfinished_apply(target_file):
+        return "unfinished", (
+            "an apply of this target did not finish; the next daemon-apply run settles it "
+            "or says what to do"
+        )
+    if _stored_diff_already_applied(stored_diff, target_file):
+        return "already_applied", "added content already present in current file (applied earlier)"
+    return None
 
 
 # -- auth-failure mislabel backfill -----------------------------------------
@@ -3840,12 +3879,14 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
 # apply. Where regenerate_stale_proposals sweeps everything, this regenerates +
 # re-verifies only the id=N proposal and reports what daemon-apply.sh should act on.
 #
-# 4-way action (orchestrator/daemon-apply.sh branches on it):
+# Action (orchestrator/daemon-apply.sh branches on it):
 #   regenerated     — re-derived diff + pre_verify PASS (apply target)
+#   unfinished      — an apply of the target was cut off and is not settled
+#                     → row left pending; its text in the file proves nothing
 #   already_applied — change already present in the current file (pre-committed)
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
-#   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
+#   unrecoverable   — re-derivation made no landable diff / file missing / no rows
 
 
 def _classify_single_regen(
@@ -3864,9 +3905,10 @@ def _classify_single_regen(
 
     Classification order (early-return):
       1. file missing → unrecoverable
-      2. stored diff's added content already in file → already_applied
-      3. re-derive (difflib) + diff gate → empty → unrecoverable
-      4. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
+      2. an unfinished apply holds the file → unfinished
+      3. stored diff's added content already in file → already_applied
+      4. re-derive at the line its context names + diff gate → empty → unrecoverable
+      5. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
         return SingleRegenResult(
@@ -3877,14 +3919,14 @@ def _classify_single_regen(
             reason=f"target file missing: {target_file}",
         )
 
-    # already_applied — change already in the current file (no re-derive needed).
-    if _stored_diff_already_applied(stored_diff, target_file):
+    landed = _get_landed_text_answer(stored_diff, target_file)
+    if landed is not None:
         return SingleRegenResult(
             proposal_id=proposal_id,
-            action="already_applied",
+            action=landed[0],
             preverify_passed=None,
             preverify_axes=None,
-            reason="added content already present in current file (applied earlier)",
+            reason=landed[1],
         )
 
     # Re-derive + count gate — unrecoverable if no landable diff results.
@@ -3896,7 +3938,7 @@ def _classify_single_regen(
             action="unrecoverable",
             preverify_passed=None,
             preverify_axes=None,
-            reason="no landable diff after difflib re-derivation + diff gate",
+            reason="no landable diff after re-derivation + diff gate",
         )
 
     # Validity check on the re-derived diff (4-axis C1-C4 gate).
@@ -3957,10 +3999,10 @@ def regenerate_single_proposal(
          cycle_date/proposed_diff) — row absent → unrecoverable.
       2. a row a held live trial names → in_trial, no UPDATE (the trial runs on
          the stored diff); otherwise _classify_single_regen decides the action
-         (already_applied/regenerated/invalid/unrecoverable).
+         (unfinished/already_applied/regenerated/invalid/unrecoverable).
       3. action=regenerated AND not dry_run → UPDATE proposed_diff only
          (status/pattern_label/cycle_date unchanged — daemon-apply.sh drains the apply).
-         already_applied/invalid/unrecoverable → no UPDATE.
+         unfinished/already_applied/invalid/unrecoverable → no UPDATE.
 
     `dry_run=True` → detection + verdict only, skip the PG UPDATE.
 
@@ -8134,7 +8176,7 @@ def _main(argv: list[str]) -> int:
         help="single-proposal mode (requires --regenerate-stale): regen + "
         "pre-verify ONLY this proposal id. Emits a single-result JSON to stdout "
         "and routes the verdict (regenerated/already_applied/invalid/"
-        "unrecoverable/in_trial) for the accept-path. Honors --dry-run.",
+        "unrecoverable/unfinished/in_trial) for the accept-path. Honors --dry-run.",
     )
     parser.add_argument(
         "--skip-pre-verify-single",
@@ -8303,7 +8345,7 @@ def _main(argv: list[str]) -> int:
         # Single-proposal: one structured JSON object to stdout (machine),
         # human text already went to stderr. Exit code: 0 on a clean
         # determination (regenerated/already_applied), 1 on
-        # invalid/unrecoverable/in_trial (a refusal, no UPDATE),
+        # invalid/unrecoverable/unfinished/in_trial (a refusal, no UPDATE),
         # ExitCode.DAEMON_CONFIG_INVALID on a rejected
         # pre_verify_* knob — checked before any PG read and still answered with
         # the one stdout object, because the caller reads `.action`, not the code.

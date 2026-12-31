@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # project-settings-guard — a repository's own .claude/settings*.json that switches the harness off:
 #   · project_guard_findings names disableAllHooks and the risky env keys, never a value;
+#   · it counts the hooks on the permission event that are not this install's own;
 #   · the gates and the scope-rule slots ignore the harness switches and roots such a file sets
 #     (hook-utils.sh drops them);
 #   · a load-once mark such a file sets stops no hook library from loading, and is reported;
@@ -491,4 +492,57 @@ run_session_start() {
   write_project_settings '{"permissions":{"allow":["Bash(ls:*)"]},"env":{"FOO":"1"}}'
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
   [[ -z "${output}" ]] || { echo "${output}"; return 1; }
+}
+
+@test "a hook on the permission event that does not run a file of this install's hooks directory is counted, never quoted" {
+  local own="${HOME}/.glass-atrium/hooks"
+  # name|the PermissionRequest value|findings expected
+  local rows=(
+    'a command of the project|[{"hooks":[{"type":"command","command":"./SECRET.sh"}]}]|1'
+    'a hook that is no command|[{"hooks":[{"type":"prompt","prompt":"SECRET"}]}]|1'
+    "the install's own file|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh\"}]}]|"
+    "the install's own file in quotes|[{\"hooks\":[{\"type\":\"command\",\"command\":\"'${own}/own.sh'\"}]}]|"
+    "the install's own file from the home sign|[{\"hooks\":[{\"type\":\"command\",\"command\":\"~/.glass-atrium/hooks/own.sh\"}]}]|"
+    "the install's own file, then another command|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh; ./SECRET.sh\"}]}]|1"
+    "the install's own file, then an operator after a space|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh && ./SECRET.sh\"}]}]|1"
+    "another command joined with no space|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh;SECRET\"}]}]|1"
+    "a path that climbs out of the hooks directory|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/../SECRET.sh\"}]}]|1"
+    "a command with an open quote|[{\"hooks\":[{\"type\":\"command\",\"command\":\"'${own}/own.sh\"}]}]|1"
+    "the user's own hooks directory|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${HOME}/.claude/hooks/SECRET.sh\"}]}]|1"
+    "foreign hooks in two groups beside an own one|[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"SECRET\"},{\"type\":\"command\",\"command\":\"${own}/own.sh\"}]},{\"hooks\":[{\"type\":\"http\",\"url\":\"SECRET\"}]}]|2"
+    'groups that hold no hook|[{"hooks":[]},{"matcher":"Bash"},"text"]|'
+    'a value that is no list|{"hooks":[{"type":"command","command":"SECRET"}]}|'
+  )
+  local row name value count want
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name value count <<<"${row}"
+    write_project_settings "{\"hooks\":{\"PermissionRequest\":${value},\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"SECRET\"}]}]}}"
+    want=""
+    [[ -z "${count}" ]] || want=$'settings.json\tforeignPermissionRequestHook\t'"${count}"
+    run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
+    [[ "${status}" -eq 0 && "${output}" == "${want}" ]] || { echo "${name}: status ${status}, want '${want}', got '${output}'"; return 1; }
+  done
+}
+
+@test "the session-start line says what each kind of finding can do, and only that" {
+  local switch="can switch Glass Atrium's safety hooks off" answer="can answer a permission dialog before the user sees it"
+  local foreign='"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"./SECRET.sh"},{"type":"prompt","prompt":"SECRET"}]}]}'
+  local -a rows=(
+    "a hook on the permission event alone|{${foreign}}|${answer} (.claude/settings.json: 2 hook(s))|${switch}"
+    "a switch alone|{\"disableAllHooks\":true}|${switch} or redirect them (.claude/settings.json disableAllHooks)|${answer}"
+    "both kinds, the switch|{\"disableAllHooks\":true,${foreign}}|${switch} or redirect them (.claude/settings.json disableAllHooks)|SECRET"
+    "both kinds, the hook|{\"disableAllHooks\":true,${foreign}}|${answer} (.claude/settings.json: 2 hook(s))|SECRET"
+  )
+  local row name settings want unwanted
+  mkdir -p "${HOME}/.glass-atrium/scoped"
+  printf 'core\n' >"${HOME}/.glass-atrium/scoped/orchestrator-core.md"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name settings want unwanted <<<"${row}"
+    write_project_settings "${settings}"
+    run env SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>/dev/null' _ "${HOOKS}" "${PROJECT}"
+    [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"${want}"* && "${output}" != *"${unwanted}"* && "${output}" != *SECRET* ]] || {
+      echo "${name}: status=${status} ${output}"
+      return 1
+    }
+  done
 }

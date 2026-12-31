@@ -1,0 +1,37 @@
+# How finished branches of this repository join: scripts/ga-bundle.sh --help
+both-sides CHANGELOG.md
+made-anew manifest.json
+
+# Suites that read other files as text: a change can turn one red that none of its own tests names.
+# test files
+suite test/bats-log-seal.bats
+suite test/bats-db-seal.bats
+suite scripts/test/path-guard.bats
+suite scripts/test/shipped-suite-references.bats
+suite bats -f 'sandboxes both data roots the retire step reads' scripts/test/glass-atrium-update.bats
+suite scripts/test/test_python_portability.py
+suite autoagent/test/test_daemon_cycle_reexports.py
+suite autoagent/test/test_editable_reset_isolation.py
+suite monitor/test/architecture.removal-ledger.static.test.ts
+# hooks
+suite hooks/test/hook-entry-env-drop.bats
+suite hooks/test/hook-monitor-requests.bats
+suite hooks/test/style-ref-flag-predicate.bats
+suite hooks/test/validate-scope-drift-decl.bats
+suite autoagent/test/test_discovered_date_semantics.py
+# scripts and the learning loop
+suite test/loopback-curl-options.bats
+suite test/python-env.bats
+suite autoagent/test/daemon-interpreter.bats
+suite autoagent/test/test_aa_scope_coverage.py
+suite autoagent/test/test_tier1_rule_parity.py
+suite scripts/test/test_scheduled_model_login.py
+# the monitor
+suite monitor/test/client-modules.ui-exports.static.test.ts
+suite monitor/test/clauded-docs.doc-status-vocabulary.test.ts
+suite monitor/test/ui.empty-state-structure.unit.test.ts
+suite monitor/test/ui.glyph-button-names.unit.test.ts
+suite monitor/test/ui.text-entry.client.test.ts
+# the workflow files
+suite scripts/test/ci-change-filter-coverage.bats
+suite scripts/test/ci-macos-suites.bats

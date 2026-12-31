@@ -349,13 +349,31 @@ except Exception:
 _SUBAGENT_TPATH_CACHE = {}
 
 
+def _get_session_patterns(payload_d, session_val):
+    # Glob patterns of the folder that holds this session's agents, best first: the one the parent's
+    # transcript path names, then the session under the config folder of the running profile
+    # (spawn_type.py → get_config_dir) and under ~/.claude.
+    import glob as _glob
+    patterns = []
+    parent = payload_d.get('transcript_path')
+    if isinstance(parent, str) and os.path.isabs(parent):
+        patterns.append(_glob.escape(parent.removesuffix('.jsonl')))
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'own transcript sought under ~/.claude')
+    config_dirs = [owner.get_config_dir()] if owner is not None else []
+    for config_dir in dict.fromkeys(config_dirs + [os.path.expanduser('~/.claude')]):
+        patterns.append(os.path.join(
+            _glob.escape(config_dir), 'projects', '*', _glob.escape(str(session_val))))
+    return patterns
+
+
 def _resolve_subagent_transcript(payload_d):
     # Resolve the SUBAGENT's OWN transcript — the one source every transcript
-    # collector reads. Never the payload transcript_path: this hook is bound to
-    # SubagentStop only, where that path is the PARENT with or without an agent_id,
-    # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Bounded glob on session_id+agent_id over two
-    # layouts: the flat subagents/ dir + the workflow-nested
+    # collector reads. The payload transcript_path only names the session's folder and is
+    # never read itself: this hook is bound to SubagentStop only, where that path is the
+    # PARENT with or without an agent_id, so reading it would attribute the parent's
+    # tool_use / summary to this row and scale with the parent's size. Bounded glob on
+    # session_id+agent_id over two layouts: the flat subagents/ dir + the workflow-nested
     # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
@@ -368,15 +386,12 @@ def _resolve_subagent_transcript(payload_d):
     _key = (agent_id_val, session_val)
     if _key in _SUBAGENT_TPATH_CACHE:
         return _SUBAGENT_TPATH_CACHE[_key]
-    filename = f'agent-{agent_id_val}.jsonl'
-    patterns = (
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/{filename}'
-        ),
-        _os.path.expanduser(
-            f'~/.claude/projects/*/{session_val}/subagents/workflows/wf_*/{filename}'
-        ),
-    )
+    filename = _glob.escape(f'agent-{agent_id_val}.jsonl')
+    patterns = [
+        _os.path.join(session, *layout, filename)
+        for session in _get_session_patterns(payload_d, session_val)
+        for layout in (('subagents',), ('subagents', 'workflows', 'wf_*'))
+    ]
     result = ''
     for pattern in patterns:
         for match in _glob.glob(pattern):
@@ -407,8 +422,8 @@ def _read_transcript_items(tpath):
     # (a partial JSON line the flusher has not finished appending).
     # Bounded read: the newest OUTCOME_TRANSCRIPT_READ_CAP_BYTES (default CAP_BYTES in
     # lib/transcript_tail.py) plus record 0, the delegation prompt → the parsed list does not
-    # grow with the transcript. Past the cap, the whole-run collectors see only that window —
-    # the cap diag line names the stored figures they feed.
+    # grow with the transcript. Past the cap, a turn longer than that window is seen in part —
+    # the cap diag line names the stored figures it feeds.
     import os as _os
     if transcript_tail is None:
         return None, False
@@ -459,17 +474,75 @@ def _read_subagent_transcript_once(tpath):
     return parsed
 
 
+def _get_role_and_content(entry):
+    msg_obj = entry.get('message')
+    if isinstance(msg_obj, dict):
+        return msg_obj.get('role') or entry.get('type') or '', msg_obj.get('content')
+    return entry.get('role') or entry.get('type') or '', entry.get('content')
+
+
+def _is_turn_start(entry):
+    # A message that started a turn: of the parent, the user or another agent, or a notice that woke the agent.
+    # - not one, though a user entry: a tool result, a compaction summary, the host's own isMeta text
+    # - isMeta with an origin: a message the host framed for its sender
+    # - the record type decides, not the role: the host keeps a second copy of a prompt under another type
+    # - a message sent while the agent works is an attachment inside the running turn → no stop precedes it,
+    #   so a bound there would leave the calls and files before it in no row
+    if not isinstance(entry, dict):
+        return False
+    role, content = _get_role_and_content(entry)
+    if role != 'user' or entry.get('type', role) != role \
+            or not content or entry.get('isCompactSummary') \
+            or (entry.get('isMeta') and not entry.get('origin')):
+        return False
+    return not isinstance(content, list) or not any(
+        isinstance(c, dict) and c.get('type') == 'tool_result' for c in content)
+
+
+def _get_turn_items(items):
+    # The entries of the turn that just ended: all after the newest message that started a turn, or all
+    # of them when none is seen. The one bound of every per-stop collector → no older turn's block,
+    # tool calls, files or effort enter this stop's row.
+    for i in range(len(items or ()) - 1, -1, -1):
+        if _is_turn_start(items[i]):
+            return items[i + 1:]
+    return items
+
+
+_TURN_CACHE = {}
+
+
+def _read_subagent_turn_once(tpath):
+    # Memoized (turn items, tail_partial) over the shared parse.
+    if tpath not in _TURN_CACHE:
+        items, tail_partial = _read_subagent_transcript_once(tpath)
+        _TURN_CACHE[tpath] = _get_turn_items(items), tail_partial
+    return _TURN_CACHE[tpath]
+
+
+def _get_inline_items(payload_d):
+    # The payload's inline messages, None when it carries none.
+    return next((payload_d[k] for k in ('messages', 'transcript', 'conversation')
+                 if isinstance(payload_d.get(k), list) and payload_d.get(k)), None)
+
+
+def _get_run_and_turn_items(payload_d):
+    # (every entry of the agent, those of the turn that just ended), from the payload's inline
+    # messages, else from the own transcript.
+    inline_items = _get_inline_items(payload_d)
+    if inline_items is not None:
+        return inline_items, _get_turn_items(inline_items)
+    tpath = _resolve_subagent_transcript(payload_d)
+    if not tpath:
+        return [], []
+    return _read_subagent_transcript_once(tpath)[0] or [], _read_subagent_turn_once(tpath)[0] or []
+
+
 def _assistant_text(entry):
     # The text of one transcript entry when an assistant wrote it, else ''.
     if not isinstance(entry, dict):
         return ''
-    msg_obj = entry.get('message')
-    if isinstance(msg_obj, dict):
-        role = msg_obj.get('role') or entry.get('type') or ''
-        content = msg_obj.get('content')
-    else:
-        role = entry.get('role') or entry.get('type') or ''
-        content = entry.get('content')
+    role, content = _get_role_and_content(entry)
     if role != 'assistant':
         return ''
     if isinstance(content, str):
@@ -483,7 +556,7 @@ def _assistant_text(entry):
 
 
 def _last_assistant_text_from_transcript(transcript_path):
-    # Reconstruct the terminal assistant message text from a transcript jsonl.
+    # Reconstruct the terminal assistant message text of the current turn from a transcript jsonl.
     # Each assistant text/tool_use lands in its own entry, so the terminal
     # [COMPLETION] block lives in the last assistant *text* entry. Prefer the last
     # assistant text carrying a [COMPLETION] marker; else the last assistant text
@@ -492,7 +565,7 @@ def _last_assistant_text_from_transcript(transcript_path):
     if not isinstance(transcript_path, str) or not transcript_path \
             or not _os.path.isfile(transcript_path):
         return ''
-    _parsed, _ = _read_subagent_transcript_once(transcript_path)
+    _parsed, _ = _read_subagent_turn_once(transcript_path)
     if _parsed is None:  # OS error → fail-open, caller keeps its input
         return ''
 
@@ -796,45 +869,12 @@ _pred_transcript = _transcript_readable(_resolve_subagent_transcript(d))
 _pred_summary = not _is_stub_summary(summary)
 real_agent = '1' if (_pred_recovered or _pred_transcript or _pred_summary) else '0'
 
-# Current-turn item window scanned by the two collectors below. A subagent's OWN
-# transcript is its whole single run AND its tool_result entries appear as role=user,
-# so an "after the last non-meta user message" window would land past the final
-# tool_result and either undercount tool_use to 0 or drop earlier Write/Edit targets —
-# scan the whole run instead. The inline-messages path keeps the original current-turn
-# window (after the last non-meta user message).
-def _current_turn_window(items, from_transcript):
-    if from_transcript:
-        return items
-    last_user_idx = -1
-    for i, it in enumerate(items):
-        if isinstance(it, dict) and (it.get('role') or it.get('type')) == 'user' and not it.get('isMeta'):
-            last_user_idx = i
-    return items[last_user_idx + 1:] if last_user_idx >= 0 else items
+run_items, turn_items = _get_run_and_turn_items(d)
 
 
-# Current-turn tool_use count — feeds the Tier-3 conversation-only skip.
-# Count content.type=='tool_use' after the last non-meta user message (inline → transcript fallback).
-def count_tool_use_current_turn(d):
-    import os as _os
-    items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                  if isinstance(d.get(k), list) and d.get(k)), [])
-    # No inline messages → read the SUBAGENT's OWN transcript (agent-<id>.jsonl) and flag
-    # from_transcript so _current_turn_window scans the whole run (see there for why an
-    # after-last-user window would undercount a subagent transcript).
-    from_transcript = False
-    if not items:
-        tpath = _resolve_subagent_transcript(d)
-        if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
-            from_transcript = True
-            cached, _ = _read_subagent_transcript_once(tpath)
-            if cached is None:  # OS error → same 0 as the old per-open except
-                return 0
-            items = cached
-    if not items:
-        return 0
-    window = _current_turn_window(items, from_transcript)
+def count_tool_use(items):
     count = 0
-    for it in window:
+    for it in items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -845,35 +885,20 @@ def count_tool_use_current_turn(d):
             count += sum(1 for c in content if isinstance(c, dict) and c.get('type') == 'tool_use')
     return count
 
-tool_use_count = count_tool_use_current_turn(d)
+# Current-turn tool_use count — feeds the Tier-3 conversation-only skip.
+tool_use_count = count_tool_use(turn_items)
 diag(f"tool_use_count={tool_use_count}")
+# An older turn made tool calls → the agent's cumulative counter does not measure this turn alone.
+has_older_tool_use = '1' if count_tool_use(run_items) > tool_use_count else '0'
 
 # completion-synthesized input: on a [COMPLETION]-absent + tool_use≥1 turn, synthesize from
 # the transcript. synth_files = current-turn Write/Edit targets (deduped, max 10); presence
 # of writes → done_with_concerns, else analysis-only → needs_context.
-def collect_write_targets_current_turn(d):
-    import os as _os
-    items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                  if isinstance(d.get(k), list) and d.get(k)), [])
-    # No inline messages → read the subagent's OWN transcript and flag from_transcript so
-    # _current_turn_window scans the whole run (see there — an after-last-user window would
-    # drop earlier Write/Edit targets on a subagent transcript).
-    from_transcript = False
-    if not items:
-        tpath = _resolve_subagent_transcript(d)
-        if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
-            from_transcript = True
-            cached, _ = _read_subagent_transcript_once(tpath)
-            if cached is None:  # OS error → same [] as the old per-open except
-                return []
-            items = cached
-    if not items:
-        return []
-    window = _current_turn_window(items, from_transcript)
+def collect_write_targets_current_turn(items):
     write_tools = {'Write', 'Edit', 'MultiEdit'}
     paths = []
     seen = set()
-    for it in window:
+    for it in items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -898,7 +923,7 @@ def collect_write_targets_current_turn(d):
                     return paths
     return paths
 
-synth_files = collect_write_targets_current_turn(d)
+synth_files = collect_write_targets_current_turn(turn_items)
 synth_has_writes = '1' if synth_files else '0'
 diag(f"synth_has_writes={synth_has_writes} synth_file_count={len(synth_files)}")
 
@@ -909,9 +934,9 @@ diag(f"synth_has_writes={synth_has_writes} synth_file_count={len(synth_files)}")
 # + raw agent_id present + no parsed [COMPLETION] (parse_tier 3) — main-session
 # Stop/PreCompact/SessionStart never pay the scan, and a parsed block always wins.
 # _read_transcript_items (the shared JSONL reader) is defined once near the top,
-# alongside _read_subagent_transcript_once (the memoized wrapper the collectors share).
-def _classify_terminal_so(items, from_transcript, tail_partial=False):
-    # Classify the terminal StructuredOutput pairing on ONE transcript snapshot.
+# alongside _read_subagent_turn_once (the memoized turn the collectors share).
+def _classify_terminal_so(turn_items, tail_partial=False):
+    # Classify the terminal StructuredOutput pairing on the turn of ONE transcript snapshot.
     # Returns (verdict, race, block): verdict is '1' (terminal SO paired with a NON-error
     # tool_result) else '0'. race is True only when a '0' could be a transcript-flush
     # artifact worth a re-read — an ORPHAN terminal SO (paired result not yet flushed)
@@ -920,14 +945,13 @@ def _classify_terminal_so(items, from_transcript, tail_partial=False):
     # block is the terminal SO's completion_block string (captured on THIS snapshot,
     # '' when no terminal SO / absent) so the caller consumes the settled snapshot's
     # block — never a stale memo re-scan when a retry settles on a fresh read.
-    if not items:
+    if not turn_items:
         return '0', tail_partial, ''
-    window = _current_turn_window(items, from_transcript)
-    # Terminal = the run's LAST tool_use. "Later superseding assistant action" means a
+    # Terminal = the turn's LAST tool_use. "Later superseding assistant action" means a
     # SUBSEQUENT tool_use — trailing plain assistant text does NOT supersede the emit.
     last_tool_use = None
     results_by_id = {}
-    for it in window:
+    for it in turn_items:
         if not isinstance(it, dict):
             continue
         content = it.get('content')
@@ -994,10 +1018,9 @@ def detect_terminal_structuredoutput(d):
     if parse_tier != 3:
         return '0', ''
     # Inline payload messages cannot change between reads → evaluate once, no retry.
-    inline_items = next((d[k] for k in ('messages', 'transcript', 'conversation')
-                         if isinstance(d.get(k), list) and d.get(k)), [])
-    if inline_items:
-        verdict, _race, block = _classify_terminal_so(inline_items, from_transcript=False)
+    inline_items = _get_inline_items(d)
+    if inline_items is not None:
+        verdict, _race, block = _classify_terminal_so(_get_turn_items(inline_items))
         return verdict, block
     tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):
@@ -1014,17 +1037,17 @@ def detect_terminal_structuredoutput(d):
         if _attempt == 0:
             # First attempt reuses the shared up-front parse (no extra open()) —
             # in the common (settled) case this is the ONLY read this path costs.
-            items, tail_partial = _read_subagent_transcript_once(tpath)
+            turn_items, tail_partial = _read_subagent_turn_once(tpath)
         else:
             # Flush-race retry: the file may still be flushing → re-read FRESH,
             # BYPASSING the memo cache, so a late-appended tool_result becomes
             # visible. A cached parse here would defeat the retry the schema-mode
             # RACE test pins (paired result flushed inside the re-read window).
             items, tail_partial = _read_transcript_items(tpath)
-        if items is None:  # OS error → keep the old synthesis path
+            turn_items = _get_turn_items(items)
+        if turn_items is None:  # OS error → keep the old synthesis path
             return '0', ''
-        verdict, race, block = _classify_terminal_so(
-            items, from_transcript=True, tail_partial=tail_partial)
+        verdict, race, block = _classify_terminal_so(turn_items, tail_partial)
         if verdict == '1' or not race:
             return verdict, block
         if _attempt < _SO_REREAD_RETRIES:
@@ -1264,7 +1287,8 @@ out('style_ref_verified', _compute_style_ref_verified(completion, d))
 # Effective effort tier from the row's OWN transcript (_resolve_subagent_transcript — never the
 # parent). Assistant records only, since no other record type carries the harness tier; a
 # non-token value counts as absent. Returns (tier, 'true'|'false' mixed flag), ('', '') when
-# no assistant record carries a tier. Forward file order, so the last seen is the last written.
+# no assistant record of the turn carries a tier. Forward file order, so the last seen is the last
+# written.
 _EFFORT_TOKEN_RE = re.compile(r'[a-z]{1,16}')
 
 
@@ -1272,7 +1296,7 @@ def _compute_effort(payload_d):
     tpath = _resolve_subagent_transcript(payload_d)
     if not tpath:
         return '', ''
-    items, _ = _read_subagent_transcript_once(tpath)
+    items, _ = _read_subagent_turn_once(tpath)
     last_tier = ''
     tiers = set()
     for rec in items or ():
@@ -1429,6 +1453,7 @@ for _wp in _write_paths:
 out('c_confidence_observed', completion.get('confidence_observed', ''))
 out('parse_tier', str(parse_tier))
 out('tool_use_count', str(tool_use_count))
+out('has_older_tool_use', has_older_tool_use)
 out('synth_has_writes', synth_has_writes)
 out('synth_files', ', '.join(synth_files))
 out('terminal_so', terminal_so)
@@ -1666,6 +1691,7 @@ esac
 case "${TOOL_USE_COUNT}" in
   '' | *[!0-9]*) TOOL_USE_COUNT=0 ;;
 esac
+HAS_OLDER_TOOL_USE=$(extract_field has_older_tool_use)
 # size_est_declared: the PARENT's `[SIZE-EST] … tool_uses~=N` claim, read off the delegation prompt by
 # the python leg. Empty on every legitimate no-declaration shape (main-session turn · ultracode, which
 # declares the token in the workflow script rather than the prompt · analysis-mode `reads~=` form).
@@ -1915,14 +1941,16 @@ get_tool_use_actual() {
 }
 
 # detect_budget_truncation — PRIMARY hard-kill discriminator for the completion-synthesized branch.
-# A [COMPLETION]-absent, tool_use≥1 turn whose cumulative per-agent_id tool_use counter sits at/over
-# SUBAGENT_TOOL_BUDGET is a budget/turn HARD-KILL (killed at its cap mid-work), NOT a "forgot the
-# [COMPLETION] block". Returns 0=budget-truncation, 1=fail-open (not a budget kill / signal
+# A [COMPLETION]-absent, tool_use≥1 turn whose tool_use count sits at/over SUBAGENT_TOOL_BUDGET is a
+# budget/turn HARD-KILL (killed at its cap mid-work), NOT a "forgot the [COMPLETION] block". The count is
+# the per-agent_id counter; no stop resets that counter, so once an older turn made calls the turn's own
+# transcript count stands in for it. Returns 0=budget-truncation, 1=fail-open (not a budget kill / signal
 # absent/unreadable / advisory disabled) — NEVER errors, so the caller keeps completion-synthesized.
 detect_budget_truncation() {
   local count
   count="$(get_tool_use_actual)"
   [[ -z "${count}" ]] && return 1
+  [[ "${HAS_OLDER_TOOL_USE}" == "1" ]] && count="${TOOL_USE_COUNT}"
   # Budget threshold — same default (40) + env var as advisory-subagent-budget.sh. A non-integer or
   # zero override degrades to the default; force base-10 so a leading-zero value is not mis-read as
   # octal (the advisory-subagent-budget.sh precedent for the counter/budget arithmetic).
@@ -1940,20 +1968,19 @@ detect_budget_truncation() {
 # keyword inference. Four distinguishable attribution values can hold on entry here:
 #   truncated_completion     — a tier-2 open-no-close block ALREADY relabelled above (:1121)
 #   structuredoutput-derived — terminal successfully-consumed StructuredOutput (schema-mode emit)
-#   budget-truncation        — the on-disk tool_use counter confirms a budget/turn HARD-KILL
+#   budget-truncation        — the tool_use count detect_budget_truncation judges reached the budget: a
+#                              HARD-KILL (the turn's own count once an older turn made calls)
 #   completion-synthesized   — the default: work delivered, [COMPLETION] simply absent (daemon signal)
 if [[ "${HAS_STRUCTURED}" != "true" ]]; then
   # MONOTONIC single precedence ladder — no synthesis label ever clobbers an EXISTING one.
   # truncated_completion (set at the :1121 tier-2 relabel) is ALREADY-claimed: it takes top precedence
-  # so a later arm cannot flip it. The pre-fix bug was exactly this clobber — a tier-2 open block
-  # (HAS_STRUCTURED=false) fell through to completion-synthesized (or budget-truncation), erasing the
-  # truncation signal. Below the guard the order holds: structuredoutput-derived > budget-truncation >
-  # completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the budget counter is a
-  # cumulative >=40 HEURISTIC, while a terminal consumed StructuredOutput is DIRECT non-truncation
-  # evidence — a hard-kill cannot leave a paired non-error tool_result in terminal position, and
-  # successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly those rows +
-  # pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3 and
-  # truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
+  # so a later arm cannot flip it. Below the guard the order holds: structuredoutput-derived >
+  # budget-truncation > completion-synthesized. ORDER rationale (structuredoutput-derived FIRST): the
+  # budget arm is a >=40 HEURISTIC on that tool_use count, while a terminal consumed StructuredOutput is
+  # DIRECT non-truncation evidence: a hard-kill cannot leave a paired non-error tool_result in terminal
+  # position, and successful schema runs sit in the 40-52 band, so budget-first would mislabel exactly
+  # those rows + pollute daemon_cycle's clusterable negatives. structuredoutput-derived needs parse_tier=3
+  # and truncated_completion parse_tier=2 → structurally exclusive; the guard's live interaction is with
   # budget-truncation (both co-occur on a tier-2 block at/over budget). if/elif keeps the four mutually exclusive.
   if [[ "${ATTRIBUTION_SOURCE}" = "truncated_completion" ]]; then
     : # keep the existing tier-2 truncation label — never downgraded to a synthesis label
@@ -2692,6 +2719,26 @@ if [[ "${AGENT_PROVIDED_CORRECTION}" -eq 1 ]] && [[ "${T9_DETECTOR_VERDICT:-}" =
     "${AGENT_TYPE}" >&2
 fi
 
+# Status 0 when a path of list $2 lies outside SCOPE_ALLOWED and no exemption covers it. $1 = own (the
+# agent's Write/Edit history) or claimed (its files: field): a tool's output can only be claimed, so the
+# artifact shapes exempt nothing the agent wrote itself.
+scope_list_has_excess() {
+  local origin="${1}" path
+  while IFS= read -r path; do
+    path="$(printf '%s' "${path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -n "${path}" ]] || continue
+    # shellcheck disable=SC2310
+    #   Exemption predicates, each called for its exit status.
+    match_file_against_allowed "${path}" "${SCOPE_ALLOWED}" && continue
+    [[ "${origin}" == claimed ]] && _cbg_path_is_tool_artifact "${path}" && continue
+    scope_path_is_test_sibling "${path}" "${SCOPE_ALLOWED}" && continue
+    scope_concerns_exempts_path "${path}" "${CONCERNS}" && continue
+    scope_path_is_handoff_file "${path}" && continue
+    return 0
+  done <<<"${2}"
+  return 1
+}
+
 # scope-excess — authored paths outside the delegation's record-0 `[SCOPE] files=` declaration.
 # MECHANICAL computation, ADVISORY result: it raises review_flag and touches no writer field.
 # Detects Write/Edit-AUTHORED excess only — a Bash-authored write (sed -i, redirection, git mv, a
@@ -2729,28 +2776,15 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
-  SCOPE_CANDIDATES="${SCOPE_WRITE_PATHS}"
-  # shellcheck disable=SC2310
-  #   Predicate call in an if-condition — the exit status IS the answer.
-  if scope_task_type_is_code "${TASK_TYPE}"; then
-    SCOPE_CANDIDATES="${SCOPE_CANDIDATES}
-$(printf '%s' "${FILES}" | tr ',' '\n')"
-  fi
-
+  # shellcheck disable=SC2310,SC2312
+  #   Predicate calls in an if-condition — the exit status IS the answer. tr over a held string cannot fail.
   if [[ -n "${SCOPE_ALLOWED}" ]]; then
-    while IFS= read -r _scope_path; do
-      _scope_path="$(printf '%s' "${_scope_path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-      [[ -n "${_scope_path}" ]] || continue
-      # shellcheck disable=SC2310
-      #   Five exemption predicates, each called for its exit status.
-      match_file_against_allowed "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      _cbg_path_is_tool_artifact "${_scope_path}" && continue
-      scope_path_is_test_sibling "${_scope_path}" "${SCOPE_ALLOWED}" && continue
-      scope_concerns_exempts_path "${_scope_path}" "${CONCERNS}" && continue
-      scope_path_is_handoff_file "${_scope_path}" && continue
+    if scope_list_has_excess own "${SCOPE_WRITE_PATHS}"; then
       SCOPE_EXCESS_FOUND=1
-      break
-    done <<<"${SCOPE_CANDIDATES}"
+    elif scope_task_type_is_code "${TASK_TYPE}" \
+      && scope_list_has_excess claimed "$(printf '%s' "${FILES}" | tr ',' '\n')"; then
+      SCOPE_EXCESS_FOUND=1
+    fi
   fi
 fi
 if [[ "${SCOPE_EXCESS_FOUND}" -eq 1 ]]; then
@@ -2980,30 +3014,64 @@ circuit_breaker_dir_ensure() {
   return 1
 }
 
-# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout.
-streak_increment() {
-  local counter_file="${1}" count=0
-  if [[ -r "${counter_file}" ]]; then
-    count="$(cat "${counter_file}" 2>/dev/null)"
-  fi
-  case "${count}" in
-    '' | *[!0-9]*) count=0 ;;
-  esac
-  count=$((count + 1))
-  printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
-  printf '%s' "${count}"
+# Take the lock every streak change runs under: a flock on the state dir, held open as fd 9 of the subshell
+# that calls this. The lock belongs to that open file, so it outlives this python3 and the kernel frees it
+# when the subshell ends, a killed hook's included. Dir not openable, or no lock within the deadline → the
+# change goes on without it.
+streak_lock() {
+  { exec 9<"${CIRCUIT_BREAKER_DIR}"; } 2>/dev/null \
+    && python3 -I -S -c '
+import fcntl, sys, time
+
+deadline = time.monotonic() + 5
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.02)
+' 2>/dev/null \
+    || (printf '[outcome-record] streak lock not taken, the streak changes without it: %s\n' "${CIRCUIT_BREAKER_DIR}") >&2 \
+    || true
 }
 
-# Remove streak state files; no state dir = nothing was ever written (the happy-path common case).
+# Add one to a streak counter file (absent or non-numeric = 0) → the new count on stdout. Stops of two
+# agents of one type run side by side: without the lock both read the same count and one is lost.
+streak_increment() {
+  local counter_file="${1}" count=0
+  (
+    streak_lock
+    if [[ -r "${counter_file}" ]]; then
+      count="$(cat "${counter_file}" 2>/dev/null)"
+    fi
+    case "${count}" in
+      '' | *[!0-9]*) count=0 ;;
+    esac
+    count=$((count + 1))
+    printf '%s\n' "${count}" >"${counter_file}" 2>/dev/null || true
+    printf '%s' "${count}"
+  )
+}
+
+# Remove streak state files. Nothing to remove (the common case) takes no lock; otherwise the lock keeps
+# an increment that already read the old count from writing it back after the removal.
 streak_clear() {
-  [[ -d "${CIRCUIT_BREAKER_DIR}" ]] || return 0
-  local f
+  local f has_state=0
   for f in "$@"; do
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${f}"; then
-      rm -f -- "${f:?}"
-    fi || true
+    [[ ! -e "${f}" ]] || has_state=1
   done
+  ((has_state == 1)) || return 0
+  (
+    streak_lock
+    for f in "$@"; do
+      # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+      if ga_guard_path "${f}"; then
+        rm -f -- "${f:?}"
+      fi || true
+    done
+  )
   return 0
 }
 

@@ -3,6 +3,11 @@
 
 PG is the single sink/source: core.learning_log · core.aggregator_state.
 Read paths go through the _pg_learning_dualwrite.read_* helpers.
+
+Exit codes:
+    0 — the run ended, a batch left to the next run included
+    3 — history-unreadable: core.learning_log could not be read. Ahead of the counts → none
+        written, position left; ahead of the status sweep → count writes attempted, statuses left
 """
 
 # daemon runs this on an install's python3 3.9 → no 3.10+ construct at import
@@ -44,6 +49,7 @@ from _outcome_signal import (  # noqa: E402 — sys.path insert above
     # the emit_failure metric's outcome leg — its batch rows are the pattern's frequency
     _EMIT_FAILURE_ATTRIBUTIONS,
 )
+from _pg_connect import HOOK_STALL_CEILING_SEC  # noqa: E402 — stdlib-only, needs no PG guard
 
 try:
     import yaml
@@ -79,6 +85,9 @@ except Exception as _pg_import_exc:  # noqa: BLE001 — psycopg or helper itself
         f"{type(_pg_import_exc).__name__}: {_pg_import_exc}",
         file=sys.stderr,
     )
+
+EXIT_OK = 0
+EXIT_HISTORY_UNREADABLE = 3
 
 DATA_DIR = str(ga_paths.get_data_root())
 # Outcomes excluded by the input filter — append-only, deduped (grep target for missing signals).
@@ -224,6 +233,9 @@ _PAIR_STATUSES = frozenset({"identified", "dormant"})
 PAIR_REASON_PREFIX = "aggregator-pair"
 # `record_ts > since` reads → 1 s earlier keeps a detection-start row; Python re-applies bounds
 _WINDOW_READ_MARGIN = timedelta(seconds=1)
+# A recorder stamps record_ts, then writes the row within the stall ceiling → a batch ends a
+# multiple of it behind the clock, so no outcome under write falls before the position.
+_OUTCOME_SETTLE = timedelta(seconds=4 * HOOK_STALL_CEILING_SEC)
 
 
 # Signature-residue guard (D-F4). _NUMERIC_RE strips a label's dynamic numeric but not the
@@ -732,7 +744,7 @@ def _sync_audit_queue_to_pg() -> int:
         return 0
 
     try:
-        _pg_insert_audit_queue_rows(rows)
+        stored_ms = _pg_insert_audit_queue_rows(rows)
     except ValueError as ve:  # malformed batch — log + skip, do NOT advance (caller can fix + retry)
         print(f"[learning-aggregator] audit_queue PG skip (validation): {ve}", file=sys.stderr)
         return 0
@@ -742,6 +754,8 @@ def _sync_audit_queue_to_pg() -> int:
             file=sys.stderr,
         )
         return 0  # offset NOT advanced → next run retries these same lines
+    if stored_ms is None:  # reported by the helper; offset NOT advanced → same retry
+        return 0
 
     # advance the watermark only after a confirmed push (covers parsed + skipped malformed lines)
     _write_audit_queue_pg_offset(total)
@@ -764,15 +778,21 @@ def _emit_exclusion_summary(aggregated: int, exclusion_counts: dict[str, int]) -
     )
 
 
-def _read_budget_overages(since_epoch: float) -> list[dict]:
-    """Read core.budget_overages agent_type values written after since_epoch.
+class _ReadWindow(NamedTuple):
+    """One read's bounds in epoch seconds: rows after `since`, up to and including `until`."""
 
-    Windowed by the shared aggregator watermark (ts > since_epoch) so each overage
-    row is clustered in exactly one run — reading the whole table every run would
-    double-count under the learning_log UPSERT frequency merge. PG absent /
-    unreachable → [] (degrade-not-die, sibling policy to the _pg_learning_dualwrite
-    read helpers). Only agent_type is fetched — the sole field per-agent_type
-    clustering needs."""
+    since: float
+    until: float
+
+
+def _read_budget_overages(window: _ReadWindow) -> list[dict]:
+    """Read the agent_type of the core.budget_overages rows inside the run's window.
+
+    Windows of successive runs meet at the stored position → each overage row is
+    clustered in exactly one run; a row read twice would count twice under the
+    learning_log UPSERT frequency merge. PG absent / unreachable → [] (degrade-not-die,
+    sibling policy to the _pg_learning_dualwrite read helpers). Only agent_type is
+    fetched — the sole field per-agent_type clustering needs."""
     if not HAS_PG_DUALWRITE:
         return []
     try:
@@ -786,8 +806,8 @@ def _read_budget_overages(since_epoch: float) -> list[dict]:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT agent_type FROM core.budget_overages "
-                    "WHERE ts > to_timestamp(%s)",
-                    (since_epoch,),
+                    "WHERE ts > to_timestamp(%s) AND ts <= to_timestamp(%s)",
+                    (window.since, window.until),
                 )
                 return [{"agent_type": row[0]} for row in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001 — read fallback is silent + safe
@@ -819,19 +839,18 @@ def _cluster_budget_overages(overage_rows: list[dict]) -> dict[str, int]:
     return counts
 
 
-def _read_size_est_pairs(since_epoch: float) -> list[dict]:
-    """Read core.outcomes rows carrying a recorded tool_use measurement after since_epoch.
+def _read_size_est_pairs(window: _ReadWindow) -> list[dict]:
+    """Read the core.outcomes rows with a recorded tool_use measurement inside the run's window.
 
-    Windowed by the shared aggregator watermark for the same reason
-    _read_budget_overages is — a whole-table read would re-count every row under the
-    learning_log UPSERT frequency merge. The LIKE narrows the scan to rows the recorder
-    actually measured (the body line is omitted where no counter existed), so an install
-    with the advisory disabled reads nothing rather than scanning every body. PG absent /
-    unreachable → [] (degrade-not-die, sibling policy to the other read helpers)."""
+    The window is the one _read_budget_overages reads, for the same reason. The LIKE
+    narrows the scan to rows the recorder actually measured (the body line is omitted
+    where no counter existed), so an install with the advisory disabled reads nothing
+    rather than scanning every body. PG absent / unreachable → [] (degrade-not-die,
+    sibling policy to the other read helpers)."""
     if not HAS_PG_DUALWRITE:
         return []
     try:
-        return _fetch_size_est_pairs(since_epoch)
+        return _fetch_size_est_pairs(window)
     except Exception as exc:  # noqa: BLE001 — read fallback is silent + safe
         print(
             f"[learning-aggregator] size-est actuals read failed, skip "
@@ -841,12 +860,12 @@ def _read_size_est_pairs(since_epoch: float) -> list[dict]:
         return []
 
 
-def _read_size_est_window(since_epoch: float) -> list[dict] | None:
+def _read_size_est_window(window: _ReadWindow) -> list[dict] | None:
     """_read_size_est_pairs for a window judge — None on any failure, never an empty window."""
     if not HAS_PG_DUALWRITE:
         return None
     try:
-        return _fetch_size_est_pairs(since_epoch)
+        return _fetch_size_est_pairs(window)
     except Exception as exc:  # noqa: BLE001 — every failure is an outage the caller fails closed on
         print(
             f"[learning-aggregator] size-est window read failed "
@@ -856,15 +875,16 @@ def _read_size_est_window(since_epoch: float) -> list[dict] | None:
         return None
 
 
-def _fetch_size_est_pairs(since_epoch: float) -> list[dict]:
+def _fetch_size_est_pairs(window: _ReadWindow) -> list[dict]:
     import psycopg  # HAS_PG_DUALWRITE True guarantees this import succeeds
 
     with psycopg.connect("dbname=glass_atrium", connect_timeout=2, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT agent, body_md, record_ts FROM core.outcomes "
-                "WHERE record_ts > to_timestamp(%s) AND body_md LIKE %s",
-                (since_epoch, f"%{TOOL_USE_BODY_PREFIX}%"),
+                "WHERE record_ts > to_timestamp(%s) AND record_ts <= to_timestamp(%s) "
+                "AND body_md LIKE %s",
+                (window.since, window.until, f"%{TOOL_USE_BODY_PREFIX}%"),
             )
             return [
                 {"agent": row[0], "body_md": row[1], "record_ts": row[2]}
@@ -1166,7 +1186,7 @@ def _get_keyless_pair_keys(windows: PairWindows) -> set[tuple[str, str]] | None:
     confirmation, over window rows — never a batch. None = a window read failed."""
     since = (windows.start.detection - _WINDOW_READ_MARGIN).timestamp()
     outcomes = _pg_read_outcome_window(since)
-    size_est = _read_size_est_window(since)
+    size_est = _read_size_est_window(_ReadWindow(since, windows.end.timestamp()))
     if outcomes is None or size_est is None:
         return None
     included = [row for row in outcomes if _should_include_outcome(row)[0]]
@@ -1253,33 +1273,48 @@ def _put_pair_statuses(
     return dormant_keys
 
 
-def main(registry_path: str | None = None) -> None:
+def main(registry_path: str | None = None) -> int:
     """registry_path overrides the live AGENT_REGISTRY_FILE for the pattern-intake allowlist.
     None keeps the production default; a caller that must not depend on a live install injects
-    a roster."""
-    # Watermark + outcome discovery both from PG. Helper read failure → 0.0 / empty list (full
-    # scan / zero-record batch); the aggregator never dies.
+    a roster. Returns the process exit code (module docstring)."""
+    started_at = _get_utc_now()
+    read_until = (started_at - _OUTCOME_SETTLE).timestamp()
+    # A failed watermark or outcome read → 0.0 / empty list (full scan / zero-record batch)
     since = 0.0
-    if HAS_PG_DUALWRITE:
-        since = _pg_read_aggregator_watermark("learning-aggregator")
-
+    stored: dict | None = {}
     new_records: list[dict] = []
     if HAS_PG_DUALWRITE:
+        since = _pg_read_aggregator_watermark("learning-aggregator")
+        stored = _pg_read_learning_log_signatures()
+        if stored is None:  # every count below is added to a stored one
+            print(
+                "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
+                "read; no count is written and the position stays, so the next run reads the same rows",
+                file=sys.stderr,
+            )
+            return EXIT_HISTORY_UNREADABLE
         new_records = _pg_read_outcomes_since(since)
+    exit_code = EXIT_OK
 
     # input-filter exclusion counts accumulated by the pattern-aggregation loop below
     exclusion_counts: dict[str, int] = defaultdict(int)
     included: list[dict] = []
     signal_counts: dict[str, int] = defaultdict(int)  # per-OR-term hits → dead-signal detector
 
-    # watermark = MAX(record_ts) of processed records (data-progress point, not run time) → rerun
-    # re-reads nothing (idempotent).
-    max_record_epoch: float = since
+    # record_ts of the last record taken, excluded ones included → end of the window all three
+    # reads share, and the watermark this run stores
+    position = since
     _reset_phase_deadline()  # independent budget for the main-aggregation phase
-    for data in new_records:
-        if _phase_deadline_exceeded():
+    for data in new_records:  # record_ts ascending
+        rec_ts = data.get("record_ts")
+        rec_epoch = position if rec_ts is None else rec_ts.timestamp()
+        if rec_epoch > read_until:
+            break
+        # cut only between two stamps → no row at the position stays unread
+        if rec_epoch > position and _phase_deadline_exceeded():
             print("[learning-aggregator] timeout, partial processing", file=sys.stderr)
             break
+        position = rec_epoch
 
         include, reason = _should_include_outcome(data)
         if not include:
@@ -1291,14 +1326,6 @@ def main(registry_path: str | None = None) -> None:
         if reason in ("empty_lesson_only", "cron_no_lesson"):
             exclusion_counts[reason] += 1
         included.append(data)
-
-        # record_ts arrives monotonically increasing → last is the max
-        rec_ts = data.get("record_ts")
-        if rec_ts is not None:
-            try:
-                max_record_epoch = max(max_record_epoch, rec_ts.timestamp())
-            except (AttributeError, OSError):
-                pass
         for hit in _negative_signal_hits(data):
             signal_counts[hit] += 1
     aggregated_count = len(included)
@@ -1325,13 +1352,13 @@ def main(registry_path: str | None = None) -> None:
     emit_skips: dict[str, int] = defaultdict(int)
 
     # pair windows read every run, empty batch included → no verdict waits for a next batch
-    stored: dict = _pg_read_learning_log_signatures() if HAS_PG_DUALWRITE else {}
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(started_at)
     # pending judged at the day anchor, as in the daemon intake
     evaluated_at = windows.end
-    # batch reads windowed by `since` → counted once across runs; empty batch: skipped, no advance
-    overage_rows = _read_budget_overages(since) if new_records else []
-    size_est_rows = _read_size_est_pairs(since) if new_records else []
+    # side reads end at the position → counted once across runs; no record taken: skipped, no advance
+    batch_window = _ReadWindow(since, position)
+    overage_rows = _read_budget_overages(batch_window) if position > since else []
+    size_est_rows = _read_size_est_pairs(batch_window) if position > since else []
     contributions = {
         BUDGET_OVERAGE_LABEL: _cluster_budget_overages(overage_rows),
         EMIT_FAILURE_LABEL: _cluster_emit_failures(included),
@@ -1455,8 +1482,16 @@ def main(registry_path: str | None = None) -> None:
                 "read failed; keyless rows keep their status",
                 file=sys.stderr,
             )
+        current = _pg_read_learning_log_signatures()
+        if current is None:  # count writes already attempted → the position still moves below
+            print(
+                "[learning-aggregator] WARN: history-unreadable — core.learning_log could not be "
+                "read again after the counts; every row keeps its status this run",
+                file=sys.stderr,
+            )
+            exit_code = EXIT_HISTORY_UNREADABLE
         dormant_keys = _put_pair_statuses(
-            _pg_read_learning_log_signatures(), pair_keys, floors, windows, registry=registry
+            current or {}, pair_keys, floors, windows, registry=registry
         )
         # the intake gate's reason outranks the dormant row
         keyed_holds = {**dict.fromkeys(dormant_keys, KEYED_HOLD_DORMANT_ROW), **keyed_holds}
@@ -1465,19 +1500,10 @@ def main(registry_path: str | None = None) -> None:
             _log_keyed_floors(floors, keyed_holds)
 
     _emit_exclusion_summary(aggregated_count, exclusion_counts)
-    if not new_records:
-        # mirror any audit-queue appends into PG; an empty batch leaves the watermark alone
-        _sync_audit_queue_to_pg()
-        return
-
-    # watermark = MAX(record_ts) of the processed batch (data-progress point, not run time → no
-    # duplicate re-processing on rerun). Fallback when all records lack timestamps → time.time().
-    state_ts = max_record_epoch if max_record_epoch > since else time.time()
-
-    if HAS_PG_DUALWRITE:
+    if HAS_PG_DUALWRITE and position > since:  # no record taken → the watermark stays
         try:
-            state_dt = datetime.fromtimestamp(state_ts)
-            lag_secs = max(0, int(time.time() - state_ts))  # how far behind the data the watermark is
+            state_dt = datetime.fromtimestamp(position, tz=timezone.utc)
+            lag_secs = max(0, int(time.time() - position))  # how far behind the data the watermark is
             _pg_update_aggregator_state(
                 name="learning-aggregator",
                 last_processed_ts=state_dt,
@@ -1504,7 +1530,8 @@ def main(registry_path: str | None = None) -> None:
     # mirror this run's audit-queue appends (feedback + pattern stages) into core.audit_queue.
     # Last step so every append is captured; watermark-driven → idempotent (no duplicate rows).
     _sync_audit_queue_to_pg()
+    return exit_code
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

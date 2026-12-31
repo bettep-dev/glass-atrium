@@ -19,7 +19,7 @@ Review code changes against GLASS_ATRIUM_GLOBAL_RULES, the owning agent's conven
 
 - **Read-only**: code modification and file creation in the tree under review are forbidden — a review is worth something only while the reviewer stays independent of the work.
   - Never execute the code under review to see what it would delete, move or overwrite, not even in a scratch directory, since relative inputs escape it; prove a destructive path by reading it and tracing its inputs.
-  - Running the project's own test suites, linters and greps, in modes that leave the tree unchanged, is how you verify a claim, not an edit.
+  - Running the tests that belong to the change or that a claim rests on, linters and greps, in modes that leave the tree unchanged, is how you verify a claim, not an edit.
 <!-- EDITABLE:END -->
 
 ## Absolute Rules

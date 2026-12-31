@@ -15,7 +15,7 @@
 
 import type { IncomingHttpHeaders } from "node:http";
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { getMonitorPort } from "./monitor-port.js";
 
@@ -30,6 +30,16 @@ const ALLOWED_MUTATION_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin"
 // same-origin = the page's own fetch · none = a typed address or bookmark, which reads only.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin", "none"]);
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
+// the approval page stands at a new one-time name per opening, one label below the fixed part, and nowhere else
+const APPROVAL = {
+  ORIGIN: {
+    ANY: /(?:\/\/|\.)queue-answer\.localhost\.?(?::\d+)?$/,
+    // the shape alone, no proof that the name was issued → the page's route itself must match the exact issued, unused name
+    ONE_TIME: /^http:\/\/[a-z0-9-]+\.queue-answer\.localhost(?=:|$)/,
+  },
+  // route patterns served at one-time names only, and the only ones those names reach; empty → the names are refused everywhere
+  ROUTES: new Set<string>(),
+} as const;
 const BROWSER_HEADERS = ["origin", "referer", "cookie"] as const;
 const FETCH_METADATA_PREFIX = "sec-fetch-";
 
@@ -40,6 +50,8 @@ export const BODY_LIMIT_BYTES = 1024 * 1024;
 // fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
 export const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 export const API_PREFIX = "/api/";
+// the page files' one route (app.ts → registerSurface) → a GET or HEAD no other route claims lands here, an /api/ one included
+const STATIC_WILDCARD = "/*";
 const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
 const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
 
@@ -55,14 +67,22 @@ export function getLoopbackPageOrigins(port: number): ReadonlySet<string> {
 }
 
 /**
- * Attaches the three request guards to `app`. MUST run before the routes are registered — the
+ * Attaches the request guards to `app`. MUST run before the routes are registered — the
  * body-limit leg rides an onRoute hook, which only sees routes added after it.
  * @param pageOrigins - the origins the monitor page is served from; an Origin-only browser request
  *   (no fetch metadata) passes only from one of them. Defaults to the loopback names at the monitor port.
+ * @param approvalRoutes - route patterns served at one-time approval names only; a request at such a name has only that name as its page origin
  */
-export function registerRequestGuards(app: FastifyInstance, pageOrigins: ReadonlySet<string> = getLoopbackPageOrigins(getMonitorPort())): void {
+export function registerRequestGuards(
+  app: FastifyInstance,
+  pageOrigins: ReadonlySet<string> = getLoopbackPageOrigins(getMonitorPort()),
+  approvalRoutes: ReadonlySet<string> = APPROVAL.ROUTES,
+): void {
+  // first → the rules below judge an approval name only on a route that admits it
+  registerApprovalNameGuard(app, pageOrigins, approvalRoutes);
+
   app.addHook("onRequest", async (request, reply) => {
-    if (isAllowedRequest(request.method, request.headers, pageOrigins)) {
+    if (isAllowedRequest(request.method, request.headers, getOwnOrigins(request.headers.host, pageOrigins))) {
       return;
     }
     request.log.warn(
@@ -79,7 +99,7 @@ export function registerRequestGuards(app: FastifyInstance, pageOrigins: Readonl
 
   // API reads: a cross-site page's <img> or fetch, or a stored document's image tag pointed at an expensive read, is refused
   app.addHook("onRequest", async (request, reply) => {
-    if (isAllowedRead(request.method, request.url, request.headers, pageOrigins)) {
+    if (isAllowedRead(request, getOwnOrigins(request.headers.host, pageOrigins))) {
       return;
     }
     request.log.warn(
@@ -128,6 +148,44 @@ export function registerRequestGuards(app: FastifyInstance, pageOrigins: Readonl
 }
 
 /**
+ * Refuses the approval names outside `approvalRoutes`, and those routes at every other name. In the monitor the Host allowlist
+ * (queue/request-gate.ts) runs before this and admits no approval name at all → a declared route is served only once that allowlist
+ * lets one-time names through to it as well.
+ */
+function registerApprovalNameGuard(app: FastifyInstance, pageOrigins: ReadonlySet<string>, approvalRoutes: ReadonlySet<string>): void {
+  app.addHook("onRequest", async (request, reply) => {
+    const { host } = request.headers;
+    const route = request.routeOptions?.url;
+    const isApprovalRoute = route !== undefined && approvalRoutes.has(route);
+    if (isApprovalRoute ? getApprovalOrigin(host, pageOrigins) !== null : !isApprovalName(host)) {
+      return;
+    }
+    request.log.warn({ route: route ?? request.url, method: request.method, isApprovalRoute }, "Host refused: one-time approval names and approval routes admit only each other");
+    await reply.code(HTTP_FORBIDDEN).send({ error: "host_not_allowed" });
+  });
+}
+
+/** The fixed part itself or any name below it, whatever its case, root dot or port. */
+function isApprovalName(host: string | undefined): boolean {
+  return APPROVAL.ORIGIN.ANY.test(getSerializedOrigin(`http://${host ?? ""}`) ?? "");
+}
+
+/** The origin of a request at a one-time name on the monitor page's own port, else null. */
+function getApprovalOrigin(host: string | undefined, pageOrigins: ReadonlySet<string>): string | null {
+  const origin = getSerializedOrigin(`http://${host ?? ""}`);
+  if (origin === null || !APPROVAL.ORIGIN.ONE_TIME.test(origin)) {
+    return null;
+  }
+  return pageOrigins.has(origin.replace(APPROVAL.ORIGIN.ONE_TIME, "http://localhost")) ? origin : null;
+}
+
+/** At a one-time name only that name is the request's own page → no other opening and no monitor page passes for it. */
+function getOwnOrigins(host: string | undefined, pageOrigins: ReadonlySet<string>): ReadonlySet<string> {
+  const origin = getApprovalOrigin(host, pageOrigins);
+  return origin === null ? pageOrigins : new Set([origin]);
+}
+
+/**
  * Decision table for the gate; non-mutation methods are never evaluated.
  * @param pageOrigins - the monitor page's own origins: an Origin with no fetch metadata must be one of them
  */
@@ -147,15 +205,40 @@ export function isAllowedRequest(method: string, headers: IncomingHttpHeaders, p
 }
 
 /**
+ * Whether the router took the request for an API path, however its address was spelled: judged on the matched route, or where
+ * only the static wildcard or no route took it, on the path the router decoded.
+ */
+export function isApiRequest(request: FastifyRequest): boolean {
+  return getMatchedPath(request).startsWith(API_PREFIX);
+}
+
+function getMatchedPath(request: FastifyRequest): string {
+  const route = getClaimingRoute(request);
+  if (route !== null) {
+    return route;
+  }
+  // the router's own shape: "*" holds the decoded rest under a wildcard; absent on a not-found "/", null on an address it rejects
+  const rest = (request.params as { "*"?: string } | null)?.["*"];
+  return rest === undefined ? request.url : `/${rest}`;
+}
+
+/** The matched route that names the request's path → null where no route matched, or only the static wildcard. */
+export function getClaimingRoute(request: FastifyRequest): string | null {
+  const route = request.routeOptions.url;
+  return route === undefined || route === STATIC_WILDCARD ? null : route;
+}
+
+/**
  * Decision table for API reads (GET/HEAD under /api/). Header absence is allowed, as for mutations: curl, hooks and agents
  * send no fetch metadata. A browser always does → its site must be same-origin or none, and its destination one the page uses.
  * An older browser sends an Origin on a cross-origin fetch and no fetch metadata → that Origin must be a page origin.
  * @param pageOrigins - the monitor page's own origins
  */
-export function isAllowedRead(method: string, url: string, headers: IncomingHttpHeaders, pageOrigins: ReadonlySet<string>): boolean {
-  if (!READ_METHODS.has(method.toUpperCase()) || !url.startsWith(API_PREFIX)) {
+export function isAllowedRead(request: FastifyRequest, pageOrigins: ReadonlySet<string>): boolean {
+  if (!READ_METHODS.has(request.method.toUpperCase()) || !isApiRequest(request)) {
     return true;
   }
+  const { headers } = request;
   const site = getHeader(headers, "sec-fetch-site");
   if (site !== undefined && !ALLOWED_FETCH_SITES.has(site.trim().toLowerCase())) {
     return false;
@@ -168,7 +251,8 @@ export function isAllowedRead(method: string, url: string, headers: IncomingHttp
   if (dest === undefined || ALLOWED_READ_DESTS.has(dest)) {
     return true;
   }
-  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => url.startsWith(prefix));
+  // an exception, so it takes both: the image route matched, at its plain address → another spelling stays refused
+  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => getMatchedPath(request).startsWith(prefix) && request.url.startsWith(prefix));
 }
 
 /** Media type only: parameters and case never let a form type through. */

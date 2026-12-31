@@ -31,6 +31,7 @@ name: macos-suites
       - 'monitor/**/*.md'
       - 'monitor/**/*.py'
       - 'monitor/prisma/migrations/**'
+      - 'monitor/test/fixtures/answer-settings/**'
       - 'monitor/prisma/schema.prisma'
       - 'monitor/public/src/screens/model-config.jsx'
       - 'monitor/src/server/improvement/reject-buckets.ts'

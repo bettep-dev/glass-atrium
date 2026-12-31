@@ -7,8 +7,8 @@
 # cannot refresh. The token is a secret: it is held unexported, reaches the duplicate check and its
 # model call alone, and is never printed or written to the report. A run with no token says so
 # before any call is made, stops the duplicate check's calls at the first one that cannot log in,
-# and still runs the stages that need no model. The switches it accepts without effect are read by
-# the same script, so their case is here too.
+# and still runs the stages that need no model. The switches it accepts without effect, and what a
+# signal does to a run, belong to the same script, so their cases are here too.
 #
 # Hermetic: the scripts run from a copy under the test's own directory, with stand-ins for the
 # claude binary, the lock helper, the index sync and the database writer. Each stand-in records
@@ -250,5 +250,82 @@ assert_only_the_duplicate_check_saw_the_token() {
     }
     run grep -c -e '"true_backlog": 1' -e "\"mode\": \"${expected_mode}\"" "${REPORT}"
     [[ "${output}" -eq 2 ]] || { echo "${row}: $(cat "${REPORT}")"; return 1; }
+  done
+}
+
+# Start the cycle; CYCLE_PID is its own number, since each launcher here execs the next. A background
+# job of this shell inherits INT ignored, and a script cannot trap a signal ignored at its start, so
+# the first launcher puts the signals back to their default action.
+start_cycle() {
+  python3 -c '
+import os, signal, sys
+for number in (signal.SIGINT, signal.SIGTERM, signal.SIGPIPE):
+    signal.signal(number, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])
+' env -u GA_ROOT -u CLAUDE_CODE_OAUTH_TOKEN \
+    bash "${SCRIPTS}/wiki-daemon-cycle.sh" --out "${REPORT}" >"${WORK}/cycle.log" 2>&1 3>&- &
+  CYCLE_PID=$!
+}
+
+# Wait up to 20 seconds for the file $1.
+await_file() {
+  local tries=0
+  while [[ ! -e "$1" ]] && ((tries < 200)); do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  [[ -e "$1" ]]
+}
+
+@test "a signal ends the run with its own status once the running stage has returned, starts no later stage and frees the lock" {
+  local row signal expected cycle_status tries lock_dir="${GA_DATA_ROOT}/run/locks/wiki-lock-wiki-compile.lock"
+  cp "${GA}/scripts/wiki-lock.sh" "${SCRIPTS}/"
+  cp "${GA}/scripts/lib/path-guard.sh" "${SCRIPTS}/lib/"
+  export WIKI_LOCK_LEGACY_ROOT="${WORK}/legacy-locks"
+  # The first stage says that it runs, waits to be let go and ends well, so only the signal can stop
+  # the run.
+  cat >"${WORK}/bin/python-traced" <<'SH'
+#!/bin/sh
+printf '%s=\n' "$(basename "$1")" >>"${TOKEN_TRACE}"
+: >"${STAGE_GATE}.running"
+tries=0
+while [ ! -e "${STAGE_GATE}.go" ] && [ "${tries}" -lt 200 ]; do
+  sleep 0.1
+  tries=$((tries + 1))
+done
+SH
+
+  # row = the signal | the run's exit status
+  for row in "TERM|143" "INT|130"; do
+    signal="${row%%|*}"
+    expected="${row##*|}"
+    export STAGE_GATE="${WORK}/gate-${signal}"
+    : >"${TOKEN_TRACE}"
+    start_cycle
+    await_file "${STAGE_GATE}.running" || { echo "${row}: no stage started: $(cat "${WORK}/cycle.log")"; return 1; }
+    [[ "$(cat "${lock_dir}/pid")" == "${CYCLE_PID}" ]] || { echo "${row}: the run does not hold the lock"; return 1; }
+
+    kill -s "${signal}" "${CYCLE_PID}"
+    # the stage waits at its gate → a run that ends on the signal at once frees the lock within 2 seconds
+    tries=0
+    while [[ -e "${lock_dir}" ]] && ((tries < 20)); do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    [[ -e "${lock_dir}" ]] || { echo "${row}: the lock was freed under the running stage"; return 1; }
+    : >"${STAGE_GATE}.go"
+    cycle_status=0
+    wait "${CYCLE_PID}" || cycle_status=$?
+
+    [[ "${cycle_status}" -eq "${expected}" ]] || {
+      echo "${row}: status ${cycle_status}: $(cat "${WORK}/cycle.log")"
+      return 1
+    }
+    # the wrapper's own date calls aside, the first stage is all that ran
+    [[ "$(grep -v '^date=' "${TOKEN_TRACE}")" == "wiki_daemon_cycle.py=" ]] || {
+      echo "${row}: later work ran: $(cat "${TOKEN_TRACE}")"
+      return 1
+    }
+    [[ ! -e "${lock_dir}" ]] || { echo "${row}: the lock is still there"; return 1; }
   done
 }

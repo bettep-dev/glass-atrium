@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154  # references shared globals (DRY_RUN/GA_DAEMON_SESSIONS/PG_SOCKET) assigned by ga_init_env in ga-env.sh — present at runtime after lib/ga-core.sh sources every domain, unresolvable when linted standalone
-# Glass Atrium — detached daemon / tmux-session / unmanaged-postgres-orphan lifecycle domain. Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
+# Glass Atrium — detached daemon / tmux-session / unmanaged-postgres-orphan lifecycle domain, and the owner-approval
+# checks: the approval of a live trial and ga_is_agent_session, the one agent-session check of every owner-only command.
+# Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
 
 # kill_daemon_tmux_sessions — kill the DETACHED daemon tmux sessions (GA_DAEMON_SESSIONS) that
 # run `claude --channels plugin:fakechat@...` and SURVIVE `launchctl bootout` (reparented to
@@ -183,8 +185,8 @@ if ! declare -F ga_autoagent_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*
   source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
 fi
 
-# ga_approve_trial_is_terminal — both ends of this shell a terminal (the test seam for ga_approve_trial)
-ga_approve_trial_is_terminal() { [[ -t 0 && -t 1 ]]; }
+# ga_is_agent_session — this shell runs inside a Claude Code session; an act that is the owner's alone refuses there
+ga_is_agent_session() { [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; }
 
 # ga_approve_trial KEY — `glass-atrium approve-trial <trial key>`: the owner's approval of one open live
 # trial's canary text. Runs this install's autoagent/daemon_cycle.py --approve-trial KEY on the owner's
@@ -204,11 +206,11 @@ ga_approve_trial() {
     printf '%s\n' 'usage: glass-atrium approve-trial <trial key>   (64 lowercase hex characters, as the daemon'"'"'s warning names it)' >&2
     return 2
   fi
-  if [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; then
+  if ga_is_agent_session; then
     printf '%s\n' 'glass-atrium approve-trial: refused — run from an agent session; the approval is the owner'"'"'s, typed in a terminal' >&2
     return 18
   fi
-  if ! ga_approve_trial_is_terminal; then
+  if ! ga_remote_is_terminal; then
     printf '%s\n' 'glass-atrium approve-trial: refused — no interactive terminal' >&2
     return 18
   fi

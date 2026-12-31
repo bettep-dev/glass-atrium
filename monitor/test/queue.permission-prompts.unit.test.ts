@@ -12,7 +12,7 @@ import { inspect } from "node:util";
 import { logger } from "../src/server/logger.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
-import { TARGET_LIMIT, hasShownTarget } from "../src/server/queue/prompt-target.js";
+import { TARGET_LIMIT, getShownProgram, hasShownTarget } from "../src/server/queue/prompt-target.js";
 import { promptEndedBodySchema, promptOpenedBodySchema } from "../src/server/queue/schemas.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
@@ -90,6 +90,22 @@ describe("one report per waiting agent", () => {
     Object.assign(call, { target: "changed" });
     assert.equal(getOnlyCall(store).target, "npm");
   });
+});
+
+test("the owner's deny is kept in the pressed agent's report alone, with what its own call was, and so is its collect", async () => {
+  const { store } = createStore();
+  for (const agent of [null, SUBAGENT]) for (const target of ["npm", "make"]) await store.open(buildInput({ agent, target }), DEPS);
+  const card = { tool: "Bash", program: "git", since: "2026-12-22T04:49:15.000Z" };
+  const getPresses = () => store.findAll().map((report) => report.calls.map(({ press }) => press ?? null));
+
+  store.putPressSent({ sessionId: SESSION.first, agentId: null }, { callId: "call-1", card });
+  store.putPressSent({ sessionId: SESSION.second, agentId: null }, { callId: "call-2", card });
+  store.putPressTaken("call-2");
+  const sent = getPresses();
+  store.putPressTaken("call-1");
+
+  assert.deepEqual(sent, [[null, { callId: "call-1", card, state: "sent" }], [null, null]]);
+  assert.deepEqual(getPresses(), [[null, { callId: "call-1", card, state: "taken" }], [null, null]]);
 });
 
 describe("a prompt only the host's listing shows", () => {
@@ -386,6 +402,13 @@ describe("the permission hook's report, as its own jq program builds it", () => 
     const input = { command: "ls", url: "https://example.com/a", file_path: "/a", notebook_path: "/a", questions: [{ question: "a" }] };
     const tools = ["Bash", "AskUserQuestion", "WebFetch", "Read", "Write", "Edit", "NotebookEdit", "ExitPlanMode", "Skill", "Glob", "WebSearch"];
     assert.deepEqual(tools.filter((tool) => "target" in getOpened(tool, input)), tools.filter(hasShownTarget));
+  });
+
+  test("names a shell call's program where this server shows one, and leaves it out where it shows none", async () => {
+    const commands = ["git status", "\tmake\t-j4", "g++ a.cc", "./run", "a=b c", "ls; id", "ls | wc", "cat <(id)", "echo `id`", "-x", "x>y", "ls\r", "1".repeat(64), "1".repeat(65), ""];
+    const shown = await Promise.all(commands.map((command) => getShownProgram("Bash", { command }, DEPS)));
+    assert.deepEqual(commands.map((command) => getOpened("Bash", { command }).target ?? null), shown);
+    assert.ok(shown.includes("git") && shown.includes(null), "the commands show both sides of the rule");
   });
 
   test("is taken by the end route for the main session and for an agent alike", () => {

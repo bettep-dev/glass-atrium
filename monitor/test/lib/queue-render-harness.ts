@@ -17,7 +17,7 @@ import { RELAY_REDACTION_MARKER } from "../../src/server/queue/owner-items.js";
 import type { OwnerItemView } from "../../src/server/queue/owner-views.js";
 import { messageBodySchema, ownerOrdersQuerySchema, ownerSessionsQuerySchema, type OwnerOrdersQuery } from "../../src/server/queue/schemas.js";
 import {
-  buildSentCopies, DONE_IDS, EDGE_FIXTURE_IMAGES, EDGE_IDS, EDGE_LONG_SESSION_NAME, FIXTURE_CLI_PATH, FIXTURE_IMAGES, FIXTURE_NOW,
+  buildSentCopies, DONE_IDS, EDGE_FIXTURE_IMAGES, EDGE_IDS, EDGE_LONG_SESSION_NAME, EMPTY_LINE, FIXTURE_CLI_PATH, FIXTURE_IMAGES, FIXTURE_NOW,
   FIXTURE_ORDER_TEXT, getAnswerNotReceivedFixture, getArrivalFixture, getDoneFixture, getDoneOnlyFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNoneListeningFixture, getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOneListFixture, getOneReceivedFixture, getProseFixture, getHiddenSessionsFixture, getRailFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture, getUnreachableFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, type QueueFixture, withSenderKey,
@@ -597,6 +597,12 @@ function registerFixtureRoutes(app: FastifyInstance, harness: Harness): void {
   app.get("/api/queue/owner/resumes", async () => ({ resumes: harness.fixture.resumes }));
   // no notification state → the head draws no switch, so these suites measure the desk alone; the switch: queue.push.e2e.test.ts
   app.get("/api/queue/owner/push", async (_request, reply) => reply.code(503).send({ error: "database_unavailable" }));
+  app.get("/api/queue/owner/line", async (_request, reply) => {
+    const { line = EMPTY_LINE } = harness.fixture;
+    return line ?? reply.code(500).send({ error: "queue_environment_failure" });
+  });
+  // the page as a device whose route is closed: no stream → its own 15 s checks alone move a fixture
+  app.get("/api/queue/owner/changes", async (_request, reply) => reply.code(403).send({ error: "route_not_available" }));
   // the owner read of captured lines (queue-owner.ts): private, no-store on every reply; no waiting request → 409 secret_request_gone
   app.get<{ Params: { id: string } }>("/api/queue/owner/items/:id/scan-approval", async (request, reply) => {
     const id = Number(request.params.id);
@@ -1066,6 +1072,24 @@ export async function getDeskFacts(page: Page): Promise<DeskFacts> {
     probe.remove();
     const scrollers = [document.scrollingElement, document.querySelector("main")].filter((node): node is Element => node !== null);
     return { isScrolled: scrollers.some((node) => node.scrollHeight > node.clientHeight), rail: box(".queue-sessions"), list: box(".queue-list"), sheet: box(".queue-sheet"), orders: box(".queue-orders"), page: Math.round(measure) };
+  });
+}
+
+export const LINE_FOLD = { name: / this machine$/ };
+
+/** The waiting line above the desk: its box, its gaps to the header and the desk, and its opened rows with how each one shows. */
+export async function getLineFacts(page: Page) {
+  return page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const [head, line, desk] = [box(".page-head"), box(".queue-line"), box(".queue-desk")];
+    const list = document.querySelector<HTMLElement>(".queue-line-list");
+    return {
+      height: Math.round(line.height), above: Math.round(line.top - head.bottom), below: Math.round(desk.top - line.bottom),
+      isDeskWide: Math.round(line.left) === Math.round(desk.left) && Math.round(line.right) === Math.round(desk.right),
+      rows: [...(list?.children ?? [])].map((row) => row.textContent),
+      listHeight: list?.clientHeight ?? 0,
+      isListWhole: list === null || (list.scrollHeight <= list.clientHeight && list.scrollWidth <= list.clientWidth),
+    };
   });
 }
 

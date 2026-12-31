@@ -27,6 +27,7 @@ import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/s
 import { putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
 import { putAnswer, putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
+import { PENDING_HOLD, isAskHeld } from "../src/server/queue/pending-hold.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts, lockSession } from "../src/server/queue/registry.js";
 import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
@@ -79,7 +80,7 @@ function getQueueOpsNumber(name: string): number {
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
-  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, hostProgramPath: null });
   await instance.ready();
   return instance;
 }
@@ -778,6 +779,8 @@ describe("post and get by id", () => {
       { route: "POST /api/queue/scan-approvals/consume", body: { sessionId } },
       { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash" } },
       { route: "POST /api/queue/permission-prompts/end", body: { sessionId, agentId: null } },
+      { route: "POST /api/queue/held-calls/ask", body: { id: randomUUID(), nonce: "A".repeat(43) } },
+      { route: "POST /api/queue/held-calls/collect", body: { id: randomUUID(), nonce: "A".repeat(43) } },
     ];
     const replies = [];
     for (const row of rows) {
@@ -849,7 +852,7 @@ describe("post secret scan", () => {
     const scannerPath = path.join(fixtureRoot, `${name}.sh`);
     if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath, hostProgramPath: null });
     await instance.ready();
     try {
       return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
@@ -1435,6 +1438,47 @@ describe("waiting fact", () => {
 
     assert.equal(WAIT_FRESH_MS, 2 * pollSeconds * 1_000);
   });
+});
+
+describe("held ask", () => {
+  const hold = `?holdS=${PENDING_HOLD.MAX_MS / 1_000}`;
+  const asks = [
+    { name: "a wait pull", url: `/api/queue/pending${hold}`, extra: { wait: true }, getIds: (body: { items: Claim[] }) => body.items.map((claim) => claim.id.item), claimed: "delivering" },
+    { name: "a count read", url: `/api/queue/pending/count${hold}`, extra: {}, getIds: (body: { answeredItemIds: number[] }) => body.answeredItemIds, claimed: "answered" },
+  ] as const;
+
+  async function sendHeld({ url, extra }: (typeof asks)[number]) {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const itemId = await seedItem(sessionId, decisionItem());
+    const reply = send("POST", url, { sessionId, pid, ...extra });
+    const deadline = Date.now() + PENDING_HOLD.MAX_MS;
+    while (!isAskHeld(sessionId) && Date.now() < deadline) await delay(20);
+    assert.ok(isAskHeld(sessionId), "the ask was not held");
+    return { sessionId, pid, itemId, reply };
+  }
+
+  for (const ask of asks) {
+    test(`${ask.name} is answered by the owner's answer, saved during its hold`, async () => {
+      const { itemId, reply } = await sendHeld(ask);
+
+      await putAnswer(Number(itemId), { code: "R1", attachmentIds: [] }, SIGNAL);
+      const response = await reply;
+
+      assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual(ask.getIds(response.json()), [Number(itemId)]);
+      assert.equal(await getStatus(itemId), ask.claimed);
+    });
+
+    test(`${ask.name} is refused once its session deregisters during its hold`, async () => {
+      const { sessionId, pid, reply } = await sendHeld(ask);
+
+      await send("POST", "/api/queue/sessions/deregister", { sessionId, pid });
+      const response = await reply;
+
+      assert.deepEqual([response.statusCode, response.json().error], [409, "session_not_live"]);
+    });
+  }
 });
 
 describe("ack", () => {

@@ -1,20 +1,29 @@
 // Owner routes of the queue (/api/queue/owner/*): no sign-in; every request, read or state change (message send included), must come from the monitor's own page.
 // A child of the queue plugin → the Host allowlist runs before the page-origin hook, which a DNS-rebound page would pass.
 
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Readable } from "node:stream";
 
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+
+import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
+import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
+import { ChangeStreamService } from "../queue/change-stream.js";
+import { queueChanges } from "../queue/changes.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { type ActRecord, putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
-import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
+import { type ActRecord, putAnswer, putLater, putPress, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
+import { getCallViewOrThrow, getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import {
   answerBodySchema,
   emptyBodySchema,
+  heldCallPressSchema,
+  heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
+  lineRaiseBodySchema,
   messageBodySchema,
   ownerListQuerySchema,
   ownerOrdersQuerySchema,
@@ -23,6 +32,8 @@ import {
   replyBodySchema,
   sendOnBodySchema,
 } from "../queue/schemas.js";
+import { WaitingLineProvider, getWaitScriptPath } from "../queue/waiting-line.js";
+import { getAdmittedDevice } from "../remote/gate.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import type { QueueRouteOptions } from "./queue.js";
@@ -37,17 +48,24 @@ const IMAGE_SERVE_HEADERS = {
   "content-security-policy": "default-src 'none'; sandbox",
   "cache-control": "private, max-age=31536000, immutable",
 } as const;
-// a captured line may be a real secret → no cache on the Mac, the phone or between them keeps a copy
-const SCAN_APPROVAL_HEADERS = { "cache-control": "private, no-store" } as const;
+// a captured line or a held call may hold a real secret, the machine's waiting line a client's folder name → no cache on the Mac, the phone or between them keeps a copy
+const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 
 export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
   registerReadRoutes(app, options.cliPath);
+  registerChangeStreamRoute(app);
   registerScanApprovalReadRoute(app);
+  registerCallViewRoute(app, options.scannerPath);
+  registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
+  // one for both routes → a raise drops the answer the read keeps
+  const line = new WaitingLineProvider(getWaitScriptPath(resolveAtriumRoot()));
+  registerLineRoute(app, line);
+  registerLineRaiseRoute(app, line);
   registerRelayRoutes(app);
   registerAnswerRoutes(app);
   registerSessionRoutes(app);
@@ -79,15 +97,74 @@ function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
   );
 }
 
+// logLevel: a page opens a new stream every few minutes → no request line for each, while a refusal's warning stays
+function registerChangeStreamRoute(app: FastifyInstance): void {
+  const streams = new ChangeStreamService(queueChanges);
+  // before the server waits for its open connections, which a stream would hold to the end of its life
+  app.addHook("preClose", async () => streams.stop());
+  app.get("/api/queue/owner/changes", { logLevel: "warn" }, async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/changes",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: async () => createStreamReplyOrThrow(streams, request, reply),
+    });
+  });
+}
+
+function createStreamReplyOrThrow(streams: ChangeStreamService, request: FastifyRequest, reply: FastifyReply): Readable | "" {
+  // the reply to a HEAD has no body → no stream is opened for it
+  const stream = request.method === "HEAD" ? "" : streams.createStreamOrThrow(getAdmittedDevice(request)?.id ?? null);
+  // the connection closes with its stream → an ended stream never holds a closing listener until the keep-alive timeout
+  reply.headers({ "content-type": "text/event-stream; charset=utf-8", connection: "close" });
+  return stream;
+}
+
 function registerScanApprovalReadRoute(app: FastifyInstance): void {
   app.get<{ Params: IdParams }>("/api/queue/owner/items/:id/scan-approval", async (request, reply) => {
     // set before the id and query checks → their 400s carry it too
-    reply.headers(SCAN_APPROVAL_HEADERS);
+    reply.headers(NO_COPY_HEADERS);
     return handleItemRequest(request, reply, {
       route: "/api/queue/owner/items/:id/scan-approval",
       schema: emptyBodySchema,
       input: request.query,
       work: (id) => getScanApprovalLinesOrThrow(id),
+    });
+  });
+}
+
+// The page on this Mac alone: the remote gate refuses the route's class to a registered device
+function registerCallViewRoute(app: FastifyInstance, scannerPath: string): void {
+  app.get("/api/queue/owner/held-calls/:id", async (request, reply) => {
+    // set before the id and query checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id",
+      schema: heldCallViewSchema,
+      input: { params: request.params, query: request.query },
+      work: ({ params }) => getCallViewOrThrow(params.id, scannerPath),
+    });
+  });
+}
+
+// The page on this Mac and a registered device send it alike; the device the gate admitted, never the body, says which one pressed
+function registerPressRoute(app: FastifyInstance, getSettings: () => Promise<AnswerSettings>): void {
+  app.post("/api/queue/owner/held-calls/:id/press", async (request, reply) => {
+    // set before the id and body checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id/press",
+      schema: heldCallPressSchema,
+      input: { params: request.params, body: request.body },
+      work: async ({ params: { id }, body }) => {
+        const device = getAdmittedDevice(request);
+        const source = device === null ? ({ door: "local", deviceId: null } as const) : ({ door: "device", deviceId: device.id } as const);
+        setAuditTarget(request, { callId: id, door: source.door, ...(device === null ? {} : { deviceId: String(device.id) }) });
+        if ((await getSettings()).level === "off") throw new QueueRequestError(409, "answering_off", "answering from this page is off; answer in the session's terminal");
+        return { ok: true, state: await putPress({ id, ...body }, source) };
+      },
     });
   });
 }
@@ -114,6 +191,39 @@ function registerOrderHistoryRoute(app: FastifyInstance): void {
       work: (query) => getOwnerOrders(query),
     }),
   );
+}
+
+function registerLineRoute(app: FastifyInstance, provider: WaitingLineProvider): void {
+  app.get("/api/queue/owner/line", async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/line",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: () => provider.getLineOrThrow(),
+    });
+  });
+}
+
+// The page origin and the refusal of agent commands (hooks/block-owner-impersonation.sh) keep out a session that keeps to the rules, not a local program that forges the page
+function registerLineRaiseRoute(app: FastifyInstance, provider: WaitingLineProvider): void {
+  app.post("/api/queue/owner/line/raise", OWNER_ROUTE_OPTIONS, async (request, reply) => {
+    // set before the body check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/line/raise",
+      schema: lineRaiseBodySchema,
+      input: request.body,
+      work: async (target) => {
+        const signal = getPageOriginSignalOrThrow(request);
+        // a refused or failed raise leaves a row too, which names the signal alone
+        setAuditTarget(request, { signal });
+        setAuditTarget(request, { ...(await provider.putRaise(target)), signal });
+        return { ok: true };
+      },
+    });
+  });
 }
 
 function registerRelayRoutes(app: FastifyInstance): void {

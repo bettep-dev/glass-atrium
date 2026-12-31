@@ -5,6 +5,7 @@ import { z } from "zod";
 import { PROMPT_LIMIT } from "./permission-prompts.js";
 import { PUSH } from "./push-subscriptions.js";
 import { SECRET_REQUEST_LIMIT } from "./scan-approvals.js";
+import { LINE_NAME_MAX } from "./waiting-line.js";
 
 const MAX_PID = 2_147_483_647;
 const MAX_PATH_LENGTH = 4096;
@@ -93,6 +94,12 @@ export const pendingBodySchema = z
 // The listener's count read always names its Claude pid → every accepted read is a live poll
 export const pendingCountBodySchema = z.strictObject({ sessionId, pid });
 
+/**
+ * The wish of either ask to be held, in seconds (pending-hold.ts). In the query, not in the strict body: a monitor that holds nothing never reads it.
+ * An unreadable wish counts as none → a refusal would end the caller's wait.
+ */
+export const pendingHoldQuerySchema = z.object({ holdS: z.string().regex(/^\d{1,4}$/).transform(Number).catch(0) });
+
 export const ackBodySchema = z.strictObject({ sessionId, msgId: z.uuid() });
 
 const optionSchema = z.strictObject({
@@ -137,7 +144,7 @@ const secretApprovalSchema = z.strictObject({ kind: z.literal("secret-approval")
 
 export const postItemBodySchema = z.discriminatedUnion("kind", [reportSchema, decisionSchema, secretApprovalSchema]);
 
-const lineHash = z.string().regex(/^[0-9a-f]{64}$/u);
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/u);
 // line count, the request's byte total and the rule are the store's checks; one line over the store's byte limit is refused here, before the store
 const lineText = z.string().refine((text) => Buffer.byteLength(text, "utf8") <= SECRET_REQUEST_LIMIT.REQUEST_BYTES);
 const scanFieldLength = SECRET_REQUEST_LIMIT.FIELD_LENGTH;
@@ -147,11 +154,11 @@ const scanTarget = { sessionId: sessionId.max(scanFieldLength.SESSION_ID), path:
 export const scanApprovalRegisterBodySchema = z.strictObject({
   ...scanTarget,
   agent: z.strictObject({ id: z.string().max(scanFieldLength.AGENT_ID), type: z.string().max(scanFieldLength.AGENT_TYPE) }),
-  lines: z.array(z.strictObject({ text: lineText, hash: lineHash })),
+  lines: z.array(z.strictObject({ text: lineText, hash: sha256Hex })),
 });
 
 /** The hook's retry of the refused write: its tuple and the hash of every SEC-013 line, never a line. */
-export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, hashes: z.array(lineHash) });
+export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, hashes: z.array(sha256Hex) });
 
 // The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
 const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
@@ -172,6 +179,37 @@ export const promptOpenedBodySchema = z.strictObject({
 
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
 export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
+
+/**
+ * What the held-call store reads from the host's own event: whose call it is (held-calls.ts → getCallAgentOrThrow).
+ * No `agent_id` → the main session; every other field passes unread.
+ */
+export const permissionRequestEventSchema = z.object({
+  hook_event_name: z.literal("PermissionRequest"),
+  session_id: sessionId,
+  agent_id: hostId.optional(),
+});
+
+/** What a whole call holds beside whose it is: any tool name, and an object as the tool's input (call-marks.ts → getMarkedCall shows no other). */
+export const heldCallEventSchema = z.object({ tool_name: z.json(), tool_input: z.record(z.string(), z.unknown()) });
+
+/** Names the SHA-256 the hook took over the call it sends; a header, as the body is the call itself. */
+export const CALL_DIGEST_HEADER = "x-glass-atrium-call-digest";
+
+// Every other header of the request passes unread
+export const heldCallHeadersSchema = z.object({ [CALL_DIGEST_HEADER]: sha256Hex });
+
+/** One held call's id and the one-time value its `open` reply gave: 32 bytes in base64url (held-calls.ts → OpenedCall). */
+export const heldCallClaimSchema = z.strictObject({ id: z.uuid(), nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) });
+
+/** The owner page's read of one held call: its id and nothing else. */
+export const heldCallViewSchema = z.strictObject({ params: z.strictObject({ id: z.uuid() }), query: z.strictObject({}) });
+
+/** The owner's press on one held call; an allow is read so that its refusal can say why (held-calls.ts → createRelease). */
+export const heldCallPressSchema = z.strictObject({
+  params: z.strictObject({ id: z.uuid() }),
+  body: z.strictObject({ digest: sha256Hex, answer: z.enum(["deny", "allow"]) }),
+});
 
 export const emptyBodySchema = z.strictObject({});
 
@@ -198,6 +236,12 @@ export const replyBodySchema = z.strictObject({ text: requiredText(MAX_TEXT), at
 
 // The one receiving session and nothing else → no request supplies a text, a reason, an answer or a second receiver
 export const sendOnBodySchema = z.strictObject({ sessionId });
+
+// A lock's or a project's name as the page shows it
+const lineName = z.string().min(1).max(LINE_NAME_MAX);
+
+/** The waiting call the owner moves to the front, by what the page shows of it: compared with the script's listing, never part of a path or a command. */
+export const lineRaiseBodySchema = z.strictObject({ lock: lineName, project: lineName.nullable(), since: z.iso.datetime() });
 
 // Query strings arrive as text → numbers coerced, then bounded
 export const ownerListQuerySchema = z.strictObject({

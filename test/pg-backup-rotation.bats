@@ -37,8 +37,7 @@ setup() {
   FAKE_HOME="${SANDBOX}/home"
   BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres"
   TRASH_DIR="${FAKE_HOME}/.Trash"
-  # The script assumes ~/.Trash exists (a real user always has it); create it so
-  # rotation mv targets resolve instead of silently WARN-skipping.
+  # The trash folder decides where an old dump goes; a test without one removes it.
   #
   # Created under a PINNED 022 mask, in a subshell so the pin cannot leak into the
   # rest of the test: the owner-only row reads 0755 back off this fixture to prove the script's own
@@ -72,13 +71,15 @@ teardown() {
   if ga_guard_path "${SANDBOX:-}"; then rm -rf -- "${SANDBOX:?}"; fi
 }
 
-# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates).
+# seed_nightly_in <dir> <count> — create <count> dated nightly dumps (ascending dates), each file
+# time equal to its name's stamp, as a real dump's is.
 seed_nightly_in() {
   local dir="$1" n="$2" i day
   mkdir -p -- "${dir}"
   for ((i = 1; i <= n; i++)); do
     day="$(printf '202601%02d' "${i}")"
     printf 'SEED\n' >"${dir}/glass_atrium-${day}-000000.dump"
+    touch -t "${day}0000" "${dir}/glass_atrium-${day}-000000.dump"
   done
 }
 
@@ -87,9 +88,12 @@ seed_nightly() {
   seed_nightly_in "${BACKUP_DIR}" "$1"
 }
 
-# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming).
+# Write one keep-forever pre-uninstall dump (matches lib/ga-db.sh naming), stamped between the two oldest
+# nightly seeds: a rotation that counted it and went by age would move it out.
+PREUNINSTALL_NAME="glass_atrium-pre-uninstall-20260101-120000.dump"
 seed_preuninstall() {
-  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump"
+  printf 'KEEP-FOREVER\n' >"${BACKUP_DIR}/${PREUNINSTALL_NAME}"
+  touch -t 202601011200 "${BACKUP_DIR}/${PREUNINSTALL_NAME}"
 }
 
 # Count dated nightly dumps present (excludes the pre-uninstall dump, which
@@ -102,10 +106,41 @@ count_nightly() {
   count_nightly_in "${BACKUP_DIR}"
 }
 
+# stub_failing <tool> <text> — the tool fails when an argument holds the text.
+stub_failing() {
+  printf '#!/usr/bin/env bash\n[[ "$*" == *%s* ]] && exit 1\nexec %q "$@"\n' "$2" "$(command -v "$1")" >"${FAKE_BIN}/$1"
+  chmod +x "${FAKE_BIN}/$1"
+}
+
+# stub_system <name> — the system the script runs on, by the name uname gives.
+stub_system() {
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$1" >"${FAKE_BIN}/uname"
+  chmod +x "${FAKE_BIN}/uname"
+}
+
+# stub_pg_dump <command> — a pg_dump that opens its -f target, then runs <command> as its last act.
+stub_pg_dump() {
+  cat >"${FAKE_BIN}/pg_dump" <<STUB
+#!/usr/bin/env bash
+while [[ "\$1" != "-f" ]]; do shift; done
+exec 3>"\$2"
+$1
+STUB
+}
+
+# run_backup_with <config.toml path> <resolver library path> — drive the script with every variable that
+# can move the backup dir unset or pinned: one left to the caller would rotate that caller's real dumps.
+# A library path that does not exist exercises the fallback arm.
+run_backup_with() {
+  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
+    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
+    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
+    bash "${REAL_SCRIPT}"
+}
+
+# run_backup — the same with no config file: the default location under FAKE_HOME.
 run_backup() {
-  # Unset GA_DATA_ROOT/GA_ROOT so the default-path seam resolves under FAKE_HOME
-  # (a leaked env var would otherwise redirect BACKUP_DIR off the sandbox).
-  run env -u GA_DATA_ROOT -u GA_ROOT HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" bash "${REAL_SCRIPT}"
+  run_backup_with "${SANDBOX}/no-config.toml" "${GA}/scripts/lib/atrium-config.sh"
 }
 
 @test "rotation retains 14 nightly dumps despite a keep-forever pre-uninstall dump" {
@@ -117,7 +152,7 @@ run_backup() {
     return 1
   }
   # Pre-uninstall dump is excluded from the rotation budget, so the full 14-slot
-  # window is retained for nightly dumps (pre-fix this collapsed to 13).
+  # window is retained for nightly dumps.
   local kept
   kept="$(count_nightly)"
   [[ "${kept}" -eq "${RETAIN_COUNT}" ]] || {
@@ -134,8 +169,279 @@ run_backup() {
     echo "script exit ${status}: ${output}"
     return 1
   }
-  [[ -f "${BACKUP_DIR}/glass_atrium-pre-uninstall-20260601-000000.dump" ]] || {
+  [[ -f "${BACKUP_DIR}/${PREUNINSTALL_NAME}" ]] || {
     echo "pre-uninstall dump was rotated to trash (keep-forever violated)"
+    return 1
+  }
+}
+
+# --- where an old dump goes, and what a rotation that fails says ---------------
+
+@test "on Linux a home without a trash folder keeps the newest 14 dumps and deletes the older ones for good" {
+  local kept
+  stub_system Linux
+  rmdir -- "${TRASH_DIR}"
+  seed_nightly "$((RETAIN_COUNT + 2))"
+  seed_preuninstall
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  # 16 seeds and today's dump → the three oldest seeds go.
+  kept="$(cd -- "${BACKUP_DIR}" && ls -d glass_atrium-[0-9]*.dump)"
+  [[ "$(count_nightly)" -eq "${RETAIN_COUNT}" && "${kept%%$'\n'*}" == "glass_atrium-20260104-000000.dump" ]] || {
+    echo "kept: ${kept}; out=${output}"
+    return 1
+  }
+  [[ -f "${BACKUP_DIR}/${PREUNINSTALL_NAME}" && ! -e "${TRASH_DIR}" ]] || {
+    echo "the keep-forever dump is gone or a trash folder was made; out=${output}"
+    return 1
+  }
+}
+
+@test "a dump past the window under a name the script does not write is never deleted for good" {
+  local trash name left
+  # Each differs from the script's own stamp in one way: a note after it, no time, a time too short, a shifted dash.
+  local -a named=(
+    glass_atrium-20250101-000000-before-upgrade.dump
+    glass_atrium-20250102.dump
+    glass_atrium-20250103-0000.dump
+    glass_atrium-2025010-4000000.dump
+  )
+  stub_system Linux
+  for trash in missing present; do
+    FAKE_HOME="${SANDBOX}/${trash}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    for name in "${named[@]}"; do
+      printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${name}"
+      touch -t 202501010000 "${BACKUP_DIR}/${name}"
+    done
+    [[ "${trash}" == "missing" ]] || mkdir -- "${TRASH_DIR}"
+    run_backup
+    [[ "${status}" -eq 0 ]] || {
+      echo "trash ${trash}: exit ${status}: ${output}"
+      return 1
+    }
+    # The script's own: 16 seeds and today's dump → the three oldest seeds go, either way.
+    left="$(find "${BACKUP_DIR}" -type f -name 'glass_atrium-202601*.dump' | sort)"
+    [[ "$(grep -c . <<<"${left}")" -eq "$((RETAIN_COUNT - 1))" && "${left%%$'\n'*}" == */glass_atrium-20260104-000000.dump ]] || {
+      echo "trash ${trash}: seeds left: ${left}; out=${output}"
+      return 1
+    }
+    [[ -n "$(find "${BACKUP_DIR}" -type f -name "glass_atrium-$(date +%Y%m%d)-*.dump" -size +0c)" ]] || {
+      echo "trash ${trash}: today's dump is not stored: ${output}"
+      return 1
+    }
+    for name in "${named[@]}"; do
+      if [[ "${trash}" == "present" ]]; then
+        [[ ! -e "${BACKUP_DIR}/${name}" && -n "$(find "${TRASH_DIR}" -type f -name "${name}.*")" ]] || {
+          echo "${name} was not moved to the trash folder: ${output}"
+          return 1
+        }
+        continue
+      fi
+      [[ -s "${BACKUP_DIR}/${name}" ]] || {
+        echo "${name} was deleted for good: ${output}"
+        return 1
+      }
+      [[ "$(grep -cxF "[pg-backup] no trash folder, left in place, not a name this script writes: ${name}" <<<"${output}")" -eq 1 ]] || {
+        echo "${name}: not exactly one line says it stays: ${output}"
+        return 1
+      }
+    done
+  done
+}
+
+@test "where the trash folder is not known to be missing, no old dump is deleted and the run fails" {
+  local row name cause
+  local -a rows=(
+    'a Mac without the folder|mac'
+    'a broken link stands in its place|link'
+    'no home folder is named|unnamed'
+    'the named home folder does not exist|absent'
+    'the named home folder is no absolute path|relative'
+    'the home folder that holds it cannot be searched|closed'
+    'the named home folder belongs to someone else|foreign'
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" cause="${row##*|}"
+    FAKE_HOME="${SANDBOX}/${cause}"
+    # The dumps lie outside every home → a wrong home does not move them.
+    BACKUP_DIR="${SANDBOX}/${cause}-dumps"
+    printf '[paths]\nbackup_dir = "%s"\n' "${BACKUP_DIR}" >"${SANDBOX}/config.toml"
+    mkdir -- "${FAKE_HOME}"
+    stub_system Linux
+    case "${cause}" in
+      mac) stub_system Darwin ;;
+      link) ln -s "${SANDBOX}/nowhere" "${FAKE_HOME}/.Trash" ;;
+      unnamed) FAKE_HOME="" ;;
+      absent) FAKE_HOME="${SANDBOX}/nowhere" ;;
+      relative) FAKE_HOME="." ;;
+      closed)
+        [[ "$(id -u)" -ne 0 ]] || skip "root searches every folder and owns the foreign one; the rows before this passed"
+        mkdir -- "${FAKE_HOME}/.Trash" && chmod 600 "${FAKE_HOME}"
+        ;;
+      foreign) FAKE_HOME="/usr" ;;
+    esac
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    run_backup_with "${SANDBOX}/config.toml" "${GA}/scripts/lib/atrium-config.sh"
+    [[ "${cause}" != "closed" ]] || chmod 700 "${FAKE_HOME}"
+    # 16 seeds and today's dump
+    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + 3))" ]] || {
+      echo "${name}: $(count_nightly) dumps left, expected $((RETAIN_COUNT + 3)): ${output}"
+      return 1
+    }
+    [[ "${status}" -eq 1 ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "every dump made under a clock set back is kept while it stays so, beside the newest 14 from before" {
+  local row name reach times night stamp left
+  # name|what the wrong clock reaches|the pg_dump stub's last act on the file it has written
+  local -a rows=(
+    'wrong all through the run|both|touch -t 202501010000 "$2"'
+    'right again when the dump ends|stamp|:'
+  )
+  stub_system Linux
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name reach times <<<"${row}"
+    FAKE_HOME="${SANDBOX}/${reach}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres"
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    stub_pg_dump "printf PAYLOAD >&3; ${times}"
+    for night in 1 2 3; do
+      stamp="2025010${night}-000000"
+      printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "${stamp}" >"${FAKE_BIN}/date"
+      chmod +x "${FAKE_BIN}/date"
+      run_backup
+      [[ "${status}" -eq 0 ]] || {
+        echo "${name}, night ${night}: exit ${status}: ${output}"
+        return 1
+      }
+      left="$(find "${BACKUP_DIR}" -name 'glass_atrium-2025*.dump' -size +0c | wc -l | tr -d '[:space:]')"
+      [[ "${left}" -eq "${night}" && "$(count_nightly)" -eq "$((RETAIN_COUNT + night))" ]] || {
+        echo "${name}, night ${night}: left: $(ls "${BACKUP_DIR}"); out=${output}"
+        return 1
+      }
+    done
+  done
+}
+
+@test "the dump written last before a run is kept when 14 dumps carry a later stamp" {
+  local written_last="glass_atrium-20250101-000000.dump"
+  stub_system Linux
+  rmdir -- "${TRASH_DIR}"
+  seed_nightly "${RETAIN_COUNT}"
+  printf 'WRITTEN LAST\n' >"${BACKUP_DIR}/${written_last}"
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  [[ -s "${BACKUP_DIR}/${written_last}" ]] || {
+    echo "left: $(ls "${BACKUP_DIR}"); out=${output}"
+    return 1
+  }
+}
+
+@test "a dump named by hand among the newest takes no place of the 14 the script named" {
+  local by_hand="glass_atrium-20260120-000000-before-upgrade.dump" kept
+  seed_nightly "$((RETAIN_COUNT + 2))"
+  printf 'NAMED BY HAND\n' >"${BACKUP_DIR}/${by_hand}"
+  touch -t 202601200000 "${BACKUP_DIR}/${by_hand}"
+  run_backup
+  [[ "${status}" -eq 0 ]] || {
+    echo "script exit ${status}: ${output}"
+    return 1
+  }
+  # 16 seeds and today's dump → the three oldest seeds go.
+  kept="$(cd -- "${BACKUP_DIR}" && ls -d glass_atrium-[0-9]*.dump)"
+  [[ -s "${BACKUP_DIR}/${by_hand}" && "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" && "${kept%%$'\n'*}" == "glass_atrium-20260104-000000.dump" ]] || {
+    echo "kept: ${kept}; out=${output}"
+    return 1
+  }
+}
+
+@test "a rotation step that fails keeps the dumps it could not move and fails the run after the new dump is stored" {
+  local row name cause
+  local -a rows=(
+    'one dump cannot be moved|mv'
+    'no trash folder, and one dump cannot be deleted|rm'
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}" cause="${row##*|}"
+    FAKE_HOME="${SANDBOX}/${cause}"
+    BACKUP_DIR="${FAKE_HOME}/.glass-atrium/backups/postgres" TRASH_DIR="${FAKE_HOME}/.Trash"
+    FAKE_BIN="${FAKE_HOME}/bin"
+    mkdir -p -- "${BACKUP_DIR}" "${FAKE_BIN}"
+    cp -- "${SANDBOX}/bin/pg_dump" "${FAKE_BIN}/pg_dump"
+    case "${cause}" in
+      mv) mkdir -- "${TRASH_DIR}" && stub_failing mv 20260101 ;;
+      rm) stub_system Linux && stub_failing rm 20260101 ;;
+    esac
+    seed_nightly "$((RETAIN_COUNT + 2))"
+    run_backup
+    [[ "${status}" -eq 1 ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    # one of the three past the window stays
+    [[ "$(count_nightly)" -eq "$((RETAIN_COUNT + 1))" ]] || {
+      echo "${name}: $(count_nightly) dumps left, expected $((RETAIN_COUNT + 1)): ${output}"
+      return 1
+    }
+    [[ -n "$(find "${BACKUP_DIR}" -type f -name "glass_atrium-$(date +%Y%m%d)-*.dump" -size +0c)" ]] || {
+      echo "${name}: today's dump is not stored: ${output}"
+      return 1
+    }
+  done
+}
+
+# --- a dump counts only once it is complete ----------------------------------
+
+@test "a failed dump leaves the backup dir as it was, so no older dump loses its slot" {
+  local row name before after
+  local -a rows=(
+    'fails half way|printf HALF >&3; exit 1'
+    'ends well but empty|exit 0'
+  )
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(ls -A "${BACKUP_DIR}")"
+  for row in "${rows[@]}"; do
+    name="${row%%|*}"
+    stub_pg_dump "${row#*|}"
+    run_backup
+    [[ "${status}" -ne 0 ]] || {
+      echo "${name}: the run reported success: ${output}"
+      return 1
+    }
+    after="$(ls -A "${BACKUP_DIR}")"
+    [[ "${after}" == "${before}" ]] || {
+      echo "${name}: before: ${before} — after: ${after}; out=${output}"
+      return 1
+    }
+  done
+}
+
+@test "a dump whose script is killed half way takes no dump name" {
+  local before after
+  seed_nightly "${RETAIN_COUNT}"
+  before="$(ls "${BACKUP_DIR}"/*.dump)"
+  # No cleanup runs after this kill → only the dump names are compared, not the whole dir.
+  stub_pg_dump 'printf HALF >&3; kill -KILL "${PPID}"'
+  run_backup
+  [[ "${status}" -ne 0 ]] || {
+    echo "the run reported success: ${output}"
+    return 1
+  }
+  after="$(ls "${BACKUP_DIR}"/*.dump)"
+  [[ "${after}" == "${before}" ]] || {
+    echo "dumps before: ${before} — after: ${after}; out=${output}"
     return 1
   }
 }
@@ -144,16 +450,6 @@ run_backup() {
 #
 # NO LIVE PATH LITERAL: test/db-backup-path-consistency.bats greps every tracked
 # file for the stale backup path, so the fixture below uses sandbox paths only.
-
-# run_backup_with <config.toml path> <resolver library path> — drive the script with
-# the config seam and the library seam both pinned. A library path that does not
-# exist exercises the fallback arm.
-run_backup_with() {
-  run env -u GA_DATA_ROOT -u GA_ROOT -u GA_DB_BACKUP_DIR \
-    HOME="${FAKE_HOME}" PATH="${FAKE_BIN}:${PATH}" \
-    ATRIUM_CONFIG_TOML="$1" ATRIUM_CONFIG_LIB="$2" \
-    bash "${REAL_SCRIPT}"
-}
 
 @test "a configured backup_dir carries BOTH the nightly dump and its rotation" {
   local relocated="${SANDBOX}/relocated" kept
@@ -266,8 +562,8 @@ load 'lib/stat-mode'
 
 @test "the creation mask is RESTORED before rotation" {
   local trash_file mode kept
-  # Nothing downstream of the 077 scope creates a file on its own — rotation only MOVES,
-  # and a real `mv` PRESERVES the source mode, so the mask in effect there is invisible
+  # Nothing downstream of the 077 scope creates a file on its own — rotation only moves
+  # or deletes, and a real `mv` PRESERVES the source mode, so the mask in effect there is invisible
   # and deleting the restore line keeps every suite green. A stub that RE-CREATES the
   # destination by redirection is what makes it observable, and observable is the whole
   # point: the mask is process-global, so a leaked 077 governs every later step this

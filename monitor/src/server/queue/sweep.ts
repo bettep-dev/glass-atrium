@@ -1,5 +1,5 @@
-// Database-driven sweep pass: the worktree root refresh, the stale / exited rule on live and stale rows, the automatic
-// resume of exited sessions, the withdrawal of a secret-approval item whose request is gone, then overdue and exited-row
+// Database-driven sweep pass: the worktree root refresh, the stale / exited rule on live and stale rows, the session marker's lapse,
+// the automatic resume of exited sessions, the withdrawal of a secret-approval item whose request is gone, then overdue and exited-row
 // item moves, the relay lapse and the permission prompts. An answered item waits for its session's pull; a missed one goes back to answered.
 // No delivery window lives in a process timer → a restart loses nothing.
 // Every transaction touching items locks the registry row first (registry.ts lock order).
@@ -7,17 +7,18 @@
 import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
-import type { Prisma, QueueImageType, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
+import type { QueueImageType, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
+import { queueChanges } from "./changes.js";
 import { buildResumePayload } from "./envelope.js";
 import type { HostStateProvider } from "./host-state.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
 import { endExitedSessionPrompts, startPromptCheck } from "./prompt-watch.js";
 import { ACK_WAITING, EXITED_MOVABLE, REOFFERED_APPROVAL_WHERE, SETTLEABLE, lockSession, putFailedProbes, putSettledItems } from "./registry.js";
 import { RELAY } from "./relay.js";
-import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
+import { type ResumeClaim, claimResume, clearLapsedMarkers, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
 import { secretRequests } from "./scan-approvals.js";
 
@@ -64,12 +65,14 @@ interface ScanApprovalItem {
 }
 
 /**
+ * The marker lapse runs before the resume claims → a worktree it frees is claimable in the same pass.
  * Resume claims run before the settle step → an item turned resume-pending in this pass resumes on the next one.
  * The host read of the prompt check outlives the pass: its own result work writes the items.
  */
 export async function runSweepPass(deps: SweepDeps, isStart = false): Promise<void> {
   await putWorktreeRoots(getScopeWhere(deps));
   await putSessionStates(deps);
+  await clearLapsedMarkers(getScopeWhere(deps), deps.now());
   await resumeExitedSessions(deps);
   await withdrawGoneScanApprovals(deps);
   await settleItems(deps);
@@ -128,14 +131,17 @@ function logFailures(failures: SessionFailure[], message: string): void {
 // The start time alone decides: a match is the same process (a stale row returns to live), a mismatch or no process ends it
 async function putProbedState(row: SessionProbeRow, deps: SweepDeps): Promise<void> {
   const isSameProcess = (await deps.readStartTime(row.pid)) === row.processStartTime;
-  await putSessionState(row, isSameProcess ? "live" : "exited");
+  await putSessionState(row, isSameProcess ? "live" : "exited", deps.now());
 }
 
 // Guarded on the read pid + state → a register that committed meanwhile wins
-async function putSessionState(row: SessionProbeRow, state: "live" | "exited"): Promise<void> {
+async function putSessionState(row: SessionProbeRow, state: "live" | "exited", now: Date): Promise<void> {
   if (state === row.state) return;
-  const data: Prisma.QueueSessionUpdateManyMutationInput = state === "exited" ? { state, exitReason: "dead" } : { state, exitReason: null, lastSeenAt: new Date() };
-  await getPrisma().queueSession.updateMany({ where: { sessionId: row.sessionId, pid: row.pid, state: row.state }, data });
+  const moved = await getPrisma().queueSession.updateMany({
+    where: { sessionId: row.sessionId, pid: row.pid, state: row.state },
+    data: { state, exitReason: state === "exited" ? "dead" : null, lastSeenAt: now },
+  });
+  if (moved.count > 0) queueChanges.publish();
 }
 
 async function resumeExitedSessions(deps: SweepDeps): Promise<void> {
@@ -183,7 +189,9 @@ async function withdrawGoneScanApprovals(deps: SweepDeps): Promise<void> {
     }
     afterId = items.at(-1)?.id;
   } while (items.length === BATCH_LIMIT);
-  if (withdrawnCount > 0) logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
+  if (withdrawnCount === 0) return;
+  queueChanges.publish();
+  logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
 }
 
 // One batch in id order after the last id read → held items filling a batch never hide a gone one behind them
@@ -211,17 +219,18 @@ async function settleItems(deps: SweepDeps): Promise<void> {
 }
 
 async function settleSessionItems(sessionId: string, now: Date): Promise<void> {
-  await getPrisma().$transaction(async (tx) => {
-    if ((await lockSession(tx, sessionId)) === null) return;
+  const movedCount = await getPrisma().$transaction(async (tx) => {
+    if ((await lockSession(tx, sessionId)) === null) return 0;
     const session = await tx.queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true, exitReason: true, lastSeenAt: true } });
-    if (isRelayLapsed(session, now)) {
-      await tx.queueItem.updateMany({ where: { sessionId, kind: "relay", status: { in: SETTLEABLE } }, data: { status: "withdrawn", relayClosedAt: now } });
-    }
-    await putSettledItems(tx, sessionId, session.state === "exited", now);
+    const lapsed = isRelayLapsed(session, now)
+      ? await tx.queueItem.updateMany({ where: { sessionId, kind: "relay", status: { in: SETTLEABLE } }, data: { status: "withdrawn", relayClosedAt: now } })
+      : { count: 0 };
+    return lapsed.count + (await putSettledItems(tx, sessionId, session.state === "exited", now));
   });
+  if (movedCount > 0) queueChanges.publish();
 }
 
-// A replaced id never returns; an ended or dead row gets the lapse bound to come back under its own id
+// A replaced id never returns; an ended or dead row gets the lapse bound, counted from its end (its last-seen time), to come back under its own id
 function isRelayLapsed(session: SettleSession, now: Date): boolean {
   if (session.state !== "exited") return false;
   return session.exitReason === "replaced" || now.getTime() - session.lastSeenAt.getTime() >= RELAY.LAPSE_MS;

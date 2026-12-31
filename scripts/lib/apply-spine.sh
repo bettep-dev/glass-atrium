@@ -163,10 +163,10 @@ PY
 
 # Predicate: does a three-anchor merge path CLAIM this manifest path? Returns 0
 # (claimed) / 1 (not claimed). Two iteration sites answer to it, so the claim is a
-# union of two rules: the E4 agent merge walks a NON-recursive agents/*.md glob and
-# skips the non-agent charter by basename before its lib is ever invoked, and the
-# roster dispatch walks the declaration below by path identity (both in
-# update.sh — update_merge_agent_editable_regions, update_dispatch_roster_merge).
+# union of two rules: the E4 agent merge takes the manifest's top-level agents/*.md
+# rows other than the non-agent charter, and the roster dispatch walks the
+# declaration below by path identity (both in update.sh —
+# update_merge_agent_editable_regions, update_dispatch_roster_merge).
 #
 # SINGLE source of truth for both deploy consumers: each merge loop iterates
 # through this predicate — the roster one through the very list this reads — and
@@ -184,7 +184,7 @@ spine_is_merge_claimed_path() {
   [[ "${_SPINE_ROSTER_SET}" == *$'\n'"${path}"$'\n'* ]] && return 0
   [[ "${path}" == agents/*.md ]] || return 1
   rest="${path#agents/}"
-  [[ "${rest}" == */* ]] && return 1                            # below the non-recursive glob
+  [[ "${rest}" == */* ]] && return 1                            # below the top level of agents/
   [[ "${rest}" == 'GLASS_ATRIUM_GLOBAL_RULES.md' ]] && return 1 # non-agent charter
   return 0
 }
@@ -275,6 +275,31 @@ spine_find_uncovered_paths() {
     fi
     printf '%s\n' "${path}"
   done < <(jq -r '.files[]' -- "${manifest}")
+}
+
+# Emit (one relative path per line, deduped) the release files the two merges read:
+# every merge-claimed manifest row, plus every declared roster path the release tree
+# holds, because the roster dispatch reads that one with or without a row. A row whose
+# file the tree lacks is emitted all the same: the integrity check then refuses the
+# release, where leaving it out would keep the old file under the new version. ONE list
+# for that check and the agent merge, so a file the check never saw is never merged.
+# Loud-fails (rc 1) on an unreadable manifest.
+# Args: $1 = new-release tree root · $2 = new-release manifest.json.
+spine_find_merge_claimed_files() {
+  local new_dir="$1" manifest="$2" roster held="" rows path
+  spine_require_tools jq || return 1
+  roster="$(spine_get_roster_paths)"
+  while IFS= read -r path; do
+    if [[ -e "${new_dir}/${path}" ]]; then held+="${path}"$'\n'; fi
+  done <<<"${roster}"
+  # Captured before the loop: a jq failure fails the scan instead of shortening the list.
+  rows="$(jq -r --arg held "${held}" '(.files // []) + ($held | split("\n")) | unique[]' \
+    -- "${manifest}")" || return 1
+  while IFS= read -r path; do
+    # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
+    spine_is_merge_claimed_path "${path}" || continue
+    printf '%s\n' "${path}"
+  done <<<"${rows}"
 }
 
 # T13 — non-agent hash-diff change selection
@@ -530,6 +555,26 @@ spine_is_escaping_key() {
 
 spine_is_escaping_retired_key() {
   spine_is_escaping_key "$1"
+}
+
+# The version order of a release against an install: rc 0 when $1's dotted-numeric core is
+# lower than $2's, rc 1 when it is not, rc 2 when either is not dotted-numeric. A suffix after
+# `-` or `+` (1.0.0-test) is ignored, and a missing part counts as 0.
+spine_is_older_version() {
+  local a="${1%%[-+]*}" b="${2%%[-+]*}" i n x y
+  local -a pa pb
+  [[ "${a}" =~ ^[0-9]+(\.[0-9]+)*$ && "${b}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 2
+  IFS=. read -r -a pa <<<"${a}"
+  IFS=. read -r -a pb <<<"${b}"
+  n="${#pa[@]}"
+  ((${#pb[@]} > n)) && n="${#pb[@]}"
+  for ((i = 0; i < n; i++)); do
+    x=$((10#${pa[i]:-0}))
+    y=$((10#${pb[i]:-0}))
+    ((x < y)) && return 0
+    ((x > y)) && return 1
+  done
+  return 1
 }
 
 # True when sweep key $1 carries an empty or `.` segment — a second spelling of a path

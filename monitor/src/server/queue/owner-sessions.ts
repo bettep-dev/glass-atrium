@@ -10,6 +10,7 @@ import { isUniqueViolationOn } from "../db-failure.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import type { PageOriginSignal } from "../request-guards.js";
+import { queueChanges } from "./changes.js";
 import { getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
@@ -32,7 +33,7 @@ export interface OwnerSessionRow extends SessionName {
   /** As shown to the owner (registry.ts → getShownState); the list order and the peers read take the stored one. */
   state: string;
   exitReason: string | null;
-  /** A wait poll arrived within the freshness window (delivery.ts → WAIT_FRESH_MS). */
+  /** Its ask is held, or a wait poll arrived within the freshness window (delivery.ts → isSessionWaiting). */
   isWaiting: boolean;
   /** Newest of the last register / probe and the last item asked. */
   lastActivityAt: string;
@@ -208,7 +209,7 @@ export async function createMessages(body: MessageBody, signal: PageOriginSignal
 
 async function insertMessages(body: MessageBody, signal: PageOriginSignal): Promise<CreatedSend> {
   const sendId = randomUUID();
-  return getPrisma().$transaction(async (tx) => {
+  const send = await getPrisma().$transaction(async (tx) => {
     const locked = await lockSessions(tx, body.sessionIds);
     if (locked.length !== body.sessionIds.length) throw new QueueRequestError(404, "unknown_session", "every target must be a registered session");
     if (!locked.every(isMessageTarget)) throw new QueueRequestError(409, "session_replaced", "a replaced session takes no message");
@@ -218,6 +219,8 @@ async function insertMessages(body: MessageBody, signal: PageOriginSignal): Prom
     await putItemImages(tx, items.map((item) => BigInt(item.id)), body.attachmentIds, null);
     return { sendId, items };
   });
+  queueChanges.publish();
+  return send;
 }
 
 /** The send stored under a key, copies in insert order; null when no row holds the key. Every copy links the same images → the head's links stand for all. */

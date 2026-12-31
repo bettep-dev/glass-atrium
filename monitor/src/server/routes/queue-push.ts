@@ -1,5 +1,6 @@
 // The three routes of this computer's browser notifications: what the page may know of them, turn on, turn off.
-// Registered by the loopback assembly alone (buildApp), behind the Mac page's gate → the remote listener answers each with 403.
+// Registered by the loopback assembly alone (buildApp), behind the Mac page's gate → the remote listener refuses each:
+// 403 for a registered device, 401 for a caller without one.
 // SECURITY: a push address and a browser's two keys are secrets → taken from a body only; a reply, an audit row and a log line
 // hold a digest, a count, a row number or a fixed code.
 

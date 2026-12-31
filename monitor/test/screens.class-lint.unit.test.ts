@@ -1,21 +1,19 @@
-// Screen class-string lock: the plan-owned screens take spacing, type and colour only through role keys,
+// Screen class-string lock: every file of the screens folder takes spacing, type and colour only through role keys,
 // atoms and tokens. Read as a syntax tree, never evaluated; queue.jsx stays outside (the Queue track owns it).
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import ts from "typescript";
 
 import { getCssRuleLists, getCssRules, getReducedMotionCss } from "./lib/css-source.js";
+import { listJsx } from "./lib/jsx-source.js";
 import { ROLE_PREFIXES, getRoleKeys, type RoleSection } from "./lib/role-keys.js";
 
 const SCREEN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src/screens");
-const SCREENS = [
-  "agents", "architecture", "clauded-docs", "cost", "dashboard",
-  "improvement", "improvement-instrumentation", "model-config", "outcomes", "remote-access", "wiki",
-];
+const SCREENS = listJsx(SCREEN_DIR).map((path) => basename(path, ".jsx")).filter((name) => name !== "queue");
 
 // design.md §12.1 W1-T3 names · §12.11 and base.css deprecations · the deleted verdict, KPI and split-tile classes
 const RETIRED_CLASS = /^(?:gap-card|space-cards|space-sections|pill--ctl-h|placeholder|hero-stat|live-dot|page-verdict(?:-\S+)?|kpi(?:-\S+)?|tile-split(?:-\S+)?)$/;

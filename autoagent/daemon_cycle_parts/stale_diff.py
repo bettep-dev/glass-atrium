@@ -20,7 +20,6 @@ from pathlib import Path
 
 from daemon_cycle_parts.diff_scans import _diff_context_lines
 from daemon_cycle_parts.diff_text import (
-    _build_difflib_append_diff,
     _build_synthetic_diff_at_anchor,
     _editable_spans,
     _get_diff_lines,
@@ -103,7 +102,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
              hunk collides, for example because a sibling proposal already
              occupies the same @@ region. Context-match alone (Signal 1)
              does NOT catch this — only an actual apply-check does.
-         Either way difflib re-derivation against the current file is the fix.
+         Either way re-derivation against the current file is the fix.
 
     Signal (2) is a REAL apply-check (`_diff_applies_to_file`, rc 0 ⇔
     applies) against `target_file`'s own repo — NOT the syntax-only
@@ -115,7 +114,8 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
       - target file missing → stale=True (cannot apply against absent file)
       - diff has NO context lines (pure-append at EOF) → context-drift signal
         skipped; apply-check signal still evaluated
-      - file read error → stale=True (conservative; surfaced by caller logging)
+      - file read error, or a non-UTF-8 body under a diff with context → stale=True
+        (conservative; surfaced by caller logging)
     """
     if not target_file.exists():
         return True
@@ -128,7 +128,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
                 ln.rstrip("\n")
                 for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
             }
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return True
         if any(ctx.rstrip("\n") not in file_lines for ctx in context):
             return True
@@ -141,14 +141,11 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
     """Re-synthesize a stale diff's ADDED lines against the CURRENT file.
 
     Reuses the existing fragment→diff machinery (`_split_fragment_lines` +
-    anchor synthesis + difflib append) but keyed to today's file content, so
-    the resulting @@ offsets + context are correct for the current file.
+    anchor synthesis) but keyed to today's file content, so the resulting @@
+    offsets + context are correct for the current file.
 
-    Path selection (mirrors `_normalize_to_unified_diff`):
-      - context anchor still uniquely present + added-only → anchor synthesis
-      - otherwise → difflib insert before last EDITABLE:END (or EOF append)
-
-    Returns "" when the file is missing/unreadable or there are no added lines
+    Returns "" when the file is missing/unreadable/non-UTF-8, there are no added lines,
+    or the diff's context resolves to no line an addition may stand beside
     (caller treats "" as "cannot regenerate — leave pending diff untouched").
     The output is passed through `_recount_hunk_header` defensively.
     """
@@ -156,14 +153,14 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
         return ""
     try:
         target_lines = target_file.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
 
     context_lines, added_lines, removed_lines = _split_fragment_lines(diff_text)
     if not added_lines:
         return ""
-    # A REPLACE diff re-derived through either builder below comes back as a pure
-    # append — both take added lines only — so the removal it was written to make
+    # A REPLACE diff re-derived through the builder below comes back as a pure
+    # addition — it takes added lines only — so the removal it was written to make
     # disappears. Refuse instead; the caller's existing unrecoverable arm handles "".
     if removed_lines:
         _warn_removal_refusal(
@@ -173,26 +170,22 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
         )
         return ""
 
-    rel_name = target_file.name
-    # The EDITABLE-region membership guard of _normalize_to_unified_diff: a regenerated
-    # diff never reuses an anchor outside the editable region. Out-of-region or no
-    # resolved anchor → difflib append; region-less file → append (the guard rejects it).
+    # The anchor rule of _normalize_to_unified_diff: a regenerated diff never reuses an
+    # anchor outside the editable region. No place for the addition → no diff, so the row
+    # keeps the context its author wrote.
     spans = _editable_spans(target_lines)
-    synthetic_anchor = _resolve_in_region_anchor(target_lines, context_lines, spans)
-    if synthetic_anchor is not None:
-        rebuilt = _build_synthetic_diff_at_anchor(
-            rel_name=rel_name,
-            target_lines=target_lines,
-            anchor_idx=synthetic_anchor,
-            context_lines=context_lines,
-            added_lines=added_lines,
-        )
-    else:
-        rebuilt = _build_difflib_append_diff(
-            rel_name=rel_name,
-            target_lines=target_lines,
-            added_lines=added_lines,
-        )
-    # Defensive recount — builders already emit correct counts; this guards
+    synthetic_anchor = _resolve_in_region_anchor(
+        target_lines, context_lines, spans, diff_text
+    )
+    if synthetic_anchor is None:
+        return ""
+    rebuilt = _build_synthetic_diff_at_anchor(
+        rel_name=target_file.name,
+        target_lines=target_lines,
+        anchor_idx=synthetic_anchor,
+        context_lines=context_lines,
+        added_lines=added_lines,
+    )
+    # Defensive recount — the builder already emits correct counts; this guards
     # against any future builder regression.
     return _recount_hunk_header(rebuilt)

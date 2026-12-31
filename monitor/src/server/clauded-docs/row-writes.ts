@@ -12,7 +12,7 @@ import type {
   UpdateClaudedDocBody,
 } from "../types/clauded-docs.js";
 import { CLAUDED_DOC_SELECT_COLUMNS, type ClaudedDocDbRow } from "./row.js";
-import { getLastStatusModel } from "./stages.js";
+import { getLastStatusModel, isStatusAction } from "./stages.js";
 
 // What a body yields for its row: the hash that identifies the content and the text the
 // search index reads.
@@ -142,7 +142,7 @@ export interface UpdateClaudedDocArgs {
 
 // Typed outcome of the atomic compare-and-set UPDATE. `cas_conflict`
 // = the guarded WHERE matched no row (deleted or hash moved after the fast-path
-// check) → the caller restores the body file + re-SELECTs, never a generic 5xx.
+// check) → the caller re-SELECTs + rolls the body file back, never a generic 5xx.
 export type UpdateRowResult =
   | { kind: "updated"; row: ClaudedDocDbRow }
   | { kind: "cas_conflict" };
@@ -150,9 +150,9 @@ export type UpdateRowResult =
 /**
  * Single-statement UPDATE … RETURNING with an atomic compare-and-set guard on the
  * CLIENT-supplied expected_hash (it closes the TOCTOU window between the fast-path
- * check and this write). Throws on DB error so the caller triggers
- * the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed cas_conflict
- * (not a throw) so the caller can restore + re-SELECT to resolve delete vs. race.
+ * check and this write for a writer outside this process). Throws on DB error so the
+ * caller triggers the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed
+ * cas_conflict (not a throw) so the caller can re-SELECT to resolve delete vs. race.
  *
  * last_synced_at is fixed NULL (it tracked MD companion sync, now meaningless);
  * md_copy_path is left untouched for legacy-row compatibility.
@@ -160,7 +160,10 @@ export type UpdateRowResult =
  * newBodyPath / newAudience branches:
  *   - newBodyPath !== null → also update html_path (audience change → `.html`↔`.md` swap)
  *   - newAudience !== null → update audience column (reclassify)
- *   - both null → plain PUT (title / content_hash / indexable_text / doc_status)
+ *   - both null → plain PUT (title / content_hash / indexable_text)
+ *
+ * doc_status + last_status_model are written by a status action alone (isStatusAction). The guard
+ * covers the content, not the status → any other save leaves both columns out, never `existing`'s copy.
  *
  * RETURNING must include audience — omitting it forces audience=null in the
  * response; column set matches SELECT/INSERT.
@@ -171,20 +174,18 @@ export async function updateClaudedDocRow(
 ): Promise<UpdateRowResult> {
   const { id, parsed, existing, conversion, newBodyPath, newAudience } = args;
   const titleNew = parsed.title ?? existing.title;
-  // Resolve values here (no SQL-side branching) to keep Prisma
-  // binding safe — every branch SETs the same column set.
   const htmlPathNew = newBodyPath ?? existing.html_path;
   const audienceNew = newAudience ?? existing.audience;
-  // doc_status unspecified → keep existing. This function handles body+meta only;
-  // group cascade fires separately via cascadeUpdateDocStatus.
-  const docStatusNew = parsed.doc_status ?? (existing.doc_status as DocStatusLiteral);
-  const lastStatusModelNew = getLastStatusModel(parsed, existing);
+  // this row alone — the group cascade fires separately via cascadeUpdateDocStatus
+  const statusColumns = isStatusAction(parsed.doc_status, existing)
+    ? Prisma.sql`doc_status = ${parsed.doc_status}::monitor."DocStatus",
+      last_status_model = ${getLastStatusModel(parsed, existing)},`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
     UPDATE monitor.documents
     SET
       title = ${titleNew},
-      doc_status = ${docStatusNew}::monitor."DocStatus",
-      last_status_model = ${lastStatusModelNew},
+      ${statusColumns}
       content_hash = ${conversion.contentHash},
       indexable_text = ${conversion.indexableText},
       html_path = ${htmlPathNew},
@@ -196,7 +197,7 @@ export async function updateClaudedDocRow(
   const row = rows[0];
   // Guarded-WHERE miss ⟺ the row was deleted OR its content_hash moved after the
   // fast-path check (a lost optimistic-lock race). Signal a typed conflict — the
-  // caller restores the already-overwritten body then re-SELECTs to reply.
+  // caller re-SELECTs to roll the already-overwritten body back and reply.
   if (row === undefined) {
     return { kind: "cas_conflict" };
   }

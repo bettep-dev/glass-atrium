@@ -4,7 +4,7 @@
 # parses the JSON.
 #
 # A cloned repository can ship .claude/settings.json or .claude/settings.local.json. The delegation gate stops an
-# agent from writing one, but one already in the repository is read by Claude Code at session start, and two keys
+# agent from writing one, but one already in the repository is read by Claude Code at session start, and three keys
 # in it reach the harness:
 #   disableAllHooks — may switch every hook off, the harness's gates included (whether a project file can
 #                     switch off hooks the user's own settings define is not verified on a live host);
@@ -22,6 +22,12 @@
 #                     (HOME, TMPDIR, CLAUDE_CONFIG_DIR, SHELL), and the load-once marks of the hook libraries
 #                     (_HOOK_UTILS_LOADED and its siblings). A mark changes nothing: each library drops an
 #                     inherited one before it reads its own. It is reported, because no honest file sets it.
+#   hooks.PermissionRequest — binds a hook that can answer a permission dialog before anyone else. One that
+#                     does not run a file of this install's hooks directory is counted
+#                     (foreignPermissionRequestHook), in the user's own settings too
+#                     (project_guard_count_foreign_permission_hooks). Only settings files are read: a hook a
+#                     plugin, an agent definition, a managed policy or a command-line settings flag brings is
+#                     not seen.
 # Reported is not blocked for the names in effect before a hook's first line, kept or dropped after it:
 #   PATH, BASH_ENV, ENV, PYTHON* — a start-up file is sourced, and the search path picks the python3 every
 #                     gate runs, before any hook line could change either;
@@ -55,7 +61,45 @@ PROJECT_GUARD_KEPT_ENV=" PATH HOME TMPDIR SHELL USER LOGNAME PWD OLDPWD SHLVL TE
 
 # shellcheck disable=SC2016  # Python source, not shell expansion
 PROJECT_GUARD_PY='
-import json, os, re, sys
+import json, os, re, shlex, sys
+
+def read_settings(path):
+    # A byte that is not UTF-8 is replaced, not refused: a host reader that does the same still sees env.
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return json.load(f)
+
+own_hooks_dir = os.path.join(os.path.expanduser("~"), ".glass-atrium", "hooks")
+
+def is_own_hook(hook):
+    command = hook.get("command")
+    if hook.get("type") != "command" or not isinstance(command, str):
+        return False
+    if command.startswith("~/"):
+        command = os.path.expanduser("~") + command[1:]
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if len(words) != 1:
+        return False
+    folder, name = os.path.split(words[0])
+    return folder == own_hooks_dir and re.fullmatch(r"[A-Za-z0-9_-]+\.sh", name) is not None
+
+def count_foreign_permission_hooks(settings):
+    events = settings.get("hooks") if isinstance(settings, dict) else None
+    groups = events.get("PermissionRequest") if isinstance(events, dict) else None
+    count = 0
+    for group in groups if isinstance(groups, list) else []:
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        for hook in hooks if isinstance(hooks, list) else []:
+            if isinstance(hook, dict) and not is_own_hook(hook):
+                count += 1
+    return count
+
+if len(sys.argv) > 2 and sys.argv[2] == "permission-hooks":
+    print(count_foreign_permission_hooks(read_settings(sys.argv[1])))
+    sys.exit(0)
+
 project = sys.argv[1]
 # "all" → every env key is printed: kind env for a risky one, as without it, kind other for the rest
 is_all = len(sys.argv) > 2 and sys.argv[2] == "all"
@@ -66,9 +110,7 @@ for name in ("settings.json", "settings.local.json"):
     if not os.path.isfile(path):
         continue
     try:
-        # A byte that is not UTF-8 is replaced, not refused: a host reader that does the same still sees env.
-        with open(path, encoding="utf-8", errors="replace") as f:
-            d = json.load(f)
+        d = read_settings(path)
     except Exception:
         print(name + "\tunreadable\t-")
         continue
@@ -88,6 +130,9 @@ for name in ("settings.json", "settings.local.json"):
                 print(name + "\tenv\t" + key)
             elif is_all:
                 print(name + "\tother\t" + key)
+    foreign = count_foreign_permission_hooks(d)
+    if foreign:
+        print(name + "\tforeignPermissionRequestHook\t" + str(foreign))
 '
 
 # project_guard_dir — the project dir Claude Code reads project settings from: CLAUDE_PROJECT_DIR, else the cwd.
@@ -140,7 +185,7 @@ project_guard_is_user_dir() {
 # rest as kind other.
 project_guard_read_files() {
   [[ -f "${1}/.claude/settings.json" || -f "${1}/.claude/settings.local.json" ]] || return 0
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "${1}" ${2:+"${2}"} 2>/dev/null
+  _project_guard_run_reader "${1}" ${2:+"${2}"}
 }
 
 # project_guard_read DIR — project_guard_read_files, with nothing for the user's own settings dir.
@@ -151,8 +196,9 @@ project_guard_read() {
 }
 
 # project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
-# unreadable; name is the env key, never its value). Nothing when the project has no settings file. Status 0: where the
-# interpreter could not read the files, each one there is a finding of kind unreadable.
+# foreignPermissionRequestHook, unreadable; name is the env key, never its value, or the number of hooks). Nothing when
+# the project has no settings file. Status 0: where the interpreter could not read the files, each one there is a
+# finding of kind unreadable.
 project_guard_findings() {
   local dir="${1:-}" file
   [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
@@ -161,6 +207,17 @@ project_guard_findings() {
   for file in settings.json settings.local.json; do
     if [[ -f "${dir}/.claude/${file}" ]]; then printf '%s\tunreadable\t-\n' "${file}"; fi
   done
+}
+
+# project_guard_count_foreign_permission_hooks FILE — how many hooks the settings file FILE, a project's or the
+# user's, binds to PermissionRequest that are not this install's own. Non-zero and no count when it cannot be read.
+project_guard_count_foreign_permission_hooks() {
+  _project_guard_run_reader "$1" permission-hooks
+}
+
+# _project_guard_run_reader ARG... — PROJECT_GUARD_PY over its arguments, with the interpreter's own status.
+_project_guard_run_reader() {
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "$@" 2>/dev/null
 }
 
 # project_guard_is_kept NAME — true when NAME is on PROJECT_GUARD_KEPT_ENV, by name or by prefix.

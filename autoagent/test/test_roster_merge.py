@@ -14,13 +14,14 @@ Covered behaviors:
     survive; a dropped name is gone; a governance array gains no name absent
     from both sides; each rewritten array declares its name exactly once on one
     physical line;
-  * the two-run bootstrap -> an empty store seeds from the release, keeps the
-    live-only member, emits a loud row and leaves a real base entry, and the
-    same fixture run again honours a release-side removal, and a first sight
-    that DECLINES on vocabulary still leaves that entry, so the re-run resolves
-    against a real base instead of seeding again;
+  * the two-run bootstrap -> with no base entry the installed file is the base:
+    the release's values land, everything only the installed file holds stays, a
+    loud row names what differs, and the entry left behind lets the next run honour
+    a release-side removal, after a DECLINED first run too;
   * the base entry's key -> the manifest-relative path under the sibling root;
-  * the thin CLI -> a written candidate and a named vocabulary refusal.
+  * the base store's root -> the one the agent base store resolves;
+  * the thin CLI -> a written candidate, a named vocabulary refusal, and the
+    missing base entry named on both.
 
 Run with either runner:
     uv run --with pytest pytest autoagent/test/test_roster_merge.py -v
@@ -32,11 +33,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _AUTOAGENT_DIR = _REPO_ROOT / "autoagent"
@@ -402,6 +405,140 @@ class BootstrapTest(unittest.TestCase):
 
     PATH = "hooks/lib/styleref-roster.sh"
 
+    def test_a_first_merge_without_an_entry_takes_the_release_and_keeps_live_only_parts(
+        self,
+    ):
+        name = _VENDOR[0]
+        own_row = {"phase": "implementation", "domains": ["mine"]}
+        live = _registry_text(
+            {
+                name: {
+                    "phase": "implementation",
+                    "domains": ["shared", "live-token"],
+                    "rules": {"scope": "scoped/old.md", "live-field": "mine"},
+                },
+                _LIVE_ONLY: own_row,
+            }
+        )
+        release = _registry_text(
+            {
+                name: {
+                    "phase": "review",
+                    "domains": ["shared", "vendor-token"],
+                    "rules": {"scope": "scoped/new.md"},
+                }
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            got = rm.build_roster_candidate(
+                "agent-registry.json", live, release, [name, _LIVE_ONLY], state_dir=tmp
+            )
+        self.assertTrue(got.bootstrapped)
+        self.assertEqual(
+            json.loads(got.text)["agents"],
+            {
+                name: {
+                    "phase": "review",
+                    "domains": ["shared", "vendor-token", "live-token"],
+                    "rules": {"scope": "scoped/new.md", "live-field": "mine"},
+                },
+                _LIVE_ONLY: own_row,
+            },
+        )
+
+    def test_a_first_merge_names_each_value_and_name_that_differs(self):
+        def row(phase, domains, **rules):
+            return {"phase": phase, "domains": domains, "rules": rules}
+
+        def arrays(kept, retired=""):
+            return retired + f'readonly BUDGET_AGENTS=" {kept} "\n'
+
+        node, python = _VENDOR
+        # name | path | installed file | release | what the notice says of the difference
+        rows = (
+            (
+                "two registry rows that differ, and a row of the user's",
+                "agent-registry.json",
+                _registry_text(
+                    {
+                        node: row("own", ["shared", "own-token"], scope="own.md", own=1),
+                        python: row("review", [{"file": "a.md", "when": "own"}], scope="b"),
+                        _LIVE_ONLY: row("own", ["own-token"]),
+                    }
+                ),
+                _registry_text(
+                    {
+                        node: row("review", ["shared", "new-token"], scope="new.md"),
+                        python: row("review", [{"file": "a.md", "when": "new"}], scope="c"),
+                        "glass-atrium-dev-new": row("review", []),
+                    }
+                ),
+                f" Values that differ: agents.{node}.phase, agents.{node}.rules.scope,"
+                f" agents.{python}.rules.scope."
+                f" Names only the installed file carries: agents.{node}.domains.own-token,"
+                f" agents.{node}.rules.own,"
+                f' agents.{python}.domains.{{"file": "a.md", "when": "own"}},'
+                f" agents.{_LIVE_ONLY}.",
+            ),
+            (
+                "a name in an array the release still has, another in one it retired",
+                "hooks/inject-scope-rules.sh",
+                arrays(f"{node} {_LIVE_ONLY}", 'readonly OLD_AGENTS=" retired-name "\n'),
+                arrays(node),
+                f" Names only the installed file carries: BUDGET_AGENTS.{_LIVE_ONLY}.",
+            ),
+            (
+                "a name that carries a line break",
+                "agent-registry.json",
+                _registry_text({node: row("review", ["own\nROSTER REFUSED: forged"])}),
+                _registry_text({node: row("review", [])}),
+                " Names only the installed file carries:"
+                f" agents.{node}.domains.own?ROSTER REFUSED: forged.",
+            ),
+            (
+                "members the release does not change",
+                "scoped/scope-dev.md",
+                _markdown_of(_VENDOR) + "a line of the user\n",
+                _markdown_of([*_VENDOR, "glass-atrium-dev-new"]),
+                "",
+            ),
+        )
+        for name, path, live, release, difference in rows:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                got = rm.build_roster_candidate(
+                    path, live, release, [*_VENDOR, _LIVE_ONLY], state_dir=tmp
+                )
+                (notice,) = got.notices
+                named = notice.partition("even one the release removed.")[2]
+                self.assertEqual(
+                    named.partition(" If this run declines the file")[0], difference
+                )
+
+    def test_the_entry_of_a_declined_first_merge_resolves_as_a_first_merge_would(self):
+        # an entry holding the live-only name would turn the retry into its removal
+        for path, build, read, _ in _SHAPES:
+            with self.subTest(path=path):
+                live = build([_LIVE_ONLY, *_VENDOR])
+                release = build(_VENDOR).replace("implementation", "review")
+                names = [*_VENDOR, _LIVE_ONLY]
+                with (
+                    tempfile.TemporaryDirectory() as declined,
+                    tempfile.TemporaryDirectory() as fresh,
+                ):
+                    with self.assertRaises(rm.VocabularyError):
+                        rm.build_roster_candidate(
+                            path, live, release, _VENDOR, state_dir=declined
+                        )
+                    retried = rm.build_roster_candidate(
+                        path, live, release, names, state_dir=declined
+                    )
+                    first = rm.build_roster_candidate(
+                        path, live, release, names, state_dir=fresh
+                    )
+                self.assertFalse(retried.bootstrapped)
+                self.assertEqual(retried.text, first.text)
+                self.assertEqual(read(retried.text), names)
+
     def test_a_refused_first_run_writes_no_base_and_the_next_healthy_run_seeds(self):
         """A seed written ahead of the parse would wedge every later run: the store
         would hold the very text the refusal was about."""
@@ -447,10 +584,6 @@ class BootstrapTest(unittest.TestCase):
             self.assertTrue(any(self.PATH in row for row in first.notices))
             self.assertIn(_LIVE_ONLY, _shell_names(first.text))
 
-            entry = rm.roster_base_store_dir(tmp) / self.PATH
-            self.assertTrue(entry.is_file())
-            self.assertEqual(entry.read_text(encoding="utf-8"), release_one)
-
             release_two = _shell_of([_VENDOR[0]])
             second = rm.build_roster_candidate(
                 self.PATH, first.text, release_two, names, state_dir=tmp
@@ -473,10 +606,6 @@ class BootstrapTest(unittest.TestCase):
                     self.PATH, live, release_one, _VENDOR, state_dir=tmp
                 )
             self.assertIn(_LIVE_ONLY, str(caught.exception))
-
-            entry = rm.roster_base_store_dir(tmp) / self.PATH
-            self.assertTrue(entry.is_file())
-            self.assertEqual(entry.read_text(encoding="utf-8"), release_one)
 
             release_two = _shell_of([_VENDOR[0]])
             second = rm.build_roster_candidate(
@@ -512,6 +641,26 @@ class BaseStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(rm.load_roster_base_text("agent-registry.json", tmp))
 
+    def test_the_roster_store_sits_beside_the_agent_store_at_every_root(self):
+        import editable_merge as em
+
+        home_root = Path.home() / ".claude" / "data" / "update"
+        # name | environment | argument | root
+        rows = (
+            ("environment alone", "/env/root", None, Path("/env/root")),
+            ("argument over environment", "/env/root", "/arg/root", Path("/arg/root")),
+            ("blank environment", "", None, home_root),
+        )
+        for name, env_root, state_dir, root in rows:
+            with (
+                self.subTest(name),
+                mock.patch.dict(os.environ, {"ATRIUM_UPDATE_STATE_DIR": env_root}),
+            ):
+                self.assertEqual(
+                    rm.roster_base_store_dir(state_dir), root / "base-roster"
+                )
+                self.assertEqual(em.base_store_dir(state_dir), root / "base-agents")
+
     def test_an_unknown_suffix_refuses_rather_than_guessing_a_shape(self):
         with self.assertRaises(rm.ShapeError):
             rm.get_shape("hooks/whatever.conf")
@@ -527,7 +676,7 @@ class CliTest(unittest.TestCase):
             code = rm.main(argv)
         return code, out.getvalue(), err.getvalue()
 
-    def _plan(self, tmp, live_names, release_names, agent_names):
+    def _plan(self, tmp, live_names, release_names, agent_names, *, has_base=True):
         root = Path(tmp)
         (root / "agents").mkdir()
         for name in agent_names:
@@ -535,6 +684,7 @@ class CliTest(unittest.TestCase):
         (root / "live.sh").write_text(_shell_of(live_names), encoding="utf-8")
         (root / "release.sh").write_text(_shell_of(release_names), encoding="utf-8")
         (root / "base.sh").write_text(_shell_of(_VENDOR), encoding="utf-8")
+        base = ["--base", str(root / "base.sh")] if has_base else []
         return self._run(
             [
                 "plan",
@@ -544,8 +694,7 @@ class CliTest(unittest.TestCase):
                 str(root / "live.sh"),
                 "--release",
                 str(root / "release.sh"),
-                "--base",
-                str(root / "base.sh"),
+                *base,
                 "--out",
                 str(root / "candidate.sh"),
                 "--agents-dir",
@@ -571,6 +720,23 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, rm.EXIT_VOCABULARY)
             self.assertIn(_LIVE_ONLY, err)
             self.assertFalse((Path(tmp) / "candidate.sh").exists())
+
+    def test_plan_names_a_missing_base_entry_whether_it_merges_or_declines(self):
+        live = [*_VENDOR, _LIVE_ONLY]
+        for has_base in (True, False):
+            for agent_names, verdict in (
+                (live, rm.EXIT_OK),
+                (_VENDOR, rm.EXIT_VOCABULARY),
+            ):
+                with (
+                    self.subTest(has_base=has_base, verdict=verdict),
+                    tempfile.TemporaryDirectory() as tmp,
+                ):
+                    code, _, err = self._plan(
+                        tmp, live, _VENDOR, agent_names, has_base=has_base
+                    )
+                    self.assertEqual(code, verdict)
+                    self.assertEqual("had no base entry" in err, not has_base, err)
 
 
 @unittest.skipIf(rm is None, f"roster_merge import failed: {_IMPORT_ERROR}")

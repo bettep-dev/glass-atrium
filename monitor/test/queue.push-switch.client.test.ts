@@ -16,6 +16,7 @@ import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
 import { PUSH_WORKER } from "../src/server/response-headers.js";
 import { PUSH_PATH } from "../src/server/routes/queue-push.js";
 import { buildPushInput } from "./lib/push-fixtures.js";
+import { EMPTY_LINE } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 const TEXT = {
@@ -194,10 +195,12 @@ interface PageState {
 const getRestPage = (): PageState => ({ root: null, browser: new FakeBrowser(), monitor: new FakeMonitor(), check: async () => undefined, endRest: null });
 const page = getRestPage();
 
-const QUEUE_READS: Record<string, unknown> = { items: { items: [], nextCursor: null }, sessions: { sessions: [], hasMore: false }, orders: { items: [], nextCursor: null, refusals: [] } };
+const QUEUE_READS: Record<string, unknown> = { items: { items: [], nextCursor: null }, sessions: { sessions: [], hasMore: false }, orders: { items: [], nextCursor: null, refusals: [] }, line: EMPTY_LINE };
 
 async function answerFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Response> {
   const target = new URL(url, window.location.origin);
+  // no change stream → the page's own checks alone read again (page.check)
+  if (target.pathname.endsWith("/changes")) return Response.json({ error: "route_not_available" }, { status: 403 });
   if (!target.pathname.startsWith(PUSH_PATH.STATE)) return Response.json(QUEUE_READS[target.pathname.split("/").at(-1) ?? ""] ?? {});
   if (init.headers?.[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return Response.json({ error: "not_mac_page" }, { status: 403 });
   const { status, body } = init.method === "POST" ? page.monitor.post(target.pathname, JSON.parse(init.body ?? "") as Record<string, unknown>) : page.monitor.read(target);
@@ -226,7 +229,7 @@ const env = {
   fetch: answerFetch,
 };
 await loadScreenModule(resolve(SRC, "ui.jsx"), env);
-const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
+const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env, [resolve(SRC, "screens/queue-line.jsx")])).ScreenQueue as React.FunctionComponent;
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());

@@ -1,16 +1,20 @@
-// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, removal, send to another session, relay redaction.
-// Each one is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
+// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, removal, send to another session, relay redaction,
+// and the press that denies a held permission call.
+// Each item transition is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
 
 import type { Prisma, QueueItem, QueueItemStatus, QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { AuditTarget } from "../middleware/audit-log.js";
 import type { PageOriginSignal } from "../request-guards.js";
+import { queueChanges } from "./changes.js";
 import { QueueRequestError } from "./errors.js";
+import { type CallPress, heldCalls } from "./held-calls.js";
 import { putItemImages, putSentOnImages } from "./images.js";
-import { SECRET_APPROVAL_CODE, putPromptItemSeen } from "./items.js";
+import { SECRET_APPROVAL_CODE, putPressSent, putPromptItemSeen } from "./items.js";
 import { getPeerRows } from "./owner-sessions.js";
-import { REMOVE_RULE_SELECT, type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
+import { type PromptPressView, REMOVE_RULE_SELECT, type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
+import { type Press, createPress } from "./presses.js";
 import { lockSession, lockSessions } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 import type { AnswerBody, ReplyBody } from "./schemas.js";
@@ -76,12 +80,14 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
     await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
+  queueChanges.publish();
 }
 
 export async function putSeen(id: number): Promise<void> {
   const { promptReportId } = await getOpenItemOrThrow(id, "report");
   if (promptReportId === null) await putOpenTransition(id, { status: "seen" });
   else if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
+  queueChanges.publish();
 }
 
 /** Later: a fresh position from the shared sequence (distinct under concurrent writers) + one more deferral. */
@@ -93,6 +99,7 @@ export async function putLater(id: number): Promise<void> {
         "updated_at" = now()
     WHERE "id" = ${BigInt(id)} AND "status" = 'open'`;
   if (moved === 0) await throwNotOpen(id);
+  queueChanges.publish();
 }
 
 /**
@@ -115,6 +122,7 @@ export async function putResend(id: number): Promise<void> {
     });
     if (moved.count !== 1) throw new QueueRequestError(409, "not_resendable", "the item moved on");
   });
+  queueChanges.publish();
 }
 
 /**
@@ -136,6 +144,7 @@ export async function putRemoval(id: number, record: ActRecord<RemovalTarget>): 
   if (requestId !== null && secretRequests.delete(requestId)) {
     logger.info({ itemId: id, requestId }, "scan approval request of an item the owner removed — removed from the store");
   }
+  queueChanges.publish();
 }
 
 /**
@@ -157,6 +166,7 @@ export async function putSendOn(id: number, receiverId: string, record: ActRecor
     const newId = await createSentOnItem(tx, original, receiver.sessionId);
     await record(tx, { itemId: id, sessionId, formerStatus: original.status, sentOn: { itemId: Number(newId), sessionId: receiver.sessionId } });
   });
+  queueChanges.publish();
 }
 
 /**
@@ -175,6 +185,33 @@ export async function putRedaction(id: number, record: (tx: Prisma.TransactionCl
     if (moved === 0) await throwNotRedactable(tx, id);
     await record(tx);
   });
+  queueChanges.publish();
+}
+
+/**
+ * The owner's deny of one held call, in this order: the store takes it, the record commits, the item says "sent", the hook may collect it.
+ * - no record → no release, and a call still held takes a press again
+ * - an item that could not be marked keeps no deny from its hook
+ * @param source - the door the press came through, with the device behind it
+ * @returns as the item says it: `not_taken` → the hook stopped asking while the record was written, so the deny reaches nobody
+ * @throws QueueRequestError as HeldCallRepository.createRelease and createPress do; an allow is refused by the first, before anything is written
+ */
+export async function putPress(press: CallPress, source: Pick<Press, "door" | "deviceId">): Promise<Exclude<PromptPressView["state"], "denied">> {
+  const { nonceHash, card, ...agent } = heldCalls.createRelease(press);
+  try {
+    await createPress({ nonceHash, pressed: "deny", ...source });
+  } catch (error) {
+    heldCalls.deleteRelease(press.id);
+    throw error;
+  }
+  const ids = { callId: press.id, door: source.door };
+  await putPressSent(agent, { callId: press.id, card }).catch((error: unknown) => logger.warn({ err: error, ...ids }, "deny recorded but not marked on its item — its release goes on"));
+  if (!heldCalls.setReleased(press.id)) {
+    logger.warn(ids, "deny recorded but its hook stopped asking meanwhile — nothing waits to be collected");
+    return "not_taken";
+  }
+  logger.info(ids, "held permission call denied by the owner — its hook may collect the deny once");
+  return "sent";
 }
 
 async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSignal, answeredAt: Date = new Date()): Promise<void> {
@@ -187,6 +224,7 @@ async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSign
     );
     await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
+  queueChanges.publish();
 }
 
 /**

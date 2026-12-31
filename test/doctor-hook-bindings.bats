@@ -69,10 +69,13 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-subagent-budget.sh" } ] },
       { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-worktree-writer-lock.sh" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/block-dangerous-commands.sh" } ] },
+      { "matcher": "mcp__.*", "hooks": [ { "type": "command", "command": "~/.claude/hooks/block-monitor-browser.sh", "onFailure": "block" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/block-owner-impersonation.sh" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-commit-guard.sh" } ] },
       { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-delegation.sh" } ] },
       { "matcher": "NotebookEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-delegation.sh" } ] },
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-heavy-command.sh" } ] },
+      { "matcher": "Agent|Workflow", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-machine-load.sh" } ] },
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-verification-gate.sh" } ] },
       { "matcher": "Workflow", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-workflow-verify-stage.sh" } ] },
       { "matcher": "Workflow", "hooks": [ { "type": "command", "command": "~/.claude/hooks/lint-workflow-template-literal.sh" } ] },
@@ -228,6 +231,54 @@ drop_group() {
   [[ "${output}" == *"ok   : hook bound — PostToolUse -> validate-tool-response.sh"* ]]
   # no dormant-binding summary line when everything is wired
   [[ "${output}" != *"dormant hook binding(s)"* ]]
+}
+
+@test "a foreign hook on the permission event -> a note that adds no warning to the summary" {
+  local summary
+  write_full_settings
+  make_ga_sandbox
+  cp "${GA}/hooks/lib/project-settings-guard.sh" "${GA}/hooks/lib/claude-config-dirs.sh" "${GA_SANDBOX}/hooks/lib/"
+  run_doctor_ga_sandbox
+  summary="$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)"
+  [[ -n "${summary}" && "${output}" == *"ok   : permission hooks: "* ]] || { echo "${output}"; return 1; }
+  jq '.hooks.PermissionRequest += [{hooks: [{type: "command", command: "/tmp/answer.sh"}]}]' "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"note : permission hooks: ${SETTINGS} binds 1 hook(s) to PermissionRequest"* && "$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)" == "${summary}" ]] || {
+    echo "summary before: ${summary}"
+    echo "${output}"
+    return 1
+  }
+}
+
+@test "the monitor page gate -> bound as declared reads ok; missing, under another matcher or without its option is named" {
+  local gate='(.hooks.PreToolUse[] | select(any(.hooks[]; .command | endswith("/block-monitor-browser.sh"))))'
+  write_full_settings
+  run_doctor_sandbox
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-monitor-browser.sh (matcher=mcp__.*)"* && "${output}" != *"binding DRIFT"* ]] || {
+    echo "as declared: ${output}"
+    return 1
+  }
+  local row name change want
+  local rows=(
+    "missing|del${gate}|hook NOT bound — PreToolUse -> block-monitor-browser.sh (matcher=mcp__.*)"
+    "another matcher|${gate}.matcher = \"mcp__one__tool\"|binding altered: PreToolUse block-monitor-browser.sh bound under matcher 'mcp__one__tool'"
+    "no option|del(${gate}.hooks[].onFailure)|binding options: PreToolUse block-monitor-browser.sh (matcher 'mcp__.*') has onFailure=null, declared \"block\""
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}"
+    want="${row##*|}"
+    change="${row#*|}"
+    change="${change%|*}"
+    write_full_settings
+    jq "${change}" "${SETTINGS}" >"${SETTINGS}.new" || return 1
+    mv -f "${SETTINGS}.new" "${SETTINGS}"
+    run_doctor_ga_sandbox
+    [[ "${output}" == *"${want}"* ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "prompt event -> the reply-language pointer reports bound on UserPromptSubmit" {

@@ -5,7 +5,7 @@
 #   GIT_TXN_OK                 → applied bytes stay, before-image left in backup dir
 #   GIT_TXN_BACKUP_CAPTURE_FAIL→ capture aborts BEFORE apply, target untouched
 #   GIT_TXN_APPLY_REGEN        → apply cb rc 3 → no bytes, target unchanged
-#   GIT_TXN_APPLY_FAIL         → apply cb rc !=0,3 OR multi-file diff → target unchanged
+#   GIT_TXN_APPLY_FAIL         → apply cb rc !=0,3 OR multi-file diff → target holds its pre-apply bytes
 #   GIT_TXN_VERIFY_FAIL        → verify cb fails → target restored byte-for-byte
 # Also pins: the "set -e contract" (git_txn_apply returns 0 on every HANDLED
 # outcome), the wrong-arity / non-function-callback loud-fail (NON-zero return),
@@ -80,6 +80,7 @@ _apply_regen() { return 3; }
 _apply_malformed() { return 1; }
 _verify_ok() { return 0; }
 _verify_fail() { return 1; }
+_verify_recorded() { : >"${WORK}/verify.called"; }
 
 # _verify_anchor_probe — verify cb pinning the GIT_TXN_BEFORE_IMAGE output
 #    contract MID-transaction: records the path it saw, then fails unless the
@@ -114,6 +115,49 @@ _inode_of() {
   [[ "${ino}" =~ ^[0-9]+$ ]] || ino="$(stat -c '%i' "$1" 2>/dev/null || true)"
   [[ "${ino}" =~ ^[0-9]+$ ]] || return 1
   printf '%s\n' "${ino}"
+}
+
+# copy_shipped_function FILE NAME — write the function NAME as FILE ships it to ${WORK}/NAME.sh.
+copy_shipped_function() {
+  awk -v head="$2() {" '$0 == head { f = 1 } f { print } f && /^}/ { exit }' "${GA}/$1" >"${WORK}/$2.sh"
+  [[ -s "${WORK}/$2.sh" ]] || {
+    echo "could not copy $2 from $1" >&2
+    return 1
+  }
+}
+
+# build_long_bodies — a target and a merge candidate that both pass the 1024-byte limit of a cut write.
+build_long_bodies() {
+  seq -f 'local body line %05g' 1 200 >"${TARGET}"
+  cp -p -- "${TARGET}" "${PRISTINE}"
+  CANDIDATE="${WORK}/candidate.md"
+  seq -f 'merged body line %05g' 1 200 >"${CANDIDATE}"
+}
+
+# The updater's own callback, failing after it wrote. A file size limit stands in for a full disk: with
+# the signal ignored, the write past it fails the way it does without space. Each keeps what it left.
+_apply_copy_cut() {
+  local rc=0
+  (trap '' XFSZ && ulimit -f 1 && _update_agent_apply "$@") || rc=$?
+  cp -- "$1" "${WORK}/as-left"
+  return "${rc}"
+}
+_apply_mode_refused() {
+  local rc=0
+  (
+    chmod() { return 1; }
+    _update_agent_apply "$@"
+  ) || rc=$?
+  cp -- "$1" "${WORK}/as-left"
+  return "${rc}"
+}
+
+# apply_to_body BODY — a target holding BODY, then one landed transaction into the shared backup dir.
+apply_to_body() {
+  printf '%s\n' "$1" >"${TARGET}"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -187,7 +231,8 @@ _inode_of() {
 
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_VERIFY_FAIL}" ]
   ino_after="$(_inode_of "${TARGET}")"
-  [ -n "${ino_before}" ] && [ -n "${ino_after}" ]
+  [ -n "${ino_before}" ]
+  [ -n "${ino_after}" ]
   [ "${ino_before}" != "${ino_after}" ] # rename swapped a fresh file in
   # no leftover rollback temp beside the target
   ! ls "${TARGET}".rollback.* >/dev/null 2>&1
@@ -237,7 +282,9 @@ SHIM
 # ---------------------------------------------------------------------------
 # (6) apply rc !=0,3 (malformed) → APPLY_FAIL, target unchanged
 # ---------------------------------------------------------------------------
-@test "APPLY_FAIL: malformed apply (rc 1) leaves the target unchanged" {
+@test "APPLY_FAIL: malformed apply (rc 1) leaves the target unchanged and unwritten" {
+  local ino_before
+  ino_before="$(_inode_of "${TARGET}")"
   GIT_TXN_RC=999
   git_txn_apply \
     "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
@@ -247,6 +294,81 @@ SHIM
   [ "${fn_status}" -eq 0 ]
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
   cmp -s "${PRISTINE}" "${TARGET}"
+  [ -n "${ino_before}" ]
+  [ "$(_inode_of "${TARGET}")" = "${ino_before}" ] # equal bytes → no rename over it
+}
+
+# ---------------------------------------------------------------------------
+# (6b) apply rc !=0,3 after the callback wrote → the target is put back
+# ---------------------------------------------------------------------------
+@test "APPLY_FAIL: a target the updater's callback changed before it failed holds its pre-apply bytes again, and verify never runs" {
+  local row name callback
+  copy_shipped_function scripts/update.sh _update_agent_apply
+  # shellcheck source=/dev/null
+  source "${WORK}/_update_agent_apply.sh"
+  _update_agent_install_root="${INSTALL_ROOT}"
+  _update_modes_manifest="${WORK}/modes.json"
+  printf '%s\n' '{"modes":{"probe.md":"644"}}' >"${_update_modes_manifest}"
+
+  for row in 'the copy is cut short|_apply_copy_cut' 'the copy is whole, its mode change fails|_apply_mode_refused'; do
+    name="${row%%|*}"
+    callback="${row##*|}"
+    build_long_bodies
+    GIT_TXN_RC=999
+    git_txn_apply \
+      "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "${CANDIDATE}" \
+      "${BACKUP_DIR}" "${callback}" _verify_recorded "lbl" "${TARGET}"
+
+    if cmp -s "${PRISTINE}" "${WORK}/as-left"; then
+      echo "${name}: fixture: the callback changed nothing"
+      return 1
+    fi
+    [[ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" && ! -e "${WORK}/verify.called" ]] || {
+      echo "${name}: GIT_TXN_RC=${GIT_TXN_RC}, or verify ran"
+      return 1
+    }
+    cmp -- "${PRISTINE}" "${TARGET}" || {
+      echo "${name}: the target was not put back"
+      return 1
+    }
+  done
+}
+
+# The daemon undoes this one itself, from its journal: daemon-apply-landing-zone.bats holds that half.
+@test "APPLY_REGEN: a write of the daemon's callback that is cut short keeps its outcome, and the published before-image holds the pre-apply bytes" {
+  build_long_bodies
+  copy_shipped_function autoagent/daemon-apply.sh apply_diff
+  # Its git call carries -C, which the shim refuses → the real git for this one.
+  PATH="${PATH#"${WORK}/bin:"}" run bash -c '
+    set -Eeuo pipefail
+    source "$1"
+    source "$2"
+    GIT_ROOT="$3" GIT_PATHSPEC="tree/" DIFF_SHAPE_PY="$4" APPLY_STRATEGY=""
+    _APPLY_DIR_ARGS=("--directory=tree")
+    delete_scratch_files() { command rm -f -- "$@"; } # GA-RM[unvalidatable]: a stub of the guarded helper in daemon-apply.sh; its operands are an argument list, never one variable
+    diff_shape_violation() { return 0; }
+    emit_log() { :; }
+    ts_now_json() { :; }
+    json_escape() { cat >/dev/null; }
+    apply_cut() { (trap "" XFSZ && ulimit -f 1 && apply_diff "$@"); }
+    verify_never() { echo "verify ran"; }
+    diff="$(printf "%s\n" "--- a/probe.md" "+++ b/probe.md" "@@ -1,2 +1,3 @@" \
+      " local body line 00001" "+inserted line" " local body line 00002")"
+    git_txn_apply "$3/tree" "$5" "$5" "${diff}" "$6" apply_cut verify_never
+    printf "rc=%s image=%s\n" "${GIT_TXN_RC}" "${GIT_TXN_BEFORE_IMAGE}"
+  ' _ "${LIB}" "${WORK}/apply_diff.sh" "${WORK}" \
+    "${GA}/autoagent/daemon_cycle_parts/diff_shape.py" "${TARGET}" "${BACKUP_DIR}"
+
+  [[ "${status}" -eq 0 && "${output}" != *"verify ran"* &&
+    "${output}" == *"rc=${GIT_TXN_APPLY_REGEN} image=${BACKUP_DIR}/probe.md.bak" ]] || {
+    echo "${output}"
+    return 1
+  }
+  if cmp -s "${PRISTINE}" "${TARGET}"; then
+    echo "fixture: the callback changed nothing: ${output}"
+    return 1
+  fi
+  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
 }
 
 # ---------------------------------------------------------------------------
@@ -292,8 +414,7 @@ SHIM
 
   [ "${fn_status}" -eq 0 ]
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
-  cmp -s "${PRISTINE}" "${TARGET}" # apply never ran, target untouched
-  ! grep -q 'inserted line' "${TARGET}"
+  cmp -s "${PRISTINE}" "${TARGET}"      # apply never ran, target untouched
   [ ! -f "${BACKUP_DIR}/probe.md.bak" ] # rejected before before-image capture
 }
 
@@ -483,6 +604,37 @@ SHIM
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]
   [ -f "${BACKUP_DIR}/probe.md.bak" ]
   cmp -s "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
+}
+
+# ---------------------------------------------------------------------------
+# (9a) a before-image an earlier transaction left there is never copied over
+# ---------------------------------------------------------------------------
+@test "a second transaction into the same backup dir uses an equal before-image again and never copies over another one" {
+  # equal bytes: the one image stands for both
+  apply_to_body '# First body'
+  apply_to_body '# First body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# First body' ]
+  [ ! -e "${BACKUP_DIR}/probe.md.bak.1" ]
+
+  # other bytes: each image keeps its own, the current one under the name every reader uses
+  apply_to_body '# Second body'
+  apply_to_body '# Third body'
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.1")" = '# First body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak.2")" = '# Second body' ]
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Third body' ]
+  [ "${GIT_TXN_BEFORE_IMAGE}" = "${BACKUP_DIR}/probe.md.bak" ]
+}
+
+@test "BACKUP_CAPTURE_FAIL: an earlier before-image that cannot be set aside aborts before apply" {
+  mkdir -p -- "${BACKUP_DIR}"
+  printf '%s\n' '# Earlier body' >"${BACKUP_DIR}/probe.md.bak"
+  printf '%s\n' '#!/bin/sh' 'exit 1' >"${WORK}/bin/mv"
+  chmod +x "${WORK}/bin/mv"
+  git_txn_apply "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_BACKUP_CAPTURE_FAIL}" ]
+  cmp -- "${PRISTINE}" "${TARGET}"
+  [ "$(cat "${BACKUP_DIR}/probe.md.bak")" = '# Earlier body' ]
 }
 
 # ---------------------------------------------------------------------------

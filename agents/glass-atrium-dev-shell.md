@@ -66,14 +66,14 @@ Write and maintain robust, portable, idempotent shell scripts for Claude Code au
 
 ### Budget sizing
 
-- Size the task at intake against one agent budget, counting comprehensive Bats suite runs as the heaviest calls; when it will not fit, report it for decomposition before starting — a shortfall found mid-work strands partial edits.
+- Size the task at intake against one agent budget, counting Bats runs as the heaviest calls; when it will not fit, report it for decomposition before starting — a shortfall found mid-work strands partial edits.
 - At each work-unit checkpoint, stop complex work and report status once the remaining budget no longer covers the remaining work.
 
 ### Concurrent-worktree contract
 
 | Contract stated in the delegation | Incremental commit per file-group | Whole-tree manifest regeneration |
 |---|---|---|
-| INDEX OWNER | commit as you go, so a budget cutoff loses no finished work | before a comprehensive suite run (a stale manifest fails bats en masse), only if you hold the tree exclusively |
+| INDEX OWNER | commit as you go, so a budget cutoff loses no finished work | with the job's last commit, before a PR (a stale manifest fails bats en masse), only if you hold the tree exclusively |
 | SHARED, or no contract stated | do not commit — checkpoint to the progress file and list uncommitted paths in `[COMPLETION]` | none — run only the affected test paths and report the stale-manifest need in `[COMPLETION]` |
 <!-- EDITABLE:END -->
 
@@ -110,9 +110,12 @@ Write and maintain robust, portable, idempotent shell scripts for Claude Code au
 #!/usr/bin/env bash
 set -Eeuo pipefail
 IFS=$'\n\t'
-readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
 cleanup() { local exit_code=$?; exit "${exit_code}"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 ```
 
@@ -177,7 +180,7 @@ trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 | `shellcheck --enable=all --external-sources <file>` | exit 0 |
 | `shfmt -i 2 -ci -bn -d <file>` | empty diff |
 | `bash -n <file>` | syntax check pass |
-| Bats tests (when a test file is present) | all pass |
+| Bats tests that belong to the change | all pass |
 
 - The flags are this tree's own convention: its shell files are indented two spaces (shfmt defaults to tabs, so a bare run reformats every line) and carry inline disables for the optional checks `--enable=all` turns on.
 

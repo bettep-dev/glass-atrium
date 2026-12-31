@@ -89,9 +89,14 @@ _apply_ok() {
   printf '%s\n' 'inserted line' >>"$1"
   return 0
 }
+# Fails after it changed the target, the way a copy that runs out of space does.
+_apply_cut_short() {
+  printf '%s\n' '# Probe' >"$1"
+  return 2
+}
 _verify_fail_clean() { return 1; }
 # Sabotage the restore: make the target's parent dir read-only so the sibling
-# temp copy in _git_txn_restore cannot be created → restore fails. The
+# temp copy in git_txn_restore cannot be created → restore fails. The
 # before-image lives in BACKUP_DIR (a different dir) and stays intact.
 _verify_fail_sabotage() {
   # dirname output is a controlled absolute path (no leading dash), so no `--` guard is
@@ -152,6 +157,15 @@ _verify_fail_sabotage() {
 stub_failing_mv() {
   printf '%s\n' '#!/bin/sh' 'exit 1' >"${WORK}/bin/mv"
   chmod +x "${WORK}/bin/mv"
+}
+
+@test "a failed apply whose restore FAILS → GIT_TXN_RC is GIT_TXN_RESTORE_FAIL, and the before-image is preserved" {
+  stub_failing_mv
+  git_txn_apply \
+    "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "the-diff" \
+    "${BACKUP_DIR}" _apply_cut_short _verify_fail_clean "lbl" "${TARGET}"
+  [[ "${GIT_TXN_RC}" == "${GIT_TXN_RESTORE_FAIL}" ]] || { echo "expected RESTORE_FAIL, got ${GIT_TXN_RC}" >&2; return 1; }
+  cmp -- "${PRISTINE}" "${BACKUP_DIR}/probe.md.bak"
 }
 
 @test "restore rename FAILS on an absolute target → the stray rollback temp is removed" {

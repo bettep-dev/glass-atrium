@@ -370,10 +370,10 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - PostgreSQL itself and the packages the install added with your consent stay.
   - The server keeps running; the uninstall never stops it, since other software may be using it. If nothing else does, stop it yourself (`brew services stop postgresql@<version>` on macOS, `sudo systemctl stop postgresql` on Linux).
 - `~/.claude` is **not** emptied completely.
-  - The update baseline (`~/.claude/data/update/baseline-manifest.json`) and the base@install store of original agents (`~/.claude/data/update/base-agents/`) stay by default.
+  - The update baseline (`~/.claude/data/update/baseline-manifest.json`) stays by default, and so do the two base@install stores: the original agents (`~/.claude/data/update/base-agents/`) and the original agent registry and rosters (`~/.claude/data/update/base-roster/`).
   - They are the reference points that let a reinstall carry your own agent edits forward through a 3-anchor merge.
 - Passing `--purge-config` moves `config.toml` and the baseline file to the Trash as well (moved, not deleted).
-  - The `base-agents/` store survives in every mode.
+  - The `base-agents/` and `base-roster/` stores survive in every mode.
   - The menu's post-uninstall cleanup question covers `config.toml` only, so to clear the baseline too, run `glass-atrium uninstall --purge-config --yes` from the terminal.
 - **The database is deleted only after a backup is left** (the dump is kept in `~/.glass-atrium/backups/postgres/`).
   - A reinstall creates a fresh one.

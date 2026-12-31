@@ -1,5 +1,5 @@
 """Unified-diff text helpers for the daemon cycle: line kinds, fence stripping, hunk-header
-recounts, fragment splits, synthetic and append diffs, editable spans and GFM table checks.
+recounts, fragment splits, synthetic and unplaced diffs, editable spans and GFM table checks.
 
 Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
 test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
@@ -7,7 +7,6 @@ test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycl
 
 from __future__ import annotations
 
-import difflib
 import re
 from typing import Literal
 
@@ -199,8 +198,8 @@ def _recount_hunk_header(diff_text: str) -> str:
     leaving start offsets (a, c) and the body bytes untouched. The start offsets
     are NOT re-derived here (they depend on file position, not body shape);
     count-only repair is the in-place fix for the dominant corruption mode.
-    Start-offset drift is handled by the full difflib re-derivation against the
-    current file.
+    Start-offset drift is handled by the re-derivation against the current file
+    (stale_diff.py → _rederive_diff_against_file).
 
     Line classification per hunk body — the ``_get_diff_line_kinds`` body reading,
     so the counts agree with what ``git apply --recount`` applies:
@@ -212,7 +211,7 @@ def _recount_hunk_header(diff_text: str) -> str:
         body at ``@@ `` and at no other ``@@``-prefixed line
       - '\\ No newline at end of file' markers are ignored (not a content line)
 
-    The stale re-derivation reuses this helper to re-stamp difflib output defensively.
+    The stale re-derivation reuses this helper to re-stamp its own output defensively.
 
     Returns the diff with corrected headers; idempotent on already-correct input.
     Non-hunk text (preamble, file headers) is preserved verbatim.
@@ -250,8 +249,8 @@ def _recount_hunk_header(diff_text: str) -> str:
             elif kind == "removed":
                 old_count += 1
             else:
-                # ' ' context OR a prefix-less line difflib never emits but the
-                # LLM sometimes does — count as context (both sides).
+                # ' ' context OR a prefix-less line, which the LLM sometimes
+                # writes — count as context (both sides).
                 old_count += 1
                 new_count += 1
 
@@ -515,6 +514,8 @@ def _safe_reanchor_candidate(
     SPLITS a GFM table block (both `anchor` and its successor are table rows) nor
     drags an out-of-region trailing-context line into the hunk. A blank trailing
     context (guard-skipped) or EOF (no trailing context emitted) is also safe.
+    Stricter than the guard, which admits an addition at a region's last line: a line
+    chosen in place of the one the proposal names never takes that admission.
     """
     n = len(target_lines)
     if anchor < 1 or anchor > n:
@@ -533,73 +534,21 @@ def _safe_reanchor_candidate(
     return _anchor_in_editable_region(anchor + 1, spans)
 
 
-def _find_last_editable_end(target_lines: list[str]) -> int | None:
-    """Return the 1-indexed line number of the LAST <!-- EDITABLE:END --> tag.
+def _build_unplaced_diff(*, rel_name: str, line_count: int, added_lines: list[str]) -> str:
+    """Build the diff of an addition whose place is unknown: its added lines at the end of the file.
 
-    Used as the safest deterministic insertion point — agents define these
-    regions explicitly to mark mutation-safe zones.
-    """
-    last: int | None = None
-    needle = "<!-- EDITABLE:END -->"
-    for idx, line in enumerate(target_lines, start=1):
-        if needle in line:
-            last = idx
-    return last
-
-
-def _build_difflib_append_diff(
-    *,
-    rel_name: str,
-    target_lines: list[str],
-    added_lines: list[str],
-) -> str:
-    """Construct a syntactically-valid unified diff via difflib.
-
-    Inserts `added_lines` either:
-      - Just BEFORE the last <!-- EDITABLE:END --> tag (preserves agent's
-        editable-region convention), OR
-      - At end of file if no such tag exists.
-
-    difflib.unified_diff guarantees correct @@ line numbers and context, so
-    the result is always parseable by `git apply --check` (rc=0 or rc=1, but
-    never rc=128 parser-reject).
-
-    If `added_lines` is empty, returns "" (caller already filtered, but be safe).
+    A hunk without a context line names no place, so the landing-zone guard refuses it on
+    every target. It still carries the text: the candidate ends at the landing check, not as
+    an empty answer, which counts toward dropping its pattern.
     """
     if not added_lines:
         return ""
-
-    # Strip the '+' prefix; we're constructing the AFTER state, not a diff.
-    addition_text_lines = [line[1:] if line.startswith("+") else line for line in added_lines]
-    # Ensure each addition ends with a newline (matches splitlines(keepends=True) shape).
-    addition_text_lines = [
-        (line if line.endswith("\n") else line + "\n") for line in addition_text_lines
-    ]
-
-    insertion_point = _find_last_editable_end(target_lines)
-    if insertion_point is None:
-        # Append to EOF.
-        before = target_lines
-        after = target_lines + addition_text_lines
-    else:
-        # Insert BEFORE the EDITABLE:END line (so the new content stays inside
-        # the editable region).
-        before = target_lines
-        after = (
-            target_lines[: insertion_point - 1]
-            + addition_text_lines
-            + target_lines[insertion_point - 1 :]
-        )
-
-    diff_iter = difflib.unified_diff(
-        before,
-        after,
-        fromfile=f"a/{rel_name}",
-        tofile=f"b/{rel_name}",
-        n=3,
-        lineterm="\n",
+    header = (
+        f"--- a/{rel_name}\n"
+        f"+++ b/{rel_name}\n"
+        f"@@ -{line_count},0 +{line_count + 1},{len(added_lines)} @@\n"
     )
-    return "".join(diff_iter)
+    return header + "\n".join(added_lines) + "\n"
 
 
 def _diff_header_target_basename(diff: str) -> str | None:

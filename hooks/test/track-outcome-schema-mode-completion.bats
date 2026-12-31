@@ -4,8 +4,8 @@
 #
 # Contract pinned (R3 "print-block-then-emit"): a schema-mode agent terminates its run on a
 # StructuredOutput tool call — the engine consumes ONLY that tool call, so no terminal assistant
-# text follows it. _last_assistant_text_from_transcript() scans the WHOLE transcript in reverse,
-# PREFERRING the last assistant *text* entry containing '[COMPLETION]' over the last text of any
+# text follows it. _last_assistant_text_from_transcript() scans the turn that just ended in reverse,
+# PREFERRING its last assistant *text* entry containing '[COMPLETION]' over the last text of any
 # kind — so a [COMPLETION] block printed as a dedicated assistant TEXT turn immediately BEFORE the
 # StructuredOutput call is honored (the trailing tool_use entry does not shadow it).
 #
@@ -15,7 +15,7 @@
 # T3 R2-positive → NO [COMPLETION] + terminal successfully-consumed StructuredOutput derives
 #    done + structuredoutput-derived (low confidence, metric_pass false, own concerns line)
 # T4 order flip → counter at budget + consumed StructuredOutput ⇒ structuredoutput-derived wins
-#    (direct terminal evidence beats the cumulative >=40 heuristic)
+#    (direct terminal evidence beats the >=40 tool-call heuristic)
 # T5 fallback guard → NO StructuredOutput anywhere pins the old synthesis path
 #    (done_with_concerns + completion-synthesized + '[synthesized]' concerns)
 # T6 errored SO tool_result → falls through to completion-synthesized (predicate falsifiability)
@@ -37,7 +37,8 @@
 # file's own — reaches only a throwaway socket-only cluster carrying the real migration chain
 # (lib/ephemeral-pg.bash); the live database is never contacted. A UNIQUE per-run agent name scopes
 # the count assertion + the teardown DELETE. The tool-budget counter dir
-# is redirected into the temp dir (counter absent ⇒ fail-open, only T4 seeds it).
+# is redirected into the temp dir (counter absent ⇒ fail-open, only the at-budget cases seed it; every
+# agent here ran one turn, so that counter is the count the budget heuristic judges).
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 # _pg_seal.get_connection: the bounded connect retry this file's row reads and writes share
@@ -405,7 +406,7 @@ run_hook() {
 
   run_hook
   [ "${status}" -eq 0 ] || return 1
-  # DB-free rescue regression: direct terminal evidence beats the cumulative >=40
+  # DB-free rescue regression: direct terminal evidence beats the >=40 tool-call
   # heuristic on the stderr channel, computed BEFORE the PG INSERT — a hard-kill cannot leave a
   # paired non-error tool_result in terminal position, and successful schema runs routinely sit
   # at/over 40 (the 40-52 band), so structuredoutput-derived (not budget-truncation) must win.

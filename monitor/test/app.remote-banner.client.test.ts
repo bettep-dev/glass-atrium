@@ -269,6 +269,19 @@ test("the banner names the device and offers sign out and turn off as buttons", 
   assert.match(collectText(tree), /Remote device/);
 });
 
+test("of the banner's acts only the one that ends access for every device wears the red outline", async () => {
+  const app = await loadApp();
+
+  const tree = renderScreen((react.createElement as (t: unknown, p: unknown) => unknown)(app.RemoteBanner, {})) as RenderedNode;
+
+  const edges = findNodes(tree, (node) => node.type === "button").map((node) => [
+    collectText(node).trim(),
+    // props are untyped → a button's style is a React style object or absent
+    (node.props.style as { borderColor?: string } | undefined)?.borderColor,
+  ]);
+  assert.deepEqual(edges, [["Sign out", undefined], ["Turn off remote access", "rgb(var(--crit))"]]);
+});
+
 // a long device label cut by the banner's width → the label becomes a button that opens it in full; a label that fits stays plain text
 describe("the banner's device label", () => {
   const LONG = "Owner's test phone, large model (work, second account)";
