@@ -16,7 +16,7 @@ import { ScreenImprovement } from "./screens/improvement.js";
 import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
-import { ScreenQueue, QueueNav } from "./screens/queue.js";
+import { ScreenQueue, QueueNav, getLimitedAnswer } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
@@ -201,10 +201,12 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
-// fetch helper — turns non-2xx into a reject (Promise.allSettled status='rejected')
+// fetch helper — turns non-2xx, and no answer within the page's read limit, into a reject (Promise.allSettled status='rejected')
 function fetchJson(url) {
-	return fetch(url, { headers: { Accept: "application/json" } }).then((r) =>
-		r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
+	return getLimitedAnswer((signal) =>
+		fetch(url, { headers: { Accept: "application/json" }, signal }).then((r) =>
+			r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
+		),
 	);
 }
 

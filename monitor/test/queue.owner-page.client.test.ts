@@ -15,13 +15,15 @@ import { getImageFacts } from "../src/server/queue/image-format.js";
 import { IMAGE_BYTES_MAX } from "../src/server/queue/images.js";
 import { getLineDisplay, getLineHash } from "../src/server/queue/scan-approvals.js";
 import { getSessionIdPrefix } from "../src/server/queue/owner-views.js";
-import { collectText, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createStatefulReact, findNodes, loadScreenModule as loadModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
 const LINE_SRC = resolve(__dirname, "../public/src/screens/queue-line.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
+// what a browser window carries and each read of the page takes for its time limit
+const loadScreenModule: typeof loadModule = (src, globals, neighbours) => loadModule(src, { AbortController, setTimeout, clearTimeout, ...globals }, neighbours);
 const realUiModule = (await loadScreenModule(UI_SRC)) as { UI: Record<string, unknown>; React: { createElement: (t: unknown, p: unknown) => unknown } };
 const realUi = realUiModule.UI;
 // every expected clock time and day band below is written in Asia/Seoul → seed it, as a health read from a machine there would
@@ -2409,12 +2411,6 @@ describe("the page re-reads itself", () => {
     { name: "more failed reads stay at 60 s", fails: 7, expected: 60_000 },
   ];
   for (const row of cadence) test(`cadence: ${row.name}`, () => assert.equal(call("getPollDelayQ", row.fails), row.expected));
-
-  const stale = [
-    { name: "a tab shown again reads at once when its last read is older than 15 s", age: 15_001, expected: true },
-    { name: "a tab shown again within 15 s of its last read waits for its timer", age: 14_999, expected: false },
-  ];
-  for (const row of stale) test(row.name, () => assert.equal(call("isReadStaleQ", 1_000_000, 1_000_000 + row.age), row.expected));
 
   // the server takes up to 200 per read → a list extended by Show more is read whole up to that cap
   const limits = [

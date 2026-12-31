@@ -12,7 +12,7 @@ import React from "react";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import { registerRemoteGate } from "../src/server/remote/gate.js";
 import { DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
-import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
+import { getUnlimitedAnswer, IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
 import { collectText, createReactStub, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -159,6 +159,7 @@ describe("the mounted remote page", () => {
         UI: pageUi,
         HealthModel: { foldHarness: () => ({ status: "loading" }) },
         QueueNav: IDLE_QUEUE_NAV,
+        getLimitedAnswer: getUnlimitedAnswer,
         TweaksPanel,
         ScreenDashboard: () => null,
         useTweaks: () => [{ density: "comfortable" }, () => undefined],

@@ -26,6 +26,8 @@ const LIST_Q = { LIMIT: 100, MAX: 200, SOURCE: "the queue" };
 const EMPTY_LIST_Q = Object.freeze({ status: "loading", data: null, error: null, readAt: null, newIds: [] });
 // the page's own re-read (spec §4.4): 15 s after the last read settles, 60 s once three in a row have failed
 const POLL_Q = { MS: 15_000, SLOW_MS: 60_000, SLOW_AFTER: 3 };
+// LIMIT_MS = a read with no whole answer by then has failed; the change stream keeps its own bounds (STREAM_Q) · RETURN_MS = events this close are one return to the page
+const READ_Q = { LIMIT_MS: 20_000, RETURN_MS: 1_000 };
 // the change stream (server: queue/change-stream.ts): it says that something changed, the page reads what
 // GAP_MS = rest between two reads that changes caused · OPEN_MS = wait for an answer · SILENT_MS = two heartbeats missed
 // STEADY_MS = a stream this long is renewed at once · WAIT_MAX = most good reads of the page before a failed one is asked for again
@@ -278,22 +280,48 @@ function getCountBadgesQ(countState) {
 /**
  * One owner request; never rejects on an HTTP status.
  * A 2xx whose body breaks off reads as no answer (status 0) → a cut send is never taken for a sent one.
+ * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
 async function sendOwnerRequestQ(path, body) {
-	const init = body === undefined
-		? { headers: { Accept: "application/json" } }
-		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+	const url = `${OWNER_API_Q}${path}`;
 	try {
-		const response = await fetch(`${OWNER_API_Q}${path}`, init);
-		const isOk = isOkAnswerQ(response);
-		const data = await response.json().catch((error) => {
-			if (isOk) throw error;
-			return null;
-		});
-		return { status: response.status, data, error: null };
+		if (body === undefined) return await getLimitedAnswer(async (signal) => getAnswerQ(await fetch(url, { headers: { Accept: "application/json" }, signal })));
+		return await getAnswerQ(await fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) }));
 	} catch (error) {
 		return { status: 0, data: null, error };
+	}
+}
+
+async function getAnswerQ(response) {
+	const isOk = isOkAnswerQ(response);
+	const data = await response.json().catch((error) => {
+		if (isOk) throw error;
+		return null;
+	});
+	return { status: response.status, data, error: null };
+}
+
+/**
+ * A read's answer, its body included, within the page's one read limit (READ_Q.LIMIT_MS); past it the request is ended.
+ * The limit holds beside the signal: what the window's fetch does around a request (ui.jsx → installOwnerFetch) hears no signal.
+ * @param ask - makes the request with the signal it gets, and reads the answer
+ * @returns what `ask` resolves with; rejects as it does, and at the limit as a request that no server answered
+ */
+async function getLimitedAnswer(ask) {
+	const request = new AbortController();
+	let timer;
+	const limit = new Promise((_, reject) => {
+		timer = setTimeout(() => {
+			// a browser's own words for no answer → the shared failure copy words it as one (ui.jsx → getErrorCopy)
+			reject(new TypeError("Failed to fetch"));
+			request.abort();
+		}, READ_Q.LIMIT_MS);
+	});
+	try {
+		return await Promise.race([ask(request.signal), limit]);
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -940,19 +968,30 @@ function setStoredQ(storage, key, value) {
 	}
 }
 
-// one list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands
+/**
+ * One list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands.
+ * @returns the read; `isReturn` → it waits for none asked before it, which may never answer, and none of those lands any more
+ */
 function useListReadQ(list, setList) {
 	const latestList = useRefQ(list);
 	latestList.current = list;
 	const flight = useRefQ(null);
-	return useCallbackQ(() => getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current })), [setList]);
+	const returns = useRefQ(0);
+	return useCallbackQ((isReturn = false) => {
+		if (isReturn) {
+			flight.current = null;
+			returns.current += 1;
+		}
+		const asked = returns.current;
+		return getQueuedReadQ(flight, () => getListQ({ setList, getList: () => latestList.current, isDropped: () => returns.current !== asked }));
+	}, [setList]);
 }
 
 /** The page's own tick (getPageReadQ) at each change and on its cadence · what the header line words: the checks failed in a row, the stream open or not. */
 function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		() => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }),
+		(isReturn) => getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isReturn }),
 		[readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount],
 	);
 	const isStreamOpen = useAutoReadQ(tick, setFailedChecks);
@@ -964,11 +1003,12 @@ function usePageTickQ({ readList, sessions, orders, done, relays, line, setStatu
  * record, whose foot button has no other read to keep it current. Each lands as it answers → a slow one holds the open list back by nothing.
  * An arrival is said on the open list's status line.
  * The machine's waiting line reads beside them, not awaited: a listing can take 10 s, and its failure is no failed check of the page.
+ * @param isReturn - the owner came back to the page → its list read waits for no earlier one (useListReadQ)
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount }) {
+async function getPageReadQ({ readList, sessions, orders, done, relays, line, setStatus, onReadQueueCount, isReturn = false }) {
 	line.read();
-	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
+	const [read] = await Promise.all([readList(isReturn), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
 }
@@ -987,16 +1027,16 @@ function getNotReceivedNoteQ(turned) {
 }
 
 /**
- * Re-runs `tick` at each change and on the page's cadence while the page is mounted. A hidden tab holds no stream and keeps its timer at the
- * browser's own throttle; a tab shown again asks for its stream and ticks at once when its last read is older than the step.
- * @param tick - resolves true when the list read landed
+ * Re-runs `tick` at each change, on the page's cadence and at each return to the page while the page is mounted. A hidden tab holds no stream and
+ * keeps its timer at the browser's own throttle; a page come back to asks for its stream and ticks at once, however short the absence.
+ * @param tick - resolves true when the list read landed; its argument is true for a return's tick
  * @returns true while the page hears of changes
  */
 function useAutoReadQ(tick, onSettle) {
 	const [isStreamOpen, setStreamOpen] = useStateQ(false);
 	const latestTick = useRefQ(tick);
 	latestTick.current = tick;
-	useEffectQ(() => startAutoReadQ({ tick: () => latestTick.current(), onSettle, onOpen: setStreamOpen }), []);
+	useEffectQ(() => startAutoReadQ({ tick: (isReturn) => latestTick.current(isReturn), onSettle, onOpen: setStreamOpen }), []);
 	return isStreamOpen;
 }
 
@@ -1007,34 +1047,42 @@ function startAutoReadQ({ tick, onSettle, onOpen }) {
 		if (fails === 0) stream.putRead();
 	});
 	const stream = createChangeStreamQ({ onChange: clock.putChange, onOpen });
+	const isShown = () => document.visibilityState === "visible";
 	const putShown = () => {
-		const isShown = document.visibilityState === "visible";
-		if (isShown) clock.runIfStale();
-		stream.setShown(isShown);
+		if (isShown()) clock.putReturn();
+		stream.setShown(isShown());
 	};
-	putShown();
-	document.addEventListener("visibilitychange", putShown);
+	stream.setShown(isShown());
+	// a page behind another window stays visible → its focus · one the browser had put aside whole → pageshow
+	const returns = [[document, "visibilitychange"], [window, "focus"], [window, "pageshow"]];
+	for (const [target, name] of returns) target.addEventListener(name, putShown);
 	return () => {
 		clock.stop();
 		stream.setShown(false);
-		document.removeEventListener("visibilitychange", putShown);
+		for (const [target, name] of returns) target.removeEventListener(name, putShown);
 	};
 }
 
 /**
  * A timer chain → each tick schedules the next once it settles, and never two run at once. A change calls the next tick forward:
  * at once, or once GAP_MS has passed since the last tick a change caused; changes meanwhile share it, one during a tick gets a tick after it.
+ * A return to the page alone waits for no tick under way, which may hang on a read: its own tick takes that one's place.
  * @param onSettle - told the failures in a row after each tick
  */
 function createReadClockQ(tick, onSettle) {
-	const clock = { tick, onSettle, timer: null, settledAt: Date.now(), fails: 0, isBusy: false, isLive: true, change: { isDue: false, settledAt: -Infinity } };
+	// returnedAt starts at the mount, whose own reads are under way
+	const clock = { tick, onSettle, timer: null, run: null, fails: 0, returnedAt: Date.now(), isLive: true, change: { isDue: false, settledAt: -Infinity } };
 	putNextTickQ(clock);
 	return {
-		runIfStale: () => { if (isReadStaleQ(clock.settledAt, Date.now())) runTickQ(clock); },
+		putReturn: () => {
+			if (Date.now() - clock.returnedAt < READ_Q.RETURN_MS) return;
+			clock.returnedAt = Date.now();
+			putTickQ(clock, true);
+		},
 		putChange: () => {
 			if (clock.change.isDue) return;
 			clock.change.isDue = true;
-			if (!clock.isBusy) putNextTickQ(clock);
+			if (clock.run === null) putNextTickQ(clock);
 		},
 		stop: () => {
 			clock.isLive = false;
@@ -1048,33 +1096,33 @@ function putNextTickQ(clock) {
 	clearTimeout(clock.timer);
 	const { isDue, settledAt } = clock.change;
 	const delay = isDue ? Math.max(0, settledAt + STREAM_Q.GAP_MS - Date.now()) : getPollDelayQ(clock.fails);
-	clock.timer = setTimeout(() => runTickQ(clock), delay);
+	clock.timer = setTimeout(() => putTickQ(clock, false), delay);
 }
 
-async function runTickQ(clock) {
-	if (clock.isBusy) return;
+async function putTickQ(clock, isReturn) {
 	clearTimeout(clock.timer);
-	const { isDue: isChangeDue } = clock.change;
-	clock.isBusy = true;
+	const run = { isChangeDue: clock.change.isDue };
+	clock.run = run;
 	clock.change.isDue = false;
 	let isGood = false;
 	// a throw → a failed read for the backoff, the chain kept; the error still reaches the browser as an unhandled rejection
 	try {
-		isGood = await clock.tick();
+		isGood = await clock.tick(isReturn);
 	} finally {
-		Object.assign(clock, { isBusy: false, settledAt: Date.now(), fails: isGood ? 0 : clock.fails + 1 });
-		if (isChangeDue) clock.change.settledAt = clock.settledAt;
-		clock.onSettle?.(clock.fails);
-		putNextTickQ(clock);
+		// another tick took this one's place → that one's end alone counts
+		if (clock.run === run) putTickEndQ(clock, run, isGood);
 	}
+}
+
+function putTickEndQ(clock, { isChangeDue }, isGood) {
+	Object.assign(clock, { run: null, fails: isGood ? 0 : clock.fails + 1 });
+	if (isChangeDue) clock.change.settledAt = Date.now();
+	clock.onSettle?.(clock.fails);
+	putNextTickQ(clock);
 }
 
 function getPollDelayQ(fails) {
 	return fails >= POLL_Q.SLOW_AFTER ? POLL_Q.SLOW_MS : POLL_Q.MS;
-}
-
-function isReadStaleQ(settledAt, now) {
-	return now - settledAt > POLL_Q.MS;
 }
 
 /**
@@ -1684,11 +1732,13 @@ function useFilterQ() {
  * One read of the list, merged by item id into the list as it stands when the answer lands (getMergedDataQ).
  * A failure with rows loaded keeps them and their read time; with none loaded it is the list's error state.
  * @param getList - the list now; absent → nothing loaded
+ * @param isDropped - true once a later read stands in for this one → its answer, or its failure, is left out
  * @returns `{ isGood, arrived, turned }` — `arrived` the items this read tracks as arrivals, in server order; `turned` as getMergedDataQ
  */
-async function getListQ({ setList, getList = () => EMPTY_LIST_Q }) {
+async function getListQ({ setList, getList = () => EMPTY_LIST_Q, isDropped = () => false }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
 	const answers = await getListAnswersQ(getList().data);
+	if (isDropped()) return { isGood: false, arrived: [], turned: [] };
 	const prev = getList();
 	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
 	if (failed === undefined) {
@@ -3310,8 +3360,8 @@ function FileTextQ({ id, name }) {
 	const [shown, setShown] = useStateQ(null);
 	useEffectQ(() => {
 		let isLive = true;
-		fetch(`${getImageUrlQ(id)}?download=1`)
-			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
+		getLimitedAnswer((signal) => fetch(`${getImageUrlQ(id)}?download=1`, { signal })
+			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status))))))
 			.then((text) => isLive && setShown(getShownTextQ(text)))
 			.catch(() => isLive && setShown({ error: FILES_Q.TEXT_UNREADABLE }));
 		return () => {
@@ -5383,3 +5433,5 @@ export { ScreenQueue };
 // shell reads the nav slot
 const QueueNav = { getQueueNavBadge, getQueueTitle };
 export { QueueNav };
+// the shell's reads end by the same limit
+export { getLimitedAnswer };

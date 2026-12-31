@@ -27,7 +27,7 @@ interface Post {
   body: Record<string, unknown>;
 }
 type Reply = (post: Post) => Response | Promise<Response>;
-type Read = (url: URL) => unknown;
+type Read = (url: URL, signal?: AbortSignal) => unknown;
 
 // jsdom ships no types → the one constructor used here, typed by hand
 const require = createRequire(import.meta.url);
@@ -84,7 +84,7 @@ const env = {
     const target = new URL(url, ORIGIN);
     if (getPath(target) === "/changes") return page.stream(init!.signal!);
     if (init?.method !== "POST") {
-      const read = await page.read(target);
+      const read = await page.read(target, init?.signal);
       return read instanceof Response ? read : answer(read);
     }
     const post = { path: getPath(target), body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
@@ -1926,5 +1926,163 @@ describe("how the page hears of a change", () => {
 
     assert.deepEqual([opened, { line: getLine(), asks: server.asks }], [{ line: OPEN_WORDS, asks: 1 }, { line: OPEN_WORDS, asks: 2 }]);
     assert.doesNotMatch(getDrawn(), new RegExp(TIMER_WORDS));
+  });
+
+  // the page's timers alone from here on: a monitor with no place for a stream
+  const openTimed = (Screen = ScreenQueue) => openLive(createServer(refuse(429, "too_many_streams")), Screen);
+
+  async function tellWindow(...events: string[]): Promise<void> {
+    await React.act(async () => { for (const event of events) window.dispatchEvent(new window.Event(event)); });
+    await settle();
+  }
+
+  describe("a read that never answers", () => {
+    // the shell's count read, which each check waits for, hangs from the start
+    const HungCount = () => React.createElement(ScreenQueue as React.FunctionComponent<{ onReadQueueCount: () => Promise<unknown> }>, { onReadQueueCount: neverAnswer });
+    const reads = [
+      { name: "the list", isIt: (url: URL) => getPath(url) === "/items", isLimitedHere: true },
+      { name: "the sessions", isIt: (url: URL) => getPath(url) === "/sessions", isLimitedHere: true },
+      { name: "the Orders thread", isIt: (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind"), isLimitedHere: true },
+      { name: "the Done part", isIt: (url: URL) => url.searchParams.get("kind") === "item", isLimitedHere: true },
+      { name: "the relays", isIt: isRelayRead, isLimitedHere: true },
+      // its limit is the shell's own (app.shell-layout.client.test.ts)
+      { name: "the shell's count", isIt: () => false, Screen: HungCount, isLimitedHere: false },
+    ];
+    // the check that runs now asks for `isIt` and hears nothing; every later read is answered again
+    async function hangCheck({ isIt, Screen }: { isIt: (url: URL) => boolean; Screen?: () => React.ReactElement }): Promise<Array<AbortSignal | undefined>> {
+      const hung: Array<AbortSignal | undefined> = [];
+      await openTimed(Screen);
+      page.read = (url, signal) => {
+        if (!isIt(url)) return getRead(url);
+        hung.push(signal);
+        return neverAnswer();
+      };
+      await passTime(CHECK_MS);
+      page.read = getRead;
+      addReport(1);
+      return hung;
+    }
+
+    for (const read of reads.filter(({ isLimitedHere }) => isLimitedHere)) {
+      test(`for ${read.name} is ended, and a check brings a new item within a minute`, async () => {
+        const hung = await hangCheck(read);
+
+        await passTime(MINUTE_MS);
+
+        assert.deepEqual({ isShown: isListed(1), isEnded: hung.map((signal) => signal?.aborted === true) },{ isShown: true, isEnded: [true] });
+      });
+    }
+
+    for (const read of reads) {
+      test(`for ${read.name} holds nothing back on a return to the tab: it brings a new item at once`, async () => {
+        await hangCheck(read);
+        await setTab("hidden");
+
+        await setTab("visible");
+
+        assert.equal(isListed(1), true);
+      });
+    }
+
+    test("for a session's text file ends in the line that offers the download", async () => {
+      const notes = { id: "9b2f4c1e-7a10-4d3b-8e5f-2c6a1d0b9e47", name: "notes.txt", type: "text", bytes: 1_204, width: 0, height: 0, uploader: "session" } as const;
+      page.fixture.items = buildReports(1).map((item) => ({ ...item, attachments: [notes] }));
+      page.read = (url) => (getPath(url).startsWith("/images/") ? neverAnswer() : getRead(url));
+      await openTimed();
+      await press("Report 1.");
+
+      await passTime(MINUTE_MS);
+
+      assert.match(document.body.textContent ?? "", /This file's text could not be loaded; download it instead\./);
+    });
+
+    test("for the list lands nothing once a return has read a newer one, however late its answer", async () => {
+      await openTimed();
+      addReport(1);
+      const land = holdReads((url) => getPath(url) === "/items");
+      await passTime(CHECK_MS);
+      page.read = getRead;
+      page.fixture.items = page.fixture.items.filter((item) => item.id !== 1001);
+      addReport(2);
+      await tellWindow("focus");
+
+      await land();
+
+      assert.deepEqual({ isOldShown: isListed(1), isNewShown: isListed(2) }, { isOldShown: false, isNewShown: true });
+    });
+
+  });
+
+  test("a send that is not answered is never cut off: ten minutes later it is still on its way, sent once", async () => {
+    page.fixture.items = buildReports(1);
+    await openTimed();
+    await press("Report 1.");
+    page.reply = neverAnswer;
+    await press("Mark as read");
+
+    await passTime(10 * MINUTE_MS);
+
+    assert.deepEqual({ posts: page.posts.length, isOnItsWay: getControl(/^(Mark as read|Sending…)$/).getAttribute("aria-disabled") }, { posts: 1, isOnItsWay: "true" });
+  });
+
+  describe("a new item while the page is not in front", () => {
+    // a page left alone long enough may run its timers once a minute → every timer due by then runs at that wake
+    async function passSlowTime(ms: number): Promise<void> {
+      const until = PageDate.now() + ms;
+      while (PageDate.now() < until) {
+        page.now = new Date(PageDate.now() + MINUTE_MS).toISOString();
+        const due = [...page.timers].filter(([, timer]) => timer.at <= PageDate.now());
+        for (const [id, { run }] of due) {
+          page.timers.delete(id);
+          await React.act(async () => { void run(); });
+          await settle();
+        }
+      }
+    }
+
+    const awake = [
+      { name: "a hidden tab that is awake", leave: () => setTab("hidden"), pass: () => passTime(CHECK_MS + REST_MS) },
+      { name: "a minimised window whose timers run once a minute", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, pass: () => passSlowTime(2 * MINUTE_MS) },
+      { name: "a window behind another one", leave: () => tellWindow("blur"), pass: () => passTime(CHECK_MS + REST_MS) },
+    ];
+    for (const row of awake) {
+      test(`shows by the page's own check in ${row.name}`, async () => {
+        await openLive(createServer());
+        await row.leave();
+        // the check already due when the page was left says nothing about the ones after it
+        await row.pass();
+        addReport(1);
+
+        await row.pass();
+
+        assert.equal(isListed(1), true);
+      });
+    }
+
+    const returns = [
+      { name: "the tab is shown again", leave: () => setTab("hidden"), come: () => setTab("visible") },
+      { name: "its window is in front again", leave: () => tellWindow("blur"), come: () => tellWindow("focus") },
+      { name: "the browser shows the page it had put aside", leave: () => tellWindow("pagehide"), come: () => tellWindow("pageshow") },
+      { name: "all of these come together", leave: async () => { await tellWindow("blur"); await setTab("hidden"); }, come: async () => { await setTab("visible"); await tellWindow("pageshow", "focus"); } },
+    ];
+    const absences = [
+      { name: "seconds after the last read", ms: 2_000 },
+      { name: "after an hour with no timer run", ms: 60 * MINUTE_MS },
+    ];
+    for (const row of returns) {
+      for (const absence of absences) {
+        test(`shows at once, by one read of the list, when ${row.name} ${absence.name}`, async () => {
+          await openTimed();
+          await row.leave();
+          addReport(1);
+          page.now = new Date(PageDate.now() + absence.ms).toISOString();
+          const getReads = countReads("/items");
+
+          await row.come();
+
+          assert.deepEqual({ isShown: isListed(1), reads: getReads() }, { isShown: true, reads: 1 });
+        });
+      }
+    }
   });
 });
