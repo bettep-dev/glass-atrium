@@ -60,7 +60,7 @@ class World {
         if (row !== undefined && row.lastAnnouncedItemId < itemId) this.rows.set(id, { ...row, lastAnnouncedItemId: itemId });
       },
       deleteSubscription: async (id) => this.rows.delete(id),
-      deleteDeviceSubscriptions: async () => {
+      deleteEveryDeviceSubscription: async () => {
         for (const row of this.rows.values()) if (row.remoteDeviceId !== null) this.rows.delete(row.id);
       },
     },
@@ -352,7 +352,7 @@ describe("a registered device's browser beside one of this computer", () => {
     const warn = t.mock.method(logger, "warn", () => undefined);
     const failure = new PushStoreError(new Error("down"));
     const world = buildBoth("off");
-    t.mock.method(world.deps.store, "deleteDeviceSubscriptions", () => Promise.reject(failure));
+    t.mock.method(world.deps.store, "deleteEveryDeviceSubscription", () => Promise.reject(failure));
     await world.pass(PUSH_PACE.SETTLE_MS);
     assert.deepEqual(world.calls.map((call) => call.browser), [COMPUTER]);
     assert.deepEqual(warn.mock.calls[0]?.arguments, [{ reason: failure.message }, "push_devices_not_deleted"]);

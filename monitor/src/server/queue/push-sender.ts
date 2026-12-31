@@ -44,7 +44,7 @@ export interface PushSenderDeps {
     readonly setLastAnnouncedItem: (id: bigint, itemId: bigint) => Promise<void>;
     readonly deleteSubscription: (id: bigint) => Promise<boolean>;
     /** every registered device's; this computer's stay */
-    readonly deleteDeviceSubscriptions: () => Promise<void>;
+    readonly deleteEveryDeviceSubscription: () => Promise<void>;
   };
   /** A registered device is sent to only while this is `on`; this computer's browsers do not depend on it. */
   readonly getRemoteState: () => AccessState;
@@ -62,7 +62,7 @@ export function getPushSenderDeps(getRemoteState: () => AccessState, getDb: () =
       findSubscription: (id) => findSubscription(getDb(), id),
       setLastAnnouncedItem: (id, itemId) => setLastAnnouncedItem(getDb(), id, itemId),
       deleteSubscription: (id) => deleteSubscription(getDb(), id),
-      deleteDeviceSubscriptions: () => deleteEveryDeviceSubscription(getDb()),
+      deleteEveryDeviceSubscription: () => deleteEveryDeviceSubscription(getDb()),
     },
     getRemoteState,
     findWaitingItems: () => findWaitingItems(getDb()),
@@ -152,7 +152,7 @@ export class PushSender {
   async #sendDue(): Promise<string | null> {
     // before the read → a test asked for while it runs is not taken for a gone browser's
     const known = [...this.#trouble.keys(), ...this.#tests];
-    if (this.deps.getRemoteState() === "off") await this.#deleteDevices();
+    if (this.deps.getRemoteState() === "off") await this.#deleteDeviceRows();
     const stored = await this.deps.store.findSubscriptions();
     this.#forgetGone(known, stored);
     const targets = stored.filter((target) => this.#isAllowed(target));
@@ -168,9 +168,9 @@ export class PushSender {
   }
 
   /** With every pass while access is off → rows that a failed removal left go too. A failure holds up no browser of this computer. */
-  async #deleteDevices(): Promise<void> {
+  async #deleteDeviceRows(): Promise<void> {
     try {
-      await this.deps.store.deleteDeviceSubscriptions();
+      await this.deps.store.deleteEveryDeviceSubscription();
     } catch (error) {
       logger.warn({ reason: getReason(error) }, "push_devices_not_deleted");
     }
