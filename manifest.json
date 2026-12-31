@@ -2405,7 +2405,7 @@
     "monitor/src/server/check-session-names.ts": "6471ad15aea03efba786c747281b193144b66b7287802e1a1aa5905848a2c4b5",
     "monitor/src/server/child-stdin.ts": "f3e7392cd0c6f27fc18af22b15f27eb5b656caeb2fe558374fe29bc5bab75595",
     "monitor/src/server/clauded-docs/audience.ts": "1002f0db156d83d90cadfede9b5b428ab06a64dfde3298b8587b4084dfe3d92d",
-    "monitor/src/server/clauded-docs/browser-pool.ts": "e774247e6616e7f86bef5a7497c6060b10306251485b6dfbe2e60a4a62c7f4bf",
+    "monitor/src/server/clauded-docs/browser-pool.ts": "8b778a7dd0186d5d530b69362fa887d58592a859568b52d81cbd7813b5799598",
     "monitor/src/server/clauded-docs/control-chars.ts": "4eef9431a4ab90da60da9c6e0fa3fff8e9474e4e4e00b4ff43b66cdc94342474",
     "monitor/src/server/clauded-docs/d8-thresholds.json": "17bb6bbc7dda87208e78509459a93219bc9f5a85e01c4466cacc15d5cbb3a37e",
     "monitor/src/server/clauded-docs/diagram-types.json": "da6326cebe582255c299e2abad964f65f7ed48da22a938ef609daaf22d534ae6",
