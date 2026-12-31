@@ -93,7 +93,7 @@ interface Notice {
 /** The lines about a whole pass, not about one subscription. */
 type ProblemLine = "push_not_sending" | "push_devices_not_deleted";
 
-const NO_TROUBLE: Trouble ={ failureCount: 0, pausedUntil: 0, heldUntil: 0 };
+const NO_TROUBLE: Trouble = { failureCount: 0, pausedUntil: 0, heldUntil: 0 };
 
 /** Pace, pauses and tests live in memory: after a restart one attempt more is possible, and a stopped browser is tried once again. */
 export class PushSender {
