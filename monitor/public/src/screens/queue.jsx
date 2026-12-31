@@ -1100,7 +1100,9 @@ function createReadClockQ(tick, onSettle) {
 	putNextTickQ(clock);
 	return {
 		putReturn: () => {
-			if (Date.now() - clock.returnedAt < READ_Q.RETURN_MS) return;
+			const sinceLast = Date.now() - clock.returnedAt;
+			// below zero → the machine's clock was set back since the last one: a return of its own
+			if (sinceLast >= 0 && sinceLast < READ_Q.RETURN_MS) return;
 			clock.returnedAt = Date.now();
 			putTickQ(clock, true);
 		},

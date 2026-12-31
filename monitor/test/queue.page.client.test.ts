@@ -2148,6 +2148,22 @@ describe("how the page hears of a change", () => {
       });
     }
 
+    test("shows at once at each return after the machine's clock was set back by an hour", async () => {
+      await openTimed();
+      page.now = new Date(PageDate.now() - 60 * MINUTE_MS).toISOString();
+      const shown: boolean[] = [];
+
+      for (const number of [1, 2]) {
+        await tellWindow("blur");
+        addReport(number);
+        page.now = new Date(PageDate.now() + 2_000).toISOString();
+        await tellWindow("focus");
+        shown.push(isListed(number));
+      }
+
+      assert.deepEqual(shown, [true, true]);
+    });
+
     const returns = [
       { name: "the tab is shown again", leave: () => setTab("hidden"), come: () => setTab("visible") },
       { name: "its window is in front again", leave: () => tellWindow("blur"), come: () => tellWindow("focus") },
