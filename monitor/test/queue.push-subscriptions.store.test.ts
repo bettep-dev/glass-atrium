@@ -1,6 +1,6 @@
 // Browser push subscriptions against the migrated test database: one row per address and per device, the limit of this
 // computer's browsers, the last announced item, which rows a read and a delete reach, and the page's routes and the sender on the stored rows.
-// Cases run in a transaction that never commits; only the races, and the removals on the monitor's own client, commit rows, and delete them.
+// Cases run in a transaction that never commits; only the races, and what runs on the monitor's own client, commit rows, and delete them.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.push-subscriptions.store.test.ts
 
 import test, { type TestContext, after, describe } from "node:test";
@@ -42,10 +42,11 @@ import {
 } from "../src/server/queue/push-subscriptions.js";
 import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
 import { revokeAllDevices, revokeDevice } from "../src/server/remote/devices.js";
+import { getRemotePushParts } from "../src/server/remote/push-routes.js";
 import { PUSH_PATH, registerPushRoutes } from "../src/server/routes/queue-push.js";
 import { withDeviceRowsAlone } from "./lib/device-rows-lock.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
-import { buildBrowserKeys, buildPushAddress, buildPushInput, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
+import { IDLE_REMOTE_PUSH, buildBrowserKeys, buildPushAddress, buildPushInput, buildPushRow, openPushBody } from "./lib/push-fixtures.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 type Tx = Prisma.TransactionClient;
@@ -641,6 +642,18 @@ describe("removing a device on the monitor's own client", () => {
       await waitForWaiter("storing");
       await turningOn.commit();
       assert.notEqual(await turningOff, null);
+      assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: [null] });
+    });
+  });
+
+  test("the store handed to a device's own routes puts, finds and deletes that device's row, and this computer's stays", async () => {
+    await runCommitted(async (deviceId) => {
+      const { store } = getRemotePushParts(IDLE_REMOTE_PUSH.sender, "/no-key-folder");
+      const input = buildPushInput(2);
+      const stored = await store.put(deviceId, input);
+      if (stored.outcome !== "stored") throw new Error(`the device's browser was not stored: ${stored.outcome}`);
+      assert.deepEqual(await store.find(deviceId), { id: stored.id, digest: getAddressDigest(input.address) });
+      assert.deepEqual([await store.delete(deviceId), await store.find(deviceId)], [stored.id, null]);
       assert.deepEqual(await readLeft(deviceId), { isRegistered: true, subscribed: [null] });
     });
   });
