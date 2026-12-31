@@ -16,7 +16,7 @@ readonly EXIT_FAILED=1 EXIT_USAGE=64 EXIT_NO_ANSWER=69
 readonly ENDINGS='sh|bash|bats|py'
 readonly SETTING_FILE=.ga-tests
 
-# list, run, or run-in-slot: the run form as ga-wait.sh starts it, no word for a caller.
+# list, run, or run-in-slot: the run form as ga-wait.sh starts it, refused outside of a heavy slot.
 FORM=list
 # The commits a change lies between, an empty NEW for the working tree, and git's own list of the change.
 OLD="" NEW="" CHANGED=""
@@ -26,10 +26,11 @@ PICKED=() OMITTED=() UNCOVERED=() UNJUDGED=()
 # when it passed before.
 FACTS=() DIGESTS=() REASONS=() FOUND=()
 VERSIONS=""
-PASSED=0 FAILED=0
-# a caller's variable of one of these names would reach the tests with the value it has here
+LEFT=0 PASSED=0 FAILED=0
+# A caller's variable of a name used here would reach the tests with the value it has here. So one of these names does not
+# reach them, and a local that is set while a test runs or its digest is taken has the prefix _ga_.
 export -n CALLER_LOCALE SCRIPT_DIR LIMIT EXIT_FAILED EXIT_USAGE EXIT_NO_ANSWER ENDINGS SETTING_FILE FORM OLD NEW CHANGED \
-  PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS PASSED FAILED
+  PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS LEFT PASSED FAILED
 
 usage() {
   local endings=".${ENDINGS//|/, .}"
@@ -55,13 +56,14 @@ Names are all it goes by: it does not see a test that reaches a file in another 
 other kind without judging it.
 
 "The same content" goes by names too: the test, the files it reaches as above and those of any other kind it names, with
-the call, the versions of the tools and the variables that the test and the helpers it loads name. A change the test
-meets in another way is not seen, so a pass counts for some days at most, and only in a project whose ${SETTING_FILE} says
-at which step the whole suite runs: whole_suite = "<step>". With GA_WIDE_TESTS set, the word of that step, every test
-runs.
+the call, the versions of the tools and the variables that the test and its helpers name. Its helpers are the shell and
+Python files among the tests that it names, loads or imports, itself or through another helper. A change the test meets
+in another way is not seen, so a pass counts for some days at most, and only in a project whose ${SETTING_FILE} says at
+which step the whole suite runs: whole_suite = "<step>". With GA_WIDE_TESTS set, the word of that step, every test runs.
 
 "run" starts each test file by itself, ${LIMIT} at most, all of them in one heavy slot of ga-wait.sh. It takes none if
-nothing is left to run.
+nothing is left to run. A test gets the caller's variables, except one with a name in capitals that this command uses
+itself, such as LIMIT or OLD.
 
 Exit status: 0 an answer, also when no test was found · ${EXIT_USAGE} usage · ${EXIT_NO_ANSWER} no change, or one git cannot read ·
 with "run" also ${EXIT_FAILED} a test failed, ${EXIT_NO_ANSWER} more files than it runs, and what ga-wait.sh ends with if it starts nothing
@@ -76,14 +78,35 @@ fail() {
 fail_unanswered() { fail "${EXIT_NO_ANSWER}" "$1"; }
 
 main() {
-  local argument facts
+  set_form "$@"
+  [[ "${FORM}" == list ]] || shift
+  enter_top
+  load_change "$@"
+  load_answer
+  if [[ "${FORM}" == list ]]; then
+    print_picked "$@"
+    print_limits
+    return
+  fi
+  can_run || fail_unanswered "more than ${LIMIT} test files, or one with a name git puts in quotes: nothing was run; \
+without \"run\" the calls are printed, each as a command of its own"
+  run_picked "$@"
+  print_limits
+  printf 'Result: %s passed now, %s passed before, %s failed.\n' "${PASSED}" \
+    "$((${#PICKED[@]} - PASSED - FAILED))" "${FAILED}"
+  ((FAILED == 0)) || exit "${EXIT_FAILED}"
+}
+
+# Sets the form and refuses what it does not take.
+set_form() {
+  local argument
   if [[ "${1-}" == run || "${1-}" == run-in-slot ]]; then
     FORM="$1"
     shift
   fi
   for argument in "$@"; do
     case "${argument}" in
-      -h | --help) usage && return ;;
+      -h | --help) usage && exit ;;
       -*) fail "${EXIT_USAGE}" "unknown option (see --help)" ;;
       *) ;;
     esac
@@ -91,24 +114,17 @@ main() {
   (($# <= 2)) || fail "${EXIT_USAGE}" "a base and a head at most (see --help)"
   [[ "${FORM}" == list ]] || (($# <= 1)) \
     || fail "${EXIT_USAGE}" "run takes no head, since the tests run on the working tree (see --help)"
-  enter_top
-  load_change "$@"
-  # some awks end a line at a zero byte
-  facts="$(print_sources | tr -d '\000' | relate | sort -t $'\t' -k1,1 -k2,2n -k3)" \
-    || fail_unanswered "the files of this change cannot be read"
-  load_answer "${facts}"
-  if [[ "${FORM}" == list ]]; then
-    print_picked "$@"
-  else
-    can_run || fail_unanswered "more than ${LIMIT} test files, or one with a name git puts in quotes: nothing was run; \
-without \"run\" the calls are printed, each as a command of its own"
-    run_picked "$@"
-  fi
-  print_limits
-  [[ "${FORM}" == list ]] || printf 'Result: %s passed now, %s passed before, %s failed.\n' "${PASSED}" \
-    "$((${#PICKED[@]} - PASSED - FAILED))" "${FAILED}"
-  ((FAILED == 0)) || exit "${EXIT_FAILED}"
+  [[ "${FORM}" != run-in-slot ]] || is_in_slot \
+    || fail "${EXIT_USAGE}" "run-in-slot is for ga-wait.sh alone; run takes a heavy slot by itself (see --help)"
 }
+
+# True when this process or one above it holds a heavy slot, by the records of the waiting line: a variable could be set
+# by anyone.
+is_in_slot() (
+  load_line && _GA_LINE_DIR="$(line_get_dir)" && line_load && line_process_load_kin || exit 1
+  line_set_standing heavy
+  [[ "${_GA_LINE_VERDICT}" == inside ]]
+)
 
 # Goes to the top of the worktree: git names some paths from the caller's folder on, others from the top on.
 enter_top() {
@@ -225,7 +241,8 @@ relate() {
       known[path]
       files[++file_count] = path
       by_name[get_name(path)] = by_name[get_name(path)] path "\n"
-      if (!is_test(path)) by_stem[get_stem(path)] = by_stem[get_stem(path)] path "\n"
+      if (is_test(path)) test_folders[get_folder(path)]
+      else by_stem[get_stem(path)] = by_stem[get_stem(path)] path "\n"
     }
 
     function keep(way, token) {
@@ -425,11 +442,12 @@ relate() {
       return "\t" (reason == "" ? "-" : reason) "\t" (names == "" ? "-" : substr(names, 2)) ties
     }
 
-    # lists in own the test and the helpers it loads, directly or through another, and returns how many they are
+    # lists in own the test and its helpers, those of a helper too, and returns how many they are
     function get_own(test, own,    i, nth, count, total, paths, is_own) {
       own[count = 1] = test
+      is_own[test]
       for (i = 1; i <= count; i++) {
-        total = split(used["name", own[i]], paths, "\n")
+        total = split(used["name", own[i]] used["import", own[i]], paths, "\n")
         for (nth = 1; nth < total; nth++) {
           if (!is_helper(paths[nth]) || paths[nth] in is_own) continue
           is_own[paths[nth]]
@@ -439,8 +457,21 @@ relate() {
       return count
     }
 
-    # setup_suite.bash is none: it names variables to set them for every test alike
-    function is_helper(path) { return path ~ /(\.bash|(^|\/)conftest\.py)$/ && path !~ /(^|\/)setup_suite\.bash$/ }
+    # a file that lies elsewhere is what the test is about; setup_suite.bash names variables to set them for every test alike
+    function is_helper(path) {
+      return (path ~ /(\.bash|(^|\/)conftest\.py)$/ || is_among_tests(path)) && path !~ /(^|\/)setup_suite\.bash$/
+    }
+
+    # below a folder that holds a test, the top for its own files alone, or below one with the name of tests
+    function is_among_tests(path,    folder) {
+      if (path ~ /(^|\/)tests?\//) return 1
+      folder = get_folder(path)
+      do {
+        if (folder in test_folders) return 1
+        sub(/[^\/]*\/$/, "", folder)
+      } while (folder != "")
+      return 0
+    }
 
     # the files whose change brings the test, found by walk() from its other end, and those of another kind they name
     function set_ties(test,    i) {
@@ -524,9 +555,17 @@ relate() {
   '
 }
 
-# Sorts the facts into the lists of the answer; they come with the nearest test first.
+# Prints the facts of the change, the nearest test first.
+get_facts() {
+  # some awks end a line at a zero byte
+  print_sources | tr -d '\000' | relate | sort -t $'\t' -k1,1 -k2,2n -k3 \
+    || fail_unanswered "the files of this change cannot be read"
+}
+
+# Sorts the facts into the lists of the answer.
 load_answer() {
-  local kind far path facts
+  local answer kind far path facts
+  answer="$(get_facts)" || exit
   while read -r kind far path facts; do
     case "${kind}" in
       uncovered) UNCOVERED+=("${path}") ;;
@@ -540,7 +579,7 @@ load_answer() {
         fi
         ;;
     esac
-  done <<<"$1"
+  done <<<"${answer}"
 }
 
 # True when the run form takes the answer: the working tree, up to LIMIT files, and no name in the quotes of git.
@@ -571,25 +610,31 @@ print_picked() {
 # Runs the tests that have no pass to reuse. With one left to run it starts anew in a heavy slot, base in $1: what another
 # session ran during the wait is not run again.
 run_picked() {
-  local nth left=0
-  if [[ -n "${CALLER_LOCALE}" ]]; then export LC_ALL="${CALLER_LOCALE}"; else unset -v LC_ALL; fi
-  VERSIONS="$(print_versions 2>&1)"
-  for ((nth = 0; nth < ${#PICKED[@]}; nth++)); do
-    load_pass "${nth}"
-    [[ -n "${FOUND[nth]}" ]] || left=$((left + 1))
-  done
-  if ((left > 0)) && [[ "${FORM}" == run ]]; then
+  local _ga_nth
+  load_passes
+  if ((LEFT > 0)) && [[ "${FORM}" == run ]]; then
     exec "${SCRIPT_DIR}/ga-wait.sh" run heavy -- "${SCRIPT_DIR}/ga-tests.sh" run-in-slot "$@"
   fi
   is_reused_here || printf 'Nothing is reused here: %s does not say at which step the whole suite runs.\n' "${SETTING_FILE}"
-  for ((nth = 0; nth < ${#PICKED[@]}; nth++)); do
-    if [[ -z "${FOUND[nth]}" ]]; then
-      run_test "${nth}"
+  for ((_ga_nth = 0; _ga_nth < ${#PICKED[@]}; _ga_nth++)); do
+    if [[ -z "${FOUND[_ga_nth]}" ]]; then
+      run_test "${_ga_nth}"
     else
-      printf 'Passed before on the same content, not run again: %s (%s)\n' "${PICKED[nth]}" "${FOUND[nth]}"
+      printf 'Passed before on the same content, not run again: %s (%s)\n' "${PICKED[_ga_nth]}" "${FOUND[_ga_nth]}"
     fi
   done
   echo
+}
+
+# Settles for each test file of the answer whether it is left to run. The locale is the caller's from here on.
+load_passes() {
+  local _ga_nth
+  if [[ -n "${CALLER_LOCALE}" ]]; then export LC_ALL="${CALLER_LOCALE}"; else unset -v LC_ALL; fi
+  VERSIONS="$(print_versions 2>&1)"
+  for ((_ga_nth = 0; _ga_nth < ${#PICKED[@]}; _ga_nth++)); do
+    load_pass "${_ga_nth}"
+    [[ -n "${FOUND[_ga_nth]}" ]] || LEFT=$((LEFT + 1))
+  done
 }
 
 print_versions() {
@@ -604,36 +649,41 @@ print_versions() {
 
 # Settles for test file $1 of the answer the digest of its run, or why it has none, and when it passed before.
 load_pass() {
-  local nth="$1" reason state=0
-  reason="${FACTS[nth]%%$'\t'*}" DIGESTS[nth]="" FOUND[nth]=""
-  if [[ "${reason}" == - ]]; then
-    reason=""
-    DIGESTS[nth]="$(get_digest "${nth}")" || state=$?
-    ((state == 0)) || reason="a file it reads was not found"
-    ((state != 2)) || reason="a variable it names can hold a secret"
+  local _ga_nth="$1" _ga_reason _ga_state=0
+  _ga_reason="${FACTS[_ga_nth]%%$'\t'*}" DIGESTS[_ga_nth]="" FOUND[_ga_nth]=""
+  if [[ "${_ga_reason}" == - ]]; then
+    _ga_reason=""
+    DIGESTS[_ga_nth]="$(get_digest "${_ga_nth}")" || _ga_state=$?
+    ((_ga_state == 0)) || _ga_reason="a file it reads was not found"
+    ((_ga_state != 2)) || _ga_reason="a variable it names can hold a secret"
+    ((_ga_state != 3)) || _ga_reason="the store of passes cannot be used"
   fi
-  REASONS[nth]="${reason}"
-  [[ -n "${DIGESTS[nth]}" && "${GA_TESTS_REUSE:-}" != off && -z "${GA_WIDE_TESTS+set}" ]] && is_reused_here || return 0
-  FOUND[nth]="$(use_store passes_find "${DIGESTS[nth]}")" || return 0
-  FOUND[nth]="${FOUND[nth]% *}"
+  REASONS[_ga_nth]="${_ga_reason}"
+  [[ -n "${DIGESTS[_ga_nth]}" && "${GA_TESTS_REUSE:-}" != off && -z "${GA_WIDE_TESTS+set}" ]] && is_reused_here || return 0
+  FOUND[_ga_nth]="$(use_store passes_find "${DIGESTS[_ga_nth]}")" || return 0
+  FOUND[_ga_nth]="${FOUND[_ga_nth]% *}"
 }
 
-# Calls a function of the store of passes. What a project sets in the environment is dropped before the store is loaded:
-# a repository could lead it to passes of its own.
+# Calls a function of the store of passes.
 use_store() (
   load_store && "$@"
 )
 
+# What a project sets in the environment is dropped before the store is loaded: a repository could lead it to passes of
+# its own. Without that drop there is no store.
 load_store() {
-  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/line-store.sh
-  source "${SCRIPT_DIR}/../hooks/lib/line-store.sh" || return
-  line_drop_project_env
+  load_line && line_drop_project_env || return
   # shellcheck source-path=SCRIPTDIR source=lib/test-passes.sh
   source "${SCRIPT_DIR}/lib/test-passes.sh"
 }
 
-# Prints the digest of the run of test file $1 of the answer, status as passes_get_digest. The variables that count are
-# the caller's, which the test gets: their values are read before the store is loaded. A name with a prefix hides none.
+load_line() {
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/line-store.sh
+  source "${SCRIPT_DIR}/../hooks/lib/line-store.sh"
+}
+
+# Prints the digest of the run of test file $1 of the answer. Status as passes_get_digest, and 3 = no store. The variables
+# that count are the caller's, which the test gets: their values are read before the store is loaded.
 get_digest() (
   _ga_values=()
   IFS=$'\t' read -r _ga_reason _ga_names _ga_ties <<<"${FACTS[$1]}"
@@ -643,7 +693,7 @@ get_digest() (
     [[ -z "${!_ga_name+set}" ]] || _ga_values+=("${_ga_name}=${!_ga_name}")
   done
   _ga_call="$(get_call "${PICKED[$1]}")" _ga_limit="${BATS_TEST_TIMEOUT:-none}"
-  load_store || exit 1
+  load_store || exit 3
   ((${#_ga_values[@]} == 0)) || export "${_ga_values[@]}"
   passes_get_digest "${_ga_call}" "${VERSIONS}" "${_ga_limit}" "${_ga_names[@]}" -- "${_ga_ties[@]}"
 ) 2>/dev/null
@@ -658,44 +708,54 @@ get_call() {
 # Runs test file $1 of the answer. Its pass is taken away before, since a run that is cut off does nothing after, and
 # again after a failure: another session can have kept one meanwhile, and this time what the store says is true.
 run_test() {
-  local test="${PICKED[$1]}" digest="${DIGESTS[$1]}" reason="${REASONS[$1]}" started="${SECONDS}" doubt="" state=0
-  local -a call=()
-  read -r -d '' -a call <<<"$(get_call "${test}" || true)" || true
-  if [[ -n "${digest}" ]] && ! use_store passes_delete "${digest}" 2>/dev/null; then
-    reason="the store of passes cannot be used"
+  local _ga_reason="${REASONS[$1]}" _ga_started="${SECONDS}" _ga_doubt="" _ga_state=0
+  if [[ -n "${DIGESTS[$1]}" ]] && ! use_store passes_delete "${DIGESTS[$1]}" 2>/dev/null; then
+    _ga_reason="the store of passes cannot be used"
   fi
-  printf '\nRunning: %s\n' "${test}"
-  { doubt="$("${call[@]}" </dev/null 2>&1 4>&- | pass_on 3>&1 1>&4 4>&-)"; } 4>&1 || state=$?
-  if ((state != 0)); then
-    FAILED=$((FAILED + 1))
-    printf 'Failed: %s\n' "${test}"
-    if [[ -n "${digest}" ]] && ! use_store passes_delete "${digest}"; then
-      printf 'Failed, but an earlier pass may still be kept for reuse: %s, because the store of passes cannot be used\n' "${test}"
-    fi
-    return 0
+  printf '\nRunning: %s\n' "${PICKED[$1]}"
+  { _ga_doubt="$(start_test "${PICKED[$1]}" 4>&- | pass_on 3>&1 1>&4 4>&-)"; } 4>&1 || _ga_state=$?
+  if ((_ga_state != 0)); then
+    settle_failure "$1"
+    return
   fi
   PASSED=$((PASSED + 1))
   is_reused_here || return 0
-  reason="${reason:-${doubt:-$(keep_pass "$1" "$((SECONDS - started))" || true)}}"
-  [[ -z "${reason}" ]] || printf 'Passed, not kept for reuse: %s, because %s\n' "${test}" "${reason}"
+  _ga_reason="${_ga_reason:-${_ga_doubt:-$(keep_pass "$1" "$((SECONDS - _ga_started))" || true)}}"
+  [[ -z "${_ga_reason}" ]] || printf 'Passed, not kept for reuse: %s, because %s\n' "${PICKED[$1]}" "${_ga_reason}"
+}
+
+# Turns the subshell it is called in into the call of test file $1.
+start_test() {
+  local -a _ga_call=()
+  read -r -d '' -a _ga_call <<<"$(get_call "$1" || true)" || true
+  exec "${_ga_call[@]}" </dev/null 2>&1
+}
+
+settle_failure() {
+  FAILED=$((FAILED + 1))
+  printf 'Failed: %s\n' "${PICKED[$1]}"
+  if [[ -n "${DIGESTS[$1]}" ]] && ! use_store passes_delete "${DIGESTS[$1]}"; then
+    printf 'Failed, but an earlier pass may still be kept for reuse: %s, because the store of passes cannot be used\n' "${PICKED[$1]}"
+  fi
 }
 
 # Keeps the pass of test file $1 of the answer, which took $2 seconds; prints why if it cannot.
 keep_pass() {
-  local digest
-  digest="$(get_digest "$1")" || true
-  if [[ "${digest}" != "${DIGESTS[$1]}" ]]; then
+  local _ga_digest
+  _ga_digest="$(get_digest "$1")" || true
+  if [[ "${_ga_digest}" != "${DIGESTS[$1]}" ]]; then
     echo "a file changed while it ran"
-  elif ! use_store passes_save "${digest}" "${PICKED[$1]}" "$2"; then
+  elif ! use_store passes_save "${_ga_digest}" "${PICKED[$1]}" "$2"; then
     echo "the store of passes cannot be used"
   fi
 }
 
 # Passes the output of a test file on, and prints to descriptor 3 what speaks against a pass of all its tests: a skipped
-# one, or no line of its program that tells of a passed one and of nothing else.
+# one, or no line of its program that tells of a passed one and of nothing else. By bytes: in the caller's locale some
+# awks stop at one that is no text.
 pass_on() {
   # shellcheck disable=SC2016  # the program's own fields
-  awk '
+  LC_ALL=C awk '
     { print; fflush() }
     /^ok [0-9]+ .*# skip/ || /^(=+ )?([0-9]+ [a-z]+, )*[0-9]+ skipped/ { is_skipped = 1 }
     /^ok [0-9]+ / || /^(=+ )?[0-9]+ passed(, [0-9]+ warnings?)? in / { is_passed = 1 }

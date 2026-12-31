@@ -348,8 +348,9 @@ put_git() {
 }
 
 # set_run_form — a project that reuses passes, with tool.sh and its test. The command lies in a tree of its own, where the
-# heavy slot is a stand-in that notes its process and runs the text of WAITING first. The runners note each test file they
-# start, run the text of DURING and print the lines of the file behind "#> ", else one passed test.
+# heavy slot is a stand-in: it notes its process, records it as the holder of a slot, without a look at the machine, and
+# runs the text of WAITING before the command. The runners note each test file they start, run the text of DURING and
+# print the lines of the file behind "#> ", else one passed test.
 set_run_form() {
   local checkout="${BATS_TEST_DIRNAME}/../.."
   TREE="${BATS_TEST_TMPDIR}/tree" RAN="${BATS_TEST_TMPDIR}/ran"
@@ -358,10 +359,14 @@ set_run_form() {
   ln -s "${checkout}/hooks" "${TREE}/hooks"
   ln -s "${checkout}"/scripts/{lib,ga-tests.sh} "${TREE}/scripts/"
   cat >"${TREE}/scripts/ga-wait.sh" <<'SLOT'
-#!/bin/sh
-[ "$1 $2 $3" = "run heavy --" ] || exit 64
+#!/usr/bin/env bash
+[[ "$1 $2 $3" == "run heavy --" ]] || exit 64
 echo "$$" >>"${SLOTS}"
 shift 3
+source "${0%/*}/../hooks/lib/line-store.sh"
+_GA_LINE_DIR="$(line_get_dir)" && line_open && line_clock && line_process_load "$$" && line_process_find "$$" \
+  && line_record_save "${_GA_LINE_DIR}/leases/heavy.1" heavy "$$" "${_GA_LINE_PROCESS_START}" "${_GA_LINE_NOW_UTC}" run \
+  || exit 69
 eval "${WAITING:-:}"
 exec "$@"
 SLOT
@@ -384,12 +389,12 @@ RUNNER
   put test/tool.bats 'run bash tool.sh'
 }
 
-# run_form STATUS ARGUMENT... — starts the run form; fails on another status.
+# run_form STATUS ARGUMENT... — starts the run form, or the form WORD; fails on another status.
 run_form() {
   : >"${RAN}"
   : >"${SLOTS}"
   run --separate-stderr env "PATH=${BIN}:${PATH}" bash -c 'cd -- "$1" && "${@:2}"' _ "${FROM:-${REPO}}" \
-    "${TREE}/scripts/ga-tests.sh" run "${@:2}"
+    "${TREE}/scripts/ga-tests.sh" "${WORD:-run}" "${@:2}"
   [[ "${status}" -eq "$1" ]] || tell "status ${status}, wanted $1"
 }
 
@@ -444,15 +449,21 @@ keeps_all_but() {
     'a byte of a script behind another one|printf "#" >>lib/deep.sh'
     'a byte of a file of another kind|printf "#" >>notes.txt'
     'the value of a variable it names|export GA_FIXTURE_MODE=other'
+    'the value of a variable that a sourced helper names|export GA_SOURCED_MODE=other'
+    'the value of a variable that an imported helper names|export GA_IMPORTED_MODE=other'
+    'the value of a variable with a short name in lower case|export state=other'
     'the version of a runner|export RUNNER_VERSION=2'
   )
   set_run_form
-  export GA_FIXTURE_MODE=only-in-the-digest
+  export GA_FIXTURE_MODE=only-in-the-digest GA_SOURCED_MODE=one GA_IMPORTED_MODE=one state=one
   put lib/deep.sh 'echo'
   put tool.sh 'bash lib/deep.sh'
   put notes.txt 'notes'
   put test/helper.bash 'x=1'
-  put test/tool.bats 'load helper\nrun bash tool.sh "${GA_FIXTURE_MODE}" ./notes.txt'
+  put test/common.sh 'echo "${GA_SOURCED_MODE}"'
+  put test/_mode.py 'import os\nMODE = os.environ["GA_IMPORTED_MODE"]'
+  put test/tool.bats 'load helper\nsource "${BATS_TEST_DIRNAME}/common.sh"\npython3 -c "import _mode"
+run bash tool.sh "${GA_FIXTURE_MODE}" "${state}" ./notes.txt'
   run_form 0
   ! grep -rF only-in-the-digest "${GA_DATA_ROOT}" - <<<"${output}${stderr}" || return 1
   for row in "${rows[@]}"; do
@@ -504,18 +515,31 @@ keeps_all_but() {
 }
 
 @test "a failure that cannot take an earlier pass away says so, and a store that cannot be used keeps none" {
-  local unused='because the store of passes cannot be used'
+  local unused='because the store of passes cannot be used' store="${GA_DATA_ROOT}/data/test-passes"
   set_run_form
   put test/clock.bats 'date; bash tool.sh'
   run_form 0
-  # without an absolute root the store ends with status 1 and says nothing; the other test has no digest to ask with
-  DURING='exit 1' GA_DATA_ROOT=relative run_form 1
+  # the store refuses a folder that is a link; the other test has no digest to ask with
+  mv -- "${store}" "${store}.kept"
+  ln -s "${store}.kept" "${store}"
+  DURING='exit 1' run_form 1
   says 'Failed: test/clock.bats' 'Failed: test/tool.bats' 'Result: 0 passed now, 0 passed before, 2 failed.'
-  [[ -z "${stderr}" ]] || tell 'an error'
   [[ "$(grep 'earlier pass' <<<"${output}")" == "Failed, but an earlier pass may still be kept for reuse: test/tool.bats, ${unused}" ]] \
     || tell 'the earlier pass'
-  GA_DATA_ROOT=relative run_form 0
+  run_form 0
   says "Passed, not kept for reuse: test/tool.bats, ${unused}"
+}
+
+@test "where the variables of a project cannot be dropped a kept pass is not asked for, and none is kept" {
+  set_run_form
+  run_form 0
+  rm -- "${TREE}/hooks"
+  mkdir -p "${TREE}/hooks/lib"
+  printf '%s\n' "source '${BATS_TEST_DIRNAME}/../../hooks/lib/line-store.sh'" 'line_drop_project_env() { return 1; }' \
+    >"${TREE}/hooks/lib/line-store.sh"
+  run_form 0
+  ran test/tool.bats
+  says 'Passed, not kept for reuse: test/tool.bats, because the store of passes cannot be used'
 }
 
 @test "a run that fails, is cut off or skips a test keeps no pass and takes the earlier one away" {
@@ -545,6 +569,18 @@ keeps_all_but() {
   put test/fine.bats 'load fine || exit 1'
   put test/net.bash 'fetch() { curl "$1"; }'
   put test/outer.bash 'source "${BATS_TEST_DIRNAME}/net.bash"'
+  put test/net.sh 'fetch() { curl "$1"; }'
+  put test/loaded.bats 'load net.sh'
+  put test/sourced.bats 'source "${BATS_TEST_DIRNAME}/net.sh"'
+  put test/_ticks.py 'import time'
+  put test/test_imported.py 'import _ticks\n#> 1 passed in 0.01s'
+  # helpers lie below a folder of tests or below one named after them; a file anywhere else is what a test is about
+  put checks/lib/net.sh 'fetch() { curl "$1"; }'
+  put checks/below.bats 'source "${BATS_TEST_DIRNAME}/lib/net.sh"'
+  put pkg/tests/helpers/net.sh 'fetch() { curl "$1"; }'
+  put pkg/tests/unit/beside.bats 'source "${BATS_TEST_DIRNAME}/../helpers/net.sh"'
+  put lib/ticks.sh 'date'
+  put test/about.bats 'source "${ROOT}/lib/ticks.sh"'
   put test/deep/conftest.py 'import socket'
   put test/deep/test_shared.py 'x = 1\n#> 1 passed in 0.01s'
   put test/base.bats 'psql -c "select 1"'
@@ -558,9 +594,11 @@ keeps_all_but() {
   put test/unfound.bats 'load not-there'
   ln -s clock.bats "${REPO}/test/linked.bats"
   run_form 0
-  keeps_all_but "test/base.bats: ${outward}" "test/clock.bats: ${outward}" "test/deep/test_shared.py: ${outward}" \
-    "test/helped-twice.bats: ${outward}" "test/helped.bats: ${outward}" "test/job.bats: ${outward}" \
-    "test/linked.bats: ${unread}" "test/lost.bats: ${unread}" "test/net.bats: ${outward}" "test/others.bats: ${outward}" \
+  keeps_all_but "checks/below.bats: ${outward}" "pkg/tests/unit/beside.bats: ${outward}" "test/base.bats: ${outward}" \
+    "test/clock.bats: ${outward}" "test/deep/test_shared.py: ${outward}" "test/helped-twice.bats: ${outward}" \
+    "test/helped.bats: ${outward}" "test/job.bats: ${outward}" "test/linked.bats: ${unread}" \
+    "test/loaded.bats: ${outward}" "test/lost.bats: ${unread}" "test/net.bats: ${outward}" \
+    "test/others.bats: ${outward}" "test/sourced.bats: ${outward}" "test/test_imported.py: ${outward}" \
     "test/unfound.bats: ${unread}"
 }
 
@@ -646,6 +684,16 @@ keeps_all_but() {
   [[ -z "${output}" && "${stderr}" == *'a name git puts in quotes'* ]]
 }
 
+@test "the form that ga-wait.sh starts is refused outside of a heavy slot, after the slot of an earlier run too" {
+  set_run_form
+  WORD=run-in-slot run_form 64
+  ran
+  run_form 0
+  GA_HEAVY_JOBS=1 GA_TESTS_REUSE=off WORD=run-in-slot run_form 64
+  ran
+  [[ -z "${output}" && "${stderr}" == *'run-in-slot is for ga-wait.sh alone'* ]] || tell 'another answer'
+}
+
 @test "what another session ran while the call waited for its slot is not run again" {
   set_run_form
   WAITING='env -u WAITING "$@" >/dev/null' run_form 0
@@ -654,12 +702,25 @@ keeps_all_but() {
 }
 
 @test "a test gets the caller's variables and locale, and no value of the command's own" {
-  local got="${BATS_TEST_TMPDIR}/got"
+  local got="${BATS_TEST_TMPDIR}/got" name
   set_run_form
-  export DURING="printf '%s|' \"\${LC_ALL-none}\" \"\${GA_FIXTURE_MODE-none}\" \"\${OLD-none}\" \"\${LIMIT-none}\" >'${got}'"
+  DURING="printf '%s|' \"\${LC_ALL-none}\" \"\${GA_FIXTURE_MODE-none}\" \"\${OLD-none}\" \"\${LIMIT-none}\""
+  # short names that a function on the way to the test could use as well
+  for name in state digest reason nth facts call left; do DURING+=" \"\${${name}-none}\""; done
+  export DURING+=" >'${got}'"
   unset -v LC_ALL
-  GA_FIXTURE_MODE=mine OLD=mine LIMIT=mine run_form 0
-  [[ "$(<"${got}")" == 'none|mine|none|none|' ]] || tell "$(<"${got}")"
+  GA_FIXTURE_MODE=mine OLD=mine LIMIT=mine state=a digest=b reason=c nth=d facts=e call=f left=g run_form 0
+  [[ "$(<"${got}")" == 'none|mine|none|none|a|b|c|d|e|f|g|' ]] || tell "$(<"${got}")" || return 1
   LC_ALL=POSIX GA_TESTS_REUSE=off run_form 0
-  [[ "$(<"${got}")" == 'POSIX|none|none|none|' ]] || tell "$(<"${got}")"
+  [[ "$(<"${got}")" == 'POSIX|none|none|none|none|none|none|none|none|none|none|' ]] || tell "$(<"${got}")"
+}
+
+@test "a byte that is no text in the caller's locale changes no result and cuts off no output" {
+  set_run_form
+  export LC_ALL=C.UTF-8
+  DURING='printf "a \377\n"' run_form 0
+  [[ "${output}" == *$'\nok 1 a\n'* ]] || tell 'the output is cut off' || return 1
+  says 'Result: 1 passed now, 0 passed before, 0 failed.'
+  DURING='printf "a \377\nthe reason\n"; exit 1' GA_TESTS_REUSE=off run_form 1
+  says 'the reason' 'Failed: test/tool.bats'
 }
