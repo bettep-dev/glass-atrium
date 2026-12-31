@@ -66,8 +66,8 @@ FORMS = {
     "curl": re.compile(
         r"(\0-[sSfLIk]+|\0(-m|--max-time)\0\d+|\0-o\0/dev/null|\0-w\0(?!@|[^\0]*%output)[^\0\x01]+|\0https?://[^\0]+)+"
     ),
-    # grep opens its matches in a program by -O and --open-files-in-pager and starts a filter by --textconv; git takes a
-    # long option cut short, and behind e, f, A, B, C and m the rest of a bundle is a value
+    # grep starts a program by -O, --open-files-in-pager and --textconv, and git takes a long option cut short
+    # in a bundle, what follows e, f, A, B, C or m is its value
     "git": re.compile(
         r"(\0--no-pager|\0-C\0[^\0]+)*"
         r"\0((status|log|diff|show)(?!.*\0--(ou|ext-))|grep(?!.*\0-(-(op|textc)|[^\0efABCm]*O)))(\0.*)?",
