@@ -9,12 +9,15 @@ export LC_ALL=C
 
 readonly LIMIT=20
 readonly EXIT_USAGE=64 EXIT_NO_ANSWER=69
+readonly ENDINGS='sh|bash|bats|py'
 
-# The commits a change lies between, an empty NEW for the working tree, and its files, a line each as git writes them.
+# The commits a change lies between, an empty NEW for the working tree, and git's own list of the change.
 OLD="" NEW="" CHANGED=""
 PICKED=() OMITTED=() UNCOVERED=() UNJUDGED=()
 
 usage() {
+  local endings=".${ENDINGS//|/, .}"
+  endings="${endings%, *} or ${endings##*, }"
   cat <<TEXT
 Usage, inside a repository: ga-tests.sh [<base> [<head>]]
 
@@ -28,7 +31,7 @@ These tests belong to a changed shell or Python file, the nearest first:
   the tests that do so with a script that names it
 Over ${LIMIT} files the farthest are left out and named; a changed test and a test of the same name always stay.
 
-A shell or Python file ends in .sh, .bash, .bats or .py, or it has no ending and a first line that names a shell or
+A shell or Python file ends in ${endings}, or it has no ending and a first line that names a shell or
 Python. A test is a .bats file, or a Python file named test_*.py or *_test.py.
 
 Names are all it goes by: it does not see a test that reaches a file in another way, and it lists a changed file of any
@@ -57,7 +60,8 @@ main() {
   (($# < 3)) || fail "${EXIT_USAGE}" "a base and a head at most (see --help)"
   enter_top
   load_change "$@"
-  facts="$(print_sources | relate | sort -t $'\t' -k1,1 -k2,2n -k3)" \
+  # some awks end a line at a zero byte
+  facts="$(print_sources | tr -d '\000' | relate | sort -t $'\t' -k1,1 -k2,2n -k3)" \
     || fail_unanswered "the files of this change cannot be read"
   load_answer "${facts}"
   print_answer
@@ -74,42 +78,50 @@ enter_top() {
 # quote or a backslash.
 read_git() { git --no-optional-locks -c core.quotePath=false -c diff.autoRefreshIndex=false "$@"; }
 
-get_commit() { git rev-parse --verify --quiet "$1^{commit}" || fail_unanswered "cannot read the commit '$1'"; }
+get_commit_or_fail() { git rev-parse --verify --quiet "$1^{commit}" || fail_unanswered "cannot read the commit '$1'"; }
 
 # Reads the change since base $1, HEAD without one, up to head $2 or to the working tree.
 load_change() {
   local base="${1-HEAD}" head="${2-HEAD}" added=""
-  OLD="$(get_commit "${base}")" || exit
-  head="$(get_commit "${head}")" || exit
+  OLD="$(get_commit_or_fail "${base}")" || exit
+  head="$(get_commit_or_fail "${head}")" || exit
   if (($# > 1)); then NEW="${head}"; fi
   OLD="$(git merge-base "${OLD}" "${head}")" || fail_unanswered "${base} and ${2-HEAD} share no history"
   # counted lines, not names alone: they leave out a file that only its time stamp marks as changed
-  CHANGED="$(read_git diff --numstat --no-renames --no-ext-diff --no-textconv --no-color --no-relative \
-    "${OLD}" ${NEW:+"${NEW}"} -- | cut -f3-)" || fail_unanswered "git does not list the changed files"
+  CHANGED="$(read_git diff --numstat --summary --no-renames --no-ext-diff --no-textconv --no-color --no-relative \
+    "${OLD}" ${NEW:+"${NEW}"} --)" || fail_unanswered "git does not list the changed files"
   if [[ -z "${NEW}" ]]; then
-    added="$(read_git ls-files --others --exclude-standard)" || fail_unanswered "git does not list the new files"
+    added="$(read_git ls-files -t --others --exclude-standard)" || fail_unanswered "git does not list the new files"
   fi
   CHANGED+="${CHANGED:+${added:+$'\n'}}${added}"
   [[ -n "${CHANGED}" ]] \
     || fail_unanswered "there is no change to read${1+ since $1}; name the base of a branch to read its commits (see --help)"
 }
 
-# Prints the changed files, then each shell and Python file with its numbered lines, an empty line before every name.
+# Prints the change, then each shell and Python file with its numbered lines, an empty line before every name.
 # Files without an ending come first, their first lines ahead of all: those tell which of them are scripts.
 print_sources() {
-  local -a side=(--untracked)
-  local no_ending=':(exclude,glob)**/*.*'
-  [[ -z "${NEW}" ]] || side=("${NEW}")
+  local ignored side no_ending=':(exclude,glob)**/*.*'
+  local -a with_ending sides=("${NEW:---untracked}")
+  IFS='|' read -r -a with_ending <<<"*.${ENDINGS//|/|*.}"
+  if [[ -z "${NEW}" ]]; then
+    # a search with --untracked passes over a tracked file that an ignore rule names
+    ignored="$(read_git ls-files --cached --ignored --exclude-standard)" || return
+    [[ -z "${ignored}" ]] || sides+=(--no-untracked)
+  fi
   printf '%s\n\n' "${CHANGED}"
   search '^#!' "${OLD}" -- "${no_ending}"
-  search '^#!' "${side[@]}" -- "${no_ending}"
-  search '' "${side[@]}" -- "${no_ending}"
-  search '' "${side[@]}" -- '*.sh' '*.bash' '*.bats' '*.py'
+  for side in "${sides[@]}"; do search '^#!' "${side}" -- "${no_ending}"; done
+  for side in "${sides[@]}"; do
+    search '' "${side}" -- "${no_ending}"
+    search '' "${side}" -- "${with_ending[@]}"
+  done
 }
 
-# Prints the lines that match $1; what git reports about a file it cannot read goes the same way, where relate stops.
+# Prints the lines that match $1, of a file that git takes for binary too; what git reports about a file it cannot read
+# goes the same way, where relate stops.
 search() {
-  read_git grep -I -n --heading --break --full-name --no-color --no-column --no-recurse-submodules -e "$@" 2>&1 \
+  read_git grep -a -n --heading --break --full-name --no-color --no-column --no-recurse-submodules -e "$@" 2>&1 \
     || (($? == 1)) || return
   echo
 }
@@ -117,10 +129,10 @@ search() {
 # Turns the sources into the facts of the answer, a line each: test, distance and path · uncovered or unjudged, 0, path.
 relate() {
   # shellcheck disable=SC2016  # the program's own fields
-  awk -v old="${OLD}" -v new="${NEW}" '
+  awk -v old="${OLD}" -v new="${NEW}" -v endings="${ENDINGS}" '
     function get_name(path) { sub(/.*\//, "", path); return path }
     function get_folder(path) { return substr(path, 1, length(path) - length(get_name(path))) }
-    function has_ending(path) { return path ~ /\.(sh|bash|bats|py)"?$/ }
+    function has_ending(path) { return path ~ ending }
     function is_code(path) { return has_ending(path) || path in script }
     function is_test(path) { return path ~ /\.bats"?$/ || path ~ /(^"?|\/)test_[^\/]*\.py"?$/ || path ~ /_test\.py"?$/ }
 
@@ -132,6 +144,16 @@ relate() {
       sub(/^(test)?_+/, "", path)
       sub(/_test$/, "", path)
       return path
+    }
+
+    # a line is "<added> <removed> <path>", " delete mode <mode> <path>" or, of a file git does not track, "? <path>"
+    # git alone says what is gone: a file without a line to read can also be an empty one or a link
+    function read_change(line) {
+      if (line ~ /^ /) { if (sub(/^ delete mode [0-7]+ /, "", line)) gone[line]; return }
+      if (sub(/^\? /, "", line)) delete gone[line]
+      sub(/^[^\t]*\t[^\t]*\t/, "", line)
+      if (!(line in changed)) changes[++change_count] = line
+      changed[line]
     }
 
     function start_file(heading) {
@@ -308,9 +330,9 @@ relate() {
       exit 1
     }
 
-    BEGIN { is_change = 1 }
+    BEGIN { is_change = 1; ending = "\\.(" endings ")\"?$" }
     /^$/ { if (title != "") stop(""); is_change = 0; is_heading = 1; next }
-    is_change { if (!($0 in changed)) { changed[$0]; changes[++change_count] = $0 } next }
+    is_change { read_change($0); next }
     is_heading { is_heading = 0; title = $0; start_file(title); next }
     !/^[0-9]+:/ { stop($0) }
     { title = "" }
@@ -322,9 +344,8 @@ relate() {
     END {
       if (is_unread) exit 1
       if (title != "") stop("")
-      # a file that is gone is still what a reference or a test of its name means
-      for (i = 1; i <= change_count; i++)
-        if (is_code(changes[i]) && !(changes[i] in known)) { gone[changes[i]]; add_file(changes[i]) }
+      # a changed file without a line, a gone one too, is still what a reference or a test of its name means
+      for (i = 1; i <= change_count; i++) if (is_code(changes[i]) && !(changes[i] in known)) add_file(changes[i])
       for (i = 1; i <= kept_count; i++) join_token(ways[i], reader[i], tokens[i])
       for (i = 1; i <= file_count; i++) {
         if (!is_test(files[i]) || files[i] in gone) continue
@@ -359,10 +380,12 @@ print_answer() {
     ((${#PICKED[@]} > 1)) || title="Run this test file:"
     print_list "${title}" "${PICKED[@]}"
     print_calls "${PICKED[@]}"
-  elif ((${#UNJUDGED[@]} == 0)); then
-    printf '%s\n\n' "No test belongs to this change. Run none, and name the changed files in your result."
+  elif ((${#UNCOVERED[@]} > 0)); then
+    printf '%s %s\n\n' "No test found by name or by reference. Look for one yourself; if there is none, say so in one" \
+      "\`concerns\` item."
   fi
-  print_list "Left out, over the limit of ${LIMIT} files:" ${OMITTED[@]+"${OMITTED[@]}"}
+  title="Left out, over the limit of ${LIMIT} files; do not run them, name them in one \`concerns\` item, unless the change"
+  print_list "${title} is to a safety control:" ${OMITTED[@]+"${OMITTED[@]}"}
   print_list "Changed, and no test covers it:" ${UNCOVERED[@]+"${UNCOVERED[@]}"}
   print_list "Changed, and not judged, because only shell and Python files are read here; look for their tests yourself:" \
     ${UNJUDGED[@]+"${UNJUDGED[@]}"}

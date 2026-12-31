@@ -43,11 +43,11 @@ run_tests() {
   }
 }
 
-# run_refused TEXT ARGUMENT... — asks for the tests; fails unless the only answer is an error that holds the text.
+# run_refused STATUS TEXT ARGUMENT... — asks for the tests; fails unless the only answer is an error that holds the text.
 run_refused() {
-  run_tests 69 "${@:2}" || return 1
-  [[ -z "${output}" && "${stderr}" == *"$1"* ]] || {
-    printf 'wanted "%s":\n%s\n%s\n' "$1" "${output}" "${stderr}"
+  run_tests "$1" "${@:3}" || return 1
+  [[ -z "${output}" && "${stderr}" == *"$2"* ]] || {
+    printf 'wanted "%s":\n%s\n%s\n' "$2" "${output}" "${stderr}"
     return 1
   }
 }
@@ -74,9 +74,14 @@ has_lines() {
   put pkg/__init__.py ''
   put pkg/core.py 'x = 1'
   put pkg/mid.py 'from .core import (\n    x,\n)'
+  put pkg/base.py 'x = 1'
+  put pkg/sub/test_up.py 'from ..base import x'
   put lib/inline_mod.py 'x = 1'
+  put lib/plug.py 'x = 1'
+  put test/test_plugged.py 'import_module("lib.plug")'
   put test/tool.bats '@test "a" { true; }'
   put test/names.bats 'run bash "${ROOT}/tool.sh"'
+  put test/speaks.bats 'run bats test/names.bats'
   put test/deploy-run.bats 'run "${ROOT}/bin/deploy"'
   put test/chain.bats 'run bash steps/three.sh'
   put test/inline.bats "python3 -c 'import sys;import inline_mod'"
@@ -92,14 +97,17 @@ has_lines() {
   save
   local row name file wanted
   local -a rows=(
-    'same name, then named|tool.sh|test/tool.bats test/names.bats'
+    'same name, then named, not what names that test|tool.sh|test/tool.bats test/names.bats'
     'through the script that loads it|lib/paths.sh|test/deploy-run.bats'
     'a namesake that nothing loads|other/paths.sh|'
     'two scripts in between|steps/one.sh|'
     'a script without an ending|bin/deploy|test/deploy-run.bats'
     'imported directly, then through a module|pkg/core.py|test/test_near.py test/test_far.py'
+    'imported from the package above|pkg/base.py|pkg/sub/test_up.py'
+    'the package of an imported module|pkg/__init__.py|pkg/sub/test_up.py test/test_far.py test/test_near.py'
     'imported behind -c|lib/inline_mod.py|test/inline.bats'
-    'a changed test|test/names.bats|test/names.bats'
+    'imported by a call|lib/plug.py|test/test_plugged.py'
+    'a changed test, then what names it|test/names.bats|test/names.bats test/speaks.bats'
     'a changed helper|test/helper.bash|test/loads.bats'
     'the setup of a folder|place/setup_suite.bash|place/a.bats'
     'the setup of the folders below|place/conftest.py|place/deep/test_b.py'
@@ -116,23 +124,70 @@ has_lines() {
   done
 }
 
-@test "a deleted and a renamed file bring the tests of the old name" {
+# put_odd_tests — commits files that belong to tool.sh and that git takes for binary, by a rule or a zero byte, or that an
+# ignore rule names.
+put_odd_tests() {
+  put .gitattributes 'marked.bats binary'
+  put tool.sh 'echo'
+  put bin/odd '#!/bin/sh\n. tool.sh\n\0'
+  put test/through.bats 'run bin/odd'
+  put test/hidden.bats 'run bash tool.sh'
+  put test/marked.bats 'run bash tool.sh'
+  put test/zero.bats 'run bash \0tool.sh'
+  save
+  put .gitignore 'bin\nhidden.bats'
+  save
+}
+
+@test "a file that git takes for binary or ignores is read like any other" {
+  local -a wanted=(test/hidden.bats test/marked.bats test/zero.bats test/through.bats)
+  put_odd_tests
+  put tool.sh 'echo changed'
+  run_tests 0
+  has_lines 'Run these 4 test files:' "${wanted[@]}"
+  save
+  run_tests 0 HEAD~1 HEAD
+  has_lines 'Run these 4 test files:' "${wanted[@]}"
+}
+
+@test "a changed test stays in the answer, whether or not it has lines to read" {
+  local name
+  local -a wanted=(test/emptied.bats test/hidden.bats test/link.bats test/marked.bats test/zero.bats)
+  put_odd_tests
+  put test/emptied.bats 'true'
+  ln -s ../README.md "${REPO}/test/link.bats"
+  save
+  for name in hidden marked zero; do printf '# more\n' >>"${REPO}/test/${name}.bats"; done
+  : >"${REPO}/test/emptied.bats"
+  ln -sf ../tool.sh "${REPO}/test/link.bats"
+  run_tests 0
+  has_lines 'Run these 5 test files:' "${wanted[@]}"
+  save
+  run_tests 0 HEAD~1 HEAD
+  has_lines 'Run these 5 test files:' "${wanted[@]}"
+}
+
+@test "a deleted and a renamed file bring the tests of the old name, and only a test still there is named" {
   put gone.sh 'echo'
   put old.sh 'echo'
   put bin/old '#!/bin/sh'
+  put test/dropped.bats 'true'
   put test/gone.bats 'true'
+  put test/kept.bats 'true'
   put test/plain.bats 'run "${ROOT}/bin/old"'
   put test/user.bats 'run bash old.sh'
   save
-  git -C "${REPO}" rm -q gone.sh bin/old
+  git -C "${REPO}" rm -q gone.sh bin/old test/dropped.bats
+  git -C "${REPO}" rm -q --cached test/kept.bats
   git -C "${REPO}" mv old.sh new.sh
   run_tests 0
-  has_lines 'Run these 3 test files:' test/gone.bats test/plain.bats test/user.bats
-  has_lines 'Changed, and no test covers it:' new.sh
+  has_lines 'Run these 4 test files:' test/gone.bats test/kept.bats test/plain.bats test/user.bats
+  has_lines 'Changed, and no test covers it:' new.sh test/dropped.bats
 }
 
 @test "over the limit the tests of the same name stay and the farthest are left out by name" {
-  local n
+  local n left='Left out, over the limit of 20 files; do not run them, name them in one `concerns` item, unless the change'
+  left+=' is to a safety control:'
   put lib.sh 'echo'
   put test/z/lib.bats 'true'
   for n in {10..32}; do put "test/t${n}.bats" 'run bash lib.sh'; done
@@ -140,7 +195,7 @@ has_lines() {
   put lib.sh 'echo changed'
   run_tests 0
   has_lines 'Run these 20 test files:' test/z/lib.bats test/t{10..28}.bats
-  has_lines 'Left out, over the limit of 20 files:' test/t{29..32}.bats
+  has_lines "${left}" test/t{29..32}.bats
   for n in {10..32}; do put "test/t${n}.bats" 'run bash lib.sh changed'; done
   run_tests 0
   has_lines 'Run these 24 test files:' test/t{10..32}.bats test/z/lib.bats
@@ -148,14 +203,15 @@ has_lines() {
 }
 
 @test "a change without a test ends as an answer, and a kind of file that is not read is never called uncovered" {
-  local none='No test belongs to this change. Run none, and name the changed files in your result.'
-  put lonely.sh 'echo'
-  run_tests 0
-  grep -qxF -- "${none}" <<<"${output}"
-  has_lines 'Changed, and no test covers it:' lonely.sh
+  local none='No test found by name or by reference. Look for one yourself; if there is none, say so in one `concerns` item.'
   put app.ts 'x'
   run_tests 0
   ! grep -qxF -- "${none}" <<<"${output}" || return 1
+  has_lines 'Changed, and no test covers it:'
+  has_lines 'Changed, and not judged' app.ts
+  put lonely.sh 'echo'
+  run_tests 0
+  grep -qxF -- "${none}" <<<"${output}"
   has_lines 'Changed, and no test covers it:' lonely.sh
   has_lines 'Changed, and not judged' app.ts
 }
@@ -181,11 +237,17 @@ has_lines() {
 @test "a change that cannot be read ends with an error that says so" {
   # a new time stamp alone is no change
   touch -t 202001010000 "${REPO}/README.md"
-  run_refused 'there is no change to read'
-  run_refused "cannot read the commit 'nowhere'" nowhere
-  run_refused "cannot read the commit ''" ''
+  run_refused 69 'there is no change to read'
+  run_refused 69 "cannot read the commit 'nowhere'" nowhere
+  run_refused 69 "cannot read the commit ''" ''
   mkdir -p "${BATS_TEST_TMPDIR}/bare"
-  FROM="${BATS_TEST_TMPDIR}/bare" run_refused 'no repository here'
+  FROM="${BATS_TEST_TMPDIR}/bare" run_refused 69 'no repository here'
+}
+
+@test "a call with an unknown option or a third commit is refused" {
+  put lonely.sh 'echo'
+  run_refused 64 'unknown option' --all
+  run_refused 64 'a base and a head at most' main main main
 }
 
 # put_git FIRST LAST — git on the path from here on: a search runs FIRST, then the real git, then LAST.
@@ -200,18 +262,19 @@ put_git() {
   REAL_GIT="$(command -v git)"
   put app.ts 'x'
   put_git "${report}" :
-  run_refused 'x.sh: Permission denied'
+  run_refused 69 'x.sh: Permission denied'
   # every search finds a file: the report stands behind its lines
   put start '#!/bin/sh'
   save
   put lonely.sh 'echo'
   put_git : "${report}"
-  run_refused 'x.sh: Permission denied'
+  run_refused 69 'x.sh: Permission denied'
 }
 
 @test "the printed call holds each path as one word of the shell" {
   local name
-  local -a names=('-dash.bats' "it's \$(here).bats" $'line\nbreak.bats' $'it\'s\ttabbed.bats')
+  # the last one reads like git's own line for a deleted file
+  local -a names=('-dash.bats' "it's \$(here).bats" $'line\nbreak.bats' $'it\'s\ttabbed.bats' ' delete mode 100644 a.bats')
   for name in "${names[@]}"; do put "${name}" 'true'; done
   run_tests 0
   # the stand-in's place: a function that prints the words the shell hands to it
