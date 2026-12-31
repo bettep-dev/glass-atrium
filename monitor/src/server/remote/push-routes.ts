@@ -122,7 +122,7 @@ async function subscribe({ sender, key, getRemoteState, store }: RemotePushDeps,
   const stored = await store.put(deviceId, input);
   if (stored.outcome !== "stored") return { refusal: stored.outcome };
   const subscriptionId = Number(stored.id);
-  // off since the first look → the sender deletes this row with its next pass
+  // no longer on since the first look → off: the sender deletes this row · not known: it stays, is sent nothing and is served once access is on again
   if (getRemoteState() !== "on") return { refusal: "access_not_on", subscriptionId };
   sender.requestTest(stored.id);
   return { subscriptionId };

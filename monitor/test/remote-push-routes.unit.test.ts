@@ -407,7 +407,7 @@ describe("turning on", () => {
 
   for (const [name, body] of Object.entries(TURNING_ON)) {
     for (const state of ["off", "unknown"] as const) {
-      test(`refuses ${name} while remote access is ${state}: a stored row would be deleted again`, async (t) => {
+      test(`refuses ${name} while remote access is ${state}; nothing is stored and no key is made`, async (t) => {
         const harness = await buildHarness(t, { state });
         const response = await press(harness, SUBSCRIBE, body);
         assert.deepEqual([response.statusCode, response.json(), harness.calls], [409, { error: "access_not_on" }, []]);
@@ -422,17 +422,19 @@ describe("turning on", () => {
     });
   }
 
-  test("never says stored when remote access went off meanwhile; the audit row still names the number", async (t) => {
-    const harness: Harness = await buildHarness(t, {
-      put: async () => {
-        harness.setState("off");
-        return { outcome: "stored", id: 41_003n };
-      },
+  for (const state of ["off", "unknown"] as const) {
+    test(`never says stored when remote access turned ${state} meanwhile; the row is left to the sender and the audit row names its number`, async (t) => {
+      const harness: Harness = await buildHarness(t, {
+        put: async () => {
+          harness.setState(state);
+          return { outcome: "stored", id: 41_003n };
+        },
+      });
+      const response = await press(harness, SUBSCRIBE, input);
+      assert.deepEqual([response.statusCode, response.json(), harness.calls], [409, { error: "access_not_on" }, ["store for 3"]]);
+      assert.deepEqual(harness.audits.map(({ target }) => target), [{ refusal: "access_not_on", subscriptionId: 41_003 }]);
     });
-    const response = await press(harness, SUBSCRIBE, input);
-    assert.deepEqual([response.statusCode, response.json(), harness.calls], [409, { error: "access_not_on" }, ["store for 3"]]);
-    assert.deepEqual(harness.audits.map(({ target }) => target), [{ refusal: "access_not_on", subscriptionId: 41_003 }]);
-  });
+  }
 
   test("a press makes the key under the device's own name and answers the public one; the page then subscribes with it", async (t) => {
     const harness = await buildHarness(t);

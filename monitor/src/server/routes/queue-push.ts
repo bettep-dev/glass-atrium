@@ -55,7 +55,7 @@ const REFUSAL_STATUS: Record<PushRefusal, number> = {
   list_full: 409,
   key_absent: 409,
   key_refused: 409,
-  // a device's row stored now would go with the sender's next pass
+  // off, or not known → a device's row would be sent nothing now
   access_not_on: 409,
 };
 
