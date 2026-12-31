@@ -198,6 +198,11 @@ signs = "pressure,swap,heat"
 # or 0: none.
 # extra_heavy_slots = <number or "room">
 #
+# What happens to a test command that runs everything. "refuse": it is not started in a project with a .ga-tests file,
+# and gets advice in any other. "advise": advice everywhere. "off": neither. Missing: refuse. A run of JavaScript or
+# TypeScript tests gets advice at most.
+# wide_tests = "<refuse, advise or off>"
+#
 # Which commands count as heavy: a list separated by commas, each entry a program with the words it is called with.
 # Options may stand between those words: "npm run build" counts for `npm --prefix web run build` too. When an agent
 # starts one directly, hooks/enforce-heavy-command.sh names the `ga-wait.sh run heavy` call to use, or refuses the

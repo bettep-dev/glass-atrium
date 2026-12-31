@@ -43,7 +43,7 @@ def is_command_heavy(words, bodies, entries, depth):
         return False
     program, operands = get_program(words[0]), words[1:]
     texts = [program, *(word.text for word in operands)]
-    if any(is_call_of(entry, texts) for entry in entries):
+    if any(get_call_length(entry, texts) for entry in entries):
         return True
     child = get_child(program, operands, bodies)
     # the heavy lock alone waits for room
@@ -54,24 +54,25 @@ def is_command_heavy(words, bodies, entries, depth):
     )
 
 
-def is_call_of(entry, texts):
-    """Whether a call begins with the words of an entry; options, each with one value at most, may stand between them."""
+def get_call_length(entry, texts):
+    """How many words of a call it takes to hold those of an entry, 0 where it does not begin with them; options, each with
+    one value at most, may stand between them."""
     if texts[-1] in ABOUT and "--" not in texts:
-        return False
+        return 0
     left, is_value = list(entry), False
-    for text in texts:
+    for length, text in enumerate(texts, 1):
         if text == left[0]:
             left.pop(0)
             if not left:
-                return True
+                return length
             is_value = False
         elif text.startswith("-"):
             is_value = True
         elif is_value:
             is_value = False
         else:
-            return False
-    return False
+            return 0
+    return 0
 
 
 def main():

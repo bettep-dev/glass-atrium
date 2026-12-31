@@ -292,3 +292,220 @@ assert_judged() {
   FORCED_CHILD_SECS=4 run_forced_hook "${GUARD}" "${BATS_TEST_TMPDIR}/call.json"
   assert_forced_block "The command was not started."
 }
+
+# Sets SHOP, a repository with the setting file, and BLOG, one without it. No command of theirs counts as heavy, so an
+# answer speaks of the width alone.
+set_projects() {
+  local folder
+  SHOP="${BATS_TEST_TMPDIR}/shop" BLOG="${BATS_TEST_TMPDIR}/blog" WIDTH_LOG="${GA_DATA_ROOT}/logs/test-width.log"
+  for folder in "${SHOP}" "${BLOG}"; do mkdir -p "${folder}/.git" "${folder}/test" "${folder}/tests"; done
+  : >"${SHOP}/.ga-tests"
+  printf '[load_limit]\nheavy_commands = "none"\n' >"${ATRIUM_CONFIG_TOML}"
+}
+
+# <folder> <command> → the call that runs it there
+call_in() {
+  bash_call "$2" | jq -c --arg cwd "$1" '. + {cwd: $cwd}'
+}
+
+# <count> → that many test files, by name
+suites() {
+  local number names=""
+  for ((number = 1; number <= $1; number++)); do names+=" test/s${number}.bats"; done
+  printf '%s\n' "${names# }"
+}
+
+# <name> <folder> <command> <passed, advised, refused, or unexplained: refused for a word without a reason>
+answers_width() {
+  local code=0 out="" err=""
+  local wide="This command runs a whole test suite, a folder or a pattern of tests, or more than 20 test files"
+  local lists="${WAIT_CALL%/ga-wait.sh*}/ga-tests.sh lists the shell and Python ones it finds by name and by reference, which may not be all."
+  case "$4" in
+    passed) ;;
+    advised)
+      out="$(jq -nc --arg text "${wide}. After a change its own tests are enough: ${lists} The whole suite runs once, right before a merge into main." \
+        '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}')"
+      ;;
+    refused) code=2 err="${wide}, so it was not started. Name the test files of your change: ${lists} A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests names: there put GA_WIDE_TESTS='<reason>' in front of the test command." ;;
+    unexplained) code=2 err="GA_WIDE_TESTS needs a reason, so the command was not started." ;;
+    *) return 1 ;;
+  esac
+  run --separate-stderr "${GUARD}" <<<"$(call_in "$2" "$3")"
+  [[ "${status}" -eq "${code}" && "${output}" == "${out}" && "${stderr}" == "${err}" ]] || {
+    printf '%s, in %s: wanted %s, got %s [%s] [%s]\n' "$1" "${2##*/}" "$4" "${status}" "${output}" "${stderr}"
+    return 1
+  }
+}
+
+@test "a wide test run is refused in a project with the setting file and only advised against in any other" {
+  local row
+  set_projects
+  for row in 'no file@@bats' 'a folder@@bats test' 'the folder it stands in@@bats -r .' 'a pattern@@bats test/s*.bats' \
+    'a list in braces@@bats test/{a,b}.bats' 'a folder beside a file@@bats test/a.bats test' \
+    "more files than the cap@@bats $(suites 21)" \
+    "more files than the cap, over two calls@@bats $(suites 20); python3 -m pytest tests/test_a.py" \
+    'a filter alone@@pytest -k price' 'a folder behind options@@python3 -m pytest -q -n 4 tests/' \
+    'modules it looks for itself@@python3 -m unittest discover -s tests' 'no module@@python -m unittest' \
+    'an interpreter with its version@@.venv/bin/python3.12 -m pytest' \
+    'inside a heavy slot@@scripts/ga-wait.sh run heavy -- bats test' 'behind a change of folder@@cd test && bats .' \
+    'in the text of a shell@@bash -c "cd tests && pytest"' 'behind a narrow one@@bats test/a.bats && bats test' \
+    'ahead of a line that cannot be read@@bats test'$'\n''echo "open'; do
+    answers_width "${row%%@@*}" "${SHOP}" "${row#*@@}" refused || return 1
+    answers_width "${row%%@@*}" "${BLOG}" "${row#*@@}" advised || return 1
+  done
+}
+
+@test "a test run that names its files passes in silence, and so does one whose width the text does not tell" {
+  local row
+  set_projects
+  for row in 'a file@@bats test/a.bats' 'a file and a filter@@bats -f "adds a price" -j 4 test/a.bats' \
+    'letters in one word, the last with a value@@bats -rf price test/a.bats' "as many files as the cap@@bats $(suites 20)" \
+    'the same files twice@@bats '"$(suites 20)"' || bats '"$(suites 20)" \
+    'one case of a file@@pytest -x "tests/test_a.py::test_price[a-*]"' \
+    'an option whose value is a folder@@pytest --rootdir tests tests/test_a.py' \
+    'a module by name@@python3 -m unittest tests.test_a' 'a file below a variable@@bats "${ROOT}/test/a.bats"' \
+    'a file from a variable@@for f in test/*.bats; do bats "$f"; done' 'files from the input@@git diff --name-only | xargs bats' \
+    'a file from the input, at its place@@ls test | xargs -I{} bats {}' 'only a count@@bats --count test' \
+    'only a list@@pytest --collect-only' 'a script of the project@@bash scripts/run-bats-parallel.sh' \
+    'no test@@npm run build' 'a test only named@@git commit -m "bats test"'; do
+    answers_width "${row%%@@*}" "${SHOP}" "${row#*@@}" passed || return 1
+    answers_width "${row%%@@*}" "${BLOG}" "${row#*@@}" passed || return 1
+  done
+}
+
+@test "the project of a test run is the repository its tests stand in" {
+  local linked="${BATS_TEST_TMPDIR}/shop-linked"
+  set_projects
+  mkdir -p "${linked}/test" "${BATS_TEST_TMPDIR}/loose/test"
+  printf 'gitdir: %s/.git/worktrees/shop-linked\n' "${SHOP}" >"${linked}/.git"
+  : >"${linked}/.ga-tests"
+  : >"${BATS_TEST_TMPDIR}/loose/.ga-tests"
+  answers_width "behind a change of folder" "${BLOG}" "cd ../shop && bats test" refused || return 1
+  answers_width "by its whole path" "${BLOG}" "bats ${SHOP}/test" refused || return 1
+  answers_width "a folder below it" "${SHOP}/test" "bats" refused || return 1
+  answers_width "a linked worktree" "${linked}" "bats test" refused || return 1
+  answers_width "one of two" "${BLOG}" "bats test ${SHOP}/test" refused || return 1
+  answers_width "out of it" "${SHOP}" "cd ${BLOG} && bats test" advised || return 1
+  answers_width "out of it, by its whole path" "${SHOP}" "bats ${BLOG}/test" advised || return 1
+  answers_width "behind another shell's change of folder" "${BLOG}" "(cd ../shop && ls); bats test" advised || return 1
+  answers_width "a folder from a variable" "${SHOP}" 'cd "${ELSEWHERE}" && bats test' advised || return 1
+  answers_width "a folder from a command" "${SHOP}" 'bats "$(pwd)/"' advised || return 1
+  answers_width "no repository" "${BATS_TEST_TMPDIR}/loose" "bats test" advised || return 1
+  answers "a call that names no folder" "$(bash_call "bats ${SHOP}/test")" silent
+}
+
+@test "a wide test run starts with the word and its reason in front of it, and with neither alone" {
+  local row
+  set_projects
+  export GA_WIDE_TESTS="from the environment"
+  for row in "passed@@in front@@GA_WIDE_TESTS='before main' bats test" \
+    "passed@@ahead of the helper@@GA_WIDE_TESTS='before main' scripts/ga-wait.sh run heavy -- bats test" \
+    'passed@@behind a change of folder@@cd test && GA_WIDE_TESTS="before main" bats .' \
+    'passed@@behind env@@env GA_WIDE_TESTS=main pytest' \
+    'passed@@ahead of a shell@@GA_WIDE_TESTS="before main" bash -c "bats test; pytest"' \
+    'refused@@only in the environment@@bats test' \
+    'refused@@in front of another command@@GA_WIDE_TESTS="before main" true; bats test' \
+    'refused@@exported@@export GA_WIDE_TESTS="before main"; bats test' \
+    'refused@@in front of one of two@@GA_WIDE_TESTS="before main" bats test; pytest' \
+    'refused@@as an operand@@bats test GA_WIDE_TESTS=main' \
+    'unexplained@@empty@@GA_WIDE_TESTS= bats test' 'unexplained@@a blank@@GA_WIDE_TESTS=" " bats test' \
+    'unexplained@@a number@@GA_WIDE_TESTS=1 bats test' \
+    'unexplained@@a reason from the environment@@GA_WIDE_TESTS="${GA_WIDE_TESTS}" bats test'; do
+    answers_width "$(cut -d@ -f3 <<<"${row}")" "${SHOP}" "${row##*@@}" "${row%%@@*}" || return 1
+  done
+  answers_width "without a reason, where nothing is refused" "${BLOG}" "GA_WIDE_TESTS= bats test" advised || return 1
+  answers_width "without a reason, in front of a narrow run" "${SHOP}" "GA_WIDE_TESTS= bats test/a.bats" passed
+}
+
+@test "a wide run of tests that ga-tests.sh cannot list gets advice in every project" {
+  local row
+  set_projects
+  for row in 'npm test' 'npm --prefix web run test' 'npx vitest run' 'node --test "src/**/*.test.ts"' 'npx playwright test'; do
+    answers_width "wide" "${SHOP}" "${row}" advised || return 1
+  done
+  for row in 'npm test -- src/a.test.ts' 'npx playwright test --project web e2e/a.spec.ts:12' 'node --import tsx --test src/a.test.ts'; do
+    answers_width "a named file" "${SHOP}" "${row}" passed || return 1
+  done
+  answers_width "beside a run that is refused" "${SHOP}" "npm test && bats test" refused
+}
+
+@test "the setting wide_tests decides what a wide test run gets" {
+  local row
+  set_projects
+  for row in '"refuse"|refused' '"advise"|advised' "'advise'|advised" '"off"|passed' '"sometimes"|refused' '""|refused'; do
+    printf '[load_limit]\nheavy_commands = "none"\nwide_tests = %s\n' "${row%|*}" >"${ATRIUM_CONFIG_TOML}"
+    answers_width "${row%|*}" "${SHOP}" "bats test" "${row#*|}" || return 1
+  done
+}
+
+@test "each judged test run leaves one line, without its command" {
+  local row wanted=""
+  set_projects
+  mkdir -p "${BATS_TEST_TMPDIR}/linked"
+  printf 'gitdir: %s/.git/worktrees/linked\n' "${BLOG}" >"${BATS_TEST_TMPDIR}/linked/.git"
+  for row in "shop|bats test -f secret-price|verdict=refused kind=shell width=whole word=none project=shop" \
+    "blog|pytest -k secret-price|verdict=advised kind=python width=whole word=none project=blog" \
+    "linked|bats test/secret-price.bats|verdict=passed kind=shell width=1 word=none project=blog" \
+    "shop|bats $(suites 21)|verdict=refused kind=shell width=21 word=none project=shop" \
+    "shop|GA_WIDE_TESTS=secret-price bats test|verdict=passed kind=shell width=whole word=reason project=shop" \
+    "shop|GA_WIDE_TESTS= bats test|verdict=refused kind=shell width=whole word=empty project=shop" \
+    'shop|bats "$secret_price"|verdict=passed kind=shell width=unknown word=none project=shop' \
+    "shop|npm test|verdict=advised kind=node width=whole word=none project=shop" \
+    'shop|cd "$secret_price" && bats test|verdict=advised kind=shell width=whole word=none project=-'; do
+    run "${GUARD}" <<<"$(call_in "${BATS_TEST_TMPDIR}/${row%%|*}" "$(cut -d'|' -f2 <<<"${row}")")"
+    wanted+="${row##*|}"$'\n'
+  done
+  run "${GUARD}" <<<"$(call_in "${SHOP}" "git status")"
+  [[ "$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z //' "${WIDTH_LOG}")"$'\n' == "${wanted}" ]] || {
+    printf 'wanted:\n%sgot:\n' "${wanted}"
+    cat -- "${WIDTH_LOG}"
+    return 1
+  }
+}
+
+@test "on a machine that takes a heavy command the width comes behind the pointer, on a full one the machine comes first" {
+  local pointer="Heavy commands wait for a place: ${WAIT_CALL}."
+  set_projects
+  : >"${ATRIUM_CONFIG_TOML}"
+  set_machine strained
+  answers "a full machine" "$(call_in "${SHOP}" "bats test")" "moderate heat" || return 1
+  [[ ! -e "${WIDTH_LOG}" ]] || {
+    echo "a call that the machine refused left a line on its width"
+    return 1
+  }
+  answers_width "inside a heavy slot of a full machine" "${SHOP}" "scripts/ga-wait.sh run heavy -- bats test" refused || return 1
+  set_machine free
+  answers_width "refused for its width" "${SHOP}" "bats test" refused || return 1
+  answers "a named file" "$(call_in "${SHOP}" "bats test/a.bats")" pointed || return 1
+  run --separate-stderr "${GUARD}" <<<"$(call_in "${BLOG}" "bats test")"
+  [[ "${status}" -eq 0 ]] && jq -e --arg pointer "${pointer}" \
+    '.hookSpecificOutput.additionalContext | startswith($pointer + "\nThis command runs a whole test suite")' <<<"${output}" || {
+    echo "exit ${status}: ${output} ${stderr}"
+    return 1
+  }
+}
+
+@test "a fault of the width judge lets the test run through, and a record that cannot be written changes no answer" {
+  local text judge="${STAND_IN_TREE}/hooks/lib/wide_tests.py"
+  set_projects
+  answers_width "before" "${SHOP}" "bats test" refused || return 1
+  mv -- "${judge}" "${BATS_TEST_TMPDIR}/aside"
+  answers_width "the judge is missing" "${SHOP}" "bats test" passed || return 1
+  for text in 'def (' 'raise SystemExit(3)' 'print("verdict=unheard-of")'; do
+    printf '%s\n' "${text}" >"${judge}"
+    answers_width "a judge that reads ${text}" "${SHOP}" "bats test" passed || return 1
+  done
+  mv -f -- "${BATS_TEST_TMPDIR}/aside" "${judge}"
+  mv -- "${GA_DATA_ROOT}/logs" "${GA_DATA_ROOT}/logs-aside"
+  : >"${GA_DATA_ROOT}/logs"
+  answers_width "no place for the record" "${SHOP}" "bats test" refused || return 1
+  answers_width "no place for the record, a named file" "${SHOP}" "bats test/a.bats" passed
+}
+
+@test "an interrupted refusal of a wide test run still exits 2 with its text once on stderr" {
+  set_projects
+  call_in "${SHOP}" "bats test" >"${BATS_TEST_TMPDIR}/call.json"
+  # the record of the call stays out of the folder that has to stay empty
+  FORCED_CHILD_SECS=4 run_forced_hook "${GUARD}" "${BATS_TEST_TMPDIR}/call.json" "GA_DATA_ROOT=${GA_DATA_ROOT}"
+  assert_forced_block "so it was not started."
+}
