@@ -1,4 +1,4 @@
-// The addresses the monitor listens on: the two that every name below localhost leads to, and no other.
+// The addresses the monitor listens on: the two that every name below localhost leads to, and no other. And what its boot log advises when the browser cannot start.
 // Each case runs the real main.ts in a child process on a port the system handed out; test/lib/boot-stubs.ts stands in for the database, the browser and the remote listener.
 // Runner: npx tsx --test test/host-loopback-bind.runtime.test.ts
 
@@ -10,10 +10,13 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext, describe } from "node:test";
 import assert from "node:assert/strict";
 
+import { buildLaunchFailReason } from "../src/server/clauded-docs/browser-pool.js";
+
 const MAIN = fileURLToPath(new URL("../src/server/main.ts", import.meta.url));
 const STUBS = new URL("./lib/boot-stubs.ts", import.meta.url).href;
-// boot-stubs.ts → ABSENT_ADDRESS_ENV; not imported, because loading that module patches the process it runs in
+// boot-stubs.ts → the same two names; not imported, because loading that module patches the process it runs in
 const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
+const BROWSER_FAIL_REASON_ENV = "BOOT_STUB_BROWSER_FAIL_REASON";
 const V4 = "127.0.0.1";
 const V6 = "::1";
 const ERROR_LEVEL = 50;
@@ -24,6 +27,7 @@ interface LogLine {
   readonly msg?: string;
   readonly address?: string;
   readonly step?: string;
+  readonly reason?: string;
   readonly err?: { readonly code?: string };
 }
 
@@ -92,9 +96,13 @@ function startMonitor(t: TestContext, port: number, env: Record<string, string> 
   return { child, port, lines, exited };
 }
 
+function isBrowserReport(line: LogLine): boolean {
+  return line.msg?.startsWith("chromium launch probe ") ?? false;
+}
+
 /** Resolves once the boot is past every listener; a child that ends before that fails the case. */
 async function waitForBoot(monitor: Monitor): Promise<void> {
-  while (!monitor.lines.some((line) => line.msg === "chromium launch probe passed")) {
+  while (!monitor.lines.some(isBrowserReport)) {
     assert.equal(monitor.child.exitCode, null, "the monitor ended during its boot");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
@@ -186,6 +194,34 @@ describe("an address the monitor cannot hold", () => {
         );
       });
     }
+  }
+});
+
+describe("a browser that cannot start", () => {
+  const causes = [
+    {
+      name: "its sandbox stopped it",
+      error: new Error("Chromium sandboxing failed!"),
+      advice: 'this system does not allow the browser its sandbox, see "HTML export on Linux" in the Glass Atrium README',
+    },
+    {
+      name: "any other cause",
+      error: new Error("Executable doesn't exist"),
+      advice: "run `npx playwright install chromium` then restart the monitor",
+    },
+  ];
+  for (const { name, error, advice } of causes) {
+    test(`${name}: the boot log gives the advice that mends it`, CASE_TIMEOUT, async (t) => {
+      // the pool words the reason → a wording main.ts does not know fails here
+      const reason = buildLaunchFailReason(error);
+      const monitor = startMonitor(t, await getPort(t), { [BROWSER_FAIL_REASON_ENV]: reason });
+      await waitForBoot(monitor);
+      const report = monitor.lines.find(isBrowserReport);
+      assert.deepEqual(
+        { level: report?.level, reason: report?.reason, msg: report?.msg },
+        { level: ERROR_LEVEL, reason, msg: `chromium launch probe FAILED — html export is broken; ${advice}` },
+      );
+    });
   }
 });
 

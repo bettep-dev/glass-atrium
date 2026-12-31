@@ -6,6 +6,8 @@ import { Server } from "node:net";
 
 /** Names the address the child finds missing on its host. */
 const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
+/** Carries the reason of a browser start that failed; unset → the browser started. */
+const BROWSER_FAIL_REASON_ENV = "BOOT_STUB_BROWSER_FAIL_REASON";
 
 const DATABASE_IMPORT = /^\.{1,2}\/(?:.*\/)?db\.js$/;
 const MAIN = {
@@ -44,7 +46,10 @@ export const assertSessionTimezoneIsUtc = async (): Promise<void> => undefined;
 export const disconnectPrisma = async (): Promise<void> => undefined;
 // raw reads answer with no rows → the pre-warm goes on to its in-process requests, which start the app before it listens
 export const getPrisma = (): { $queryRaw: () => Promise<unknown[]> } => ({ $queryRaw: async () => [] });
-export const probeBrowserLaunch = async (): Promise<{ status: "ok" }> => ({ status: "ok" });
+export const probeBrowserLaunch = async (): Promise<{ status: "ok" | "failed"; reason?: string }> => {
+  const reason = process.env[BROWSER_FAIL_REASON_ENV];
+  return reason === undefined ? { status: "ok" } : { status: "failed", reason };
+};
 export const auditHtmlRootAtBoot = async (): Promise<void> => undefined;
 export const clearRefusedNames = async (): Promise<number> => 0;
 export const getSweepDeps = (): object => ({});

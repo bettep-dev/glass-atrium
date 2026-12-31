@@ -194,10 +194,11 @@ async function probeStartupBrowser(app: FastifyInstance): Promise<void> {
     app.log.info("chromium launch probe passed");
     return;
   }
-  app.log.error(
-    { reason: health.reason },
-    "chromium launch probe FAILED — html export is broken; run `npx playwright install chromium` then restart the monitor",
-  );
+  // the pool's reason for a start the sandbox stopped (browser-pool.ts → buildLaunchFailReason): a reinstall does not mend it
+  const advice = health.reason?.includes("sandbox")
+    ? 'this system does not allow the browser its sandbox, see "HTML export on Linux" in the Glass Atrium README'
+    : "run `npx playwright install chromium` then restart the monitor";
+  app.log.error({ reason: health.reason }, `chromium launch probe FAILED — html export is broken; ${advice}`);
 }
 
 /**
