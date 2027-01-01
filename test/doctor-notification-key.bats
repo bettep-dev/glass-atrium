@@ -16,6 +16,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd -P)"
 
 setup() {
   local source="${GA}/monitor/src/server/queue/push-key.ts"
+  load 'lib/bats-db-seal'
+  ga_bats_db_seal
   TMP="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)"
   KEY_FOLDER="$(sed -n 's/^  DIR: .*"\.\.", "\([a-z-]*\)", "\([a-z-]*\)"),$/\1\/\2/p' "${source}")"
   KEY_NAME="$(sed -n 's/^  FILE: "\([a-z.]*\)",$/\1/p' "${source}")"
@@ -99,7 +101,7 @@ change_text() {
 
 # [what tmutil answers; empty = no such tool] → the doctor's lines, then the number of files it found refused
 run_report() {
-  run env HOME="${TMP}/home" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
+  run env HOME="${TMP}/home" GA_DATA_ROOT="${TMP}/data" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
     OTHERS_PATH="${OTHERS_PATH}" TMUTIL_ANSWER="${1-[Excluded]}" bash -c '
       set -Eeuo pipefail
       IFS=$'\''\n\t'\''
@@ -186,7 +188,7 @@ get_expected() {
 
 # <what tmutil answers> → the whole doctor on the install of make_key, which holds nothing else
 run_whole_doctor() {
-  run env HOME="${TMP}/home" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
+  run env HOME="${TMP}/home" GA_DATA_ROOT="${TMP}/data" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
     GA_MANIFEST="${ROOT}/manifest.json" ATRIUM_MONITOR_PORT="${GA_DOCTOR_DEAD_PORT}" GA_SKIP_DB_SETUP=1 EXCLUDED="$1" bash -c '
       set -Eeuo pipefail
       source "$1/lib/ga-core.sh"
