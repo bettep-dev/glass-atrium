@@ -716,6 +716,33 @@ dispatch_stubs_limit() {
   ((HOOK_DISPATCH_HOOK_TIMEOUT_S >= 300 && HOOK_DISPATCH_HOOK_TIMEOUT_S <= 590)) || return 1
 }
 
+@test "time limit: the watcher of a hook that is over at once is stopped at once, time after time" {
+  # The watcher and the stop of the library, under the traps of a call; the stop comes a little later each
+  # round. A stop that the watcher can put off waits for the whole read in about one round of a hundred on
+  # bash 3.2. The read is long, so a slow machine cannot look like such a wait.
+  run bash -c '
+    source "$1/lib/hook-dispatch.sh"
+    mkfifo "$2/timer"
+    trap : EXIT
+    trap "exit 143" TERM
+    for ((n = 0; n < 1000; n++)); do
+      began="${SECONDS}"
+      trap - EXIT
+      _hook_dispatch_watch 20 "$2" </dev/null >/dev/null 2>&1 9<>"$2/timer" &
+      HOOK_DISPATCH_WATCH="$!"
+      trap : EXIT
+      for ((k = 0; k < n % 300; k++)); do :; done
+      _hook_dispatch_unwatch
+      ((SECONDS - began < 15)) || { echo "round ${n} waited for the read"; exit 1; }
+    done
+    echo "${n} rounds"
+  ' _ "${HOOKS}" "${WORK}"
+  [[ "${status}" -eq 0 && "${output}" == "1000 rounds" ]] || {
+    echo "status ${status}: ${output}"
+    return 1
+  }
+}
+
 # ---------------------------------------------------------------- fail-closed gates
 
 # A gate on HOOK_FAIL_CLOSED_GATES gives its verdict by exit status: 0 lets the call through, 2
