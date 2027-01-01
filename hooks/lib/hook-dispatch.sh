@@ -506,15 +506,9 @@ hook_dispatch_main() {
   done
   limit="${GA_HOOK_DISPATCH_HOOK_TIMEOUT_S:-}"
   [[ "${limit}" =~ ^[1-9][0-9]*$ ]] || limit="${HOOK_DISPATCH_HOOK_TIMEOUT_S}"
-  # No EXIT trap while the watcher is forked: a subshell stopped before it has reset its traps runs the
-  # one it inherited, and a watcher stopped that early (every hook already done) would delete the work
-  # dir under the results still to be read. A stop of the dispatcher itself between these lines leaves
-  # the dir behind rather than a wrong result.
-  trap - EXIT
   # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
   _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 9<>"${work}/timer" &
   HOOK_DISPATCH_WATCH="$!"
-  trap '_hook_dispatch_cleanup' EXIT
   rcs=()
   for ((i = 0; i < n; i++)); do
     rc=0
@@ -630,10 +624,12 @@ _hook_dispatch_cat_stderr() {
 # the child pids in binding order. At the limit every child still running gets <work>/<i>.late and
 # SIGTERM, and SIGKILL two seconds later if it is still there. _hook_dispatch_unwatch ends it early.
 # The clock is `read -t` on fd 9, which the caller opens read-write on <work>/timer, a FIFO nobody
-# writes to. The watcher starts no process and sets no trap, so the SIGTERM that ends it early takes
-# effect at once, wherever it stands, and leaves nothing behind. A `sleep` child did not give that: a
-# stop that landed as the sleep was started ended the watcher and left the sleep running to its end,
-# holding whatever the dispatcher's caller had left open.
+# writes to, not a `sleep` child: a child would outlive a stop of the watcher and hold whatever the
+# dispatcher's caller had left open. With no child and nothing to clean up, the watcher can be ended by
+# SIGKILL wherever it stands. SIGTERM would not do, for two reasons. A subshell that it reaches before it
+# has reset its traps runs the EXIT trap it inherited, and the dispatcher's deletes the work dir under
+# the results still to be read. And on bash 3.2 the watcher inherits a handler for it along with that
+# trap, so one that lands just before the read blocks is acted on only when the read ends, at the limit.
 _hook_dispatch_watch() {
   local limit="$1" work="$2" pid i=0 late=""
   local IFS=$' \t\n' # the pid list below is split on spaces
@@ -655,12 +651,13 @@ _hook_dispatch_watch() {
   exit 0
 }
 
-# Ends the watcher. Safe to call twice and with none started.
+# Ends the watcher, by KILL for the reason given above it. Safe to call twice and with none started.
+# 2>/dev/null on the wait: the shell's own "Killed" line must not stand in a block reason.
 _hook_dispatch_unwatch() {
   local pid="${HOOK_DISPATCH_WATCH:-}"
   HOOK_DISPATCH_WATCH=""
   [[ -n "${pid}" ]] || return 0
-  kill -TERM "${pid}" 2>/dev/null || true
+  kill -KILL "${pid}" 2>/dev/null || true
   wait "${pid}" 2>/dev/null || true
   return 0
 }

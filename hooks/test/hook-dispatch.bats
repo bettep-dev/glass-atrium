@@ -432,35 +432,81 @@ EOF
   [[ "${stderr}" == *"a.sh"* ]] || return 1
 }
 
-@test "run: the watcher is started with no exit trap of the dispatcher's to run" {
-  # A subshell stopped before it has reset its traps runs the EXIT trap it inherited. The watcher is
-  # stopped as soon as every hook is done, so with a hook that ends at once it can be stopped that
-  # early; the dispatcher's own trap deletes the work dir, which would take the results with it.
-  # The stand-in watcher records the EXIT trap it was started with; the hook waits for that record, so
-  # the stand-in is never stopped before it has written it.
-  stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}.done" ]] && break; sleep 0.05; done; echo x'
+@test "run: a stop that comes as soon as the watcher is started leaves no temp dir behind" {
+  # The DEBUG trap stops the dispatcher at its first command after it has stored the watcher's number.
+  stub a.sh <<<'cat >/dev/null'
   bindings "PreToolUse|a.sh|"
   mkdir -p "${WORK}/tmp"
   printf '%s' "${BASH_PAYLOAD}" >"${WORK}/payload.json"
-  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" \
-    SEEN="${WORK}/seen" bash -c '
+  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" bash -c '
     source "$1/hook-utils.sh"; source "$1/lib/hook-dispatch.sh"
-    _hook_dispatch_watch() { trap -p EXIT >"${SEEN}"; : >"${SEEN}.done"; }
+    stop_once_watched() { [[ -z "${HOOK_DISPATCH_WATCH:-}" ]] || { trap - DEBUG; kill -TERM "$$"; }; }
+    set -o functrace
+    trap stop_once_watched DEBUG
     hook_dispatch_main PreToolUse "$2"
   ' _ "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
-  [[ "${status}" -eq 0 && "${output}" == "x" ]] || return 1
-  [[ -f "${WORK}/seen" && ! -s "${WORK}/seen" ]] || {
-    echo "watcher started with: $(cat "${WORK}/seen" 2>&1)"
+  [[ "${status}" -eq 143 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}, stderr: ${stderr}"
     return 1
   }
-  # the dispatcher's own trap is back in place afterwards
-  [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
+  [[ -z "$(ls -A "${WORK}/tmp")" ]] || {
+    echo "left behind: $(ls -A "${WORK}/tmp")"
+    return 1
+  }
+}
+
+@test "run: a watcher that does not act on TERM is ended at once, by the end of the hooks and by a stop of the dispatcher" {
+  # A TERM that reaches the watcher just before its read blocks can stay without effect until the read
+  # ends. The stand-in watcher never acts on TERM and records the end of its read: with that record
+  # there, the call has waited for it.
+  # A script file, as the host starts the dispatcher. stderr is compared whole: the shell's own line for a
+  # killed child would stand in a block reason.
+  cat >"${WORK}/dispatch.sh" <<'SCRIPT'
+set -o pipefail
+source "$1/hook-utils.sh"
+source "$1/lib/hook-dispatch.sh"
+_hook_dispatch_watch() {
+  trap "" TERM
+  sh -c 'printf "%s\n" "${PPID}"' >"${SEEN}"
+  read -r -t 6 -u 9 || true
+  : >"${SEEN}.read-over"
+}
+hook_dispatch_main PreToolUse "$2"
+SCRIPT
+  mkdir -p "${WORK}/tmp"
+  printf '%s' "${BASH_PAYLOAD}" >"${WORK}/payload.json"
+  bindings "PreToolUse|a.sh|"
+  local row name ending want_status want_stderr seen
+  # sleep 0.2: the stop comes once the dispatcher waits for the hook, not while it starts the watcher
+  for row in "the hook blocks the call|echo \"blocked by a\" >&2; exit 2|2|blocked by a" \
+    "the dispatcher is stopped|sleep 0.2; kill -TERM \"\${PPID}\"; exec sleep 60|143|"; do
+    IFS='|' read -r name ending want_status want_stderr <<<"${row}"
+    seen="${WORK}/seen.${want_status}"
+    stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -s "${SEEN}" ]] && break; sleep 0.05; done; '"${ending}"
+    run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" SEEN="${seen}" \
+      bash "${WORK}/dispatch.sh" "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
+    [[ "${status}" -eq "${want_status}" && -z "${output}" && "${stderr}" == "${want_stderr}" ]] || {
+      echo "${name}: status ${status}, output: ${output}, stderr: ${stderr}"
+      return 1
+    }
+    [[ -s "${seen}" && ! -e "${seen}.read-over" ]] || {
+      echo "${name}: the call waited for the watcher's read to end, or no watcher ran"
+      return 1
+    }
+    ! kill -0 "$(<"${seen}")" 2>/dev/null || {
+      echo "${name}: the watcher still runs"
+      return 1
+    }
+    [[ -z "$(ls -A "${WORK}/tmp")" ]] || {
+      echo "${name}: left behind: $(ls -A "${WORK}/tmp")"
+      return 1
+    }
+  done
 }
 
 @test "run: a lone failed hook whose result files are gone ends with the dispatcher's own message" {
-  # The work dir removed under the dispatcher, as the watcher's inherited trap once did. The hook's
-  # status could not be read back, and the dispatcher ended on `exit ""`: the shell's own error line
-  # and whatever status that shell gives a non-numeric argument.
+  # The hook removes the work dir under the dispatcher. An exit on a status read back from there would be
+  # `exit ""`: the shell's own error line and whatever status that shell gives a non-numeric argument.
   stub a.sh <<'STUB'
 cat >/dev/null
 source "${GA_PATH_GUARD}"
@@ -667,6 +713,30 @@ dispatch_stubs_limit() {
   ((HOOK_DISPATCH_HOOK_TIMEOUT_S >= 300 && HOOK_DISPATCH_HOOK_TIMEOUT_S <= 590)) || return 1
 }
 
+@test "time limit: the watcher of a hook that is over at once is stopped at once, time after time" {
+  # The library's watcher and stop, in a shell that has set an EXIT trap as the dispatcher has. The stop
+  # comes a little later each round; one that the watcher can put off waits for the whole read in about one
+  # round of a hundred on bash 3.2. The read is long, so a slow machine cannot look like such a wait.
+  run bash -c '
+    source "$1/lib/hook-dispatch.sh"
+    mkfifo "$2/timer"
+    trap : EXIT
+    for ((n = 0; n < 1000; n++)); do
+      began="${SECONDS}"
+      _hook_dispatch_watch 20 "$2" </dev/null >/dev/null 2>&1 9<>"$2/timer" &
+      HOOK_DISPATCH_WATCH="$!"
+      for ((k = 0; k < n % 300; k++)); do :; done
+      _hook_dispatch_unwatch
+      ((SECONDS - began < 15)) || { echo "round ${n} waited for the read"; exit 1; }
+    done
+    echo "${n} rounds"
+  ' _ "${HOOKS}" "${WORK}"
+  [[ "${status}" -eq 0 && "${output}" == "1000 rounds" ]] || {
+    echo "status ${status}: ${output}"
+    return 1
+  }
+}
+
 # ---------------------------------------------------------------- fail-closed gates
 
 # A gate on HOOK_FAIL_CLOSED_GATES gives its verdict by exit status: 0 lets the call through, 2
@@ -780,8 +850,8 @@ dispatch_stubs_limit() {
 # someone decides which it is.
 @test "fail-closed gate: every bound PreToolUse hook that can block is listed or named as fail-open" {
   source "${HOOKS}/lib/hook-dispatch.sh"
-  # fail-open on purpose: a stuck-loop brake, two gates on this machine's load, a lint, and a gate whose only exit 2
-  # is its --lint CLI
+  # fail-open on purpose: a stuck-loop brake, the gate that sends heavy commands to their slots, the one on this
+  # machine's load, a lint, and a gate whose only exit 2 is its --lint CLI
   local fail_open=" advisory-subagent-budget.sh enforce-heavy-command.sh enforce-machine-load.sh lint-workflow-template-literal.sh enforce-workflow-verify-stage.sh "
   local listed bound base bad=""
   listed="$(hook_dispatch_fail_closed_gates "${SOT}")"

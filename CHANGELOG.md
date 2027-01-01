@@ -84,19 +84,20 @@ history; `git log <previous-tag>..<tag>` has the full list.
   try again; an agent that only reads still starts, and a missing reading refuses
   nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
   turns this off.
-- An agent that starts a test suite or a build directly is told the
-  `scripts/ga-wait.sh run heavy` call to use, and refused on a machine that
-  refuses a new agent that builds; a command that runs through that call always
-  passes, and a missing reading refuses nothing. `heavy_commands` of
-  `[load_limit]` lists the commands that count, and `GA_MACHINE_GATE_OFF=1` turns
-  this off too.
-- A shell or Python test run of an agent that takes a whole suite, a folder or a
-  pattern of tests, or more than 20 test files, is not started in a repository
-  with a `.ga-tests` file where the command's text shows it; in any other
+- An agent that starts a test suite or a build directly is refused on any machine
+  and told the `scripts/ga-wait.sh run heavy` call to use instead, so that heavy
+  runs hold a slot and are counted; a command that runs through that call passes.
+  `heavy_commands` of `[load_limit]` lists the commands that count, and
+  `GA_MACHINE_GATE_OFF=1` turns this off too.
+- A shell or Python test run that an agent sends through
+  `scripts/ga-wait.sh run heavy` is still not started in a repository with a
+  `.ga-tests` file where the command's text shows that it takes a whole suite, a
+  folder or a pattern of tests, or more than 20 test files; in any other
   repository, and for JavaScript or TypeScript tests, the agent gets advice.
-  `GA_WIDE_TESTS='<reason>'` in front of the test command starts it all the same.
-  `wide_tests` of `[load_limit]` sets the refusal, the advice alone or neither, and
-  `logs/test-width.log` keeps one line per judged test run, without its command.
+  `GA_WIDE_TESTS='<reason>'` in front of the `scripts/ga-wait.sh` call starts it
+  all the same. `wide_tests` of `[load_limit]` sets the refusal, the advice alone
+  or neither, and `logs/test-width.log` keeps one line per judged test run,
+  without its command.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -232,6 +233,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- After an update that changes a rule file loaded at session start,
+  `glass-atrium update` ends by saying what a session that was running keeps:
+  the rule text it loaded, for itself and the subagents it starts, until it is
+  compacted or started anew.
 - Agents search a repository's tracked text with `git grep -n` and everything
   else with a form of `rg` that reads hidden folders, and a repeated `git grep`
   that only reads is not held by the no-progress brake.
@@ -536,6 +541,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   start that way, HTML documents do not download and the monitor's health answer
   names the cause; recent Ubuntu releases need one system setting first (README,
   "HTML export on Linux").
+- With hook dispatch on (`[hooks] dispatch = true`), a call ends as soon as its
+  hooks have ended: the timer that holds them to their time limit is stopped at
+  once, under the bash 3.2 of macOS too.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
@@ -1289,6 +1297,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   registry row names, with the guardrails of that scope. When the database driver
   is missing, a loop event that could not be written is named in the log and not
   counted as stored.
+- `logs/telemetry-activation.log` starts anew once it is past 1 MiB, and a cost
+  cache in `logs/cost-subagent-mtime` that has not changed for 30 days goes to
+  the Trash when a session starts.
 
 ### Fixed
 
@@ -1378,6 +1389,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The guards of an agent's shell calls (dangerous commands, commits, owner-only
+  actions, secrets) judge a command inside a quoted shell line, as in
+  `bash -c '<line>'`, as they judge a bare one, behind
+  `scripts/ga-wait.sh run` too. A failed reading of such lines is recorded in
+  `logs/shell-lines.log`, without the command.
 - `scripts/pii-scan.sh` prints only the path and line number of each hit in a
   file, credential or machine pattern, in the tracked tree as in a directory. It
   reads file names and lines as bytes, whatever the locale. It uses this machine's

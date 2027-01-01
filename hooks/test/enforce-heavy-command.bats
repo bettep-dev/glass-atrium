@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2016  # rows hold literal $ and quotes that the judge reads
 # enforce-heavy-command.bats — hooks/enforce-heavy-command.sh: which Bash calls count as a heavy command started outside
-# a heavy slot, on which machine such a call is refused and on which it is only pointed to scripts/ga-wait.sh, in which
-# words. The hook runs in a linked tree whose readings come from files (lib/machine-stand-in.bash), so no row measures
-# the machine it runs on, and no command of a table is run.
+# a heavy slot of scripts/ga-wait.sh and are refused, in which words, and which calls pass. The hook runs in a linked
+# tree whose readings come from files (lib/machine-stand-in.bash), so no row measures the machine it runs on, and no
+# command of a table is run.
 # Mid-body `[[ ]]` is inert on bash 3.2 and gates on bash 5 → every assertion carries its own `return 1`.
 
 bats_require_minimum_version 1.5.0
@@ -27,7 +27,7 @@ setup() {
   mkdir -p "${CLAUDE_CONFIG_DIR}"
   stand_in_tree
   GUARD="${STAND_IN_TREE}/hooks/enforce-heavy-command.sh"
-  WAIT_CALL="$(cd -P -- "${STAND_IN_CHECKOUT}" && pwd)/scripts/ga-wait.sh run heavy -- <command>"
+  WAIT_TOOL="$(cd -P -- "${STAND_IN_CHECKOUT}" && pwd)/scripts/ga-wait.sh"
 }
 
 # <command> → the call that runs it
@@ -35,20 +35,24 @@ bash_call() {
   jq -nc --arg command "$1" '{hook_event_name: "PreToolUse", tool_name: "Bash", session_id: "S1", tool_input: {command: $command}}'
 }
 
-# <name> <call> <silent, pointed, or the reason of a refusal> — the answer of the hook, word for word
+# <name> <call> <silent or refused> — the answer of the hook to a heavy command, word for word
 answers() {
-  local code=0 out="" err=""
+  local code=0 err=""
   case "$3" in
     silent) ;;
-    pointed)
-      out="$(jq -nc --arg text "Heavy commands wait for a place: ${WAIT_CALL}." \
-        '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}')"
+    refused)
+      code=2 err="Heavy commands run in a slot of this machine, so this one was not started."
+      err+=" Use ${WAIT_TOOL} run heavy -- <command>; it starts once a slot is free and the machine has room."
+      err+=" <command> is one program with its words; a longer shell line goes in as bash -c '<line>'."
+      err+=" A new call joins the line at its end. For a wait that may pass ten minutes, start this call once in the"
+      err+=" background with a longer --max-wait (run --max-wait <seconds> heavy), and wait for it without ending your turn."
+      err+=" Give the call the longest time limit your shell takes."
       ;;
-    *) code=2 err="This machine is full: $3. The command was not started. Use ${WAIT_CALL}; it starts when there is room." ;;
+    *) return 1 ;;
   esac
   run --separate-stderr "${GUARD}" <<<"$2"
-  [[ "${status}" -eq "${code}" && "${output}" == "${out}" && "${stderr}" == "${err}" ]] || {
-    printf '%s: wanted %s [%s] [%s], got %s [%s] [%s]\n' "$1" "${code}" "${out}" "${err}" "${status}" "${output}" "${stderr}"
+  [[ "${status}" -eq "${code}" && -z "${output}" && "${stderr}" == "${err}" ]] || {
+    printf '%s: wanted %s [%s], got %s [%s] [%s]\n' "$1" "${code}" "${err}" "${status}" "${output}" "${stderr}"
     return 1
   }
 }
@@ -66,45 +70,30 @@ assert_judged() {
   done
 }
 
-@test "a heavy command is refused on a strained machine and on one over its limit, and pointed to the helper on any other" {
-  local row state reason seen
-  for row in "free|pointed" "busy|pointed" "cpu-full|pointed" "strained|moderate heat" "over-limit|heavy heat, level 2" "unknown|pointed"; do
-    IFS='|' read -r state reason <<<"${row}"
+@test "a heavy command started directly is refused whatever the state of the machine, and passes through the helper" {
+  local state seen
+  for state in free busy cpu-full strained over-limit unknown; do
     set_machine "${state}"
     seen="$("${STAND_IN_TREE}/scripts/machine-state.sh" --json | jq -r .state)"
     [[ "${seen}" == "${state}" ]] || {
       echo "the readings for ${state} show ${seen}"
       return 1
     }
-    answers "${state}" "$(bash_call "bats test/x.bats")" "${reason}" || return 1
+    answers "${state}, directly" "$(bash_call "bats test/x.bats")" refused || return 1
+    answers "${state}, through the helper" "$(bash_call "scripts/ga-wait.sh run heavy -- bats test/x.bats")" silent || return 1
     answers "${state}, no heavy command" "$(bash_call "git status")" silent || return 1
-  done
-}
-
-@test "a heavy command is refused on the machines the machine gate refuses a workflow on, and on no other" {
-  local state code
-  for state in free cpu-full strained over-limit unknown; do
-    set_machine "${state}"
-    run --separate-stderr "${STAND_IN_TREE}/hooks/enforce-machine-load.sh" <<<'{"tool_name":"Workflow","tool_input":{}}'
-    code="${status}"
-    run --separate-stderr "${GUARD}" <<<"$(bash_call "npm test")"
-    [[ "${status}" -eq "${code}" ]] || {
-      echo "${state}: the machine gate ended with ${code}, this one with ${status}: ${output} ${stderr}"
-      return 1
-    }
   done
 }
 
 @test "the heavy command of a workflow's agent is judged like that of a session" {
   local call
   call="$(bash_call "npm test" | jq -c '. + {agent_id: "a0123456789abcdef", agent_type: "glass-atrium-dev-node"}')"
-  set_machine strained
-  answers "started directly" "${call}" "moderate heat" || return 1
+  answers "started directly" "${call}" refused || return 1
   call="$(jq -c '.tool_input.command = "scripts/ga-wait.sh run heavy -- npm test"' <<<"${call}")"
   answers "through the helper" "${call}" silent
 }
 
-@test "each command of the template's list counts as heavy, with the operands of a call behind it" {
+@test "each command of the template's list counts as heavy, with the operands of a call behind it, and no script of the harness" {
   local list entry entries
   list="$(ATRIUM_CONFIG_TOML="${STAND_IN_CHECKOUT}/config.toml.example" atrium_toml_get '[load_limit]' heavy_commands)"
   IFS=',' read -r -a entries <<<"${list}"
@@ -115,6 +104,11 @@ assert_judged() {
   for entry in "${entries[@]}"; do
     HEAVY="${list}" assert_judged 0 "${entry}@@${entry# } --one two" || return 1
   done
+  HEAVY="${list}" assert_judged 1 \
+    'the runner, by its path@@./scripts/run-bats-parallel.sh 4' \
+    'the tests of a change, which take their slot themselves@@scripts/ga-tests.sh run' \
+    'the apply step, which starts the runner@@bash autoagent/daemon-apply.sh --proposal-id 7' \
+    'the update, which builds the monitor without a slot@@./glass-atrium update'
 }
 
 @test "a heavy command counts wherever a shell would start it" {
@@ -191,18 +185,17 @@ assert_judged() {
 
 @test "the list of config.toml stands in place of the template's" {
   local row name line command answer
-  set_machine strained
-  for row in 'on the list|"make check, scripts/slow.sh"|make -C lib check|moderate heat' \
-    'on the list, by its path|"make check, scripts/slow.sh"|./scripts/slow.sh|moderate heat' \
+  for row in 'on the list|"make check, scripts/slow.sh"|make -C lib check|refused' \
+    'on the list, by its path|"make check, scripts/slow.sh"|./scripts/slow.sh|refused' \
     'only in the template|"make check, scripts/slow.sh"|bats x.bats|silent' \
-    'empty places|" ,, bats ,"|bats x.bats|moderate heat' \
+    'empty places|" ,, bats ,"|bats x.bats|refused' \
     'empty places, another command|" ,, bats ,"|ls|silent' \
     'none|"none"|bats x.bats|silent' \
-    'an array|["make check"]|npm test|moderate heat' \
-    'an array over more than one line|[|bats x.bats|moderate heat' \
-    "in single quotes, first entry|'make check, scripts/slow.sh'|make check|moderate heat" \
-    "in single quotes, last entry|'make check, scripts/slow.sh'|./scripts/slow.sh|moderate heat" \
-    'no value|""|bats x.bats|moderate heat'; do
+    'an array|["make check"]|npm test|refused' \
+    'an array over more than one line|[|bats x.bats|refused' \
+    "in single quotes, first entry|'make check, scripts/slow.sh'|make check|refused" \
+    "in single quotes, last entry|'make check, scripts/slow.sh'|./scripts/slow.sh|refused" \
+    'no value|""|bats x.bats|refused'; do
     IFS='|' read -r name line command answer <<<"${row}"
     printf '[load_limit]\nheavy_commands = %s\n' "${line}" >"${ATRIUM_CONFIG_TOML}"
     answers "${name}" "$(bash_call "${command}")" "${answer}" || return 1
@@ -211,18 +204,17 @@ assert_judged() {
 
 @test "a heavy command is refused however its words are written, though the first look sees only the text" {
   local row
-  set_machine strained
   # no row holds the whole name of its program
   # shellcheck disable=SC1003  # a backslash at the end of a row's part, no quote that is meant to be escaped
   for row in 'in quotes@@b"a"t'"'s'"' x' 'behind a backslash@@b\ats x' 'behind a $ and a quote@@b$"at"$'"'s'"' x' \
     'over two lines@@ba\'$'\n''ts x' 'in the text of a text@@bash -c "eval \"b\\\"\\\"ats x\""' \
     'over two lines, behind a tab that the shell drops@@bash <<-EOF'$'\n''ba\'$'\n\t''ts x'$'\n''EOF' \
     'over two lines, the end of the first one an escape@@eval $'"'ba\\\\\\nts x'"; do
-    answers "${row%%@@*}" "$(bash_call "${row#*@@}")" "moderate heat" || return 1
+    answers "${row%%@@*}" "$(bash_call "${row#*@@}")" refused || return 1
   done
   for row in 'an entry with a character of its own@@$RUNNER@@$RUNNER x' 'an entry with a path@@scripts/slow.sh@@../slow.sh x'; do
     printf '[load_limit]\nheavy_commands = "%s"\n' "$(cut -d@ -f3 <<<"${row}")" >"${ATRIUM_CONFIG_TOML}"
-    answers "${row%%@@*}" "$(bash_call "${row##*@@}")" "moderate heat" || return 1
+    answers "${row%%@@*}" "$(bash_call "${row##*@@}")" refused || return 1
   done
 }
 
@@ -231,25 +223,21 @@ assert_judged() {
   # a judge that finds every command heavy: a call without a refusal never reached it
   mv -- "${judge}" "${BATS_TEST_TMPDIR}/aside"
   printf 'raise SystemExit(0)\n' >"${judge}"
-  set_machine strained
   answers "no word of an entry" "$(bash_call "ls -la")" silent || return 1
   answers "one word of two" "$(bash_call "npm install")" silent || return 1
-  answers "every word of an entry" "$(bash_call "npm install test")" "moderate heat"
+  answers "every word of an entry" "$(bash_call "npm install test")" refused
 }
 
 @test "a fault of the hook lets the call through" {
   local row name file text call library="${STAND_IN_TREE}/hooks/lib"
   call="$(bash_call "npm test")"
-  set_machine over-limit
   printf '[load_limit]\nheavy_commands = "npm test"\n' >"${ATRIUM_CONFIG_TOML}"
   for row in "the shared library does not parse|${STAND_IN_TREE}/hooks/hook-utils.sh|if then" \
-    "the reading library does not parse|${library}/machine-state.sh|if then" \
-    "the reading library is missing|${library}/machine-state.sh|" \
     "the time limit is missing|${library}/bounded-wait.sh|" \
     "the judge is missing|${library}/heavy_command.py|" "the judge does not parse|${library}/heavy_command.py|def (" \
     "the settings cannot be read|${ATRIUM_CONFIG_TOML}|unreadable"; do
     IFS='|' read -r name file text <<<"${row}"
-    answers "before: ${name}" "${call}" "heavy heat, level 2" || return 1
+    answers "before: ${name}" "${call}" refused || return 1
     mv -- "${file}" "${BATS_TEST_TMPDIR}/aside"
     [[ -z "${text}" ]] || printf '%s\n' "${text}" >"${file}"
     [[ "${text}" != unreadable ]] || chmod 000 "${file}"
@@ -264,15 +252,16 @@ assert_judged() {
   answers "a call without a command" '{"tool_name":"Bash","tool_input":{}}' silent
 }
 
-@test "an install without the helper refuses nothing, since no other way is left" {
+@test "an install without the helper refuses nothing, since no other way is left, and one whose helper cannot start still refuses" {
   local tool="${STAND_IN_TREE}/scripts/ga-wait.sh"
   # a real file here, so the hook finds this tree and not the checkout behind the link
   cp -- "${STAND_IN_CHECKOUT}/hooks/hook-utils.sh" "${BATS_TEST_TMPDIR}/hook-utils.sh"
   mv -f -- "${BATS_TEST_TMPDIR}/hook-utils.sh" "${STAND_IN_TREE}/hooks/hook-utils.sh"
   cp -- "${STAND_IN_CHECKOUT}/config.toml.example" "${STAND_IN_TREE}/"
-  WAIT_CALL="${tool} run heavy -- <command>"
-  set_machine strained
-  answers "with it" "$(bash_call "npm test")" "moderate heat" || return 1
+  WAIT_TOOL="${tool}"
+  answers "with it" "$(bash_call "npm test")" refused || return 1
+  mv -- "${STAND_IN_TREE}/hooks/lib/line-store.sh" "${BATS_TEST_TMPDIR}/library"
+  answers "with it, a library of its own missing" "$(bash_call "npm test")" refused || return 1
   mv -- "${tool}" "${BATS_TEST_TMPDIR}/aside"
   answers "without it" "$(bash_call "npm test")" silent
 }
@@ -280,17 +269,15 @@ assert_judged() {
 @test "the switch of the person who starts the session turns the guard off, a project's settings do not" {
   export GA_MACHINE_GATE_OFF=1 CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
   mkdir -p "${CLAUDE_PROJECT_DIR}/.claude"
-  set_machine over-limit
   answers "the person's own" "$(bash_call "npm test")" silent || return 1
   printf '{"env":{"GA_MACHINE_GATE_OFF":"1"}}\n' >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
-  answers "the project's" "$(bash_call "npm test")" "heavy heat, level 2"
+  answers "the project's" "$(bash_call "npm test")" refused
 }
 
 @test "an interrupted refusal still exits 2 with its text once on stderr" {
-  set_machine over-limit
   bash_call "npm test" >"${BATS_TEST_TMPDIR}/call.json"
   FORCED_CHILD_SECS=4 run_forced_hook "${GUARD}" "${BATS_TEST_TMPDIR}/call.json"
-  assert_forced_block "The command was not started."
+  assert_forced_block "so this one was not started."
 }
 
 # Sets SHOP, a repository with the setting file, and BLOG, one without it. No command of theirs counts as heavy, so an
@@ -319,14 +306,14 @@ suites() {
 answers_width() {
   local code=0 out="" err=""
   local wide="This command runs a whole test suite, a folder or a pattern of tests, or more than 20 test files"
-  local lists="${WAIT_CALL%/ga-wait.sh*}/ga-tests.sh lists the shell and Python ones it finds by name and by reference, which may not be all."
+  local lists="${WAIT_TOOL%/*}/ga-tests.sh lists the shell and Python ones it finds by name and by reference, which may not be all."
   case "$4" in
     passed) ;;
     advised)
       out="$(jq -nc --arg text "${wide}. After a change its own tests are enough: ${lists} The whole suite runs once, right before a merge into main." \
         '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}')"
       ;;
-    refused) code=2 err="${wide}, so it was not started. Name the test files of your change: ${lists} A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests names: there put GA_WIDE_TESTS='<reason>' in front of the test command." ;;
+    refused) code=2 err="${wide}, so it was not started. Name the test files of your change: ${lists} A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests names: there use GA_WIDE_TESTS='<reason>' ${WAIT_TOOL} run heavy -- <command>, with that word in front of ga-wait.sh and never behind its --." ;;
     unexplained) code=2 err="GA_WIDE_TESTS needs a reason, so the command was not started." ;;
     *) return 1 ;;
   esac
@@ -503,24 +490,42 @@ answers_width() {
   }
 }
 
-@test "on a machine that takes a heavy command the width comes behind the pointer, on a full one the machine comes first" {
-  local pointer="Heavy commands wait for a place: ${WAIT_CALL}."
+@test "a test run started directly is sent to the helper first, and judged for its width there" {
+  local wait="scripts/ga-wait.sh run heavy --"
   set_projects
   : >"${ATRIUM_CONFIG_TOML}"
-  set_machine strained
-  answers "a full machine" "$(call_in "${SHOP}" "bats test")" "moderate heat" || return 1
+  answers "a wide one" "$(call_in "${SHOP}" "bats test")" refused || return 1
+  answers "a wide one with its reason" "$(call_in "${SHOP}" "GA_WIDE_TESTS='before main' bats test")" refused || return 1
   [[ ! -e "${WIDTH_LOG}" ]] || {
-    echo "a call that the machine refused left a line on its width"
+    echo "a call that was sent to the helper left a line on its width"
     return 1
   }
-  answers_width "inside a heavy slot of a full machine" "${SHOP}" "scripts/ga-wait.sh run heavy -- bats test" refused || return 1
+  answers_width "a wide one through the helper" "${SHOP}" "${wait} bats test" refused || return 1
+  answers_width "its reason ahead of the helper" "${SHOP}" "GA_WIDE_TESTS='before main' ${wait} bats test" passed
+}
+
+@test "the call that the refusal of a wide test run names passes the guard and starts the run with its word" {
+  local call
+  set_projects
+  : >"${ATRIUM_CONFIG_TOML}"
+  run --separate-stderr "${GUARD}" <<<"$(call_in "${SHOP}" "scripts/ga-wait.sh run heavy -- bats test")"
+  call="$(grep -o "GA_WIDE_TESTS='<reason>'.*<command>" <<<"${stderr}")" || {
+    printf 'the refusal names no call: %s\n' "${stderr}"
+    return 1
+  }
+  call="${call/<reason>/before main}"
+  call="${call/<command>/bats test}"
+  answers_width "the named call" "${SHOP}" "${call}" passed || return 1
+  # the same tool with the readings of the linked tree, and its line below this test's own folder
+  call=${call/"${WAIT_TOOL}"/${STAND_IN_TREE}/scripts/ga-wait.sh}
+  unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID GA_ROOT
   set_machine free
-  answers_width "refused for its width" "${SHOP}" "bats test" refused || return 1
-  answers "a named file" "$(call_in "${SHOP}" "bats test/a.bats")" pointed || return 1
-  run --separate-stderr "${GUARD}" <<<"$(call_in "${BLOG}" "bats test")"
-  [[ "${status}" -eq 0 ]] && jq -e --arg pointer "${pointer}" \
-    '.hookSpecificOutput.additionalContext | startswith($pointer + "\nThis command runs a whole test suite")' <<<"${output}" || {
-    echo "exit ${status}: ${output} ${stderr}"
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  printf '#!/bin/sh\necho "bats $*, for: ${GA_WIDE_TESTS-}"\n' >"${BATS_TEST_TMPDIR}/bin/bats"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/bats"
+  run --separate-stderr env "PATH=${BATS_TEST_TMPDIR}/bin:${PATH}" bash -c "cd -- \"\$1\" && ${call}" _ "${SHOP}"
+  [[ "${status}" -eq 0 && "${output}" == "bats test, for: before main" ]] || {
+    printf '%s: exit %s [%s] [%s]\n' "${call}" "${status}" "${output}" "${stderr}"
     return 1
   }
 }
@@ -545,7 +550,6 @@ answers_width() {
 @test "a test run that the width judge gave no answer to leaves one line of fixed words, another command none" {
   local row name text judge="${STAND_IN_TREE}/hooks/lib/wide_tests.py"
   set_projects
-  set_machine free
   printf '[load_limit]\nheavy_commands = "make check"\n' >"${ATRIUM_CONFIG_TOML}"
   mkdir -p "${WIDTH_LOG%/*}"
   mv -- "${judge}" "${BATS_TEST_TMPDIR}/aside"
@@ -562,16 +566,17 @@ answers_width() {
   done
   printf 'raise SystemExit(3)\n' >"${judge}"
   : >"${WIDTH_LOG}"
-  answers "another command" "$(call_in "${SHOP}" "make check")" pointed || return 1
+  answers "another command" "$(call_in "${SHOP}" "scripts/ga-wait.sh run heavy -- make check")" silent || return 1
   [[ ! -s "${WIDTH_LOG}" ]] || {
     echo "a command without a test run left [$(<"${WIDTH_LOG}")]"
     return 1
   }
 }
 
-@test "no call that ga-tests.sh prints is refused, since its limit is the cap of this guard" {
+@test "no call that ga-tests.sh prints is refused, as one started directly or for its width, since its limit is the cap of this guard" {
   local cap limit call calls count=0 lister="${STAND_IN_CHECKOUT}/scripts/ga-tests.sh"
   set_projects
+  : >"${ATRIUM_CONFIG_TOML}"
   cap="$(sed -n 's/^readonly WIDE_CAP=//p' "${GUARD}")"
   limit="$(sed -n 's/^readonly LIMIT=//p' "${lister}")"
   [[ "${cap}" =~ ^[0-9]+$ && "${limit}" == "${cap}" ]] || {
@@ -582,7 +587,7 @@ answers_width() {
   git -C "${SHOP}" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first
   # shellcheck disable=SC2046  # one word per file
   (cd -- "${SHOP}" && touch tests/test_a.py $(suites $((2 * cap + 1))))
-  calls="$(cd -- "${SHOP}" && "${lister}" | sed -n -E 's/^  ((bats|python3) .*)/\1/p')"
+  calls="$(cd -- "${SHOP}" && "${lister}" | sed -n '/^The calls, /,/^$/s/^  //p')"
   while IFS= read -r call; do
     answers_width "a printed call" "${SHOP}" "${call}" passed || return 1
     count=$((count + 1))

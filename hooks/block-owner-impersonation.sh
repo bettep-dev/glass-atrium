@@ -111,7 +111,7 @@ block_on_internal_error() {
 }
 trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
 
-export -n INPUT CMD
+export -n INPUT CMD SHELL_LINES
 INPUT=$(hook_read_input)
 
 hook_require_python3_unless_empty "${INPUT}" "SEC-020" \
@@ -219,11 +219,6 @@ print_command_text() {
     -e 's/\\([a-zA-Z])/\1/g' \
     -e "s/(^|[^a-z0-9_=.-])([efz]?grep|rg)[[:blank:]]([^;|&()\`${LINE_BREAK}]*[[:blank:]\"'])?https?([[:space:]\"']|\$)/\1\2 _\4/g"
 }
-
-# The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
-# keeps its parts on the same match line. A line end is a blank of its own kind there, for COMMAND_START.
-FLAT="$(printf '%s' "${CMD}" | tr '\n\r' "${LINE_BREAK}${LINE_BREAK}")"
-FLAT_BARE="$(printf '%s' "${FLAT}" | print_unquoted)"
 
 # Match one pattern against the flattened command. rc 0 = match, 1 = no match. Any other status is a
 # check that did not run (a grep that cannot start, a pattern it refuses): it blocks, because reading
@@ -409,44 +404,66 @@ speaks_http() {
   matches_either "${NODE_HTTP}" && matches_either "${NODE_SEND}"
 }
 
-IS_PLAIN_READ=0
-# shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
-if is_plain_read; then IS_PLAIN_READ=1; fi
-if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
-  # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
-  CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
-  if [[ "${CALL_DIRS}" == /* ]]; then
-    # shellcheck disable=SC2312  # an empty answer is the folder that is gone
-    CALL_DIRS+=$'\n'"$(cd -- "${CALL_DIRS}" 2>/dev/null && pwd -P || true)"
+# Sets what the rows read of CMD, and refuses one that reaches the waiting line's folder by its place or by a glob.
+read_command() {
+  # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
+  # keeps its parts on the same match line. A line end is a blank of its own kind there, for COMMAND_START.
+  FLAT="$(printf '%s' "${CMD}" | tr '\n\r' "${LINE_BREAK}${LINE_BREAK}")"
+  FLAT_BARE="$(printf '%s' "${FLAT}" | print_unquoted)"
+  IS_PLAIN_READ=0
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
+  if is_plain_read; then IS_PLAIN_READ=1; fi
+  if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
+    # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
+    CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
+    if [[ "${CALL_DIRS}" == /* ]]; then
+      # shellcheck disable=SC2312  # an empty answer is the folder that is gone
+      CALL_DIRS+=$'\n'"$(cd -- "${CALL_DIRS}" 2>/dev/null && pwd -P || true)"
+    fi
+    # shellcheck disable=SC2310  # predicate calls; a failed check exits inside them
+    if starts_in_line || names_line_by_glob; then block_row owner-trust; fi
   fi
-  # shellcheck disable=SC2310  # predicate calls; a failed check exits inside them
-  if starts_in_line || names_line_by_glob; then block_row owner-trust; fi
+  SPEAKS_HTTP=0
+  # shellcheck disable=SC2310  # a predicate; a failed check exits inside it
+  if speaks_http; then SPEAKS_HTTP=1; fi
+}
+
+# Refuses the command in CMD under the first row that matches it.
+judge_command() {
+  local row second_text is_match page_text=""
+  local -a rows=("${OWNER_ROWS[@]}")
+  read_command
+  if [[ "${SPEAKS_HTTP}" -eq 1 && "${IS_PLAIN_READ}" -eq 0 ]]; then
+    page_text="${FLAT_BARE}"$'\n'"$(get_curl_calls)"
+    # The monitor's URL parser drops a tab wherever it stands in an address.
+    if [[ "${page_text}" == *$'\t'* ]]; then page_text+=$'\n'"$(printf '%s' "${page_text}" | tr -d '\t')"; fi
+    rows+=("${SENDER_ROWS[@]}")
+  fi
+  for row in "${rows[@]}"; do
+    second_text="${FLAT_BARE}"
+    case "${row%%=*}" in
+      owner-actor) second_text="" ;;
+      owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
+      *)
+        if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
+        if [[ "${row}" == page-* ]]; then second_text="${page_text}"; fi
+        ;;
+    esac
+    is_match=0
+    # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+    if matches_flat "${row#*=}"; then is_match=1; fi
+    # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+    if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
+    if [[ "${is_match}" -eq 1 ]]; then block_row "${row%%=*}"; fi
+  done
+}
+
+judge_command
+# shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
+SHELL_LINES=$(hook_get_shell_lines "${CMD}") || true
+if [[ -n "${SHELL_LINES}" ]]; then
+  # as further lines of the command: a row can need a part of each
+  CMD+=$'\n'"${SHELL_LINES}"
+  judge_command
 fi
-SPEAKS_HTTP=0
-# shellcheck disable=SC2310  # a predicate; a failed check exits inside it
-if speaks_http; then SPEAKS_HTTP=1; fi
-PAGE_TEXT=""
-if [[ "${SPEAKS_HTTP}" -eq 1 && "${IS_PLAIN_READ}" -eq 0 ]]; then
-  PAGE_TEXT="${FLAT_BARE}"$'\n'"$(get_curl_calls)"
-  # The monitor's URL parser drops a tab wherever it stands in an address.
-  if [[ "${PAGE_TEXT}" == *$'\t'* ]]; then PAGE_TEXT+=$'\n'"$(printf '%s' "${PAGE_TEXT}" | tr -d '\t')"; fi
-  OWNER_ROWS+=("${SENDER_ROWS[@]}")
-fi
-for row in "${OWNER_ROWS[@]}"; do
-  second_text="${FLAT_BARE}"
-  case "${row%%=*}" in
-    owner-actor) second_text="" ;;
-    owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
-    *)
-      if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
-      if [[ "${row}" == page-* ]]; then second_text="${PAGE_TEXT}"; fi
-      ;;
-  esac
-  is_match=0
-  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if matches_flat "${row#*=}"; then is_match=1; fi
-  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
-  if [[ "${is_match}" -eq 1 ]]; then block_row "${row%%=*}"; fi
-done
 exit 0
