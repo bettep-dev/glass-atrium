@@ -243,7 +243,7 @@ const PUSH_Q = {
  * QUESTION → what the owner reads before turning on · UNSEEN → what to do when none appears
  * send(path, body) → one request to the side's own three routes, as sendOwnerRequestQ
  * getServer(data) → the state read as the switch holds it: `{ key, count, browsers, isPaused }`, null when it is none
- * readKey() → the key a browser subscribes with, made at this call when there is none; undefined when it cannot be had
+ * createKey() → the key a browser subscribes with, made at this call when there is none; undefined when it cannot be had
  * getOffBody(subscription) → what names this browser to the turning off
  */
 const PUSH_SIDE_Q = {
@@ -261,7 +261,7 @@ const PUSH_SIDE_Q = {
 		UNSEEN: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.",
 		send: (path, body) => sendOwnerRequestQ(`/push${path}`, body, { pageHeaders: { "x-glass-atrium-page": "remote-access" } }),
 		getServer: (data) => (Array.isArray(data?.browsers) ? data : null),
-		readKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key?.publicKey,
+		createKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key?.publicKey,
 		getOffBody: (subscription) => ({ address: subscription.endpoint }),
 	},
 	// server: remote/push-routes.ts, which knows the device by its session → no request names one, and it is told of no other browser
@@ -280,7 +280,7 @@ const PUSH_SIDE_Q = {
 		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
 		// a device is sent nothing and turned on nowhere while remote access is not known to be on
 		getServer: (data) => (data?.key ? { key: data.key, count: null, browsers: data.subscription ? [data.subscription] : [], isPaused: data.remoteAccess !== "on" } : null),
-		readKey: readDevicePushKeyQ,
+		createKey: createDevicePushKeyQ,
 		getOffBody: () => null,
 	},
 };
@@ -1167,12 +1167,12 @@ async function getAddressDigestQ(address) {
 
 // the key is made and read at this press → the next one can put the browser's question at once
 async function askPushQ(side) {
-	const publicKey = await side.readKey();
+	const publicKey = await side.createKey();
 	return publicKey === undefined ? { refusal: "failed" } : { publicKey };
 }
 
 // a key that is there already is read, never asked for again → the press takes nothing from the few switches a minute a device has
-async function readDevicePushKeyQ() {
+async function createDevicePushKeyQ() {
 	const { send, getServer } = PUSH_SIDE_Q.device;
 	const server = getServer((await send("")).data);
 	if (server === null || server.isPaused) return undefined;
