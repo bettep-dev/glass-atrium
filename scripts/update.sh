@@ -4395,7 +4395,7 @@ update_report_session_rules() {
       [[ -f "${dir}/${path}" ]] || continue
       [[ -z "$(awk '/^---[[:space:]]*$/ { fence++ } fence != 1 { exit } /^paths:/ { print; exit }' "${dir}/${path}")" ]] \
         || continue
-      update_log "A session that was running during this update keeps the rule text it loaded, and gives it to the subagents it starts, until it is compacted or started anew. A changed check in a hook it already uses applies at once."
+      update_log "A session that was running during this update keeps the rule text it loaded, and gives it to the subagents it starts, until it is compacted or started anew. A hook it already runs uses its changed file from the next call."
       return 0
     done
   done <<<"${_update_apply_paths}"$'\n'"${_update_removal_moved:-}"
