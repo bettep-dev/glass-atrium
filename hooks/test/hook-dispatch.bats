@@ -468,8 +468,7 @@ source "$1/hook-utils.sh"
 source "$1/lib/hook-dispatch.sh"
 _hook_dispatch_watch() {
   trap "" TERM
-  sh -c 'printf "%s\n" "${PPID}"' >"${SEEN}.new"
-  mv "${SEEN}.new" "${SEEN}"
+  sh -c 'printf "%s\n" "${PPID}"' >"${SEEN}"
   read -r -t 6 -u 9 || true
   : >"${SEEN}.read-over"
 }
@@ -484,7 +483,7 @@ SCRIPT
     "the dispatcher is stopped|sleep 0.2; kill -TERM \"\${PPID}\"; exec sleep 60|143|"; do
     IFS='|' read -r name ending want_status want_stderr <<<"${row}"
     seen="${WORK}/seen.${want_status}"
-    stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}" ]] && break; sleep 0.05; done; '"${ending}"
+    stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -s "${SEEN}" ]] && break; sleep 0.05; done; '"${ending}"
     run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" SEEN="${seen}" \
       bash "${WORK}/dispatch.sh" "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
     [[ "${status}" -eq "${want_status}" && -z "${output}" && "${stderr}" == "${want_stderr}" ]] || {
@@ -717,20 +716,17 @@ dispatch_stubs_limit() {
 }
 
 @test "time limit: the watcher of a hook that is over at once is stopped at once, time after time" {
-  # The watcher and the stop of the library, under the traps of a call; the stop comes a little later each
-  # round. A stop that the watcher can put off waits for the whole read in about one round of a hundred on
-  # bash 3.2. The read is long, so a slow machine cannot look like such a wait.
+  # The library's watcher and stop, in a shell that has set an EXIT trap as the dispatcher has. The stop
+  # comes a little later each round; one that the watcher can put off waits for the whole read in about one
+  # round of a hundred on bash 3.2. The read is long, so a slow machine cannot look like such a wait.
   run bash -c '
     source "$1/lib/hook-dispatch.sh"
     mkfifo "$2/timer"
     trap : EXIT
-    trap "exit 143" TERM
     for ((n = 0; n < 1000; n++)); do
       began="${SECONDS}"
-      trap - EXIT
       _hook_dispatch_watch 20 "$2" </dev/null >/dev/null 2>&1 9<>"$2/timer" &
       HOOK_DISPATCH_WATCH="$!"
-      trap : EXIT
       for ((k = 0; k < n % 300; k++)); do :; done
       _hook_dispatch_unwatch
       ((SECONDS - began < 15)) || { echo "round ${n} waited for the read"; exit 1; }
