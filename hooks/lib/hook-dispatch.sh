@@ -506,15 +506,9 @@ hook_dispatch_main() {
   done
   limit="${GA_HOOK_DISPATCH_HOOK_TIMEOUT_S:-}"
   [[ "${limit}" =~ ^[1-9][0-9]*$ ]] || limit="${HOOK_DISPATCH_HOOK_TIMEOUT_S}"
-  # No EXIT trap while the watcher is forked: a subshell that a SIGTERM from outside reaches before it has
-  # reset its traps runs the one it inherited, and this one would delete the work dir under the results
-  # still to be read. A stop of the dispatcher itself between these lines leaves the dir behind rather
-  # than a wrong result.
-  trap - EXIT
   # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
   _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 9<>"${work}/timer" &
   HOOK_DISPATCH_WATCH="$!"
-  trap '_hook_dispatch_cleanup' EXIT
   rcs=()
   for ((i = 0; i < n; i++)); do
     rc=0
@@ -632,9 +626,10 @@ _hook_dispatch_cat_stderr() {
 # The clock is `read -t` on fd 9, which the caller opens read-write on <work>/timer, a FIFO nobody
 # writes to, not a `sleep` child: a child would outlive a stop of the watcher and hold whatever the
 # dispatcher's caller had left open. With no child and nothing to clean up, the watcher can be ended by
-# SIGKILL wherever it stands. SIGTERM would not do: on bash 3.2 the watcher inherits a handler for it
-# once the dispatcher has set an EXIT trap, cleared or not, and a SIGTERM that lands just before the
-# read blocks is acted on only when the read ends, at the limit.
+# SIGKILL wherever it stands. SIGTERM would not do, for two reasons. A subshell that it reaches before it
+# has reset its traps runs the EXIT trap it inherited, and the dispatcher's deletes the work dir under
+# the results still to be read. And on bash 3.2 the watcher inherits a handler for it along with that
+# trap, so one that lands just before the read blocks is acted on only when the read ends, at the limit.
 _hook_dispatch_watch() {
   local limit="$1" work="$2" pid i=0 late=""
   local IFS=$' \t\n' # the pid list below is split on spaces

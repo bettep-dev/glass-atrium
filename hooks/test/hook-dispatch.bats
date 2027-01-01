@@ -432,28 +432,27 @@ EOF
   [[ "${stderr}" == *"a.sh"* ]] || return 1
 }
 
-@test "run: the watcher is started with no exit trap of the dispatcher's to run" {
-  # A subshell that a SIGTERM reaches before it has reset its traps runs the EXIT trap it inherited; the
-  # dispatcher's own trap deletes the work dir, which would take the results with it.
-  # The stand-in watcher records the EXIT trap it was started with; the hook waits for that record, so
-  # the stand-in is never stopped before it has written it.
-  stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}.done" ]] && break; sleep 0.05; done; echo x'
+@test "run: a stop that comes as soon as the watcher is started leaves no temp dir behind" {
+  # The DEBUG trap stops the dispatcher at its first command after it has stored the watcher's number.
+  stub a.sh <<<'cat >/dev/null'
   bindings "PreToolUse|a.sh|"
   mkdir -p "${WORK}/tmp"
   printf '%s' "${BASH_PAYLOAD}" >"${WORK}/payload.json"
-  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" \
-    SEEN="${WORK}/seen" bash -c '
+  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" bash -c '
     source "$1/hook-utils.sh"; source "$1/lib/hook-dispatch.sh"
-    _hook_dispatch_watch() { trap -p EXIT >"${SEEN}"; : >"${SEEN}.done"; }
+    stop_once_watched() { [[ -z "${HOOK_DISPATCH_WATCH:-}" ]] || { trap - DEBUG; kill -TERM "$$"; }; }
+    set -o functrace
+    trap stop_once_watched DEBUG
     hook_dispatch_main PreToolUse "$2"
   ' _ "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
-  [[ "${status}" -eq 0 && "${output}" == "x" ]] || return 1
-  [[ -f "${WORK}/seen" && ! -s "${WORK}/seen" ]] || {
-    echo "watcher started with: $(cat "${WORK}/seen" 2>&1)"
+  [[ "${status}" -eq 143 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}, stderr: ${stderr}"
     return 1
   }
-  # the dispatcher's own trap is back in place afterwards
-  [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
+  [[ -z "$(ls -A "${WORK}/tmp")" ]] || {
+    echo "left behind: $(ls -A "${WORK}/tmp")"
+    return 1
+  }
 }
 
 @test "run: a watcher that does not act on TERM is ended at once, by the end of the hooks and by a stop of the dispatcher" {
@@ -506,9 +505,8 @@ SCRIPT
 }
 
 @test "run: a lone failed hook whose result files are gone ends with the dispatcher's own message" {
-  # The work dir removed under the dispatcher, as the watcher's inherited trap once did. The hook's
-  # status could not be read back, and the dispatcher ended on `exit ""`: the shell's own error line
-  # and whatever status that shell gives a non-numeric argument.
+  # The hook removes the work dir under the dispatcher. An exit on a status read back from there would be
+  # `exit ""`: the shell's own error line and whatever status that shell gives a non-numeric argument.
   stub a.sh <<'STUB'
 cat >/dev/null
 source "${GA_PATH_GUARD}"
