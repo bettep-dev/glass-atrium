@@ -827,7 +827,7 @@ hook_project_tools_trusted() {
 # Writes the live-child marker of one agent; a non-zero status means no marker. With no body, a marker that
 # exists keeps what it holds and only its time is renewed; one that is gone takes up what agent-tracker.sh kept
 # of it, its first start time included; else it is empty, an agent nothing is known of.
-# Args: $1=marker key, $2=body, one key=value line each: type, session, project, transcript, started
+# Args: $1=marker key, $2=body, one key=value line each: type, name, session, project, transcript, started
 # (agent-tracker.sh writes it; lib/machine-state.sh → machine_get_agents reads it).
 hook_set_live_child_marker() {
   local marker="${LIVE_CHILD_DIR}/${1}"

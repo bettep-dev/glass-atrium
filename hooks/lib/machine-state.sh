@@ -344,7 +344,7 @@ def get_agent(path, marker):
     profile = transcript.rpartition("/projects/")[0]
     started = marker.get("started", "")
     return {
-        "id": agent_id, "type": found.agent_type or None, "name": found.name or None,
+        "id": agent_id, "type": found.agent_type or None, "name": marker.get("name") or found.name or None,
         "is_builder": is_builder(found.agent_type or found.discarded), "session": session or None, "project": marker.get("project") or None,
         "profile": profile or None, "is_here": os.path.realpath(profile) == own_profile if profile else None,
         "started": int(started) if started.isdigit() else None,
