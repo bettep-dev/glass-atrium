@@ -130,15 +130,20 @@ IFS=$'\t' read -r HOOK_EVENT AGENT_TYPE AGENT_ID STOP_ACTIVE <<<"${LOG_TUPLE}"
 # hook's 2-python3-per-fire perf invariant is pinned by agent-tracker.bats.
 marker_key="$(hook_path_safe_key "${AGENT_ID}")"
 
-# Keeps what the marker says past its delete, for a send-back that comes after it (hook_set_live_child_marker),
-# and drops what was kept of agents that ended long ago. Best effort: without it the agent works on as an unknown one.
+# Keeps what the marker says past its delete, for a send-back that comes after it (hook_set_live_child_marker).
+# Best effort: without it the agent works on as an unknown one.
 keep_live_child_body() {
   mkdir -p "${ENDED_CHILD_DIR}" 2>/dev/null || return 0
+  cp -- "${1}" "${ENDED_CHILD_DIR}/" 2>/dev/null || true
+}
+
+# Drops what was kept of agents that ended more than ENDED_CHILD_KEEP_MIN ago. Best effort: the next stop tries again.
+delete_old_child_bodies() {
+  [[ -d "${ENDED_CHILD_DIR}" ]] || return 0
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   if ga_guard_path "${ENDED_CHILD_DIR}"; then
     find "${ENDED_CHILD_DIR:?}" -type f -mmin "+${ENDED_CHILD_KEEP_MIN}" -delete 2>/dev/null
   fi || true
-  cp -- "${1}" "${ENDED_CHILD_DIR}/" 2>/dev/null || true
 }
 
 # Status 0 once the marker is gone; a refused path or a failed delete counts as kept (DATA-075).
@@ -229,6 +234,7 @@ if [[ -n "${marker_key}" ]] && ! is_continued_stop; then
       ;;
     SubagentStop)
       [[ ! -s "${LIVE_CHILD_DIR}/${marker_key}" ]] || keep_live_child_body "${LIVE_CHILD_DIR}/${marker_key}"
+      delete_old_child_bodies
       # shellcheck disable=SC2310  # the delete's status IS the DATA-075 branch — set -e disable intended
       if [[ -e "${LIVE_CHILD_DIR}/${marker_key}" ]] && ! delete_live_child_marker "${LIVE_CHILD_DIR}/${marker_key}"; then
         emit_error "DATA-075" "warn" \

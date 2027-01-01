@@ -79,11 +79,12 @@ moved_count=0
 preserved_count=0
 candidate_count=0
 
-# sweep_dir <dir> — mtime-TTL sweep one state dir: preserve fresh files (mtime >= cutoff), move stale
-# ones to Trash. Fail-open per file (a stat/mv glitch never aborts). Absent/empty dir = no-op.
+# sweep_dir <dir> [cutoff epoch] — mtime-TTL sweep one state dir: preserve fresh files (mtime >= cutoff, by
+# default the markers' cutoff_epoch), move stale ones to Trash. Fail-open per file (a stat/mv glitch never
+# aborts). Absent/empty dir = no-op.
 # Mutates the module-level moved_count / preserved_count / candidate_count aggregates.
 sweep_dir() {
-  local dir="${1}" file file_mtime basename_only dest_path
+  local dir="${1}" cutoff="${2:-${cutoff_epoch}}" file file_mtime basename_only dest_path
   [[ -d "${dir}" ]] || return 0
 
   shopt -s nullglob
@@ -99,7 +100,7 @@ sweep_dir() {
 
     # Portable mtime epoch via the detected accessor. On failure 0 → treated as stale (pruned).
     file_mtime="$(stat "${_GA_STAT_MTIME[@]}" "${file}" 2>/dev/null || printf '0')"
-    if [[ "${file_mtime}" =~ ^[0-9]+$ ]] && [[ "${file_mtime}" -ge "${cutoff_epoch}" ]]; then
+    if [[ "${file_mtime}" =~ ^[0-9]+$ ]] && [[ "${file_mtime}" -ge "${cutoff}" ]]; then
       preserved_count=$((preserved_count + 1))
       continue
     fi
@@ -118,9 +119,12 @@ sweep_dir() {
   done
 }
 
-# 6. Sweep both state dirs (spawn markers + budget counters).
+# 6. Sweep the state dirs (spawn markers + budget counters + cost caches).
 sweep_dir "${spawns_dir}"
 sweep_dir "${budget_dir}"
+# The caches of cost-tracker.sh, one per session, kept a month: without its cache a session's next Stop reads every
+# subagent file again and stores its cost at that day's prices.
+sweep_dir "${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs/cost-subagent-mtime" "$((now_epoch - 30 * 86400))"
 
 # 7. Single advisory line if anything moved (silent on no-op).
 if [[ "${dry_run}" == true ]]; then
