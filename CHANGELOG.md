@@ -527,6 +527,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   start that way, HTML documents do not download and the monitor's health answer
   names the cause; recent Ubuntu releases need one system setting first (README,
   "HTML export on Linux").
+- With hook dispatch on (`[hooks] dispatch = true`), a call ends as soon as its
+  hooks have ended: the timer that holds them to their time limit is stopped at
+  once, under the bash 3.2 of macOS too.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
