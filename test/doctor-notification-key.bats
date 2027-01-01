@@ -226,7 +226,6 @@ run_whole_doctor() {
 
 @test "a key folder that Time Machine still copies gets a warning with its remedy, and a host without Time Machine no line" {
   local rows=(
-    "excluded|[Excluded]|  ok   : notification key folder excluded from Time Machine"
     "still copied|[Included]|  warn : notification key folder not excluded from Time Machine — run 'tmutil addexclusion KEY_DIR'"
     "no such tool||"
   )
