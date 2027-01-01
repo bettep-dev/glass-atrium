@@ -223,6 +223,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- After an update that changes a rule file loaded at session start,
+  `glass-atrium update` ends by saying what a session that was running keeps:
+  the rule text it loaded, for itself and the subagents it starts, until it is
+  compacted or started anew.
 - Agents search a repository's tracked text with `git grep -n` and everything
   else with a form of `rg` that reads hidden folders, and a repeated `git grep`
   that only reads is not held by the no-progress brake.
@@ -527,6 +531,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   start that way, HTML documents do not download and the monitor's health answer
   names the cause; recent Ubuntu releases need one system setting first (README,
   "HTML export on Linux").
+- With hook dispatch on (`[hooks] dispatch = true`), a call ends as soon as its
+  hooks have ended: the timer that holds them to their time limit is stopped at
+  once, under the bash 3.2 of macOS too.
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
@@ -1280,6 +1287,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   registry row names, with the guardrails of that scope. When the database driver
   is missing, a loop event that could not be written is named in the log and not
   counted as stored.
+- `logs/telemetry-activation.log` starts anew once it is past 1 MiB, and a cost
+  cache in `logs/cost-subagent-mtime` that has not changed for 30 days goes to
+  the Trash when a session starts.
 
 ### Fixed
 

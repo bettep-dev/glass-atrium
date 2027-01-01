@@ -204,6 +204,26 @@ MATE_JSON='{"hook_event_name":"SubagentStart","agent_type":"seat-one","agent_id"
   _wait_grep "${LOG_FILE}" 'monitor unreachable' 5 || return 1
 }
 
+@test "a log past 1 MiB starts anew with the next line, one at 1 MiB goes on" {
+  local row label held kept size
+  local rows=("past the bound|1048577|no" "at the bound|1048576|yes")
+  mkdir -p "${LOG_DIR}"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label held kept <<<"${row}"
+    head -c "${held}" /dev/zero | tr '\0' '\n' >"${LOG_FILE}"
+    _fire "${PRE_JSON}"
+    _wait_grep "${LOG_FILE}" 'ok event=PreToolUse' 5 || {
+      echo "${label}: no line: ${output}" >&2
+      return 1
+    }
+    size="$(wc -c <"${LOG_FILE}")"
+    [ "$([ "${size}" -gt "${held}" ] && echo yes || echo no)" = "${kept}" ] || {
+      echo "${label}: ${held} bytes became ${size}" >&2
+      return 1
+    }
+  done
+}
+
 # Seam-flip AC: with TELEMETRY_ACTIVATION_LOG_DIR unset, the sink defaults to the seam root
 # ${GA_DATA_ROOT:-$HOME/.glass-atrium}/logs. At HEAD this defaulted to ~/.claude/logs, so the
 # diagnostic never reaches the .glass-atrium sink → this row FAILS pre-flip, PASSES post-flip.

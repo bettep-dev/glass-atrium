@@ -8,11 +8,12 @@
 # These tests seed a FRESH file (mtime now) alongside a STALE file (mtime years old) and assert the
 # fresh one is PRESERVED. On Linux with the old bare-`-f` code the fresh file would read mtime 0 and be
 # wrongly pruned — so a portability regression fails here (not silently in production).
-# Hooks run under /bin/bash where present (bash 3.2 on macOS), with a sandbox HOME, no GA_DATA_ROOT
-# and every swept dir overridden — no run can resolve a default to live data.
+# Hooks run under /bin/bash where present (bash 3.2 on macOS), with a sandbox HOME and no GA_DATA_ROOT —
+# no run can resolve a default to live data.
 
 PRUNE_SPAWNS="${BATS_TEST_DIRNAME}/../prune-session-spawns.sh"
 PRUNE_SECWARN="${BATS_TEST_DIRNAME}/../prune-security-warnings-state.sh"
+COST_TRACKER="${BATS_TEST_DIRNAME}/../cost-tracker.sh"
 
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
@@ -75,6 +76,34 @@ run_hook() {
     ls "${base}/trash"/stale-entry_* >/dev/null 2>&1 \
       || { echo "empty ${empty_dir}: stale ${stale_dir} entry not moved to Trash: ${output}"; return 1; }
   done
+}
+
+# The caches are cost-tracker.sh's own, so its folder and the swept one cannot part; its database writer is
+# stood in for by a program that reports every row as stored.
+@test "prune-session-spawns: a session's cost cache outlives the markers' day and goes after a month" {
+  local data="${PM_TMP}/home/.glass-atrium" trash="${PM_TMP}/trash" session
+  local caches="${data}/logs/cost-subagent-mtime"
+  mkdir -p "${data}/venv/bin" "${trash}"
+  printf '#!/bin/sh\ncat >/dev/null\necho "writer rows_failed=0" >&2\n' >"${data}/venv/bin/python3"
+  chmod +x "${data}/venv/bin/python3"
+  for session in days-old months-old; do
+    mkdir -p "${PM_TMP}/${session}/subagents"
+    printf '%s\n' '{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}' \
+      '{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-6","usage":{"input_tokens":3,"output_tokens":5}}}' \
+      | tee "${PM_TMP}/${session}.jsonl" >"${PM_TMP}/${session}/subagents/agent-a1.jsonl"
+    run env -u GA_DATA_ROOT HOME="${PM_TMP}/home" PRICING_REMOTE_DISABLE=1 "${HOOK_BASH}" "${COST_TRACKER}" \
+      <<<"{\"session_id\":\"${session}\",\"transcript_path\":\"${PM_TMP}/${session}.jsonl\"}"
+    [ -f "${caches}/${session}.json" ] || { echo "no cache of ${session}: ${output}"; return 1; }
+  done
+  python3 -I -S -c 'import os, sys, time
+for path, days in ((sys.argv[1], 5), (sys.argv[2], 60)):
+    os.utime(path, (time.time() - days * 86400,) * 2)' "${caches}/days-old.json" "${caches}/months-old.json"
+
+  run_hook "${PRUNE_SPAWNS}" PRUNE_TRASH_DIR="${trash}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ -f "${caches}/days-old.json" ] || { echo "a cache five days old was pruned"; return 1; }
+  [ ! -f "${caches}/months-old.json" ] || { echo "a cache sixty days old was kept"; return 1; }
+  ls "${trash}"/months-old.json_* >/dev/null 2>&1 || { echo "the old cache is not in the Trash"; return 1; }
 }
 
 @test "prune-security-warnings-state: fresh state preserved, stale state pruned (portable mtime)" {
