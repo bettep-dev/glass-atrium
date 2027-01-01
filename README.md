@@ -267,6 +267,7 @@
     - Approving the Xcode Command Line Tools install dialog (macOS)
     - Logging in with `claude` (the install stops here if that does not go through)
   - On Linux, install Node.js 24+ and bun yourself first: the stock apt repositories carry neither, so the installer names them and stops. A distribution without apt gets the full list of what to install by hand.
+  - On recent Ubuntu releases, HTML export needs one system setting that is yours to make: see [HTML export on Linux](#html-export-on-linux).
 - What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries at pinned versions (`psycopg` · `psycopg2-binary` · `PyYAML`)
   - Anything already present is skipped.
   - The Python libraries go into the harness's own virtual environment (`~/.glass-atrium/venv`, built with `python3 -m venv`), not into your user or system site-packages. Where `python3` cannot build one, the installer says so and falls back to `pip install --user`; `glass-atrium doctor` shows which of the two is in use and with which versions, and `glass-atrium update` keeps an existing environment at the pinned versions.
@@ -294,6 +295,35 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - Any other config directory you use through `CLAUDE_CONFIG_DIR` (for example `~/.claude-work`) must symlink `agents`, `rules`, `skills`, and `settings.json` to their `~/.claude` counterparts.
 - To check that a branch session loads the Atrium rules, open a Claude session from a directory outside `$HOME` — inside `$HOME` a missing link can be masked.
 - A profile branch's links and settings are yours to maintain. The Atrium neither checks nor repairs branches, so a branch whose `settings.json` is not linked to `~/.claude/settings.json` runs without the Atrium hooks (secret scan, commit guard), and nothing is reported.
+
+### HTML export on Linux
+
+- The browser that draws an HTML export runs with its sandbox on. The monitor never starts it without.
+- The sandbox needs unprivileged user namespaces, which recent Ubuntu releases forbid by default. They are forbidden where `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` prints `1`.
+- There the browser does not start, and what you get depends on the document's format. The rest of the monitor works on.
+  - HTML: the document does not download.
+  - Markdown with diagrams: it downloads, with each diagram left as its source text.
+  - Markdown without diagrams, YAML, JSON and text: not affected.
+  - Several documents as one zip: the HTML documents are missing from it, and its `_manifest.json` lists each with `launch: render failed`. If every document you chose is HTML, no zip arrives.
+- The monitor's log and `http://127.0.0.1:16145/api/health` (`browser_reason`) give the cause: `chromium could not start with its sandbox`.
+- The narrower way to allow it: an AppArmor profile that allows unprivileged user namespaces for this one browser binary. Your system's own documentation describes it.
+  - The browser's path can change with an update, so such a profile may need renewing.
+- The system-wide way: a kernel setting. It loosens a protection of your whole system: every program of every account may then use unprivileged user namespaces, not this browser alone.
+  - The first line keeps the setting after a restart, the second applies it now.
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -p /etc/sysctl.d/60-glass-atrium-userns.conf
+```
+
+- After either way, the next HTML download starts the browser again; the monitor needs no restart.
+- A monitor that runs as root gives the same cause, and neither way helps there: run it from an ordinary account.
+- To take the kernel setting back, remove its file and restore the value now:
+
+```sh
+sudo rm /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+```
 
 ### Update
 
@@ -369,6 +399,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - The Python environment the install built (`~/.glass-atrium/venv`) is deleted; a reinstall rebuilds it. Python libraries that a fallback install put in your user site stay.
 - PostgreSQL itself and the packages the install added with your consent stay.
   - The server keeps running; the uninstall never stops it, since other software may be using it. If nothing else does, stop it yourself (`brew services stop postgresql@<version>` on macOS, `sudo systemctl stop postgresql` on Linux).
+- The kernel setting you may have made for [HTML export on Linux](#html-export-on-linux) (`/etc/sysctl.d/60-glass-atrium-userns.conf`) stays; that section has the commands that take it back.
 - `~/.claude` is **not** emptied completely.
   - The update baseline (`~/.claude/data/update/baseline-manifest.json`) stays by default, and so do the two base@install stores: the original agents (`~/.claude/data/update/base-agents/`) and the original agent registry and rosters (`~/.claude/data/update/base-roster/`).
   - They are the reference points that let a reinstall carry your own agent edits forward through a 3-anchor merge.

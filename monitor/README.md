@@ -339,6 +339,7 @@ failure returns a single error code.
 
 - **Never commit `.env`** — `.gitignore` registers `.env`, `.env.*` (with `.env.example` allowed)
 - **PG auth** = local Unix-socket peer auth, no TCP (`listen_addresses=''`)
+- **Export browser** → runs with its sandbox on and is never started without it; recent Ubuntu releases need one system setting first (the repository's `README.md` → "HTML export on Linux")
 - **LLM-generated SQL/shell** → human review required (OWASP LLM05 Improper Output Handling)
 - **API keys / tokens** → injected via `.env` env vars only; never exposed in code/logs/git (OWASP LLM02, LLM07)
 
