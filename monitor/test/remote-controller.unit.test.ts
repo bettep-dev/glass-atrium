@@ -27,6 +27,8 @@ interface HarnessState {
   isLeafDue: boolean;
   failReissue: boolean;
   isCloseStalled: boolean;
+  /** each close rejects and leaves the socket as it is */
+  isCloseFailing: boolean;
   /** each open lands only once this settles */
   openHold: Promise<void>;
   now: number;
@@ -53,6 +55,7 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     isLeafDue: false,
     failReissue: false,
     isCloseStalled: false,
+    isCloseFailing: false,
     openHold: Promise.resolve(),
     now: 0,
   };
@@ -93,6 +96,7 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
       return {
         close: () => {
           if (state.isCloseStalled) return new Promise<number>(() => undefined);
+          if (state.isCloseFailing) return Promise.reject(new Error("close failed"));
           record.closed = true;
           return Promise.resolve(0);
         },
@@ -246,6 +250,38 @@ describe("the network watch", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual([openedByWatch, opened.length], [["192.168.0.10"], 1]);
   });
+
+  test("a check asked for after the stop opens nothing", async () => {
+    const { controller, opened } = buildHarness();
+    await controller.stop();
+    await controller.sync();
+    assert.deepEqual(opened, []);
+  });
+});
+
+describe("a listener close that fails", () => {
+  test("keeps the listener counted while its socket still listens, and no longer once it stopped", async () => {
+    const { controller, state, opened } = buildHarness();
+    await controller.sync();
+    const [listener] = opened;
+    assert.ok(listener !== undefined);
+    state.isCloseFailing = true;
+    await controller.turnOff();
+    const isCountedAfterFailure = controller.isListening;
+    listener.closed = true;
+    assert.deepEqual([isCountedAfterFailure, controller.isListening], [true, false]);
+  });
+
+  test("leaves nothing pending when its socket had stopped listening", async () => {
+    const { controller, state, opened } = buildHarness();
+    await controller.sync();
+    const [listener] = opened;
+    assert.ok(listener !== undefined);
+    state.isCloseFailing = true;
+    listener.closed = true;
+    await controller.turnOff();
+    assert.equal(controller.pendingStage, null);
+  });
 });
 
 describe("a listener close that never ends", () => {
@@ -351,6 +387,24 @@ describe("turning off while a check is still waiting", () => {
     land();
     await check;
     assert.deepEqual([isOffBeforeLanding, opened.map((record) => record.closed), controller.isListening], [true, [true], false]);
+  });
+
+  test("a listener counts as opening or as listening in every promise turn from the end of its bind to the end of the check", async () => {
+    let land = () => undefined as void;
+    const { controller, state } = buildHarness();
+    state.openHold = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    let isEnded = false;
+    void controller.sync().then(() => (isEnded = true));
+    await flush();
+    land();
+    const uncountedTurns: number[] = [];
+    for (let turn = 0; !isEnded; turn += 1) {
+      if (!controller.isListening && controller.pendingStage !== "open") uncountedTurns.push(turn);
+      await Promise.resolve();
+    }
+    assert.deepEqual(uncountedTurns, []);
   });
 
   // arrange → leaves a check in the wait the row names; the off reads that wait before it closes
