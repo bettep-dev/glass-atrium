@@ -46,6 +46,7 @@ answers() {
       err+=" <command> is one program with its words; a longer shell line goes in as bash -c '<line>'."
       err+=" A new call joins the line at its end. For a wait that may pass ten minutes, start this call once in the"
       err+=" background with a longer --max-wait (run --max-wait <seconds> heavy), and wait for it without ending your turn."
+      err+=" Give the call the longest time limit your shell takes."
       ;;
     *) return 1 ;;
   esac

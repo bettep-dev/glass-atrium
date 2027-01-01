@@ -85,9 +85,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nothing. `GA_MACHINE_GATE_OFF=1` in the environment Claude Code is started with
   turns this off.
 - An agent that starts a test suite or a build directly is refused on any machine
-  and told the `scripts/ga-wait.sh run heavy` call to use instead, so that every
-  heavy run holds a slot and is counted; a command that runs through that call
-  passes. `heavy_commands` of `[load_limit]` lists the commands that count, and
+  and told the `scripts/ga-wait.sh run heavy` call to use instead, so that heavy
+  runs hold a slot and are counted; a command that runs through that call passes.
+  `heavy_commands` of `[load_limit]` lists the commands that count, and
   `GA_MACHINE_GATE_OFF=1` turns this off too.
 - A shell or Python test run that an agent sends through
   `scripts/ga-wait.sh run heavy` is still not started in a repository with a

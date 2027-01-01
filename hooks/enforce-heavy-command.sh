@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # enforce-heavy-command.sh — PreToolUse(Bash) gate: a heavy command started outside a heavy slot of scripts/ga-wait.sh
-# is refused whatever the state of the machine, so that every heavy run holds a slot and is counted; the refusal names
-# the call to use. A session, its agents and those of a workflow are judged alike.
+# is refused whatever the state of the machine, so that heavy runs hold a slot and are counted; the refusal names the
+# call to use. A session, its agents and those of a workflow are judged alike.
 #
 # Which commands are heavy: heavy_commands of [load_limit] in config.toml, without it the list of config.toml.example.
 # How the command is read, and what that reading does not see: lib/heavy_command.py. FIRST_LOOK_AWK spares most calls
@@ -81,7 +81,7 @@ refuse_heavy() {
   refusal+=" <command> is one program with its words; a longer shell line goes in as bash -c '<line>'."
   refusal+=" A new call joins the line at its end. For a wait that may pass ten minutes, start this call once in the"
   refusal+=" background with a longer --max-wait (run --max-wait <seconds> heavy), and wait for it without ending your turn."
-  refuse "${refusal}"
+  refuse "${refusal} Give the call the longest time limit your shell takes."
 }
 
 # <list of commands> → "light" where FIRST_LOOK_AWK finds no entry of the list in the command
