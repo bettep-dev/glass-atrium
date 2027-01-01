@@ -24,8 +24,9 @@ that name in that session agree, and uses one of them up.
 The start hooks of one spawn run side by side, so two of them can read these files differently. The
 first one to decide (bind_at_start) writes the decision beside the spawn's tool-use counter and the
 others follow it; a type is taken from any record only when the registry lists it. A start without
-a type keeps its envelope name, the injector slot records one UNRESOLVED line for it, and a later
-start of the same spawn decides again.
+a type goes by its envelope name, or by `unknown` when the registry lists that name (get_stand_in).
+The injector slot records one UNRESOLVED line for it, and one UNCONFIRMED line for a start whose name
+stands as the type; a later start of the same spawn decides again.
 
 The same sidecar says whether a spawn is a named teammate: its taskKind. is_teammate asks by the
 spawn's ids, get_teammate_sidecar by a sidecar path the caller already knows.
@@ -78,6 +79,7 @@ TYPE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
 RECORD_KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
 REASON_RE = re.compile(r"[a-z_]{1,40}\Z")
 UNKNOWN_TYPE = "-"
+UNKNOWN_AGENT = "unknown"
 # The sidecar's taskKind of a spawn started as a named teammate.
 TEAMMATE_TASK_KIND = "in_process_teammate"
 ENVELOPE_KEYS = ("agent_type", "agent_id", "session_id", "transcript_path")
@@ -463,9 +465,15 @@ def bind_at_start(envelope_type, agent_id, session_id, transcript_path, registry
     return _get_checked(agents, bound, "record", name)
 
 
+def get_stand_in(name, registry_path=None):
+    """What a spawn without a known type goes by in place of its name: UNKNOWN_AGENT when the registry
+    lists the name, which every lookup would take as the spawn's type; else empty, the name is used."""
+    return UNKNOWN_AGENT if name in (get_registry_agents(registry_path) or {}) else ""
+
+
 def append_start_line(found, agent_id):
-    """One line per spawn whose envelope type the registry does not list; every failure is swallowed."""
-    if found.source == "envelope":
+    """One line per spawn whose envelope type is not its type beyond doubt; every failure is swallowed."""
+    if found.source == "envelope" and not found.reason:
         return
     try:
         path = str(_get_ga_paths().get_log_root() / LOG_NAME)
@@ -473,7 +481,9 @@ def append_start_line(found, agent_id):
         if os.path.exists(path) and os.path.getsize(path) > LOG_MAX_BYTES:
             os.remove(path)
         key = agent_id if RECORD_KEY_RE.match(agent_id or "") else "unknown"
-        if found.agent_type:
+        if found.source == "envelope":
+            detail = "UNCONFIRMED agent_id=%s reason=%s" % (key, found.reason)
+        elif found.agent_type:
             detail = "RESOLVED agent_id=%s type=%s source=%s" % (key, found.agent_type, found.source)
         else:
             detail = "UNRESOLVED agent_id=%s reason=%s" % (key, found.reason or "unknown")
@@ -502,7 +512,8 @@ def record_call(envelope_text):
 
 
 def main(argv):
-    """Prints four lines: verdict (registered, unverified or unresolved), type, name, reason."""
+    """Prints four lines: verdict (registered, unverified or unresolved), type, name, reason. The type
+    line of an unresolved spawn holds its stand-in (get_stand_in)."""
     if argv == ["--record-call"]:
         return record_call(sys.stdin.read())
     split = argv.index("--") if "--" in argv else len(argv)
@@ -519,8 +530,9 @@ def main(argv):
     if "--log" in flags:
         append_start_line(found, values[1])
     verdict = "registered" if found.verified else ("unverified" if found.agent_type else "unresolved")
+    shown = found.agent_type or get_stand_in(found.name)
     # Only a plain name is printed as the type: a line of this output is one value.
-    printed = found.agent_type if TYPE_RE.match(found.agent_type) else ""
+    printed = shown if TYPE_RE.match(shown) else ""
     sys.stdout.write("%s\n%s\n%s\n%s\n" % (verdict, printed, found.name, found.reason))
     return 0
 

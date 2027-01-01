@@ -481,6 +481,26 @@ class CommandLineTest(SpawnTypeCase):
         (line,) = self.log_lines()
         self.assertIn(" [spawn-type] UNRESOLVED agent_id=%s reason=enoent name=seat?UNRESOLVED x" % AGENT_ID, line)
 
+    def test_a_name_that_stands_as_the_type_logs_one_line_with_the_reason_nothing_was_read(self):
+        records = self.record().parent
+        for reason in ("enoent", "record_unwritable"):
+            with self.subTest(reason):
+                if reason == "record_unwritable":
+                    records.rename(records.with_name("moved"))
+                    records.write_text("a file, not a directory")
+                named = get_named_id(REGISTERED, tail="%016x" % len(reason))
+                code, lines = self.run_cli("--bind", "--log", "--", REGISTERED, named, SESSION, "")
+                self.assertEqual((code, lines[:4]), (0, ["registered", REGISTERED, REGISTERED, reason]))
+                (line,) = [line for line in self.log_lines() if " agent_id=%s " % named in line]
+                self.assertIn(" [spawn-type] UNCONFIRMED agent_id=%s reason=%s name=%s" % (named, reason, REGISTERED), line)
+
+    def test_a_start_without_a_type_is_printed_as_unknown_only_when_its_name_is_a_registered_type(self):
+        for name, shown in ((REGISTERED, "unknown"), (TEAMMATE, "")):
+            with self.subTest(name):
+                self.run_program("--record-call", text=self.get_call_text(name=name, asked="general-purpose"))
+                code, lines = self.run_cli("--bind", "--", name, get_named_id(name), SESSION, "")
+                self.assertEqual((code, lines[:4]), (0, ["unresolved", shown, name, "unregistered"]))
+
     def test_a_recorded_call_is_silent_and_its_start_logs_the_type_it_gave(self):
         done = self.run_program("--record-call", text=self.get_call_text())
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
