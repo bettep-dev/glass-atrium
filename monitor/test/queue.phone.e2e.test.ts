@@ -171,8 +171,15 @@ describe("the Queue page on a phone", () => {
   const REMOTE_ORIGIN = "https://phone.remote.test";
   const DEVICE_LABEL = "Galaxy S26";
   // the remote listener's page: an https origin the harness answers, this device's session read answered here
+  // the owner's phone, Chrome on Android, with no answer to its notification state → no switch in the head: these cases measure the desk alone
   const openRemoteQueuePage = async (viewport: Viewport) => {
     const page = await openShellPage(harness, viewport, "queue");
+    await page.addInitScript(() => {
+      Object.defineProperties(Navigator.prototype, {
+        userAgent: { get: () => "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36" },
+        userAgentData: { get: () => ({ brands: [{ brand: "Google Chrome", version: "149" }] }) },
+      });
+    });
     await page.route(`${REMOTE_ORIGIN}/**`, async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname === "/api/remote/session") return route.fulfill({ json: { csrf: "c3Jm", device: { id: "3", label: DEVICE_LABEL } } });
@@ -182,6 +189,11 @@ describe("the Queue page on a phone", () => {
     await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
     await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
     return page;
+  };
+  // the browser asks for its icon as late as the close → an answer still under way then fails no case
+  const closeRemotePage = async (page: Page) => {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.close();
   };
 
   describe("lays out at the device width, as every other screen does", () => {
@@ -378,7 +390,7 @@ describe("the Queue page on a phone", () => {
           };
         });
         const tree = await banner.ariaSnapshot();
-        await page.close();
+        await closeRemotePage(page);
 
         const act = { height: 32, air: 6, isTapped: [true, true] };
         assert.deepEqual({ ...facts, isNamed: tree.includes(`Remote device · ${DEVICE_LABEL}`) }, { height: 45, acts: [act, act], isInside: true, isNamed: true });
@@ -390,7 +402,7 @@ describe("the Queue page on a phone", () => {
         const page = await openRemoteQueuePage(viewport);
         const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
         const firstRowTop = await page.locator(".queue-list .queue-row").first().evaluate((node) => node.getBoundingClientRect().top);
-        await page.close();
+        await closeRemotePage(page);
 
         assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
       });
@@ -1781,7 +1793,7 @@ describe("the Queue page on a phone", () => {
         }), foot.field);
         const labelText = (await page.locator(`label[for="${foot.field}"]`).textContent())!;
         const named = await page.getByRole("textbox", { name: labelText, exact: true }).count();
-        await page.close();
+        await closeRemotePage(page);
 
         assert.deepEqual({ isRowInView: shown.row[0]! >= shown.head - 0.5 && shown.row[1]! <= KEYBOARD_UP.height + 0.5, label: shown.label, named },
           { isRowInView: true, label: [1, 1], named: 1 }, JSON.stringify(shown));
