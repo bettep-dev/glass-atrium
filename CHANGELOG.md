@@ -1372,7 +1372,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The guards of an agent's shell calls (dangerous commands, commits, owner-only
   actions, secrets) judge a command inside a quoted shell line, as in
   `bash -c '<line>'`, as they judge a bare one, behind
-  `scripts/ga-wait.sh run` too.
+  `scripts/ga-wait.sh run` too. A failed reading of such lines is recorded in
+  `logs/shell-lines.log`, without the command.
 - `scripts/pii-scan.sh` prints only the path and line number of each hit in a
   file, credential or machine pattern, in the tracked tree as in a directory. It
   reads file names and lines as bytes, whatever the locale. It uses this machine's
