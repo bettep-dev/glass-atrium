@@ -29,7 +29,8 @@ export async function createStandInTls(
   const keyPath = path.join(dir, "leaf.key");
   const certPath = path.join(dir, "leaf.pem");
   await promisify(execFile)(OPENSSL, [
-    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+    // LibreSSL spells the curve out unless told to name it, and a browser cannot read such a certificate
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
     "-keyout", keyPath, "-out", certPath, "-days", String(days), "-config", config,
   ]);
   return { dir, certPath, key: await readFile(keyPath), cert: await readFile(certPath) };
