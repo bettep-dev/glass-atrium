@@ -43,6 +43,13 @@ use_copy() {
   HOOKS="${BATS_TEST_TMPDIR}/copy/hooks"
 }
 
+# The copy's reader of shell lines runs with the Python text on stdin in place of its own definitions of the same names.
+change_reader() {
+  local reader="${HOOKS}/lib/process_listing.py" definitions
+  definitions="$(sed '/^if __name__ == /,$d' "${reader}")"
+  printf '%s\n\n\n%s\n\n\nsys.exit(main())\n' "${definitions}" "$(cat)" >"${reader}"
+}
+
 # The last record of a failed reading names the guard and the reader's status, and nothing of the command.
 # Args: $1=guard, without .sh · $2=the reader's exit status
 assert_unread_record() {
@@ -171,7 +178,10 @@ assert_status_in_shell_line() {
     "validate-secret-scan.sh|printf KEY=${KEY} > .env"
   )
   use_copy
-  printf 'open("%s", "w").write("read")\n' "${read_mark}" >>"${HOOKS}/lib/heavy_command.py"
+  change_reader <<EOF
+def put_shell_lines(text):
+    open("${read_mark}", "w").write("read")
+EOF
   for row in "${rows[@]}"; do
     IFS='|' read -r guard command <<<"${row}"
     : >"${read_mark}"
@@ -190,9 +200,7 @@ signal.signal(signal.SIGALRM, signal.SIG_IGN)
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
 os.execvp(sys.argv[1], sys.argv[1:])')
   # the rest of the reader's own time limit passes at once; a reader without one goes on to its end
-  cat >>"${HOOKS}/lib/heavy_command.py" <<'EOF'
-
-import signal
+  change_reader <<'EOF'
 import time
 
 get_all_commands = get_commands

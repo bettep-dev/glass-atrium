@@ -703,8 +703,8 @@ hook_join_continued_lines() {
 
 # The lines a command hands to a shell, to eval or to watch, those inside such a line included: a guard that matches
 # text reads a command there with its own quotes and its own start and end, as it reads a bare one.
-# Read as the heavy-command judge reads them (lib/heavy_command.py and lib/process_listing.py, whose heads name what that
-# reading does not see). A variable the outer shell fills in stays as written, a substitution stands as $().
+# Read by lib/process_listing.py, whose head names what its reading does not see. A variable the outer shell fills in
+# stays as written, a substitution stands as $().
 # Args: $1=command text · stdout: the lines, each once it is read; nothing where the command shows them as its shell reads
 # them, or has none.
 # Non-zero when the reading failed or ran out of time; the lines read until then stand on stdout, and the failure in
@@ -713,35 +713,9 @@ hook_get_shell_lines() {
   local rc=0
   # no quote and no backslash → every such line stands in the command as it is, and no interpreter is started
   [[ "${1}" == *[\"\'\\]* ]] || return 0
-  # the group's own 2>: a reader stopped by its alarm is reported by the shell, not by python3
+  # the group's own 2>: a reader stopped by its time limit is reported by the shell, not by python3
   {
-    # shellcheck disable=SC2016  # Python text
-    printf '%s' "${1}" | python3 -I -S -c '
-import signal, sys
-# a signal that the parent ignores or blocks stays so in a child, and the time limit would do nothing
-signal.signal(signal.SIGALRM, signal.SIG_DFL)
-signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
-signal.alarm(10)  # TUNE: seconds the reading may take
-sys.path.insert(0, sys.argv[1])
-from heavy_command import get_commands
-from process_listing import MARK, Scanner, get_call_words, get_child, get_program
-
-def get_lines(text, depth=0):
-    for command in get_commands(Scanner(text, depth)):
-        words = get_call_words(command.words)
-        while words:
-            child = get_child(get_program(words[0]), words[1:], command.bodies)
-            for line in child.texts:
-                yield line
-                yield from get_lines(line, depth + 1)
-            words = get_call_words(child.words)
-
-text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-for line in get_lines(text):
-    line = line.replace(MARK + "${", "${").replace(MARK, "$()") + "\n"
-    sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape"))
-    sys.stdout.buffer.flush()
-' "${BASH_SOURCE[0]%/*}/lib"
+    printf '%s' "${1}" | python3 -I -S "${BASH_SOURCE[0]%/*}/lib/process_listing.py" shell-lines
   } 2>/dev/null || rc=$?
   ((rc == 0)) || _hook_put_unread_record "${rc}"
   return "${rc}"

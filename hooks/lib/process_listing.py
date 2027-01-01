@@ -18,12 +18,16 @@ Any other exit → no verdict. A heuristic over the text alone, so these pass:
 - a secret-named variable printed at or behind a place that the judge cannot read (a case branch ended by the zsh ;|)
 - a relative read behind a change into a process's folder, and a recursive read of that folder
 Refused although it prints no value: a test inside another expansion of whether a secret-named variable is set.
+
+With the argument shell-lines it names no row: stdout is the lines that the command hands to a shell, those inside such
+a line included. Any exit but 0 → not read to the end, or out of time; stdout holds the lines read until then.
 """
 
 import fnmatch
 import itertools
 import os
 import re
+import signal
 import sys
 from collections import Counter, namedtuple
 from types import SimpleNamespace
@@ -38,6 +42,8 @@ ROW = SimpleNamespace(
     DUMP="environment-dump",
     UNREADABLE="unreadable-listing",
 )
+# the argument that asks for the lines and not for a row; TUNE: the seconds their reading may take
+SHELL_LINES = SimpleNamespace(ARGUMENT="shell-lines", SECS=10)
 # TUNE: levels of substitutions and inner shells that are followed; a deeper text counts as unreadable
 MAX_DEPTH = 24
 # stands for the output of a substitution in a word's text; no command text holds a NUL
@@ -586,6 +592,27 @@ class Scanner:
 Call = namedtuple("Call", "program words bodies place")
 
 
+def get_shell_lines(text, depth=0):
+    """The lines a command text hands to a shell, to eval or to watch, each followed by those inside it."""
+    for command in get_commands(Scanner(text, depth)):
+        words = get_call_words(command.words)
+        while words:
+            child = get_child(get_program(words[0]), words[1:], command.bodies)
+            for line in child.texts:
+                yield line
+                yield from get_shell_lines(line, depth + 1)
+            words = get_call_words(child.words)
+
+
+def get_commands(scanner):
+    """The simple commands of a scanner's text, up to a place that cannot be read."""
+    try:
+        scanner.read_list()
+    except (ValueError, RecursionError):
+        pass  # a shell runs the commands ahead of the place that it cannot read
+    return scanner.commands
+
+
 def get_row(text, place):
     """The row of a command text, empty for a pass."""
     scanner = Scanner(text, place.depth)
@@ -1033,12 +1060,39 @@ NAMED = re.compile(
 def main():
     try:
         text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").replace(MARK, "")
-        sys.stdout.write(get_row(text, Place(0, sys.platform != "darwin")))
-    except RecursionError:  # what lies deeper than the interpreter follows is unknown, a secret's echo included
-        sys.stdout.write(ROW.UNREADABLE)
+        if sys.argv[1:] == [SHELL_LINES.ARGUMENT]:
+            put_shell_lines(text)
+        else:
+            put_row(text)
     except Exception:  # no traceback: it could carry a part of the command
         return 1
     return 0
+
+
+def put_row(text):
+    try:
+        row = get_row(text, Place(0, sys.platform != "darwin"))
+    except RecursionError:  # what lies deeper than the interpreter follows is unknown, a secret's echo included
+        row = ROW.UNREADABLE
+    sys.stdout.write(row)
+
+
+def put_shell_lines(text):
+    """Writes each line once it is read, so that a reading cut off later leaves it on stdout."""
+    set_time_limit(SHELL_LINES.SECS)
+    for line in get_shell_lines(text):
+        # a variable that the outer shell fills in stays as written, a substitution stands as $()
+        line = line.replace(MARK + "${", "${").replace(MARK, "$()") + "\n"
+        sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape"))
+        sys.stdout.buffer.flush()
+
+
+def set_time_limit(seconds):
+    """Has the alarm signal end this process also where the parent ignores or blocks that signal: a child inherits both,
+    and the limit would do nothing."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.alarm(seconds)
 
 
 if __name__ == "__main__":

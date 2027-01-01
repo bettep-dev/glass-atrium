@@ -15,7 +15,7 @@ import sys
 
 # -I drops the script dir from sys.path → the sibling module is loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from process_listing import Scanner, get_call_words, get_child, get_program  # noqa: E402
+from process_listing import Scanner, get_call_words, get_child, get_commands, get_program  # noqa: E402
 
 # asked for as the last word, a program prints a text about itself and runs nothing
 ABOUT = ("--help", "--version")
@@ -31,15 +31,6 @@ def is_text_heavy(text, entries, depth=0):
     """Whether a shell that runs the text starts a heavy command."""
     commands = get_commands(Scanner(text, depth))
     return any(is_command_heavy(command.words, command.bodies, entries, depth) for command in commands)
-
-
-def get_commands(scanner):
-    """The simple commands of a scanner's text, up to a place that cannot be read."""
-    try:
-        scanner.read_list()
-    except (ValueError, RecursionError):
-        pass  # a shell runs the commands ahead of the place that it cannot read
-    return scanner.commands
 
 
 def is_command_heavy(words, bodies, entries, depth):
