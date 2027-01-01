@@ -222,6 +222,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- Agents search a repository's tracked text with `git grep -n` and everything
+  else with a form of `rg` that reads hidden folders, and a repeated `git grep`
+  that only reads is not held by the no-progress brake.
 - Agents run the tests that belong to a change and no others — also at a job's
   last step, before a push and before a pull request. The whole suite runs
   once, right before a merge into main. Lint, structure guards, the secret
