@@ -178,6 +178,8 @@ class FakeMonitor {
   /** answers a switch instead of the store */
   refusal: Answer | null = null;
   isDown = false;
+  /** the answer to a press waits for it */
+  hold: Promise<void> | null = null;
   posts: Array<{ path: string; body: Record<string, unknown> }> = [];
   reads: string[] = [];
 
@@ -274,6 +276,7 @@ async function answerFetch(url: string, init: { method?: string; headers?: Recor
   // no change stream → the page's own checks alone read again (page.check)
   if (target.pathname.endsWith("/changes")) return Response.json({ error: "route_not_available" }, { status: 403 });
   if (/\/push(\/|$)/.test(target.pathname)) page.pushCalls.push(target.pathname);
+  if (init.method === "POST") await page.monitor.hold;
   if (target.pathname.startsWith(REMOTE_PUSH_PATH.STATE)) return answerDevice(target, init);
   if (!target.pathname.startsWith(PUSH_PATH.STATE)) return Response.json(QUEUE_READS[target.pathname.split("/").at(-1) ?? ""] ?? {});
   if (init.headers?.[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return Response.json({ error: "not_mac_page" }, { status: 403 });
@@ -580,6 +583,18 @@ describe("turning off", () => {
     assert.deepEqual(page.browser.steps, ["unsubscribe", "unregister"]);
     assert.deepEqual(getShownTexts(), ["P1"]);
     assert.equal(document.activeElement?.textContent, TEXT.P1, "the focus stays at the switch");
+  });
+
+  test("a focus the owner moves while the press waits for its answer stays where it is", async () => {
+    await openPage(buildOn());
+    let answer = () => undefined as void;
+    page.monitor.hold = new Promise((done) => { answer = done; });
+    await press("Turn off");
+    const menu = document.querySelector<HTMLElement>(".queue-menu")!;
+    await React.act(async () => menu.focus());
+    answer();
+    await settle();
+    assert.deepEqual([getShownTexts(), document.activeElement === menu], [["P1"], true]);
   });
 
   test("a browser the monitor had dropped meanwhile is off all the same", async () => {
