@@ -934,7 +934,7 @@ function PushSwitchQ({ push }) {
 	const { kind, side, publicKey } = push;
 	return (
 		<div className="queue-push-switch">
-			<div role="status">
+			<div role="status" tabIndex={-1}>
 				{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />}
 				{kind === "paused" && <PushTextQ {...side.STATE.paused} />}
 			</div>
@@ -1086,7 +1086,8 @@ function useTestRestQ() {
 }
 
 /**
- * A pressed button that left the page hands its focus to the switch; without a press nothing moves the focus.
+ * A pressed button that left the page hands its focus to the switch: to its button, to its words when it has none. Without a press nothing moves
+ * the focus.
  * @returns markPressed()
  */
 function usePushFocusQ(isBusy) {
@@ -1094,7 +1095,9 @@ function usePushFocusQ(isBusy) {
 	useEffectQ(() => {
 		if (!isPressed.current || isBusy) return;
 		isPressed.current = false;
-		if (document.activeElement === document.body) document.querySelector(".queue-push-switch button")?.focus({ preventScroll: true });
+		if (document.activeElement !== document.body) return;
+		const target = document.querySelector(".queue-push-switch button") ?? document.querySelector(".queue-push-switch > [role=status]");
+		target?.focus({ preventScroll: true });
 	});
 	return () => { isPressed.current = true; };
 }

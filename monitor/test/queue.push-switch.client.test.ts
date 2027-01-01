@@ -790,6 +790,20 @@ describe("on a registered device", () => {
     });
   }
 
+  test("turned off while remote access is not known to be on, which leaves no button: the switch's own words take the focus", async () => {
+    await openDevice(buildOn({ remoteAccess: "unknown" }));
+    await press("Turn off");
+    assert.deepEqual([getSwitchButtons(), document.activeElement?.matches(".queue-push-switch > [role=status]")], [[], true]);
+    assert.equal(document.activeElement?.textContent, TEXT.WITHHELD);
+  });
+
+  test("a permission taken back while the page is open is said at the next read", async () => {
+    await openDevice(buildOn());
+    page.browser.permission = "denied";
+    await checkPage();
+    assert.deepEqual([getShownTexts(), getSwitchButtons()], [["P5"], []]);
+  });
+
   test("turned off from the Mac meanwhile, the device is off all the same", async () => {
     await openDevice(buildOn());
     page.monitor.rows = [];
