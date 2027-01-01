@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 # -I drops the script dir from sys.path → the sibling modules are loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from heavy_command import get_call_length, get_commands, get_entries  # noqa: E402
+from heavy_command import get_call_length, get_entries  # noqa: E402
 from process_listing import (  # noqa: E402
     MARK,
     PREFIXES,
@@ -34,6 +34,7 @@ from process_listing import (  # noqa: E402
     Word,
     get_call_words,
     get_child,
+    get_commands,
     get_program,
     is_value_apart,
 )

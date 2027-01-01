@@ -21,7 +21,7 @@ else
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT COMMAND JOINED context ctx input rest spelled
+export -n INPUT COMMAND JOINED SHELL_LINES context ctx input rest spelled subject
 INPUT=$(hook_read_input)
 
 # Fail closed: without python3, or on an envelope that is not a JSON object, the command would read
@@ -69,8 +69,8 @@ readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|expo
 #   - a `…` with double quotes around escaped backticks, `a "\`b\`"`, when quoted text follows the subcommand;
 #   - most blocked commands inside the argument whose own option argument has a space in it, quoted or not:
 #     git -C $(git -C "a b" <blocked subcommand>) status, git -C "$(git -C ${A:-b c} <blocked subcommand>)" status;
-#   - inside another command's double quotes, an argument whose space is in escaped quotes, after a backslash
-#     or in backticks, bash -c "git -C \"a b\" <blocked subcommand>";
+#   - inside the double quotes of a command that hook_get_shell_lines does not read, an argument whose space is in
+#     escaped quotes, after a backslash or in backticks, ssh h "git -C \"a b\" <blocked subcommand>";
 #   - a quoted command or option name, "git" -C a or git "-C" a.
 # get_git_opts PIECE — the option list; PIECE matches one piece of an argument.
 get_git_opts() {
@@ -94,7 +94,8 @@ readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY
 # GIT-001 counts any --force behind a push on its line, another command's included: with a wrapper, a stored command or
 # nested quotes in between, whose option it is cannot be read from the text.
 # Spellings of GIT-004 and GIT-005 that pass, as a message that names the command is written the same way: the dot
-# before a closing parenthesis, quote or backtick — (git checkout .), bash -c "git restore .".
+# before a closing parenthesis, backtick or quote — (git checkout .), ssh h "git restore ." — the quotes of a line that
+# hook_get_shell_lines reads left out.
 RULES=(
   "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
@@ -117,50 +118,62 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
-# The command as typed, and with its continued lines joined: one copy joins every line, one leaves a line with a
-# comment alone. A failed join leaves the typed copy alone.
-SPELLINGS=("${COMMAND}")
-if [[ "${COMMAND}" == *\\$'\n'* ]]; then
-  for skip_comments in 0 1; do
-    # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
-    JOINED=$(hook_join_continued_lines "${COMMAND}" "${skip_comments}") || continue
-    [[ "${JOINED}" == "${SPELLINGS[${#SPELLINGS[@]} - 1]}" ]] || SPELLINGS+=("${JOINED}")
-  done
-fi
-
-# Each spelling again with git's global options cut, once per reading of their arguments, so
+SUBJECTS=()
+# Adds a text to SUBJECTS as typed, and with its continued lines joined: one copy joins every line, one leaves a line with
+# a comment alone. A failed join leaves the typed copy alone.
+# Each of these again with git's global options cut, once per reading of their arguments, so
 # `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the spellings
 # and on these copies, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
-SUBJECTS=()
-for spelled in "${SPELLINGS[@]}"; do
-  SUBJECTS+=("${spelled}")
-  for git_opts in "${GIT_OPTS_WORD}" "${GIT_OPTS_NEST}" "${GIT_OPTS_QUOTED}" "${GIT_OPTS_RUN}"; do
-    GIT_NORM=$(printf '%s' "${spelled}" | sed -E "s/(^|[^A-Za-z0-9_-])git${git_opts}[[:space:]]/\\1git /g" 2>/dev/null) || continue
-    [[ "${GIT_NORM}" == "${SUBJECTS[${#SUBJECTS[@]} - 1]}" ]] || SUBJECTS+=("${GIT_NORM}")
-  done
-done
-
-for rule in "${RULES[@]}"; do
-  IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
-  # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
-  # shellcheck disable=SC2310
-  if ! pattern_compiles "${pattern}"; then
-    emit_error "GIT-000" "block" \
-      "commit-guard rule table malformed: pattern for ${code} does not compile" \
-      "Fix the RULES table delimiter/escaping in enforce-commit-guard.sh" \
-      "{\"rule\":\"${code}\"}"
-    exit 2
+# Args: $1=text
+add_subjects() {
+  local skip_comments git_opts
+  SPELLINGS=("${1}")
+  if [[ "${1}" == *\\$'\n'* ]]; then
+    for skip_comments in 0 1; do
+      # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
+      JOINED=$(hook_join_continued_lines "${1}" "${skip_comments}") || continue
+      [[ "${JOINED}" == "${SPELLINGS[${#SPELLINGS[@]} - 1]}" ]] || SPELLINGS+=("${JOINED}")
+    done
   fi
-  for subject in "${SUBJECTS[@]}"; do
-    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    printf '%s' "${subject}" | drain_after grep -qE "${pattern}" || continue
-    rest="${subject}"
-    if [[ -n "${exempt}" ]]; then
-      # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
-      rest=$(printf '%s' "${subject}" | sed -E "s${US}${exempt}${US}${US}g" 2>/dev/null) || rest="${subject}"
+  for spelled in "${SPELLINGS[@]}"; do
+    SUBJECTS+=("${spelled}")
+    for git_opts in "${GIT_OPTS_WORD}" "${GIT_OPTS_NEST}" "${GIT_OPTS_QUOTED}" "${GIT_OPTS_RUN}"; do
+      GIT_NORM=$(printf '%s' "${spelled}" | sed -E "s/(^|[^A-Za-z0-9_-])git${git_opts}[[:space:]]/\\1git /g" 2>/dev/null) || continue
+      [[ "${GIT_NORM}" == "${SUBJECTS[${#SUBJECTS[@]} - 1]}" ]] || SUBJECTS+=("${GIT_NORM}")
+    done
+  done
+}
+
+# Whether a rule matches a text, the spans of its exempt cut out. Args: $1=pattern · $2=exempt, may be empty · $3=text
+matches_rule() {
+  local rest
+  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+  printf '%s' "${3}" | drain_after grep -qE "${1}" || return 1
+  [[ -n "${2}" ]] || return 0
+  # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
+  rest=$(printf '%s' "${3}" | sed -E "s${US}${2}${US}${US}g" 2>/dev/null) || rest="${3}"
+  printf '%s' "${rest}" | drain_after grep -qE "${1}"
+}
+
+# Refuses the command under the first rule that matches one of SUBJECTS.
+# Args: $1=1 leaves out the rules with an exempt (default 0)
+judge_subjects() {
+  local rule pattern code message suggestion exempt subject context
+  for rule in "${RULES[@]}"; do
+    IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
+    # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
+    # shellcheck disable=SC2310
+    if ! pattern_compiles "${pattern}"; then
+      emit_error "GIT-000" "block" \
+        "commit-guard rule table malformed: pattern for ${code} does not compile" \
+        "Fix the RULES table delimiter/escaping in enforce-commit-guard.sh" \
+        "{\"rule\":\"${code}\"}"
+      exit 2
     fi
-    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    if printf '%s' "${rest}" | drain_after grep -qE "${pattern}"; then
+    if [[ -n "${exempt}" && "${1:-0}" -eq 1 ]]; then continue; fi
+    for subject in "${SUBJECTS[@]}"; do
+      # shellcheck disable=SC2310  # a predicate — its status 1 is the no-match branch
+      matches_rule "${pattern}" "${exempt}" "${subject}" || continue
       context="{\"command\":\"${COMMAND}\"}"
       # emit_error hands the context to jq as one argument; Linux refuses one of 131072 bytes or more.
       if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
@@ -168,9 +181,22 @@ for rule in "${RULES[@]}"; do
         "${message}" "${suggestion}" \
         "${context}"
       exit 2
-    fi
+    done
   done
-done
+}
+
+add_subjects "${COMMAND}"
+judge_subjects
+# shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
+SHELL_LINES=$(hook_get_shell_lines "${COMMAND}") || true
+if [[ -n "${SHELL_LINES}" ]]; then
+  SUBJECTS=()
+  add_subjects "${SHELL_LINES}"
+  # An index file set ahead of the shell holds for the lines it runs, and they do not show it → no rule with an exempt then.
+  HAS_OUTER_INDEX=0
+  if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then HAS_OUTER_INDEX=1; fi
+  judge_subjects "${HAS_OUTER_INDEX}"
+fi
 
 # --- C1-H/C2-H live-child commit advisory (ADVISORY ONLY — never exit 2) -------
 # Fires when the MAIN session (no agent_id) runs `git commit` while at least one
