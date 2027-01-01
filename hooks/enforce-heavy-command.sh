@@ -73,13 +73,11 @@ refuse() {
   exit 2
 }
 
-# Ends the hook for a heavy command outside a heavy slot. The helper stands with its whole path: no session needs it on
-# its PATH.
+# Ends the hook for a heavy command outside a heavy slot.
 refuse_heavy() {
-  local wait_tool refusal
-  printf -v wait_tool '%q' "${root}/scripts/ga-wait.sh"
+  local refusal
   refusal="Heavy commands run in a slot of this machine, so this one was not started."
-  refusal+=" Use ${wait_tool} run heavy -- <command>; it starts once a slot is free and the machine has room."
+  refusal+=" Use ${heavy_call}; it starts once a slot is free and the machine has room."
   refusal+=" <command> is one program with its words; a longer shell line goes in as bash -c '<line>'."
   refusal+=" A new call joins the line at its end. For a wait that may pass ten minutes, start this call once in the"
   refusal+=" background with a longer --max-wait (run --max-wait <seconds> heavy), and wait for it without ending your turn."
@@ -129,7 +127,8 @@ apply_width_verdict() {
     verdict=refused\ *)
       refusal="${wide}, so it was not started. Name the test files of your change: ${own_tests}"
       refusal+=" A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests"
-      refuse "${refusal} names: there put GA_WIDE_TESTS='<reason>' in front of the test command."
+      refusal+=" names: there use GA_WIDE_TESTS='<reason>' ${heavy_call}, with that word in front of ga-wait.sh"
+      refuse "${refusal} and never behind its --."
       ;;
     verdict=advised\ *)
       advice="${wide}. After a change its own tests are enough: ${own_tests}"
@@ -147,6 +146,8 @@ command="$(hook_get_tool_input "${input}" command)"
 
 root="$(cd -- "${_HOOK_UTILS_SCRIPTS_LIB}/../.." && pwd)"
 [[ -x "${root}/scripts/ga-wait.sh" ]] || exit 0
+# The call both refusals name, with the helper's whole path: no session needs it on its PATH.
+printf -v heavy_call '%q run heavy -- <command>' "${root}/scripts/ga-wait.sh"
 
 heavy="$(atrium_toml_get '[load_limit]' heavy_commands)"
 # quotes left in the value are TOML's, no part of an entry; an array is no list the judge can read

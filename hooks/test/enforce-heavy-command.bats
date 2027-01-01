@@ -312,7 +312,7 @@ answers_width() {
       out="$(jq -nc --arg text "${wide}. After a change its own tests are enough: ${lists} The whole suite runs once, right before a merge into main." \
         '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}')"
       ;;
-    refused) code=2 err="${wide}, so it was not started. Name the test files of your change: ${lists} A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests names: there put GA_WIDE_TESTS='<reason>' in front of the test command." ;;
+    refused) code=2 err="${wide}, so it was not started. Name the test files of your change: ${lists} A run this wide belongs to the step briefed for the merge into main, or to the step that .ga-tests names: there use GA_WIDE_TESTS='<reason>' ${WAIT_TOOL} run heavy -- <command>, with that word in front of ga-wait.sh and never behind its --." ;;
     unexplained) code=2 err="GA_WIDE_TESTS needs a reason, so the command was not started." ;;
     *) return 1 ;;
   esac
@@ -501,6 +501,32 @@ answers_width() {
   }
   answers_width "a wide one through the helper" "${SHOP}" "${wait} bats test" refused || return 1
   answers_width "its reason ahead of the helper" "${SHOP}" "GA_WIDE_TESTS='before main' ${wait} bats test" passed
+}
+
+@test "the call that the refusal of a wide test run names passes the guard and starts the run with its word" {
+  local call
+  set_projects
+  : >"${ATRIUM_CONFIG_TOML}"
+  run --separate-stderr "${GUARD}" <<<"$(call_in "${SHOP}" "scripts/ga-wait.sh run heavy -- bats test")"
+  call="$(grep -o "GA_WIDE_TESTS='<reason>'.*<command>" <<<"${stderr}")" || {
+    printf 'the refusal names no call: %s\n' "${stderr}"
+    return 1
+  }
+  call="${call/<reason>/before main}"
+  call="${call/<command>/bats test}"
+  answers_width "the named call" "${SHOP}" "${call}" passed || return 1
+  # the same tool with the readings of the linked tree, and its line below this test's own folder
+  call=${call/"${WAIT_TOOL}"/${STAND_IN_TREE}/scripts/ga-wait.sh}
+  unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID GA_ROOT
+  set_machine free
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  printf '#!/bin/sh\necho "bats $*, for: ${GA_WIDE_TESTS-}"\n' >"${BATS_TEST_TMPDIR}/bin/bats"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/bats"
+  run --separate-stderr env "PATH=${BATS_TEST_TMPDIR}/bin:${PATH}" bash -c "cd -- \"\$1\" && ${call}" _ "${SHOP}"
+  [[ "${status}" -eq 0 && "${output}" == "bats test, for: before main" ]] || {
+    printf '%s: exit %s [%s] [%s]\n' "${call}" "${status}" "${output}" "${stderr}"
+    return 1
+  }
 }
 
 @test "a fault of the width judge lets the test run through, and a record that cannot be written changes no answer" {
