@@ -1750,6 +1750,14 @@ run_doctor() {
   #     dialog first; the project's own files are part of 34. Read-only.
   _doctor_report_permission_hooks
 
+  # 37. the key file the monitor signs its notifications with — a file the monitor refuses is a FAIL. Its folder not
+  #     kept out of Time Machine is registration kind B (report-only): its log line only. No key file → no line.
+  #     Read-only.
+  local notification_key_refused=0
+  # shellcheck disable=SC2311  # stdout-only answer; every branch inside prints one
+  notification_key_refused="$(_doctor_report_notification_key)"
+  [[ "${notification_key_refused}" -eq 0 ]] || fail=1
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -2276,6 +2284,95 @@ _doctor_report_port_pin() {
   fi
   printf '%d\n' "${found}"
 }
+
+# §37 body: the monitor's notification key file, judged as the monitor judges it before each send
+# (monitor/src/server/queue/push-key.ts → readSigner). No key file → no line.
+# SECURITY: nothing of the file reaches a variable or the output; the system's openssl alone reads it.
+# stdout = 1 when the monitor refuses the file, else 0.
+_doctor_report_notification_key() {
+  local dir="${GA_ROOT}/monitor/data/web-push" fault refused=1
+  local file="${dir}/signing.key"
+  # shellcheck disable=SC2311  # stdout-only answer; every branch inside prints one
+  fault="$(_get_notification_key_fault "${dir}" "${file}")"
+  case "${fault}" in
+    absent) refused=0 ;;
+    none)
+      refused=0
+      log "  ok   : notification key file owner-only"
+      ;;
+    rights) log "  FAIL : notification key file not owner-only: ${file} — chmod 700 the folder, 600 the file" ;;
+    *) log "  FAIL : notification key file not usable: ${fault} — move it to the Trash, then turn notifications on again in each browser" ;;
+  esac
+  # a folder that is to be moved away needs no exclusion
+  [[ "${fault}" == "absent" || "${fault}" == "${dir}" ]] || _doctor_report_notification_key_backup "${dir}"
+  printf '%d\n' "${refused}"
+}
+
+# tmutil not there (exit 127) → a host without Time Machine, no line.
+_doctor_report_notification_key_backup() {
+  local answer rc=0
+  # shellcheck disable=SC2310,SC2311  # the status is branched on
+  answer="$(_get_command_output ga_remote_run tmutil isexcluded "$1")" || rc=$?
+  if [[ "${rc}" -eq 127 ]]; then
+    return 0
+  elif [[ "${answer}" == *"[Excluded]"* ]]; then
+    log "  ok   : notification key folder excluded from Time Machine"
+  else
+    log "  warn : notification key folder not excluded from Time Machine — run 'tmutil addexclusion $1'"
+  fi
+}
+
+# <folder> <file> → absent | none | rights, else the path to move away; the folder is judged first, as in the monitor.
+_get_notification_key_fault() {
+  local dir="$1" file="$2" fault
+  if [[ ! -e "${file}" && ! -L "${file}" ]]; then
+    # a folder its owner may not enter hides whether a file is there, and the monitor refuses it
+    if [[ -d "${dir}" && ! -x "${dir}" ]]; then printf '%s' "${dir}"; else printf 'absent'; fi
+    return 0
+  fi
+  # shellcheck disable=SC2311  # stdout-only answer
+  fault="$(_get_owner_only_fault 04 "${dir}")"
+  # shellcheck disable=SC2311  # stdout-only answer
+  [[ -n "${fault}" ]] || fault="$(_get_owner_only_fault 10 "${file}")"
+  # shellcheck disable=SC2310  # the status is the verdict
+  [[ -n "${fault}" ]] || _is_notification_key_usable "${file}" 2>/dev/null || fault="${file}"
+  printf '%s' "${fault:-none}"
+}
+
+# <file type, 04 = folder, 10 = file> <path> → empty for a path of this type with rights for this user alone,
+# "rights" when others have some too, else the path.
+_get_owner_only_fault() {
+  local mode owner facts
+  # shellcheck disable=SC2311  # an unread path answers zeros, which no type matches
+  facts="$(_get_lstat_facts "$2")"
+  IFS=' ' read -r mode owner _ <<<"${facts}"
+  if [[ "${mode}" != "$1"* || "${owner}" != "${EUID}" ]]; then
+    printf '%s' "$2"
+  elif [[ "${mode}" != *00 ]]; then
+    printf 'rights'
+  fi
+}
+
+# "<type and rights, six octal digits> <user id> <names> <bytes>" of the path itself, a link not followed.
+_get_lstat_facts() {
+  perl -e 'printf "%06o %d %d %d\n", (lstat $ARGV[0])[2, 4, 3, 7]' -- "$1"
+}
+
+# One name, no longer than the monitor reads, and a P-256 pair whose halves belong together: openssl signs an empty text
+# with the file and checks the signature with the file's own public half.
+# Body in a subshell → the `<( )` children are not the caller's. The passphrase keeps openssl from asking for one.
+# shellcheck disable=SC2311,SC2312  # a read or a signature that fails leaves the check after it nothing to pass on
+_is_notification_key_usable() (
+  facts="$(_get_lstat_facts "$1")"
+  IFS=' ' read -r _ _ links bytes <<<"${facts}"
+  ((links == 1 && bytes <= 1024)) || return 1
+  ga_remote_run openssl pkey -inform PEM -in "$1" -passin pass:none -noout -text_pub \
+    | awk '$0 == "ASN1 OID: prime256v1" { found = 1 } END { exit !found }' || return 1
+  ga_remote_run openssl dgst -sha256 \
+    -verify <(ga_remote_run openssl pkey -inform PEM -in "$1" -passin pass:none -pubout) \
+    -signature <(ga_remote_run openssl dgst -sha256 -sign "$1" -passin pass:none /dev/null) \
+    /dev/null >/dev/null
+)
 
 # §36 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a

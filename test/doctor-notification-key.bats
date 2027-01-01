@@ -1,0 +1,242 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2016,SC2154,SC2312  # the engine body expands in its own shell; run results are set by bats; a failed helper fails the row it builds
+# The doctor's lines on the key file the monitor signs its notifications with. Protects: a file the monitor refuses is
+# never called owner-only, a good one never unusable, and the doctor prints nothing of the file and changes nothing.
+# The file's place and size limit are read from the monitor's declaration: a file moved there fails here, where the
+# doctor alone would fall silent.
+#
+# Hermetic: every key is made at run time below a temp root; tmutil is answered by the test.
+#
+# Run via: bats test/doctor-notification-key.bats
+# Requires: bats >= 1.5.0, bash 3.2+, openssl, perl
+
+bats_require_minimum_version 1.5.0
+
+GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd -P)"
+
+setup() {
+  local source="${GA}/monitor/src/server/queue/push-key.ts"
+  TMP="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)"
+  KEY_FOLDER="$(sed -n 's/^  DIR: .*"\.\.", "\([a-z-]*\)", "\([a-z-]*\)"),$/\1\/\2/p' "${source}")"
+  KEY_NAME="$(sed -n 's/^  FILE: "\([a-z.]*\)",$/\1/p' "${source}")"
+  KEY_BYTES_MAX="$(sed -n 's/^const FORM = .* FILE_BYTES_MAX: \([0-9]*\) .*$/\1/p' "${source}")"
+  [[ -n "${KEY_FOLDER}" && -n "${KEY_NAME}" && -n "${KEY_BYTES_MAX}" ]] || {
+    echo "the monitor's declaration of its key file was not read: '${KEY_FOLDER}' '${KEY_NAME}' '${KEY_BYTES_MAX}'"
+    return 1
+  }
+}
+
+# <install root> → a key as the monitor makes it, and the paths the rows change
+make_key() {
+  ROOT="$1"
+  KEY_DIR="${ROOT}/monitor/${KEY_FOLDER}"
+  KEY="${KEY_DIR}/${KEY_NAME}"
+  ASIDE="${ROOT}/aside"
+  OTHERS_PATH=""
+  mkdir -p "${KEY_DIR%/*}" "${ASIDE}"
+  mkdir -m 700 "${KEY_DIR}"
+  (umask 077 && write_pair prime256v1 PEM >"${KEY}")
+}
+
+# <curve> <form>
+write_pair() {
+  /usr/bin/openssl ecparam -name "$1" -genkey -noout | /usr/bin/openssl pkcs8 -topk8 -nocrypt -outform "$2"
+}
+
+# the public point ends the DER text: 65 bytes → the rest of one key before the point of another
+write_mixed_pair() {
+  head -n 1 "${KEY}"
+  {
+    write_pair prime256v1 DER | perl -0777 -ne 'print substr $_, 0, -65'
+    write_pair prime256v1 DER | tail -c 65
+  } | /usr/bin/openssl base64
+  tail -n 1 "${KEY}"
+}
+
+# <bytes> → the key's text and as many line ends after it as the length asks for
+set_key_length() {
+  local length
+  length="$(wc -c <"${KEY}")"
+  perl -e 'print "\n" x ($ARGV[0] - $ARGV[1])' "$1" "${length}" >>"${KEY}"
+}
+
+change_folder() {
+  case "$1" in
+    absent) mv "${KEY_DIR}" "${ASIDE}/" ;;
+    link) mv "${KEY_DIR}" "${ASIDE}/" && ln -s "${ASIDE}/${KEY_DIR##*/}" "${KEY_DIR}" ;;
+    others) OTHERS_PATH="${KEY_DIR}" ;;
+    *) chmod "$1" "${KEY_DIR}" ;;
+  esac
+}
+
+change_file() {
+  case "$1" in
+    absent) mv "${KEY}" "${ASIDE}/" ;;
+    link) mv "${KEY}" "${ASIDE}/" && ln -s "${ASIDE}/${KEY_NAME}" "${KEY}" ;;
+    dead-link) mv "${KEY}" "${ASIDE}/" && ln -s "${ASIDE}/gone" "${KEY}" ;;
+    folder) mv "${KEY}" "${ASIDE}/" && mkdir -m 700 "${KEY}" ;;
+    pipe) mv "${KEY}" "${ASIDE}/" && mkfifo -m 600 "${KEY}" ;;
+    others) OTHERS_PATH="${KEY}" ;;
+    second-name) ln "${KEY}" "${ASIDE}/" ;;
+    longest) set_key_length "${KEY_BYTES_MAX}" ;;
+    too-long) set_key_length "$((KEY_BYTES_MAX + 1))" ;;
+    *) chmod "$1" "${KEY}" ;;
+  esac
+}
+
+change_text() {
+  local text="${ASIDE}/text"
+  case "$1" in
+    empty) : >"${text}" ;;
+    cut-short) head -c 100 "${KEY}" >"${text}" ;;
+    mixed-pair) write_mixed_pair >"${text}" ;;
+    other-curve) write_pair secp384r1 PEM >"${text}" ;;
+    other-kind) /usr/bin/openssl genrsa 1024 2>/dev/null | /usr/bin/openssl pkcs8 -topk8 -nocrypt >"${text}" ;;
+    *) return 1 ;;
+  esac
+  cat "${text}" >"${KEY}"
+}
+
+# [what tmutil answers; empty = no such tool] → the doctor's lines, then the number of files it found refused
+run_report() {
+  run env HOME="${TMP}/home" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
+    OTHERS_PATH="${OTHERS_PATH}" TMUTIL_ANSWER="${1-[Excluded]}" bash -c '
+      set -Eeuo pipefail
+      IFS=$'\''\n\t'\''
+      trap '\''echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2'\'' ERR
+      source "$1/lib/ga-core.sh"
+      ga_init_env "$2"
+      ga_remote_run() {
+        local tool="$1"
+        shift
+        case "${tool}:${TMUTIL_ANSWER}" in
+          openssl:*) /usr/bin/openssl "$@" ;;
+          tmutil:?*) printf "%s    %s\n" "${TMUTIL_ANSWER}" "$2" ;;
+          *) return 127 ;;
+        esac
+      }
+      # a file of another user cannot be made without its rights: the owner read for that one path is a number higher
+      perl() {
+        command perl "$@" | { [[ "${!#}" == "${OTHERS_PATH}" ]] && awk "{ \$2++; print }" || cat; }
+      }
+      _doctor_report_notification_key
+    ' _ "${GA}" "${ROOT}"
+}
+
+# <answer> → the lines the doctor owes, with the folder's line unless the folder itself is the thing to move away
+get_expected() {
+  local unusable='move it to the Trash, then turn notifications on again in each browser'
+  local excluded='  ok   : notification key folder excluded from Time Machine'
+  case "$1" in
+    none) printf '0' ;;
+    good) printf '%s\n' '  ok   : notification key file owner-only' "${excluded}" 0 ;;
+    loose) printf '%s\n' "  FAIL : notification key file not owner-only: ${KEY} — chmod 700 the folder, 600 the file" "${excluded}" 1 ;;
+    file) printf '%s\n' "  FAIL : notification key file not usable: ${KEY} — ${unusable}" "${excluded}" 1 ;;
+    folder) printf '%s\n' "  FAIL : notification key file not usable: ${KEY_DIR} — ${unusable}" 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Row: name | part changed | change | answer
+@test "each state of the key file gets its own line, as the monitor judges it, and nothing else is printed or changed" {
+  local rows=(
+    'as the monitor made it|file|600|good'
+    'the owner may only read it|file|400|good'
+    'as long as the monitor reads|file|longest|good'
+    'no key file|file|absent|none'
+    'no folder|folder|absent|none'
+    'the group may read the file|file|640|loose'
+    'others may read the file|file|604|loose'
+    'others may open the folder|folder|710|loose'
+    'the folder is a link|folder|link|folder'
+    'the folder belongs to another user|folder|others|folder'
+    'the owner may not open the folder|folder|600|folder'
+    'the file is a link to the key|file|link|file'
+    'the file is a link that leads nowhere|file|dead-link|file'
+    'the file is a folder|file|folder|file'
+    'the file is a pipe nobody writes to|file|pipe|file'
+    'the file belongs to another user|file|others|file'
+    'the file has a second name|file|second-name|file'
+    'the owner may not read the file|file|200|file'
+    'the file is a byte too long|file|too-long|file'
+    'the file is empty|text|empty|file'
+    'the file is cut short|text|cut-short|file'
+    'the private half is another key'\''s|text|mixed-pair|file'
+    'the key is of another curve|text|other-curve|file'
+    'the key is of another kind|text|other-kind|file'
+  )
+  local row name part change answer before
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name part change answer <<<"${row}"
+    make_key "${TMP}/${name// /-}"
+    "change_${part}" "${change}"
+    before="$(find "${ROOT}" -ls 2>/dev/null || true)"
+    run_report
+    [[ "${status}" -eq 0 && "${output}" == "$(get_expected "${answer}")" ]] || {
+      printf '%s: status %s\n%s\nexpected\n%s\n' "${name}" "${status}" "${output}" "$(get_expected "${answer}")"
+      return 1
+    }
+    [[ "$(find "${ROOT}" -ls 2>/dev/null || true)" == "${before}" ]] || {
+      echo "${name}: the doctor changed something below ${ROOT}"
+      return 1
+    }
+    chmod 700 "${KEY_DIR}" 2>/dev/null || true
+  done
+}
+
+# <what tmutil answers> → the whole doctor on the install of make_key, which holds nothing else
+run_whole_doctor() {
+  run env HOME="${TMP}/home" GA_TARGET_HOME="${TMP}/home/.claude" GA_LIB_DIR="${GA}/scripts/lib" \
+    GA_MANIFEST="${ROOT}/manifest.json" ATRIUM_MONITOR_PORT="${GA_DOCTOR_DEAD_PORT}" GA_SKIP_DB_SETUP=1 EXCLUDED="$1" bash -c '
+      set -Eeuo pipefail
+      source "$1/lib/ga-core.sh"
+      source "$1/test/lib/remote-run-stub.bash"
+      ga_init_env "$2"
+      run_doctor
+    ' _ "${GA}" "${ROOT}"
+}
+
+@test "a refused key file fails the doctor, and a folder Time Machine still copies adds a warning it does not count" {
+  local excluded_total copied_total
+  load 'lib/doctor-warning-total'
+  mkdir -p "${TMP}/home/.claude"
+  make_key "${TMP}/install"
+  printf '{"version":"1.0.0","files":[],"hashes":{}}\n' >"${ROOT}/manifest.json"
+  run_whole_doctor '[Excluded]'
+  excluded_total="$(doctor_warning_total "${output}")"
+  [[ "${status}" -eq 0 && "${output}" == *"  ok   : notification key file owner-only"* ]] || {
+    printf 'sound: status %s\n%s\n' "${status}" "${output}"
+    return 1
+  }
+  run_whole_doctor '[Included]'
+  copied_total="$(doctor_warning_total "${output}")"
+  [[ "${status}" -eq 0 && "${output}" == *"  warn : notification key folder not excluded"* && "${copied_total}" == "${excluded_total}" ]] || {
+    printf 'still copied: status %s, %s warnings against %s\n%s\n' "${status}" "${copied_total}" "${excluded_total}" "${output}"
+    return 1
+  }
+  chmod 640 "${KEY}"
+  run_whole_doctor '[Excluded]'
+  [[ "${status}" -eq 1 && "${output}" == *"  FAIL : notification key file not owner-only"*"== doctor: FAIL ==" ]] || {
+    printf 'refused: status %s\n%s\n' "${status}" "${output}"
+    return 1
+  }
+}
+
+@test "a key folder that Time Machine still copies gets a warning with its remedy, and a host without Time Machine no line" {
+  local rows=(
+    "excluded|[Excluded]|  ok   : notification key folder excluded from Time Machine"
+    "still copied|[Included]|  warn : notification key folder not excluded from Time Machine — run 'tmutil addexclusion KEY_DIR'"
+    "no such tool||"
+  )
+  local row name answer line expected
+  make_key "${TMP}/install"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name answer line <<<"${row}"
+    expected="  ok   : notification key file owner-only"$'\n'"${line:+${line/KEY_DIR/${KEY_DIR}}$'\n'}0"
+    run_report "${answer}"
+    [[ "${status}" -eq 0 && "${output}" == "${expected}" ]] || {
+      printf '%s: status %s\n%s\nexpected\n%s\n' "${name}" "${status}" "${output}" "${expected}"
+      return 1
+    }
+  done
+}
