@@ -433,9 +433,8 @@ EOF
 }
 
 @test "run: the watcher is started with no exit trap of the dispatcher's to run" {
-  # A subshell stopped before it has reset its traps runs the EXIT trap it inherited. The watcher is
-  # stopped as soon as every hook is done, so with a hook that ends at once it can be stopped that
-  # early; the dispatcher's own trap deletes the work dir, which would take the results with it.
+  # A subshell that a SIGTERM reaches before it has reset its traps runs the EXIT trap it inherited; the
+  # dispatcher's own trap deletes the work dir, which would take the results with it.
   # The stand-in watcher records the EXIT trap it was started with; the hook waits for that record, so
   # the stand-in is never stopped before it has written it.
   stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}.done" ]] && break; sleep 0.05; done; echo x'
@@ -455,6 +454,56 @@ EOF
   }
   # the dispatcher's own trap is back in place afterwards
   [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
+}
+
+@test "run: a watcher that does not act on TERM is ended at once, by the end of the hooks and by a stop of the dispatcher" {
+  # A TERM that reaches the watcher just before its read blocks can stay without effect until the read
+  # ends. The stand-in watcher never acts on TERM and records the end of its read: with that record
+  # there, the call has waited for it.
+  # A script file, as the host starts the dispatcher: under `bash -c` the shell prints no line of its own
+  # for a killed child, and here such a line would stand in a block reason.
+  cat >"${WORK}/dispatch.sh" <<'SCRIPT'
+set -o pipefail
+source "$1/hook-utils.sh"
+source "$1/lib/hook-dispatch.sh"
+_hook_dispatch_watch() {
+  trap "" TERM
+  sh -c 'printf "%s\n" "${PPID}"' >"${SEEN}.new"
+  mv "${SEEN}.new" "${SEEN}"
+  read -r -t 6 -u 9 || true
+  : >"${SEEN}.read-over"
+}
+hook_dispatch_main PreToolUse "$2"
+SCRIPT
+  mkdir -p "${WORK}/tmp"
+  printf '%s' "${BASH_PAYLOAD}" >"${WORK}/payload.json"
+  bindings "PreToolUse|a.sh|"
+  local row name ending want_status want_stderr seen
+  # sleep 0.2: the stop comes once the dispatcher waits for the hook, not while it starts the watcher
+  for row in "the hook blocks the call|echo \"blocked by a\" >&2; exit 2|2|blocked by a" \
+    "the dispatcher is stopped|sleep 0.2; kill -TERM \"\${PPID}\"; exec sleep 60|143|"; do
+    IFS='|' read -r name ending want_status want_stderr <<<"${row}"
+    seen="${WORK}/seen.${want_status}"
+    stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}" ]] && break; sleep 0.05; done; '"${ending}"
+    run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" SEEN="${seen}" \
+      bash "${WORK}/dispatch.sh" "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
+    [[ "${status}" -eq "${want_status}" && -z "${output}" && "${stderr}" == "${want_stderr}" ]] || {
+      echo "${name}: status ${status}, output: ${output}, stderr: ${stderr}"
+      return 1
+    }
+    [[ -s "${seen}" && ! -e "${seen}.read-over" ]] || {
+      echo "${name}: the call waited for the watcher's read to end, or no watcher ran"
+      return 1
+    }
+    ! kill -0 "$(<"${seen}")" 2>/dev/null || {
+      echo "${name}: the watcher still runs"
+      return 1
+    }
+    [[ -z "$(ls -A "${WORK}/tmp")" ]] || {
+      echo "${name}: left behind: $(ls -A "${WORK}/tmp")"
+      return 1
+    }
+  done
 }
 
 @test "run: a lone failed hook whose result files are gone ends with the dispatcher's own message" {
