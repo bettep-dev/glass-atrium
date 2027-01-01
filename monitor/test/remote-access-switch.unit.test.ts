@@ -117,10 +117,8 @@ interface SwitchCase {
   readonly bootedClose?: ListenerClose;
   /** how the close of a listener an act opened goes */
   readonly openedClose?: ListenerClose;
-  /** a real listener booted in place of the stand-in */
-  readonly bootedListener?: SwitchedController;
-  /** what the start and each open bring in place of the stand-in */
-  readonly openListener?: (settings: RemoteSettings) => Promise<SwitchedController>;
+  /** the real listener the start and each open bring in place of the stand-in */
+  readonly openListener?: () => Promise<SwitchedController>;
   /** the read of the written settings answers only once released; entered marks its start */
   readonly readHold?: { readonly entered: () => void; readonly released: Promise<void> };
   /** each open answers only when the test resolves it */
@@ -172,9 +170,8 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
   const deps: AccessSwitchDeps = {
     boot: async (settings, onDeviceOff) => {
       await input.bootHold;
-      if (input.bootedListener !== undefined) return input.bootedListener;
       if (!settings.enabled || input.isOffAtBoot === true) return null;
-      return input.openListener?.(settings) ?? land(settings, onDeviceOff, input.bootedClose);
+      return input.openListener?.() ?? land(settings, onDeviceOff, input.bootedClose);
     },
     runStep: async (step) => {
       steps.push(step.act);
@@ -191,7 +188,7 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
     open: async (settings, onDeviceOff) => {
       if (input.isOpenFailing === true) throw new Error("listener build failed");
       await input.openHold;
-      return input.openListener?.(settings) ?? land(settings, onDeviceOff, input.openedClose);
+      return input.openListener?.() ?? land(settings, onDeviceOff, input.openedClose);
     },
     isDeviceOff: async () => (input.dataDir === undefined ? (input.isDeviceOff ?? false) : isDeviceOff(input.dataDir)),
     setDeviceOff: async () => {
@@ -740,13 +737,15 @@ describe("a registered device turning access off", () => {
   interface DeviceListener {
     /** presses the off as the device's page does */
     readonly pressOff: () => { readonly answer: Promise<OffAnswer>; readonly hangUp: () => void };
-    /** whether the listener the switch holds was turned off as the off's answer left */
+    /** the listener the switch holds */
+    readonly held: StandInController;
+    /** whether it was turned off as the off's answer left */
     readonly wasOffAtAnswer: boolean[];
     readonly server: FastifyInstance["server"];
   }
 
   /** The device's own routes behind the real gate, on a loopback listener with the remote TLS options that the off closes as production does. */
-  async function openDeviceListener(context: TestContext, revokeAll: () => Promise<bigint[]>): Promise<DeviceListener & { readonly held: StandInController }> {
+  async function openDeviceListener(context: TestContext, revokeAll: () => Promise<bigint[]>): Promise<DeviceListener> {
     const { opened } = await buildSwitch({ booted: ON });
     const [held] = opened;
     assert.ok(held !== undefined);
@@ -999,7 +998,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     const listener = await openHeldListener();
     // a failed run still ends the held connection → the file never waits on it
     context.after(() => listener.held.destroy());
-    const built = await buildSwitch({ booted: ON, bootedListener: listener.controller });
+    const built = await buildSwitch({ booted: ON, openListener: async () => listener.controller });
     const route = await buildOffRoute(built, {});
     await route.app.ready();
     context.mock.timers.enable({ apis: ["setTimeout"] });
