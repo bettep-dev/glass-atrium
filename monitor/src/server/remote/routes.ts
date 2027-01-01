@@ -28,7 +28,7 @@ export interface RemoteRegistrationDeps {
 export interface RemoteDeviceDeps {
   readonly revoke: (id: bigint) => Promise<boolean>;
   readonly revokeAll: () => Promise<bigint[]>;
-  /** closes the remote listener and keeps it closed while the process lives */
+  /** closes the remote listener and keeps it closed while the process lives; the close lets a request it still serves be answered */
   readonly turnOff: () => void;
 }
 
@@ -62,7 +62,7 @@ const REGISTER_ROUTE_OPTIONS = {
 // registration → its audit row id, written once the code is spent and closed with the response status
 const REGISTER_AUDIT = new WeakMap<FastifyRequest, bigint>();
 
-// off requests whose handler began → a request refused before it (a body, a failed gate) never closes the listener
+// off requests whose handler began → a request refused before it (a body, a failed gate) never ends the caller's sockets
 const OFF_REQUESTS = new WeakSet<FastifyRequest>();
 
 const EMPTY_BODY_OPTIONS = { bodyLimit: EMPTY_BODY_LIMIT_BYTES, onRequest: refuseBody } as const;
@@ -171,16 +171,24 @@ async function turnOff(request: FastifyRequest, reply: FastifyReply, deps: Remot
   const device = getAdmittedDeviceOrThrow(request);
   OFF_REQUESTS.add(request);
   reply.clearCookie(DEVICE_COOKIE.NAME, DEVICE_COOKIE_OPTIONS);
+  // before the answer, whatever the revoke did and even when the device is gone → no answer names an off that does not hold yet
+  const isRevoked = await revokeEveryDevice(request, deps, device).finally(() => deps.device.turnOff());
+  return isRevoked ? reply.send({ remoteAccess: "closed" }) : reply.code(500).send({ error: "revoke_failed" });
+}
+
+/** The caller's own sockets stay → they carry its answer. @returns false when the store failed */
+async function revokeEveryDevice(request: FastifyRequest, deps: RemoteRoutesDeps, device: DeviceSummary): Promise<boolean> {
+  const event = { actor: getActor(request, device), actionKind: "remote.off", targetId: device.id };
   try {
     const revoked = await deps.device.revokeAll();
     for (const id of revoked) if (id !== device.id) deps.connections.close(id);
   } catch (error) {
     request.log.error({ err: error }, "remote off: device revoke failed — listener closes anyway");
-    recordEvent(request, deps.audit, { actor: getActor(request, device), actionKind: "remote.off", result: "error", targetId: device.id });
-    return reply.code(500).send({ error: "revoke_failed" });
+    recordEvent(request, deps.audit, { ...event, result: "error" });
+    return false;
   }
-  recordEvent(request, deps.audit, { actor: getActor(request, device), actionKind: "remote.off", result: "success", targetId: device.id });
-  return reply.send({ remoteAccess: "closed" });
+  recordEvent(request, deps.audit, { ...event, result: "success" });
+  return true;
 }
 
 // after the response → the caller's own socket outlives the reply that tells it so
@@ -189,11 +197,8 @@ async function closeCallerSockets(request: FastifyRequest, deps: RemoteRoutesDep
   if (device !== null) deps.connections.close(device.id);
 }
 
-// onResponse runs on every outcome once the handler began, an errored revoke included; listener first → nothing can keep it open
 async function finishOff(request: FastifyRequest, deps: RemoteRoutesDeps): Promise<void> {
-  if (!OFF_REQUESTS.has(request)) return;
-  deps.device.turnOff();
-  await closeCallerSockets(request, deps);
+  if (OFF_REQUESTS.has(request)) await closeCallerSockets(request, deps);
 }
 
 async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
