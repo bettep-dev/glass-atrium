@@ -1,22 +1,147 @@
 #!/usr/bin/env bats
 # command-guards-run-form.bats — what a command guard refuses bare it refuses behind the run form of
-# scripts/ga-wait.sh as well: a command run under a lock is still the command the guard reads.
+# scripts/ga-wait.sh and as the quoted line of a shell as well: it is still the command the guard reads.
 #
 # Hermetic: each hook reads only stdin, with a sandbox HOME and data root and no monitor behind its port. No command
-# of the table is run.
+# of the tables is run.
 
 HOOKS="${BATS_TEST_DIRNAME}/.."
+RUN_FORM="scripts/ga-wait.sh run heavy -- "
 
 setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   export HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" ATRIUM_MONITOR_PORT=1
   mkdir -p "${HOME}"
+  # put together here, so this file holds no text a secret scan reads as a key
+  KEY="AKIA""IOSFODNN7EXAMPL2"
+}
+
+# Args: $1=guard · $2=command text
+run_guard() {
+  run bash "${HOOKS}/${1}" <<<"$(jq -cn --arg c "${2}" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+# Args: $1=guard · $2=the exit status each command must get · $3…=commands
+assert_status() {
+  local guard="${1}" expected="${2}" command
+  shift 2
+  for command in "$@"; do
+    run_guard "${guard}" "${command}"
+    [ "${status}" -eq "${expected}" ] \
+      || { echo "${guard}, '${command//${KEY}/<key>}': exit ${status}, not ${expected}: ${output}"; return 1; }
+  done
+}
+
+# Prints a text as one word of a shell line, in single and then in double quotes.
+get_single_quoted() { printf "'%s'" "$(sed "s/'/'\\\\''/g" <<<"${1}")"; }
+get_double_quoted() { printf '"%s"' "$(sed 's/[\\"$`]/\\&/g' <<<"${1}")"; }
+
+# Each command gets the status bare, as the line of a shell in either kind of quotes, behind the run form, and as the
+# line of a shell inside another one. Args: as assert_status
+assert_status_in_shell_line() {
+  local guard="${1}" expected="${2}" command single double
+  shift 2
+  for command in "$@"; do
+    single="bash -c $(get_single_quoted "${command}")"
+    double="bash -c $(get_double_quoted "${command}")"
+    assert_status "${guard}" "${expected}" "${command}" "${single}" "${double}" "${RUN_FORM}${single}" \
+      "${RUN_FORM}${double}" "${RUN_FORM}/bin/zsh -lc $(get_double_quoted "cd /tmp && ${single}")" || return 1
+  done
+}
+
+@test "the commit guard refuses a command as the quoted line of a shell as it refuses it bare" {
+  # shellcheck disable=SC2016  # literal $( ) text for the guard
+  local -a commands=(
+    'git checkout .'
+    'git restore .'
+    $'git checkout \\\n  .'
+    'git -C "a b" reset --hard'
+    'git -C "$(dirname "$(pwd)")" clean -fd'
+    'git -C "a b" push origin x --force'
+    'git -c "alias.x=status" x'
+    'git --work-tree=/tmp/export checkout'
+    'cd a; GIT_INDEX_FILE="" git --work-tree=/tmp/export checkout main -- .'
+  )
+  assert_status_in_shell_line enforce-commit-guard.sh 2 "${commands[@]}" || return 1
+  # a substitution that the outer shell fills in
+  # shellcheck disable=SC2016  # literal $( ) text for the guard
+  assert_status enforce-commit-guard.sh 2 'bash -c "git -C $(pwd) -C \"a b\" reset --hard"'
+}
+
+@test "the dangerous-command guard refuses a command as the quoted line of a shell as it refuses it bare" {
+  # shellcheck disable=SC2016  # literal $HOME text for the guard
+  local -a commands=(
+    'rm -rf .'         # GA-RM[not-executed]: hook payload on stdin, never run
+    'rm -rf "./"'      # GA-RM[not-executed]: hook payload on stdin, never run
+    "rm -rf '/'"       # GA-RM[not-executed]: hook payload on stdin, never run
+    'rm -rf "$HOME"'   # GA-RM[not-executed]: hook payload on stdin, never run
+    'rm -rf "../docs"' # GA-RM[not-executed]: hook payload on stdin, never run
+    $'rm -rf \\\n  ~'  # GA-RM[not-executed]: hook payload on stdin, never run
+    $'mkfs \\\n  /dev/sdb'
+    'ps aux'
+  )
+  assert_status_in_shell_line block-dangerous-commands.sh 2 "${commands[@]}" || return 1
+  # a value that the outer shell fills in
+  # shellcheck disable=SC2016  # literal ${HOME} text for the guard
+  assert_status block-dangerous-commands.sh 2 'bash -c "rm -rf \"${HOME%/}\""' # GA-RM[not-executed]: hook payload, never run
+}
+
+@test "the owner guard refuses a command as the quoted line of a shell as it refuses it bare" {
+  # shellcheck disable=SC2016  # literal $BASE text for the guard
+  local -a commands=(
+    "'http' POST :4823/api/queue/owner/items/1/answer"
+    '\http :4823/api/queue/owner/items'
+    'env A=1 /opt/homebrew/bin/http --session "a;b" PUT "$BASE/api/model-config" a=b'
+    "python3 -c 'requests.post(u, headers={\"Origin\": f\"http://127.0.0.1:{p}\"})'"
+    'curl -s http://127.0.0.1:4823/api/queue/owner/items'
+  )
+  assert_status_in_shell_line block-owner-impersonation.sh 2 "${commands[@]}"
+}
+
+@test "the secret scan refuses a command as the quoted line of a shell as it refuses it bare" {
+  local -a commands=(
+    "printf KEY=${KEY} >> .env"
+    "printf KEY=${KEY} | tee .env"
+    "printf KEY=${KEY} | install /dev/stdin .env"
+    "printf KEY=${KEY} | ed .env"
+    "sed -i s/x/${KEY}/ .env"
+    "cp <(printf KEY=${KEY}) .env"
+    "python3 -c 'open(\".env\",\"w\").write(\"${KEY}\")'"
+  )
+  assert_status_in_shell_line validate-secret-scan.sh 2 "${commands[@]}"
+}
+
+@test "a command a guard lets through bare passes as the quoted line of a shell" {
+  assert_status_in_shell_line enforce-commit-guard.sh 0 \
+    'git commit -m "say git checkout . is blocked"' 'git checkout ./file.txt && git status' || return 1
+  # an index of its own, set for the shell that runs the line
+  assert_status enforce-commit-guard.sh 0 \
+    'GIT_INDEX_FILE=/tmp/x.idx bash -c "git --work-tree=/tmp/export checkout main -- ."' || return 1
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  assert_status_in_shell_line block-dangerous-commands.sh 0 'rm -rf build && ls' || return 1
+  assert_status_in_shell_line block-owner-impersonation.sh 0 'curl -s http://127.0.0.1:4823/api/agents | sort' || return 1
+  assert_status_in_shell_line validate-secret-scan.sh 0 'echo hello > .env' "printf KEY=${KEY} > out.log"
+}
+
+@test "without the reader of shell lines a guard judges the command as typed" {
+  local copy="${BATS_TEST_TMPDIR}/copy" guard
+  mkdir -p "${copy}"
+  cp -R "${HOOKS}" "${copy}/hooks"
+  HOOKS="${copy}/hooks"
+  printf 'raise SystemExit(3)\n' >"${HOOKS}/lib/process_listing.py"
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git reset --hard'" || return 1
+  assert_status block-dangerous-commands.sh 2 "bash -c 'mkfs.ext4 /dev/sda1'" || return 1
+  assert_status block-owner-impersonation.sh 2 "bash -c 'curl http://127.0.0.1:4823/api/queue/owner/items'" || return 1
+  assert_status validate-secret-scan.sh 2 "bash -c 'printf KEY=${KEY} > .env'" || return 1
+  for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
+    run_guard "${guard}.sh" "bash -c 'ls -la'"
+    [ "${status}" -eq 0 ] && [ -z "${output}" ] || { echo "${guard}: exit ${status}: ${output}"; return 1; }
+  done
 }
 
 @test "a command a guard refuses is refused behind the run form of the wait command as well" {
-  # put together here, so this file holds no text a secret scan reads as a key
-  local key="AKIA""IOSFODNN7EXAMPL2" row guard command form
+  local row guard command form
   local -a rows=(
     # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
     "block-dangerous-commands.sh|rm -rf /"
@@ -37,7 +162,7 @@ setup() {
     "block-owner-impersonation.sh|http POST :4823/api/queue/owner/items"
     "block-owner-impersonation.sh|glass-atrium approve-trial 0123abcd"
     "block-owner-impersonation.sh|autoagent/daemon-apply.sh --actor monitor-user"
-    "validate-secret-scan.sh|printf KEY=${key} > .env"
+    "validate-secret-scan.sh|printf KEY=${KEY} > .env"
   )
   local -a forms=(
     ""
@@ -52,7 +177,7 @@ setup() {
   for row in "${rows[@]}"; do
     IFS='|' read -r guard command <<<"${row}"
     for form in "${forms[@]}"; do
-      run bash "${HOOKS}/${guard}" <<<"$(jq -cn --arg c "${form}${command}" '{tool_name:"Bash",tool_input:{command:$c}}')"
+      run_guard "${guard}" "${form}${command}"
       [ "${status}" -eq 2 ] || { echo "${guard}, form '${form}', '${command%% *}': exit ${status}: ${output}"; return 1; }
     done
   done

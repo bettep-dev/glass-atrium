@@ -45,7 +45,7 @@ if [[ -r "${BASH_SOURCE%/*}/lib/bounded-wait.sh" ]]; then
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD JOINED input spelled
+export -n INPUT CMD JOINED SHELL_LINES input spelled typed
 INPUT=$(hook_read_input)
 
 # Fail-closed on a python3-less PATH, but ONLY when there is real input to guard.
@@ -173,12 +173,18 @@ block_listing() {
   exit 2
 }
 
-# The command as typed, and with its continued lines joined. A failed join leaves the typed copy alone.
-SPELLINGS=("${CMD}")
-# shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
-if [[ "${CMD}" == *\\$'\n'* ]] && JOINED=$(hook_join_continued_lines "${CMD}"); then
-  SPELLINGS+=("${JOINED}")
-fi
+# The command as typed and the lines it hands to a shell, each also with its continued lines joined. A failed reading or
+# join leaves the typed copy alone.
+# shellcheck disable=SC2310  # the reading's status is the verdict; errexit has nothing else to catch
+SHELL_LINES=$(hook_get_shell_lines "${CMD}") || SHELL_LINES=""
+SPELLINGS=()
+for typed in "${CMD}" ${SHELL_LINES:+"${SHELL_LINES}"}; do
+  SPELLINGS+=("${typed}")
+  # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
+  if [[ "${typed}" == *\\$'\n'* ]] && JOINED=$(hook_join_continued_lines "${typed}"); then
+    SPELLINGS+=("${JOINED}")
+  fi
+done
 
 # One grep per spelling on the pass path; the per-row lookup runs only once a match is certain.
 for spelled in "${SPELLINGS[@]}"; do

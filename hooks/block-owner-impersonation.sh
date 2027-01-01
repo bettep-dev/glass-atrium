@@ -111,7 +111,7 @@ block_on_internal_error() {
 }
 trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
 
-export -n INPUT CMD
+export -n INPUT CMD SHELL_LINES
 INPUT=$(hook_read_input)
 
 hook_require_python3_unless_empty "${INPUT}" "SEC-020" \
@@ -125,6 +125,10 @@ if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
 fi
 CMD=$(hook_get_tool_input "${INPUT}" "command")
 [[ -n "${CMD}" ]] || exit 0
+# The lines the command hands to a shell are judged as further lines of it; a failed reading leaves the command as typed.
+# shellcheck disable=SC2310  # the reading's status is the verdict; errexit has nothing else to catch
+SHELL_LINES=$(hook_get_shell_lines "${CMD}") || SHELL_LINES=""
+if [[ -n "${SHELL_LINES}" ]]; then CMD+=$'\n'"${SHELL_LINES}"; fi
 
 readonly LOOPBACK='(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|::1|0\.0\.0\.0)'
 readonly CHANGED_ROUTE='/api/(model-config|agents)'

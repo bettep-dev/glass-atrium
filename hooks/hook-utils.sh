@@ -701,6 +701,42 @@ hook_join_continued_lines() {
     '{ ORS = !(skip && /(^|[[:space:];&|()])#/) && sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null
 }
 
+# The lines a command hands to a shell, to eval or to watch, those inside such a line included: a guard that matches
+# text reads a command there with its own quotes and its own start and end, as it reads a bare one.
+# Read as the heavy-command judge reads them (lib/heavy_command.py and lib/process_listing.py, whose heads name what that
+# reading does not see). A variable the outer shell fills in stays as written, a substitution stands as $().
+# Args: $1=command text · stdout: the lines, nothing where the command shows them as its shell reads them or has none ·
+# non-zero when they could not be read → a caller judges the command as typed
+hook_get_shell_lines() {
+  # no quote and no backslash → every such line stands in the command as it is, and no interpreter is started
+  [[ "${1}" == *[\"\'\\]* ]] || return 0
+  # the group's own 2>: a reader stopped by its alarm is reported by the shell, not by python3
+  {
+    # shellcheck disable=SC2016  # Python text
+    printf '%s' "${1}" | python3 -I -S -c '
+import signal, sys
+signal.alarm(10)  # TUNE: seconds the reading may take
+sys.path.insert(0, sys.argv[1])
+from heavy_command import get_commands
+from process_listing import MARK, Scanner, get_call_words, get_child, get_program
+
+def get_lines(text, depth=0):
+    for command in get_commands(Scanner(text, depth)):
+        words = get_call_words(command.words)
+        while words:
+            child = get_child(get_program(words[0]), words[1:], command.bodies)
+            for line in child.texts:
+                yield line
+                yield from get_lines(line, depth + 1)
+            words = get_call_words(child.words)
+
+text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+lines = "\n".join(get_lines(text)).replace(MARK + "${", "${").replace(MARK, "$()")
+sys.stdout.buffer.write(lines.encode("utf-8", "surrogateescape"))
+' "${BASH_SOURCE[0]%/*}/lib"
+  } 2>/dev/null
+}
+
 # ERE of what may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a
 # space; a comment or a numbered redirection only after a space, as .# and .2 are path names.
 # shellcheck disable=SC2034  # read by the command guards that source this file

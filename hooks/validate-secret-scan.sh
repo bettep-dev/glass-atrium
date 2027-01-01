@@ -35,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT MARKED input blob marked cmd bodies
+export -n INPUT CMD CONTENT MARKED input blob marked cmd shell_lines unjoined bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -526,14 +526,19 @@ SECRET_TARGET='('"${REDIRECT}${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[^ ]*
 CRED_VALUE='(AKIA[0-9A-Z]{16}|gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|xox[bpoa]-[0-9a-zA-Z-]+|(password|passwd|api[_-]?key|secret|token|access[_-]?key|aws_secret_access_key)["'"'"' ]*[:=][ ]*["'"'"']?[^[:space:]"'"'"']{8,})'
 
 # Inspect a Bash command for a high-signal secret write; exit 2 on match.
-# Read as typed and, below that, with its continued lines joined; a failed join leaves the typed text alone.
+# Read as typed, with the lines it hands to a shell below it and, below those, with all continued lines joined; a failed
+# reading or join leaves the text it was to add out.
 # Args: $1=command string
 scan_bash_command() {
-  local cmd="${1}"
+  local cmd="${1}" shell_lines unjoined
   [[ -z "${cmd}" ]] && return 0
+  # shellcheck disable=SC2310  # the reading's status is the verdict
+  shell_lines="$(hook_get_shell_lines "${cmd}")" || shell_lines=""
+  if [[ -n "${shell_lines}" ]]; then cmd+=$'\n'"${shell_lines}"; fi
+  unjoined="${cmd}"
   if [[ "${cmd}" == *\\$'\n'* ]]; then
     # shellcheck disable=SC2310  # the join's status is the verdict
-    cmd+=$'\n'"$(hook_join_continued_lines "${cmd}")" || cmd="${1}"
+    cmd+=$'\n'"$(hook_join_continued_lines "${cmd}")" || cmd="${unjoined}"
   fi
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${SECRET_TARGET}" \
