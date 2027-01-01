@@ -141,12 +141,16 @@ expected_rearm() {
 
 @test "with nothing answered the listener polls quietly and at its lifetime end wakes the session once to re-arm, its lock released" {
   start_stub
-  # the lifetime is read in whole seconds → 3 s fits two 1 s polls wherever in a second the run starts
-  export ATRIUM_QUEUE_LISTEN_LIFETIME_S=3
-  run_hook
-  [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == "$(expected_rearm)" && "$(request_count)" -ge 2 &&
+  start_hook quiet
+  # a second ask → the answer before it woke nobody, however late it came
+  await_requests 2
+  kill -TERM "${BG_PID}"
+  await_exit "${BG_PID}"
+  # a short lifetime for the re-arm alone → it decides no count of asks
+  ATRIUM_QUEUE_LISTEN_LIFETIME_S=3 run_hook
+  [[ ! -s "${BATS_TEST_TMPDIR}/quiet.err" && "${status}" -eq 2 && -z "${output}" && "${stderr}" == "$(expected_rearm)" &&
   -z "$(lock_record)" ]] || {
-    echo "status=${status} out=${output} err=${stderr} requests=$(request_count) lock=$(lock_record)"
+    echo "status=${status} out=${output} err=${stderr} lock=$(lock_record) quiet: $(cat "${BATS_TEST_TMPDIR}/quiet.err")"
     return 1
   }
 }
@@ -188,11 +192,15 @@ expected_rearm() {
 
 @test "a monitor that answers the listener's wish for a hold at once with nothing is asked once per poll" {
   start_stub
-  export ATRIUM_QUEUE_LISTEN_LIFETIME_S=5
-  run_hook
-  # one ask at the start and one per passed poll
-  [[ "${status}" -eq 2 && "${stderr}" == "$(expected_rearm)" ]] && (($(request_count) >= 2 && $(request_count) <= 5)) || {
-    echo "status=${status} requests=$(request_count) err=${stderr}"
+  # a poll longer than a late answer → an ask that skips the pause comes before the poll is over
+  export ATRIUM_QUEUE_WAIT_POLL_S=3
+  start_hook paced
+  await_requests 2
+  local is_paced
+  # from ask to ask → a late answer only widens the gap
+  is_paced="$(jq -s --argjson poll "${ATRIUM_QUEUE_WAIT_POLL_S}" '.[1].at - .[0].at >= $poll' "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${is_paced}" == true && ! -s "${BATS_TEST_TMPDIR}/paced.err" ]] || {
+    echo "asks at $(jq -sc 'map(.at)' "${BATS_TEST_TMPDIR}/requests.log") err=$(cat "${BATS_TEST_TMPDIR}/paced.err")"
     return 1
   }
 }
@@ -451,8 +459,7 @@ has_cut_asks() {
 
 @test "a count read before the monitor fails carries into the lifetime-end re-arm, which names it with its announce bound spent" {
   start_stub
-  export ATRIUM_QUEUE_LISTEN_LIFETIME_S=3
-  local item='{"answeredWaiting":1,"answeredItemIds":[4101]}' wake before
+  local item='{"answeredWaiting":1,"answeredItemIds":[4101]}' wake before ended=0
   set_reply 200 "${item}"
   # announced twice → the set's announce bound is spent, so reading it again wakes nobody
   for wake in first re-announce; do
@@ -466,9 +473,13 @@ has_cut_asks() {
   before="$(request_count)"
   set_nth_reply "$((before + 1))" 200 "${item}"
   set_reply 503 '{"error":"unavailable"}'
-  run_hook
-  [[ "${status}" -eq 2 && "${stderr}" == "$(expected_wake 1)" && $(($(request_count) - before)) -ge 2 ]] || {
-    echo "status=${status} err=${stderr} polls=$(($(request_count) - before))"
+  # a lifetime with room for the failing ask behind an answer seconds late → the wait for that ask decides, not the clock
+  ATRIUM_QUEUE_LISTEN_LIFETIME_S=12 start_hook carried
+  await_requests "$((before + 2))"
+  # no limit on the wait for the lifetime end, as in run_hook
+  wait "${BG_PID}" || ended=$?
+  [[ "${ended}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/carried.err")" == "$(expected_wake 1)" ]] || {
+    echo "status=${ended} err=$(cat "${BATS_TEST_TMPDIR}/carried.err")"
     return 1
   }
 }
