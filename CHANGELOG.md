@@ -940,8 +940,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   marker and the activation record hold the teammate's name in a field of its
   own. The sidecar is found in a session started with `CLAUDE_CONFIG_DIR`
   pointing at another config directory too. A spawn whose type is not known at
-  start is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`, and its next
-  start decides again.
+  start is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`, its next start
+  decides again, and those records hold `unknown` when its name equals a
+  registered type. A start whose name stands as its type for want of a record is
+  counted there as `UNCONFIRMED`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used
