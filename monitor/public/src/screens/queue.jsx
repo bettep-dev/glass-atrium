@@ -243,7 +243,7 @@ const PUSH_Q = {
  * QUESTION → what the owner reads before turning on · UNSEEN → what to do when none appears
  * send(path, body) → one request to the side's own three routes, as sendOwnerRequestQ
  * getServer(data) → the state read as the switch holds it: `{ key, count, browsers, isPaused }`, null when it is none
- * readKey() → the key a browser subscribes with, made at this call when there is none; another state, or undefined, when it cannot be had
+ * readKey() → the key a browser subscribes with, made at this call when there is none; undefined when it cannot be had
  * getOffBody(subscription) → what names this browser to the turning off
  */
 const PUSH_SIDE_Q = {
@@ -258,10 +258,10 @@ const PUSH_SIDE_Q = {
 			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal." },
 			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this computer." },
 		},
-		UNSEEN: { key: "unseen", text: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.", act: "sendAgain" },
+		UNSEEN: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.",
 		send: (path, body) => sendOwnerRequestQ(`/push${path}`, body, { pageHeaders: { "x-glass-atrium-page": "remote-access" } }),
 		getServer: (data) => (Array.isArray(data?.browsers) ? data : null),
-		readKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key,
+		readKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key?.publicKey,
 		getOffBody: (subscription) => ({ address: subscription.endpoint }),
 	},
 	// server: remote/push-routes.ts, which knows the device by its session → no request names one, and it is told of no other browser
@@ -276,7 +276,7 @@ const PUSH_SIDE_Q = {
 			paused: { text: "None is sent until remote access is turned on again on the Mac." },
 			withheld: { text: "Notifications need remote access. Turn it on again on the Mac." },
 		},
-		UNSEEN: { key: "unseen", text: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.", act: "sendAgain" },
+		UNSEEN: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.",
 		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
 		// a device is sent nothing and turned on nowhere while remote access is not known to be on
 		getServer: (data) => (data?.key ? { key: data.key, count: null, browsers: data.subscription ? [data.subscription] : [], isPaused: data.remoteAccess !== "on" } : null),
@@ -1003,7 +1003,7 @@ function getPushNotesQ({ kind, side, refusal, isTest, count, isKeyAbsent }) {
 		kind === "retrying" && PUSH_Q.RETRYING,
 		isPushOffQ(kind) && isKeyAbsent && PUSH_Q.NEW_KEY,
 		getPushCountNoteQ(count, refused?.act === "turnOffAll"),
-		isPushOnQ(kind) && kind !== "paused" && side.UNSEEN,
+		isPushOnQ(kind) && kind !== "paused" && { key: "unseen", text: side.UNSEEN, act: "sendAgain" },
 	].filter(Boolean);
 }
 
@@ -1167,9 +1167,8 @@ async function getAddressDigestQ(address) {
 
 // the key is made and read at this press → the next one can put the browser's question at once
 async function askPushQ(side) {
-	const key = await side.readKey();
-	if (key?.state === "ready") return { publicKey: key.publicKey };
-	return { refusal: "failed" };
+	const publicKey = await side.readKey();
+	return publicKey === undefined ? { refusal: "failed" } : { publicKey };
 }
 
 // a key that is there already is read, never asked for again → the press takes nothing from the few switches a minute a device has
@@ -1177,9 +1176,8 @@ async function readDevicePushKeyQ() {
 	const { send, getServer } = PUSH_SIDE_Q.device;
 	const server = getServer((await send("")).data);
 	if (server === null || server.isPaused) return undefined;
-	if (server.key.state !== "absent") return server.key;
-	const made = await send("/subscribe", { makeKey: true });
-	return isOkAnswerQ(made) ? { state: "ready", publicKey: made.data.publicKey } : undefined;
+	if (server.key.state !== "absent") return server.key.publicKey;
+	return (await send("/subscribe", { makeKey: true })).data?.publicKey;
 }
 
 /** Turning on in this browser: nothing is awaited before the browser's question, so it follows the press. A failure leaves no worker behind. */
