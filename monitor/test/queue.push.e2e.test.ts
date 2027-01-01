@@ -102,6 +102,7 @@ beforeEach(async () => {
   // tsx keeps function names through an injected __name helper → the evaluated readers need it on the page
   await context.addInitScript("globalThis.__name = (fn) => fn");
   macState = PUSH_STATE;
+  deviceState = DEVICE_OFF;
   asked.length = 0;
 });
 
@@ -307,7 +308,6 @@ describe("a registered phone's Queue page, at the phone's width", () => {
   }
 
   test("the question stands under the head with its two buttons, above the list", async () => {
-    deviceState = DEVICE_OFF;
     const page = await openPhone();
     await page.getByRole("button", { name: "Turn on notifications" }).tap();
     await page.getByRole("button", { name: "Turn on", exact: true }).waitFor({ timeout: TIMEOUT_MS });
@@ -327,8 +327,6 @@ describe("a registered phone's Queue page, at the phone's width", () => {
   ];
   for (const { name, id, title, isClosed } of landings) {
     test(`a tap on a notification: ${name}, and no single item is asked for`, async () => {
-      deviceState = DEVICE_OFF;
-      asked.length = 0;
       const page = await openPhone({}, `queue?item=${id}`);
       if (title === null) await page.locator(".queue-row").first().waitFor({ timeout: TIMEOUT_MS });
       else await page.locator(".queue-sheet").getByText(title).first().waitFor({ timeout: TIMEOUT_MS });

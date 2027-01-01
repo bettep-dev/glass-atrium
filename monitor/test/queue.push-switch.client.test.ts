@@ -360,9 +360,9 @@ const withMonitor = (patch: Partial<FakeMonitor>) => Object.assign(new FakeMonit
 const withBrowser = (patch: Partial<FakeBrowser>) => Object.assign(new FakeBrowser(), patch);
 
 /** @param deviceCount - the registered devices that have notifications too */
-const buildOn = ({ trouble = null as string | null, others = 0, deviceCount = 0 } = {}): { browser: FakeBrowser; monitor: FakeMonitor } => ({
+const buildOn = ({ trouble = null as string | null, others = 0, deviceCount = 0, remoteAccess = "on" as AccessState } = {}): { browser: FakeBrowser; monitor: FakeMonitor } => ({
   browser: FakeBrowser.subscribed(),
-  monitor: withMonitor({ keyState: "ready", deviceCount, rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
+  monitor: withMonitor({ keyState: "ready", deviceCount, remoteAccess, rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
 });
 
 const SWITCH_BUTTONS = ["Turn off", "Turn off in all", "Send it again", "Turn on", "Cancel"];
@@ -667,10 +667,6 @@ describe("sending the test again", () => {
 
 describe("on a registered device", () => {
   const openDevice = (open: NonNullable<Parameters<typeof openPage>[0]> = {}) => openPage({ ...open, url: DEVICE_PAGE });
-  const buildDeviceOn = (remoteAccess: AccessState = "on") => {
-    const { browser, monitor } = buildOn();
-    return { browser, monitor: Object.assign(monitor, { remoteAccess }) };
-  };
   const byAgent = (agent: Agent) => ({ browser: withBrowser({ agent }) });
   /** every notification request goes to the device's own routes: this computer's are refused there, and each refusal leaves an audit row */
   const assertOwnRoutesAlone = () => assert.deepEqual(page.pushCalls.filter((path) => !path.startsWith(REMOTE_PUSH_PATH.STATE)), []);
@@ -691,7 +687,7 @@ describe("on a registered device", () => {
     { name: "Chrome without push on an Android phone", open: { browser: withBrowser({ PushManager: undefined } as Partial<FakeBrowser>) }, texts: ["P29"] },
     { name: "an iPhone", open: byAgent(AGENT.IPHONE), texts: ["P32"] },
     { name: "Chrome on another computer", open: byAgent(AGENT.WINDOWS_CHROME), texts: ["P32"] },
-    { name: "on, while it is not known whether remote access is on", open: buildDeviceOn("unknown"), texts: ["P4", "PAUSED"], buttons: ["Turn off"] },
+    { name: "on, while it is not known whether remote access is on", open: buildOn({ remoteAccess: "unknown" }), texts: ["P4", "PAUSED"], buttons: ["Turn off"] },
     { name: "never turned on, while it is not known whether remote access is on", open: { monitor: withMonitor({ remoteAccess: "unknown" }) }, texts: ["WITHHELD"] },
     { name: "ended with remote access off", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", remoteAccess: "off" }) }, texts: ["WITHHELD"] },
     { name: "the monitor cannot say", open: { monitor: withMonitor({ isDown: true }) }, texts: [] },
@@ -786,7 +782,7 @@ describe("on a registered device", () => {
 
   for (const remoteAccess of ["on", "unknown"] as const) {
     test(`Turn off names nothing to the monitor, and the browser drops its subscription and the worker, with remote access ${remoteAccess}`, async () => {
-      await openDevice(buildDeviceOn(remoteAccess));
+      await openDevice(buildOn({ remoteAccess }));
       await press("Turn off");
       assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.UNSUBSCRIBE, body: undefined }]);
       assert.deepEqual([page.browser.steps, page.monitor.rows], [["unsubscribe", "unregister"], []]);
