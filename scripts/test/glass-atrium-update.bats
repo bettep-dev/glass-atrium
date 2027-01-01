@@ -256,7 +256,8 @@ load_skill() {
 
 # One update over a fresh install whose only difference is the rule file $3. The notice on what a
 # running session keeps must be the run's last line ($1 = shown) or nowhere in it ($1 = hidden).
-# Args: $2 = row name · $4 = installed text · $5 = released text, empty when the release retires $3.
+# Args: $2 = row name · $4 = installed text, empty when the release adds $3 · $5 = released text,
+# empty when the release retires $3.
 check_session_notice() {
   local expected="$1" name="$2" rel="$3" old="$4" new="$5" row seen=hidden
   local same="rules/glass-atrium/core-same.md" notice="keeps the rule text it loaded"
@@ -264,7 +265,7 @@ check_session_notice() {
   local INSTALL="${row}/install" NEWSRC="${row}/newsrc" STATE="${row}/state"
   seed_file "${INSTALL}" "${same}" "same"
   seed_file "${NEWSRC}" "${same}" "same"
-  seed_file "${INSTALL}" "${rel}" "${old}"
+  [[ -z "${old}" ]] || seed_file "${INSTALL}" "${rel}" "${old}"
   if [[ -n "${new}" ]]; then
     seed_file "${NEWSRC}" "${rel}" "${new}"
     write_manifest "${WORK}/manifest.json" "${same}" "${rel}"
@@ -297,6 +298,10 @@ check_session_notice() {
     rules/glass-atrium/core-rule.md "old" "" || return 1
   check_session_notice hidden "a rule file that loads by path" \
     rules/glass-atrium/core-rule.md "${by_path}old" "${by_path}new" || return 1
+  check_session_notice hidden "a retired rule file that loads by path" \
+    rules/glass-atrium/core-rule.md "${by_path}old" "" || return 1
+  check_session_notice hidden "an added rule file that loads by path" \
+    rules/glass-atrium/core-rule.md "" "${by_path}new" || return 1
   check_session_notice hidden "a file outside the set loaded at session start" \
     scoped/scope-security.md "old" "new" || return 1
 }
