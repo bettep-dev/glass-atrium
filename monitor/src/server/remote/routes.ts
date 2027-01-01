@@ -171,24 +171,19 @@ async function turnOff(request: FastifyRequest, reply: FastifyReply, deps: Remot
   const device = getAdmittedDeviceOrThrow(request);
   OFF_REQUESTS.add(request);
   reply.clearCookie(DEVICE_COOKIE.NAME, DEVICE_COOKIE_OPTIONS);
-  // before the answer, whatever the revoke did and even when the device is gone → no answer names an off that does not hold yet
-  const isRevoked = await revokeEveryDevice(request, deps, device).finally(() => deps.device.turnOff());
-  return isRevoked ? reply.send({ remoteAccess: "closed" }) : reply.code(500).send({ error: "revoke_failed" });
-}
-
-/** The caller's own sockets stay → they carry its answer. @returns false when the store failed */
-async function revokeEveryDevice(request: FastifyRequest, deps: RemoteRoutesDeps, device: DeviceSummary): Promise<boolean> {
-  const event = { actor: getActor(request, device), actionKind: "remote.off", targetId: device.id };
+  let isRevoked = false;
   try {
     const revoked = await deps.device.revokeAll();
     for (const id of revoked) if (id !== device.id) deps.connections.close(id);
+    isRevoked = true;
   } catch (error) {
     request.log.error({ err: error }, "remote off: device revoke failed — listener closes anyway");
-    recordEvent(request, deps.audit, { ...event, result: "error" });
-    return false;
+  } finally {
+    // before the answer, whatever the revoke did and even when the device is gone → no answer names an off that does not hold yet
+    deps.device.turnOff();
   }
-  recordEvent(request, deps.audit, { ...event, result: "success" });
-  return true;
+  recordEvent(request, deps.audit, { actor: getActor(request, device), actionKind: "remote.off", result: isRevoked ? "success" : "error", targetId: device.id });
+  return isRevoked ? reply.send({ remoteAccess: "closed" }) : reply.code(500).send({ error: "revoke_failed" });
 }
 
 // after the response → the caller's own socket outlives the reply that tells it so

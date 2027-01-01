@@ -90,7 +90,7 @@ export class RemoteListenerController {
     return [this.#current?.handle, ...this.#closing].some((handle) => handle?.isListening === true);
   }
 
-  /** The open a check waits on, else a close not yet settled (an abandoned one included) or ended with the socket open; null when neither → an off names what it overtook. */
+  /** The open a check waits on, else a close still counted; null when neither → an off names what it overtook. */
   get pendingStage(): ActStage | null {
     if (this.#isOpening) return "open";
     return this.#closing.size > 0 ? "close" : null;
