@@ -136,14 +136,27 @@ fire_on_sandbox() {
   [[ ! -e "${MARKER_DIR}/${AID}" ]] || { echo "marker survived Stop" >&2; return 1; }
 }
 
-@test "what an ended agent's marker said is kept for an hour, outside the live markers" {
-  local kept="${GA_DATA}/data/ended-children"
-  fire "SubagentStart" ended-early
-  fire "SubagentStop" ended-early
-  python3 -c 'import os, sys, time; t = time.time() - 7200; os.utime(sys.argv[1], (t, t))' "${kept}/ended-early" || return 1
+@test "what an ended agent's marker said is kept word for word, outside the live markers" {
+  local said
+  fire "SubagentStart" "${AID}"
+  said="$(cat "${MARKER_DIR}/${AID}")"
+  fire "SubagentStop" "${AID}"
+  [[ -n "${said}" && "$(cat "${GA_DATA}/data/ended-children/${AID}")" == "${said}" && -z "$(ls "${MARKER_DIR}")" ]] \
+    || { ls -R "${GA_DATA}/data" >&2; return 1; }
+}
+
+@test "a stop drops what was kept of agents that ended over an hour ago, and only that" {
+  local kept="${GA_DATA}/data/ended-children" agent
+  for agent in ended-early ended-lately; do
+    fire "SubagentStart" "${agent}"
+    fire "SubagentStop" "${agent}"
+  done
+  python3 -c 'import os, sys, time
+for path, minutes in ((sys.argv[1], 65), (sys.argv[2], 55)):
+    os.utime(path, (time.time() - minutes * 60,) * 2)' "${kept}/ended-early" "${kept}/ended-lately" || return 1
   fire "SubagentStart" "${AID}"
   fire "SubagentStop" "${AID}"
-  [[ "$(ls "${kept}")" == "${AID}" && -z "$(ls "${MARKER_DIR}")" ]] || { ls -R "${GA_DATA}/data" >&2; return 1; }
+  [[ ! -e "${kept}/ended-early" && -e "${kept}/ended-lately" ]] || { ls -l "${kept}" >&2; return 1; }
 }
 
 @test "a main-session event (Stop) writes no marker" {
