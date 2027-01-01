@@ -4,9 +4,11 @@
 #
 # Rows (the refusal names the row and the tool, never the address or the input):
 #   browser-tool — a tool whose server or own name is one of BROWSER_NAMES, and any text of its input names the page
-#   bare-address — any other tool, and a text of its input is the page's address and nothing else
+#   bare-address — any other tool, and a text of its input gives the page's address (is_page_address)
 #   no-verdict   — a call this gate could not judge: an input that is no tool call, no interpreter, a fault of its own
 # What names the page: the port decides, whatever host stands before it — lib/monitor-page.sh, lib/monitor_page.py.
+# Whom it holds among subagents: generic and forked agents only. No typed agent of the harness holds a tool of a tool
+# server (agents/*.md → tools), so a proof of that half needs a spawn of the catch-all type.
 #
 # Log: one line per judged call of a browser tool in LOG_FILE — time, tool, caller, verdict; never a value of the input.
 # Exit codes: 0 = the call goes on · 2 = refused, the reason on stderr (channel a). No other end: see the EXIT traps.

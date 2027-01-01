@@ -26,6 +26,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   they pass. Passes are reused only in a project whose `.ga-tests` says at which
   step its whole suite runs; `GA_TESTS_REUSE=off` in front of the command runs
   every test.
+- Each `scripts/ga-tests.sh run` adds a line to `logs/test-runs.log` in the
+  install's data folder: how long it took, how many of all test files it ran or
+  reused, and the machine's load at its start. The line holds no command and no
+  value of a variable; `--help` names its parts.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
@@ -211,13 +215,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   Queue page, and which pull request or commit landed each stream of a plan; no
   page or command uses either yet. This change carries two database migrations
   that change no stored row.
-- `scripts/ga-page-look.sh` saves a picture of a page of the monitor, for a look
-  after an update.
+- `scripts/ga-page-look.sh` saves a picture of any page of the monitor's menu, for
+  a look after an update. What a killed run left goes with a later run.
 - The monitor's page is the owner's: the harness refuses an agent's browser tool
   that would open it.
 
 ### Changed
 
+- Agents search a repository's tracked text with `git grep -n` and everything
+  else with a form of `rg` that reads hidden folders, and a repeated `git grep`
+  that only reads is not held by the no-progress brake.
 - Agents run the tests that belong to a change and no others — also at a job's
   last step, before a push and before a pull request. The whole suite runs
   once, right before a merge into main. Lint, structure guards, the secret
@@ -506,6 +513,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
   covers every raw source. `--limit` is still accepted without effect, and a
   value that is not a number no longer stops the job.
+- The gate that keeps agents off the monitor's page judges the addresses in a
+  tool call more strictly.
 
 ### Fixed
 
@@ -513,6 +522,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   installed file changes (exit 21) and names both versions; `--allow-downgrade` or
   `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
   opt in to an older release, and its job row carries the reason.
+- The browser that draws an HTML export runs with its sandbox on. Where it cannot
+  start that way, HTML documents do not download and the monitor's health answer
+  names the cause; recent Ubuntu releases need one system setting first (README,
+  "HTML export on Linux").
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves

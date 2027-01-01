@@ -16,16 +16,25 @@ from urllib.parse import unquote
 LINE_BREAKS = re.compile(r"[\t\n\r]")
 # what a URL parser cuts from both ends of an address
 OUTER_BLANKS = "".join(map(chr, range(0x21)))
-# the marks, schemes and slashes an address can start with, then its user part, host and port
-ADDRESS = re.compile(r"(?:(?:[^\w/\\?#]|_)*(?:[a-z][a-z0-9+.-]*:)*[/\\]+)?(?P<authority>[^/\\?#]*)", re.IGNORECASE)
+MARKS = r"(?:[^\w/\\?#]|_)*"
+# The marks, schemes and slashes an address can start with, then its user part, host and port in the two readings of
+# address parsers: a backslash or a blank ends them (the group), or belongs to the user part (the whole match).
+ADDRESS = re.compile(
+    rf"(?:{MARKS}(?:[a-z][a-z0-9+.-]*:)*[/\\]+)?(?P<authority>[^/\\?#\s]*)(?:[^/?#]*@[^/\\?#\s]*)?",
+    re.IGNORECASE,
+)
+# behind the last character of a host: the colon and any zeros before a port
+PORT_FRONT = re.compile(r"(?<=[^\s/\\?#@:\"'`<>]):0*")
+# a key whose value is an address, not a text that may hold one
+ADDRESS_KEY = re.compile(r"ur[il]|href|link|src|address", re.IGNORECASE)
 WEB_ADDRESS = re.compile(r"https?:[/\\]", re.IGNORECASE)
-# what can stand before a web address and belong to it: marks, and the labels a reader of addresses takes off
-ADDRESS_FRONT = re.compile(r"[\W_]*(?:(?:url|view-source):[\W_]*)*", re.IGNORECASE)
+# what can stand before an address and belong to it: marks, and the labels a reader of addresses takes off
+ADDRESS_FRONT = re.compile(rf"{MARKS}(?:(?:url|view-source):{MARKS})*", re.IGNORECASE)
 
 
 def get_port_pattern(ports):
-    """The last character of a host, the colon, any zeros and one of the ports, with no digit behind it."""
-    return re.compile(rf"[^\s/\\?#@:\"'`<>]:0*(?:{'|'.join(map(re.escape, ports))})(?![0-9])")
+    """One of the ports behind a host, with no digit behind it."""
+    return re.compile(rf"{PORT_FRONT.pattern}(?:{'|'.join(map(re.escape, ports))})(?![0-9])")
 
 
 def is_page_named(text, port_pattern):
@@ -35,13 +44,13 @@ def is_page_named(text, port_pattern):
     return any(port_pattern.search(form) for form in (text, joined, unquote(joined)))
 
 
-def is_page_address(text, port_pattern):
-    """Whether the text is the page's address, whatever its later lines hold."""
+def is_page_address(text, is_under_address_key, ports):
+    """Whether the text is the page's address, whatever its later lines hold, or under an address key begins with it."""
     lines = re.split(r"[\n\r]+", text.strip(OUTER_BLANKS).replace("\t", ""))
     address = "".join(lines)
-    if re.search(r"\s", address):
+    if not is_under_address_key and re.search(r"\s", address):
         return False
-    start, stop = ADDRESS.match(address).span("authority")
+    start = ADDRESS.match(address).start("authority")
     line_ends = list(itertools.accumulate(map(len, lines)))
     # a word on a line before a web address
     if any(
@@ -49,40 +58,46 @@ def is_page_address(text, port_pattern):
         for end, next_line in zip(line_ends, lines[1:])
     ):
         return False
-    seen = colon = start
-    # the port ends with the authority, or at a line end inside it
-    for end in (*(end for end in line_ends if start < end < stop), stop):
-        # the last colon is the port's: a user part and a host can hold the same digits
-        colon = max(colon, address.rfind(":", seen, end))
-        if port_pattern.fullmatch(address, max(colon - 1, start), end):
-            return True
-        seen = end
-    return False
+    parts = ADDRESS.match(address, ADDRESS_FRONT.match(address).end() if is_under_address_key else 0)
+    # The port ends with the authority, or at any line end inside it: a tool can take one address per line, and a line
+    # of any name, a colon and the port is one, since the port decides and not the host.
+    ends = {parts.end("authority"), parts.end(), *line_ends}
+    if is_under_address_key:
+        # a reader of addresses takes the brackets around one off
+        ends.update(mark.start() for mark in re.finditer(">", address))
+    # from the first character on: a label or a mark can be the host itself
+    return any(
+        address.startswith(port, front.end()) and front.end() + len(port) in ends
+        for front in PORT_FRONT.finditer(address, 0, parts.end())
+        for port in ports
+    )
 
 
 def get_texts(value):
-    """Every string of a parsed JSON value, the keys of its objects included."""
-    todo = [value]
+    """Every string of a parsed JSON value, the keys of its objects included, and whether an address key is above it."""
+    todo = [(value, False)]
     while todo:
-        value = todo.pop()
+        value, is_under_address_key = todo.pop()
         if isinstance(value, str):
-            yield value
+            yield value, is_under_address_key
         elif isinstance(value, dict):
-            todo.extend(value.keys())
-            todo.extend(value.values())
+            for key, item in value.items():
+                todo.append((key, is_under_address_key))
+                todo.append((item, is_under_address_key or bool(ADDRESS_KEY.search(key))))
         elif isinstance(value, list):
-            todo.extend(value)
+            todo.extend((item, is_under_address_key) for item in value)
 
 
-def get_verdict(call, browser_names, queue_tools, port_pattern):
+def get_verdict(call, browser_names, queue_tools, ports):
     tool, tool_input = call["tool_name"], call["tool_input"]
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise TypeError("not the shape of a tool call")
     if re.search(browser_names, tool, re.IGNORECASE):
-        kind, is_refused = "browser", any(is_page_named(text, port_pattern) for text in get_texts(tool_input))
+        port_pattern = get_port_pattern(ports)
+        kind, is_refused = "browser", any(is_page_named(text, port_pattern) for text, _ in get_texts(tool_input))
     else:
         kind, is_refused = "other", not tool.startswith(queue_tools) and any(
-            is_page_address(text, port_pattern) for text in get_texts(tool_input)
+            is_page_address(text, is_under_address_key, ports) for text, is_under_address_key in get_texts(tool_input)
         )
     caller = "subagent" if call.get("agent_id") else "main"
     return " ".join((kind, "refused" if is_refused else "pass", re.sub(r"[^A-Za-z0-9_-]+", "_", tool), caller))
@@ -92,7 +107,7 @@ def main():
     browser_names, queue_tools, *ports = sys.argv[1:]
     if not ports:
         return 1
-    print(get_verdict(json.loads(sys.stdin.buffer.read()), browser_names, queue_tools, get_port_pattern(ports)))
+    print(get_verdict(json.loads(sys.stdin.buffer.read()), browser_names, queue_tools, ports))
     return 0
 
 

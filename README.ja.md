@@ -267,6 +267,7 @@
     - Xcode Command Line Tools のインストールダイアログの承認(macOS)
     - `claude` へのログイン(通らなければインストールはここで止まります)
   - Linux では、Node.js 24 以上と bun を先に自分でインストールしておく必要があります。標準の apt リポジトリにはどちらも無いため、インストーラーは名前を示して停止します。apt の無いディストリビューションでは、手動で入れるものの一覧をすべて表示します。
+  - 最近の Ubuntu リリースで HTML エクスポートを使うには、システム設定を一つ、ご自身で行う必要があります。[Linux での HTML エクスポート](#linux-での-html-エクスポート) を参照してください。
 - 一度の同意でインストールされ得るもの: `postgresql@18` · `node@24` · `bun` · FTS5 対応の `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · バージョンを固定した Python ライブラリ(`psycopg`・`psycopg2-binary`・`PyYAML`)
   - すでにあるものは飛ばされます。
   - Python ライブラリは、ユーザーやシステムの site-packages ではなく、ハーネス専用の仮想環境(`~/.glass-atrium/venv`、`python3 -m venv` で作成)に入ります。`python3` が仮想環境を作れない場合、インストーラーはその旨を表示して `pip install --user` に切り替えます。どちらをどのバージョンで使っているかは `glass-atrium doctor` が示し、`glass-atrium update` は既存の環境を固定バージョンに合わせます。
@@ -294,6 +295,35 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - `CLAUDE_CONFIG_DIR` で使う別の設定ディレクトリ(例: `~/.claude-work`)は、`agents`・`rules`・`skills`・`settings.json` を `~/.claude` 側へシンボリックリンクする必要があります。
 - ブランチのセッションに Atrium の規則がロードされるかは、`$HOME` の外のディレクトリで開いた Claude セッションで確かめてください — `$HOME` の中では欠落が隠れることがあります。
 - プロファイルブランチのリンクと設定はユーザーの責任です。Atrium はブランチを検査も修復もしないため、`settings.json` が `~/.claude/settings.json` にリンクされていないブランチは Atrium のフック(シークレットスキャン・コミットガード)なしで動作し、何の報告も出ません。
+
+### Linux での HTML エクスポート
+
+- HTML エクスポートを描画するブラウザは、サンドボックスを有効にして動きます。モニターがサンドボックスなしでこのブラウザを起動することはありません。
+- サンドボックスには非特権ユーザー名前空間(unprivileged user namespaces)が必要ですが、最近の Ubuntu リリースはこれをデフォルトで禁止しています。`cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` が `1` を出力すれば、禁止されています。
+- その場合、ブラウザは起動せず、結果はドキュメントの形式によって変わります。モニターのほかの機能はそのまま動きます。
+  - HTML: ドキュメントはダウンロードできません。
+  - ダイアグラムのある Markdown: ダウンロードできますが、ダイアグラムは描画されず、元のテキストのまま残ります。
+  - ダイアグラムのない Markdown、YAML、JSON、テキスト: 影響はありません。
+  - 複数のドキュメントを一つの zip にする場合: HTML ドキュメントは zip に入らず、その中の `_manifest.json` に、入らなかったドキュメントごとに `launch: render failed` と記録されます。選んだドキュメントがすべて HTML なら、zip は得られません。
+- モニターのログと `http://127.0.0.1:16145/api/health`(`browser_reason`)に、原因が `chromium could not start with its sandbox` と表示されます。
+- 範囲を絞って許可する方法: このブラウザの実行ファイルだけに非特権ユーザー名前空間を許可する AppArmor プロファイルです。作り方は、お使いのシステムのドキュメントにあります。
+  - ブラウザのパスはアップデートで変わることがあるため、プロファイルの更新が必要になる場合があります。
+- システム全体で許可する方法: カーネル設定です。システム全体の保護が緩み、このブラウザだけでなく、すべてのアカウントのすべてのプログラムが非特権ユーザー名前空間を使えるようになります。
+  - 1 行目は再起動後も設定を保ち、2 行目はすぐに適用します。
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -p /etc/sysctl.d/60-glass-atrium-userns.conf
+```
+
+- どちらの方法でも、次の HTML ダウンロードのときにブラウザが改めて起動します。モニターの再起動は不要です。
+- モニターを root で動かしている場合も同じ原因が表示され、そのときはどちらの方法も効きません。通常のアカウントで動かしてください。
+- カーネル設定を元に戻すには、設定ファイルを削除し、値をすぐに戻します。
+
+```sh
+sudo rm /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+```
 
 ### アップデート
 
@@ -369,6 +399,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - インストールが作った Python 環境(`~/.glass-atrium/venv`)は削除され、再インストールで作り直されます。代替のインストールでユーザー site に入った Python ライブラリは残ります。
 - PostgreSQL 本体と、インストール時に同意のうえ導入したパッケージは残ります。
   - サーバーは動き続けます。ほかのソフトウェアが使っている可能性があるため、アンインストールでは停止しません。ほかに使うものがなければご自身で停止してください(macOS は `brew services stop postgresql@<バージョン>`、Linux は `sudo systemctl stop postgresql`)。
+- [Linux での HTML エクスポート](#linux-での-html-エクスポート) のためにカーネル設定をした場合、そのファイル(`/etc/sysctl.d/60-glass-atrium-userns.conf`)は残ります。元に戻すコマンドは、その節にあります。
 - `~/.claude` が完全に空になるわけでは**ありません**。
   - アップデートの基準線(`~/.claude/data/update/baseline-manifest.json`)と base@install のエージェント原本の保管庫(`~/.claude/data/update/base-agents/`)は、デフォルトで残ります。
   - 再インストールしたときに、ユーザーが手を入れたエージェントの編集内容を 3 アンカーのマージで引き継ぐための基準点だからです。

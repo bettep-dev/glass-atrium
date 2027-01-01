@@ -28,10 +28,12 @@ PICKED=() OMITTED=() UNCOVERED=() UNJUDGED=()
 FACTS=() DIGESTS=() REASONS=() FOUND=()
 VERSIONS=""
 LEFT=0 PASSED=0 FAILED=0
+# For the record of the run: when the script began, how many test files there are, and what open_record knows ahead.
+STARTED="${SECONDS}" TOTAL=0 RECORD=""
 # A caller's variable of a name used here would reach the tests with the value it has here. So one of these names does not
 # reach them, and a local that is set while a test runs or its digest is taken has the prefix _ga_.
 export -n CALLER_LOCALE SCRIPT_DIR LIMIT EXIT_FAILED EXIT_USAGE EXIT_NO_ANSWER ENDINGS SETTING_FILE NO_STORE FORM OLD NEW \
-  CHANGED PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS LEFT PASSED FAILED
+  CHANGED PICKED OMITTED UNCOVERED UNJUDGED FACTS DIGESTS REASONS FOUND VERSIONS LEFT PASSED FAILED STARTED TOTAL RECORD
 
 usage() {
   local endings=".${ENDINGS//|/, .}"
@@ -65,6 +67,12 @@ which step the whole suite runs: whole_suite = "<step>". With GA_WIDE_TESTS set,
 "run" starts each test file by itself, ${LIMIT} at most, all of them in one heavy slot of ga-wait.sh. It takes none if
 nothing is left to run. A test gets the caller's variables, except one with a name in capitals that this command uses
 itself, such as LIMIT or OLD.
+
+Each run adds a line to logs/test-runs.log in the data folder of the install: when it ended, how many seconds it took
+without the wait for the slot, how many test files passed, failed or had passed before (reused), how many were selected
+of how many there are, the machine's load average at its start, and the project. Where the first three do not add up to
+the selected ones the run was cut off; one that kill -9 ends leaves no line. The line holds no command and no value of a
+variable.
 
 Exit status: 0 an answer, also when no test was found · ${EXIT_USAGE} usage · ${EXIT_NO_ANSWER} no change, or one git cannot read ·
 with "run" also ${EXIT_FAILED} a test failed, ${EXIT_NO_ANSWER} more files than it runs, and what ga-wait.sh ends with if it starts nothing
@@ -192,7 +200,8 @@ search() {
   echo
 }
 
-# Turns the sources into the facts of the answer, a line each: test, distance and path · uncovered or unjudged, 0, path.
+# Turns the sources into the facts of the answer, a line each: test, distance and path · uncovered or unjudged, 0, path ·
+# total, 0 and how many test files there are.
 # For the run form a test's line goes on: why its pass is not kept, the exported variables that it and its helpers name, -
 # for none of either, and the files tied to it, itself first.
 relate() {
@@ -621,6 +630,7 @@ relate() {
       for (i = 1; i <= kept_count; i++) join_token(ways[i], reader[i], tokens[i])
       for (i = 1; i <= file_count; i++) {
         if (!is_test(files[i]) || files[i] in gone) continue
+        test_count++
         join("stem", files[i], get_meant(files[i], get_list(by_stem, get_stem(files[i])), "", 0))
         join_place(files[i])
       }
@@ -631,6 +641,7 @@ relate() {
         if (!is_covered && !is_test(changes[i])) print "uncovered\t0\t" changes[i]
       }
       for (test in nearest) print "test\t" nearest[test] "\t" test (exported == "" ? "" : get_needs(test))
+      print "total\t0\t" test_count + 0
     }
   '
 }
@@ -650,6 +661,7 @@ load_answer() {
     case "${kind}" in
       uncovered) UNCOVERED+=("${path}") ;;
       unjudged) UNJUDGED+=("${path}") ;;
+      total) TOTAL="${path}" ;;
       *)
         if ((far == 0 || ${#PICKED[@]} < LIMIT)); then
           PICKED+=("${path}")
@@ -695,6 +707,7 @@ run_picked() {
   if ((LEFT > 0)) && [[ "${FORM}" == run ]]; then
     exec "${SCRIPT_DIR}/ga-wait.sh" run heavy -- "${SCRIPT_DIR}/ga-tests.sh" run-in-slot "$@"
   fi
+  open_record
   is_reused_here || printf 'Nothing is reused here: %s does not say at which step the whole suite runs.\n' "${SETTING_FILE}"
   for ((_ga_nth = 0; _ga_nth < ${#PICKED[@]}; _ga_nth++)); do
     if [[ -z "${FOUND[_ga_nth]}" ]]; then
@@ -803,6 +816,42 @@ run_test() {
   _ga_reason="${_ga_reason:-${_ga_doubt:-$(keep_pass "$1" "$((SECONDS - _ga_started))" || true)}}"
   [[ -z "${_ga_reason}" ]] || printf 'Passed, not kept for reuse: %s, because %s\n' "${PICKED[$1]}" "${_ga_reason}"
 }
+
+# Has the record of this run saved at the end of the script, one that a signal brings too, and settles what is known of it
+# before the first test starts.
+open_record() {
+  local load project
+  load="$(get_load)" || load=failed
+  project="$(get_project)" || project=-
+  RECORD="reused=$((${#PICKED[@]} - LEFT)) selected=${#PICKED[@]} total=${TOTAL} load=${load} project=${project}"
+  trap 'save_record || true' EXIT
+}
+
+# Prints how loaded the machine was over the last minute, or failed.
+get_load() (
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/machine-state.sh
+  source "${SCRIPT_DIR}/../hooks/lib/machine-state.sh" && signs="$(machine_get_signs)" || exit
+  machine_get_word "${signs}" load
+) 2>/dev/null
+
+# Prints the project's name as the width guard has it in its own record, so that the two can be read together.
+get_project() {
+  python3 -I -S -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from wide_tests import get_project_name, get_repository
+print(get_project_name(get_repository(sys.argv[2])))' "${SCRIPT_DIR}/../hooks/lib" "${PWD}" 2>/dev/null
+}
+
+# Adds the line of this run to the record, beside the one of the width guard. A line that cannot be written changes no
+# result.
+# ponytail: grows without a limit, by some megabytes a year; rotate it once something reads the count
+save_record() (
+  load_line && logs="$(line_get_dir)" || exit
+  logs="${logs%/data/*}/logs"
+  mkdir -p -- "${logs}" && ended_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || exit
+  printf '%s seconds=%s passed=%s failed=%s %s\n' "${ended_at}" "$((SECONDS - STARTED))" "${PASSED}" "${FAILED}" "${RECORD}" \
+    >>"${logs}/test-runs.log"
+) 2>/dev/null
 
 # Turns the subshell it is called in into the call of test file $1.
 start_test() {
