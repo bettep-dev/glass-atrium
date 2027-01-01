@@ -14,13 +14,15 @@ setup() {
   export HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" ATRIUM_MONITOR_PORT=1
   mkdir -p "${HOME}"
   UNREAD_LOG="${GA_DATA_ROOT}/logs/shell-lines.log"
+  # what starts a guard
+  PARENT=(env)
   # put together here, so this file holds no text a secret scan reads as a key
   KEY="AKIA""IOSFODNN7EXAMPL2"
 }
 
 # Args: $1=guard · $2=command text
 run_guard() {
-  run bash "${HOOKS}/${1}" <<<"$(jq -cn --arg c "${2}" '{tool_name:"Bash",tool_input:{command:$c}}')"
+  run "${PARENT[@]}" bash "${HOOKS}/${1}" <<<"$(jq -cn --arg c "${2}" '{tool_name:"Bash",tool_input:{command:$c}}')"
 }
 
 # Args: $1=guard · $2=the exit status each command must get · $3…=commands
@@ -182,15 +184,24 @@ assert_status_in_shell_line() {
 
 @test "a reading of shell lines that is cut off leaves the lines read so far and a record" {
   use_copy
-  # ends the reader as its own time limit does
+  # a child inherits the ignored and the blocked signal of the time limit, as under some runners
+  PARENT=(python3 -I -S -c 'import os, signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+os.execvp(sys.argv[1], sys.argv[1:])')
+  # the rest of the reader's own time limit passes at once; a reader without one goes on to its end
   cat >>"${HOOKS}/lib/heavy_command.py" <<'EOF'
+
+import signal
+import time
 
 get_all_commands = get_commands
 
 
 def get_commands(scanner):
     if scanner.text == "cut off":
-        os.kill(os.getpid(), 14)
+        signal.setitimer(signal.ITIMER_REAL, signal.getitimer(signal.ITIMER_REAL)[0] / 10000)
+        time.sleep(5)
     return get_all_commands(scanner)
 EOF
   assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout .'; bash -c 'cut off'" || return 1

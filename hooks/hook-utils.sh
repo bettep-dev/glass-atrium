@@ -718,6 +718,9 @@ hook_get_shell_lines() {
     # shellcheck disable=SC2016  # Python text
     printf '%s' "${1}" | python3 -I -S -c '
 import signal, sys
+# a signal that the parent ignores or blocks stays so in a child, and the time limit would do nothing
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(10)  # TUNE: seconds the reading may take
 sys.path.insert(0, sys.argv[1])
 from heavy_command import get_commands
