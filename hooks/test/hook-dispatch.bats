@@ -459,8 +459,8 @@ EOF
   # A TERM that reaches the watcher just before its read blocks can stay without effect until the read
   # ends. The stand-in watcher never acts on TERM and records the end of its read: with that record
   # there, the call has waited for it.
-  # A script file, as the host starts the dispatcher: under `bash -c` the shell prints no line of its own
-  # for a killed child, and here such a line would stand in a block reason.
+  # A script file, as the host starts the dispatcher. stderr is compared whole: the shell's own line for a
+  # killed child would stand in a block reason.
   cat >"${WORK}/dispatch.sh" <<'SCRIPT'
 set -o pipefail
 source "$1/hook-utils.sh"

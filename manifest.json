@@ -2061,7 +2061,7 @@
     "hooks/test/fixtures/model-id-pricing-parity.json": "be6b9a962187ccd57834ddf9bd4ddac31ff980bffcefc4e988e50e09d4152a6e",
     "hooks/test/fixtures/scan-approval-vectors.json": "20f05623d8ddc28ddf54534c9726ebe3a3fc649f75e8bfd92eeb9cc1b6210b4e",
     "hooks/test/h2-untrusted-ingest.bats": "40540b6881b1a2adbd66102152588f416ea1e3779b0450a3f3bd23cf6f27eccb",
-    "hooks/test/hook-dispatch.bats": "cb85b1c82530c4db74769c4604d3740e043178c400222b14a56706f47feaed8a",
+    "hooks/test/hook-dispatch.bats": "af7f528e5b52e919661f0be1556931f42b10ec67ea58dfa71806b685ad0fda36",
     "hooks/test/hook-entry-env-drop.bats": "9542f00561837c1457b977af5683c08f0ac40f2456178cc2f6f3d15ce67d9990",
     "hooks/test/hook-field-snapshot.bats": "3515e033721bbf43c97142dfa3a8314de300543cb30675ecf8035660073c1fba",
     "hooks/test/hook-library-load.bats": "458c15b3634cf7977eb7011ac989d0dc7625bf5cfbb6a11d6adf63cf1bfa9713",
