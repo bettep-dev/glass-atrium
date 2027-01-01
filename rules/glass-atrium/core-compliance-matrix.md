@@ -159,9 +159,12 @@ Tier membership — which rules a scope *should* load — is distinct from deliv
 - **A subagent's own Tier-2 scope body is not delivered by the HOST channel.** What a spawned subagent receives there is the set the main session holds — the Tier-1 files and the ORCHESTRATOR Tier-2 pair — whatever the subagent's own scope.
   - Measured by reading a spawned subagent's received project-instructions.
     - The pair's `rules/glass-atrium/orchestrator-role.md` is a pointer stub, so a subagent receives the stub, not the full text [UNMEASURED until a live spawn reads it].
-- **A running session keeps the rule text it loaded on the HOST channel** after a file there changes on disk, and hands that text to the subagents it starts, until it is compacted or started anew.
-  - A changed check in a hook the session already uses applies at once.
+- **A running session keeps the rule text it loaded through the HOST channel** after the rule file changes on disk, and hands that text to the subagents it starts, until it is compacted or started anew.
   - Measured on the instruction records of running sessions and of the subagents they started.
+    - A subagent's own compaction gives it the session's text again, not the disk's.
+    - A resumed session takes up the changed text too [thin evidence: three records].
+  - Unlike rule text, a changed hook file runs from the hook's next call: the stored binding names the file by path, and an update swaps the file at that path [static read of the product's code — not measured on a running session].
+    - A changed binding — a new hook, matcher or option — is not covered here [UNMEASURED].
 - **The host mechanism is unread — do not state it as fact anywhere**: no configuration for that channel was located, so treat what arrives as established and why it arrives as open.
 - **Path-scoped delivery** — this file and `rules/glass-atrium/shared-self-improve-hygiene.md` carry `paths:` frontmatter of `**/`-led globs.
   - The host loads such a file on a Read of a file its globs match, never at session start, and keeps it out of the startup instruction-size total even after it loads.
