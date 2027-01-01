@@ -45,8 +45,9 @@
 #
 # T8 — membership vs. delivery (roster disclaimer): this hook injects a FIXED set of extracted
 # AGENT-INJECT MARKER blocks (budget-dev · budget-analysis · wiki-untrusted) against the HARDCODED
-# rosters below (BUDGET_DEV_AGENTS, BUDGET_ANALYSIS_AGENTS, WIKI_UNTRUSTED_AGENTS) — none of their
-# sources is a registry member, so no part slot carries them.
+# rosters below (BUDGET_DEV_AGENTS, BUDGET_ANALYSIS_AGENTS, WIKI_UNTRUSTED_AGENTS); wiki-untrusted goes
+# to every spawn with an unresolved type too. None of their sources is a registry member, so no part
+# slot carries them.
 # A Tier-2 scope-file BODY does NOT arrive on the HOST project-instructions channel: what a
 # spawned subagent receives there is the set the MAIN SESSION holds, whatever its own scope
 # (SoT core-compliance-matrix.md → "Membership vs. Delivery (per tier)").
