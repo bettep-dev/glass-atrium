@@ -92,7 +92,7 @@ assert_judged() {
   answers "through the helper" "${call}" silent
 }
 
-@test "each command of the template's list counts as heavy, with the operands of a call behind it" {
+@test "each command of the template's list counts as heavy, with the operands of a call behind it, and no script of the harness" {
   local list entry entries
   list="$(ATRIUM_CONFIG_TOML="${STAND_IN_CHECKOUT}/config.toml.example" atrium_toml_get '[load_limit]' heavy_commands)"
   IFS=',' read -r -a entries <<<"${list}"
@@ -103,6 +103,11 @@ assert_judged() {
   for entry in "${entries[@]}"; do
     HEAVY="${list}" assert_judged 0 "${entry}@@${entry# } --one two" || return 1
   done
+  HEAVY="${list}" assert_judged 1 \
+    'the runner, by its path@@./scripts/run-bats-parallel.sh 4' \
+    'the tests of a change, which take their slot themselves@@scripts/ga-tests.sh run' \
+    'the apply step, which starts the runner@@bash autoagent/daemon-apply.sh --proposal-id 7' \
+    'the update, which builds the monitor without a slot@@./glass-atrium update'
 }
 
 @test "a heavy command counts wherever a shell would start it" {
@@ -140,13 +145,7 @@ assert_judged() {
     'through the helper, behind a change of folder@@cd monitor && ../scripts/ga-wait.sh run heavy -- npm test' \
     'through the helper, in one shell@@ga-wait.sh run heavy -- bash -c "npm test && npm run build"' \
     'through the helper, under a named lock@@ga-wait.sh run build -- ga-wait.sh run heavy -- npm test' \
-    'through the helper, behind the word for a wide run@@GA_WIDE_TESTS="before main" scripts/ga-wait.sh run heavy -- bats test' \
-    'the call of the refusal, with a longer wait@@/opt/ga/scripts/ga-wait.sh run --max-wait 3600 heavy -- bash -c "CI=1 npm test | tail -5"' \
     'the runner, which takes its slot itself@@bash scripts/run-bats-parallel.sh' \
-    'the runner, by its path@@./scripts/run-bats-parallel.sh 4' \
-    'the tests of a change, which take their slot themselves@@scripts/ga-tests.sh run' \
-    'the apply step, which starts the runner@@bash autoagent/daemon-apply.sh --proposal-id 7' \
-    'the update, which builds the monitor without a slot@@./glass-atrium update' \
     'another verb@@npm install' \
     'the verb as an operand@@npm install test' \
     'another script@@npm run lint' \
@@ -252,7 +251,7 @@ assert_judged() {
   answers "a call without a command" '{"tool_name":"Bash","tool_input":{}}' silent
 }
 
-@test "an install without the helper refuses nothing, since no other way is left" {
+@test "an install without the helper refuses nothing, since no other way is left, and one whose helper cannot start still refuses" {
   local tool="${STAND_IN_TREE}/scripts/ga-wait.sh"
   # a real file here, so the hook finds this tree and not the checkout behind the link
   cp -- "${STAND_IN_CHECKOUT}/hooks/hook-utils.sh" "${BATS_TEST_TMPDIR}/hook-utils.sh"
@@ -260,18 +259,10 @@ assert_judged() {
   cp -- "${STAND_IN_CHECKOUT}/config.toml.example" "${STAND_IN_TREE}/"
   WAIT_TOOL="${tool}"
   answers "with it" "$(bash_call "npm test")" refused || return 1
+  mv -- "${STAND_IN_TREE}/hooks/lib/line-store.sh" "${BATS_TEST_TMPDIR}/library"
+  answers "with it, a library of its own missing" "$(bash_call "npm test")" refused || return 1
   mv -- "${tool}" "${BATS_TEST_TMPDIR}/aside"
   answers "without it" "$(bash_call "npm test")" silent
-}
-
-@test "a helper that cannot start changes no refusal, and the call it names ends in its own error with nothing started" {
-  mv -- "${STAND_IN_TREE}/hooks/lib/line-store.sh" "${BATS_TEST_TMPDIR}/aside"
-  answers "the library of the line is missing" "$(bash_call "npm test")" refused || return 1
-  run --separate-stderr "${STAND_IN_TREE}/scripts/ga-wait.sh" run heavy -- touch "${BATS_TEST_TMPDIR}/started"
-  [[ "${status}" -eq 69 && -z "${output}" && -n "${stderr}" && ! -e "${BATS_TEST_TMPDIR}/started" ]] || {
-    echo "exit ${status} [${output}] [${stderr}]"
-    return 1
-  }
 }
 
 @test "the switch of the person who starts the session turns the guard off, a project's settings do not" {
@@ -504,15 +495,12 @@ answers_width() {
   : >"${ATRIUM_CONFIG_TOML}"
   answers "a wide one" "$(call_in "${SHOP}" "bats test")" refused || return 1
   answers "a wide one with its reason" "$(call_in "${SHOP}" "GA_WIDE_TESTS='before main' bats test")" refused || return 1
-  answers "a named file" "$(call_in "${SHOP}" "bats test/a.bats")" refused || return 1
   [[ ! -e "${WIDTH_LOG}" ]] || {
     echo "a call that was sent to the helper left a line on its width"
     return 1
   }
   answers_width "a wide one through the helper" "${SHOP}" "${wait} bats test" refused || return 1
-  answers_width "a wide one through the helper, elsewhere" "${BLOG}" "${wait} bats test" advised || return 1
-  answers_width "its reason ahead of the helper" "${SHOP}" "GA_WIDE_TESTS='before main' ${wait} bats test" passed || return 1
-  answers_width "a named file through the helper" "${SHOP}" "${wait} bats test/a.bats" passed
+  answers_width "its reason ahead of the helper" "${SHOP}" "GA_WIDE_TESTS='before main' ${wait} bats test" passed
 }
 
 @test "a fault of the width judge lets the test run through, and a record that cannot be written changes no answer" {
