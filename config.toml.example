@@ -165,7 +165,8 @@ scope_rules = "reference"
 # there waits while the machine is full or under strain.
 # On a full machine, or one under strain, hooks/enforce-machine-load.sh refuses a new agent that builds and a workflow
 # submission. The processor does not count for that hook, and swap counts neither for it nor for `ga-wait.sh` so far.
-# On the same machines hooks/enforce-heavy-command.sh refuses a heavy command started outside `ga-wait.sh run heavy`.
+# hooks/enforce-heavy-command.sh refuses a heavy command that an agent starts outside `ga-wait.sh run heavy`, whatever
+# the state of the machine.
 # `project_order` and `heavy_slots` set which waiting call of `ga-wait.sh` goes next and how many heavy ones run at once
 # (hooks/lib/line-store.sh → line_settings_load).
 # `extra_heavy_slots`, read there as well, sets how many more heavy ones may run while this machine has room for them.
@@ -198,14 +199,15 @@ signs = "pressure,swap,heat"
 # or 0: none.
 # extra_heavy_slots = <number or "room">
 #
-# What happens to a test command that runs a whole suite, a folder or a pattern of tests, or more than 20 test files.
+# What happens to a test command that is not refused as a heavy one started directly (`heavy_commands`, below) and runs
+# a whole suite, a folder or a pattern of tests, or more than 20 test files.
 # "refuse": it is not started in a project with a .ga-tests file, and gets advice in any other. "advise": advice
 # everywhere. "off": neither. Missing: refuse. A run of JavaScript or TypeScript tests gets advice at most.
 # wide_tests = "<refuse, advise or off>"
 #
 # Which commands count as heavy: a list separated by commas, each entry a program with the words it is called with.
 # Options may stand between those words: "npm run build" counts for `npm --prefix web run build` too. When an agent
-# starts one directly, hooks/enforce-heavy-command.sh names the `ga-wait.sh run heavy` call to use, or refuses the
-# command as said above. Missing, empty or an array: the list shown here. "none" → no command counts.
+# starts one directly, hooks/enforce-heavy-command.sh refuses it and names the `ga-wait.sh run heavy` call to use
+# instead. Missing, empty or an array: the list shown here. "none" → no command counts.
 # ga:optional
 heavy_commands = "bats, pytest, python -m pytest, python3 -m pytest, python -m unittest, python3 -m unittest, node --test, tsx --test, npx tsx --test, npm test, npm run test, npm run build, npm run typecheck, pnpm test, pnpm build, yarn test, yarn build, npx vitest, npx jest, npx playwright test, npx tsc, tsc, cargo build, cargo test, go build, go test, swift build, swift test, xcodebuild, gradlew, docker build"
