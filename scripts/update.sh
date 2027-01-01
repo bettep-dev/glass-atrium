@@ -4393,8 +4393,8 @@ update_report_session_rules() {
     [[ "${path}" == agents/GLASS_ATRIUM_GLOBAL_RULES.md || "${path}" == rules/glass-atrium/*.md ]] || continue
     for dir in "${root}" "${_update_snapshot:-${root}}" "${_update_removal_dest:-${root}}"; do
       [[ -f "${dir}/${path}" ]] || continue
-      [[ -z "$(awk '/^---[[:space:]]*$/ { if (++fence == 2) exit; next } !fence { exit } /^paths:/ { print; exit }' \
-        "${dir}/${path}")" ]] || continue
+      [[ -z "$(awk '/^---[[:space:]]*$/ { fence++ } fence != 1 { exit } /^paths:/ { print; exit }' "${dir}/${path}")" ]] \
+        || continue
       update_log "A session that was running during this update keeps the rule text it loaded, and gives it to the subagents it starts, until it is compacted or started anew. A changed check in a hook it already uses applies at once."
       return 0
     done

@@ -285,12 +285,12 @@ check_session_notice() {
 }
 
 @test "an update ends by naming what a running session keeps exactly when a rule file loaded at session start changed" {
-  local by_path=$'---\npaths:\n  - "**/agents/*.md"\n---\n'
+  local by_path=$'---\npaths:\n  - "**/agents/*.md"\n---\n' in_text=$'# Rule\n\npaths: see below\n---\npaths: '
   sweep_sandbox
   check_session_notice shown "the charter" \
     agents/GLASS_ATRIUM_GLOBAL_RULES.md "old" "new" || return 1
   check_session_notice shown "a rule file with paths: in its text alone" \
-    rules/glass-atrium/core-rule.md "old" $'# Rule\n\npaths: see below\n---\npaths: again' || return 1
+    rules/glass-atrium/core-rule.md "${in_text}old" "${in_text}new" || return 1
   check_session_notice shown "a rule file that stops loading at session start" \
     rules/glass-atrium/core-rule.md "old" "${by_path}new" || return 1
   check_session_notice shown "a retired rule file" \
