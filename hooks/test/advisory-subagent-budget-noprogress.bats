@@ -186,8 +186,8 @@ get_call() {
     "Bash:git grep -n is_reading"
     "Bash:git --no-pager -C /srv/app grep --text --only-matching -nE3 'OK|FAIL' -- hooks '*.md'"
     "Bash:git grep -neOK --or -fORDER"
-    "Bash:rg -n --hidden -g '!.git' -g '!.env*' is_reading"
-    "Bash:rg -n --hidden -g '!.git' -g '!.env*' --no-ignore -l is_reading"
+    "Bash:rg -n --hidden -g '!{.git,.env*,*.env,.netrc,.npmrc,.pypirc,.git-credentials,.ssh,.aws,.gnupg,secrets,*.pem,*.key,id_rsa*,id_ed25519*}' is_reading"
+    "Bash:rg -n --hidden -g '!{.git,.env*,*.env,.netrc,.npmrc,.pypirc,.git-credentials,.ssh,.aws,.gnupg,secrets,*.pem,*.key,id_rsa*,id_ed25519*}' --no-ignore -l is_reading"
   )
   local others=(
     "Read:${BATS_TEST_TMPDIR}/no-such-file"
