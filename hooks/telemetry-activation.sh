@@ -33,6 +33,7 @@ readonly MONITOR_URL="http://127.0.0.1:${monitor_port}/api/telemetry/activation"
 readonly CURL_TIMEOUT=2
 # Same as the monitor route's TRIGGER_PHRASE_MAX_LENGTH (double defense).
 readonly TRIGGER_PHRASE_MAX=500
+readonly LOG_MAX_BYTES=1048576 # soft cap → emptied before the next line
 
 # stdin non-interactive → drain once, otherwise fail-open.
 input=""
@@ -185,6 +186,14 @@ if mkdir -p "${telemetry_log_dir}" 2>/dev/null; then
   telemetry_log_sink="${telemetry_log_dir}/telemetry-activation.log"
 fi
 
+# In place, never deleted: another worker waiting on curl holds the same file open.
+empty_log_past_cap() {
+  local size=""
+  [[ -f "${telemetry_log_sink}" ]] || return 0
+  size="$(wc -c <"${telemetry_log_sink}" 2>/dev/null | tr -cd '0-9' || true)"
+  ((${size:-0} <= LOG_MAX_BYTES)) || : >"${telemetry_log_sink}" || true
+}
+
 {
   # Runs after the hook has exited (orphaned). fds are severed by the group redirect below,
   # so nothing here keeps the spawn's read of the hook's stdout/stderr open. `|| true` on
@@ -198,6 +207,7 @@ fi
     --max-time "${CURL_TIMEOUT}" \
     -- "${MONITOR_URL}" 2>/dev/null || true)"
 
+  empty_log_past_cap
   ta_ts=""
   ta_ts="$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || true)"
   case "${ta_http_code}" in
