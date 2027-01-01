@@ -45,6 +45,9 @@ const TEXT = {
   P35_SEVERAL: "Notifications are on in 4 browsers, 2 of them on registered devices.",
   P42: "Notifications are still on. Try again in a minute.",
   NOT_SENT: "The test was not sent. Try again in a minute.",
+  NEW_KEY: "Turning them on here makes a new key. Any other browser that had notifications must turn them on again.",
+  PAUSED: "None is sent until remote access is turned on again on the Mac.",
+  WITHHELD: "Notifications need remote access. Turn it on again on the Mac.",
 } as const;
 type TextId = keyof typeof TEXT;
 
@@ -381,12 +384,12 @@ async function assertOpened({ open, texts, buttons = [] }: OpenedRow): Promise<v
 
 describe("what the page says of its notifications when it is opened", () => {
   const rows: OpenedRow[] = [
-    { name: "never turned on", open: {}, texts: ["P1"] },
+    { name: "never turned on", open: {}, texts: ["P1", "NEW_KEY"] },
     { name: "on", open: buildOn(), texts: ["P4", "P19"], buttons: ["Turn off", "Send it again"] },
     { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9", "P19"], buttons: ["Turn off", "Send it again"] },
     { name: "refused by the push service", open: buildOn({ trouble: "stopped" }), texts: ["P1", "P8"] },
     { name: "held by the browser, unknown to the monitor", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready" }) }, texts: ["P1", "P8"] },
-    { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8"] },
+    { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8", "NEW_KEY"] },
     { name: "a worker whose subscription the browser dropped", open: { browser: withBrowser({ isRegistered: true }), monitor: withMonitor({ keyState: "ready" }) }, texts: ["P1", "P8"] },
     { name: "blocked in the browser", open: { browser: withBrowser({ permission: "denied" }) }, texts: ["P5"] },
     { name: "a key file that cannot be used", open: { ...buildOn(), monitor: withMonitor({ keyState: "refused", rows: [{ address: OWN, trouble: null }] }) }, texts: ["P22"] },
@@ -539,7 +542,7 @@ describe("turning on", () => {
     await openPage();
     page.monitor.isDown = true;
     await press(TEXT.P1);
-    assert.deepEqual(getShownTexts(), ["P1", "P7"]);
+    assert.deepEqual(getShownTexts(), ["P1", "P7", "NEW_KEY"]);
   });
 });
 
@@ -673,12 +676,12 @@ describe("on a registered device", () => {
   const assertOwnRoutesAlone = () => assert.deepEqual(page.pushCalls.filter((path) => !path.startsWith(REMOTE_PUSH_PATH.STATE)), []);
 
   const rows: OpenedRow[] = [
-    { name: "never turned on", open: {}, texts: ["P1"] },
+    { name: "never turned on", open: {}, texts: ["P1", "NEW_KEY"] },
     { name: "on", open: buildOn(), texts: ["P4", "P33"], buttons: ["Turn off", "Send it again"] },
     { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9", "P33"], buttons: ["Turn off", "Send it again"] },
     { name: "refused by the push service", open: buildOn({ trouble: "stopped" }), texts: ["P1", "P8"] },
     { name: "ended from the Mac", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready" }) }, texts: ["P1", "P8"] },
-    { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8"] },
+    { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8", "NEW_KEY"] },
     { name: "known to the monitor with another address than the browser's", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", rows: [{ address: OTHER, trouble: null }] }) }, texts: ["P1", "P8"] },
     { name: "blocked in the browser", open: { browser: withBrowser({ permission: "denied" }) }, texts: ["P5"] },
     { name: "a key file that cannot be used", open: { ...buildOn(), monitor: withMonitor({ keyState: "refused", rows: [{ address: OWN, trouble: null }] }) }, texts: ["P27"] },
@@ -688,9 +691,9 @@ describe("on a registered device", () => {
     { name: "Chrome without push on an Android phone", open: { browser: withBrowser({ PushManager: undefined } as Partial<FakeBrowser>) }, texts: ["P29"] },
     { name: "an iPhone", open: byAgent(AGENT.IPHONE), texts: ["P32"] },
     { name: "Chrome on another computer", open: byAgent(AGENT.WINDOWS_CHROME), texts: ["P32"] },
-    { name: "on, while it is not known whether remote access is on", open: buildDeviceOn("unknown"), texts: ["P4"], buttons: ["Turn off"] },
-    { name: "never turned on, while it is not known whether remote access is on", open: { monitor: withMonitor({ remoteAccess: "unknown" }) }, texts: [] },
-    { name: "ended with remote access off", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", remoteAccess: "off" }) }, texts: [] },
+    { name: "on, while it is not known whether remote access is on", open: buildDeviceOn("unknown"), texts: ["P4", "PAUSED"], buttons: ["Turn off"] },
+    { name: "never turned on, while it is not known whether remote access is on", open: { monitor: withMonitor({ remoteAccess: "unknown" }) }, texts: ["WITHHELD"] },
+    { name: "ended with remote access off", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", remoteAccess: "off" }) }, texts: ["WITHHELD"] },
     { name: "the monitor cannot say", open: { monitor: withMonitor({ isDown: true }) }, texts: [] },
   ];
   for (const row of rows) {
@@ -740,10 +743,10 @@ describe("on a registered device", () => {
   }
   const refuse = (status: number, error: string): Answer => ({ status, body: { error } });
   const pressRefusals: Refusal[] = [
-    { name: "a key file that cannot be written", answer: refuse(503, "key_not_made"), texts: ["P1", "P7"] },
-    { name: "too many presses", answer: refuse(429, "too_many_requests"), texts: ["P1", "P7"] },
+    { name: "a key file that cannot be written", answer: refuse(503, "key_not_made"), texts: ["P1", "P7", "NEW_KEY"] },
+    { name: "too many presses", answer: refuse(429, "too_many_requests"), texts: ["P1", "P7", "NEW_KEY"] },
     { name: "a key file found unusable", answer: refuse(409, "key_refused"), found: { keyState: "refused" }, texts: ["P27"] },
-    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown" }, texts: ["P7"] },
+    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown" }, texts: ["P7", "WITHHELD"] },
   ];
   for (const { name, answer, found = {}, texts } of pressRefusals) {
     test(`the first press refused for ${name}: no question, and the page says what it has read again`, async () => {
@@ -759,16 +762,16 @@ describe("on a registered device", () => {
     await openDevice();
     page.monitor.remoteAccess = "off";
     await press(TEXT.P1);
-    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.monitor.posts], [["P7"], [], []]);
+    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.monitor.posts], [["P7", "WITHHELD"], [], []]);
   });
 
   const turnOnRefusals: Refusal[] = [
     { name: "a push host that is not supported", answer: refuse(400, "host_refused"), texts: ["P29"] },
     { name: "an address in use", answer: refuse(409, "address_conflict"), texts: ["P1", "P7"] },
-    { name: "a key that is gone", answer: refuse(409, "key_absent"), found: { keyState: "absent" }, texts: ["P1", "P7"] },
+    { name: "a key that is gone", answer: refuse(409, "key_absent"), found: { keyState: "absent" }, texts: ["P1", "P7", "NEW_KEY"] },
     { name: "a record that cannot be written", answer: refuse(503, "audit_unavailable"), texts: ["P1", "P7"] },
     // the monitor may have stored it before it looked at remote access again
-    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown", rows: [{ address: OWN, trouble: null }] }, texts: ["P7"] },
+    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown", rows: [{ address: OWN, trouble: null }] }, texts: ["P7", "WITHHELD"] },
   ];
   for (const { name, answer, found = {}, texts } of turnOnRefusals) {
     test(`turning on refused for ${name}: the page says so and the browser keeps no subscription and no worker`, async () => {
@@ -787,7 +790,7 @@ describe("on a registered device", () => {
       await press("Turn off");
       assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.UNSUBSCRIBE, body: undefined }]);
       assert.deepEqual([page.browser.steps, page.monitor.rows], [["unsubscribe", "unregister"], []]);
-      assert.deepEqual(getShownTexts(), remoteAccess === "on" ? ["P1"] : []);
+      assert.deepEqual(getShownTexts(), remoteAccess === "on" ? ["P1"] : ["WITHHELD"]);
     });
   }
 
@@ -817,7 +820,7 @@ describe("on a registered device", () => {
     await openDevice(buildOn());
     page.monitor.remoteAccess = "unknown";
     await press("Send it again");
-    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.browser.isRegistered], [["P4", "NOT_SENT"], ["Turn off"], true]);
+    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.browser.isRegistered], [["P4", "NOT_SENT", "PAUSED"], ["Turn off"], true]);
   });
 });
 

@@ -236,6 +236,7 @@ const PUSH_Q = {
 		notSent: { tone: "crit", text: "The test was not sent. Try again in a minute." },
 	},
 	RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
+	NEW_KEY: { key: "newKey", text: "Turning them on here makes a new key. Any other browser that had notifications must turn them on again." },
 };
 /**
  * What the switch says and calls on one side alone.
@@ -272,6 +273,8 @@ const PUSH_SIDE_Q = {
 			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal on the Mac." },
 			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac." },
 			unserved: { text: "Notifications do not work on this device yet." },
+			paused: { text: "None is sent until remote access is turned on again on the Mac." },
+			withheld: { text: "Notifications need remote access. Turn it on again on the Mac." },
 		},
 		UNSEEN: { key: "unseen", text: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.", act: "sendAgain" },
 		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
@@ -931,7 +934,10 @@ function PushSwitchQ({ push }) {
 	const { kind, side, publicKey } = push;
 	return (
 		<div className="queue-push-switch">
-			<div role="status">{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />}</div>
+			<div role="status">
+				{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />}
+				{kind === "paused" && <PushTextQ {...side.STATE.paused} />}
+			</div>
 			{isPushOffQ(kind) && <PushButtonQ push={push} act="ask" isExpanded={publicKey !== null} onPress={publicKey === null ? push.ask : push.cancel} />}
 			{isPushOnQ(kind) && <PushButtonQ push={push} act="turnOff" />}
 		</div>
@@ -985,12 +991,17 @@ function PushQuestionQ({ push }) {
 	);
 }
 
-/** The lines under the head, in order: a refused act, a notification not sent, how many browsers get them, and — while on — what to do when none appears. */
-function getPushNotesQ({ kind, side, refusal, isTest, count }) {
+/**
+ * The lines under the head, in order: a refused act, a notification not sent, what the press on turning on ends elsewhere, how many browsers get them,
+ * and — while on — what to do when none appears.
+ * @param isKeyAbsent - the next press makes a key, which deletes every stored subscription
+ */
+function getPushNotesQ({ kind, side, refusal, isTest, count, isKeyAbsent }) {
 	const refused = getPushRefusalQ({ kind, refusal, isTest });
 	return [
 		refused && { key: "refused", role: "alert", ...refused },
 		kind === "retrying" && PUSH_Q.RETRYING,
+		isPushOffQ(kind) && isKeyAbsent && PUSH_Q.NEW_KEY,
 		getPushCountNoteQ(count, refused?.act === "turnOffAll"),
 		isPushOnQ(kind) && kind !== "paused" && side.UNSEEN,
 	].filter(Boolean);
@@ -1022,8 +1033,8 @@ const isPushOnQ = (kind) => kind === "on" || kind === "retrying" || kind === "pa
 const isPushOffQ = (kind) => kind === "off" || kind === "stopped";
 
 /**
- * The page's own notification switch: its state and the owner's acts on it; null until the monitor has answered once, and while there is nothing to
- * offer or say. Nothing here is told whether a notification was seen, so nothing says so.
+ * The page's own notification switch: its state and the owner's acts on it; null until the monitor has answered once.
+ * Nothing here is told whether a notification was seen, so nothing says so.
  * @param readAt - the list's last good read → the state is read with it, so a page left open shows a stop
  */
 function usePushQ(readAt) {
@@ -1052,9 +1063,8 @@ function usePushQ(readAt) {
 	};
 	if (site === "here" && state === null) return null;
 	const kind = state === null ? site : getPushKindQ(state, act.refusal);
-	if (kind === "withheld" && act.refusal === null) return null;
 	return {
-		...act, side, isTestResting, kind, count: state?.server.count ?? null,
+		...act, side, isTestResting, kind, count: state?.server.count ?? null, isKeyAbsent: state?.server.key.state === "absent",
 		ask: () => run(() => askPushQ(side)),
 		cancel: () => { markPressed(); setAct(PUSH_Q.ACT_REST); },
 		turnOn: () => run(() => turnOnPushQ(side, state.server, act.publicKey)),
