@@ -1226,6 +1226,11 @@ jobs:
         timeout-minutes: 14
         uses: ./.github/actions/install-playwright-chromium
 
+      # The export browser runs with its sandbox on, which a stock Ubuntu forbids; on a real system this setting is the
+      # owner's own to make, see README.md.
+      - name: Allow the browser its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # The suite gets its OWN database. oss-db-setup.sh above rendered .env at the
       # main DB, so that one stays the "live" store here — which is what gives the
       # AC-B0-2 isolation probe something real to check the absence of its rows in.

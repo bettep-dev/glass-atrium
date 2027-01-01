@@ -160,8 +160,9 @@ expected_rearm() {
   await_requests 1
   set_reply 200 '{"answeredWaiting":1}'
   await_exit "${BG_PID}"
-  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_wake 1)" && "$(request_count)" == 1 ]] || {
-    echo "status=${AWAITED_STATUS} requests=$(request_count) $(cat "${BATS_TEST_TMPDIR}/listener.err")"
+  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_wake 1)" && "$(held_ends)" == reply &&
+  "$(request_count)" == 1 ]] || {
+    echo "status=${AWAITED_STATUS} ends=$(held_ends) requests=$(request_count) $(cat "${BATS_TEST_TMPDIR}/listener.err")"
     return 1
   }
 }

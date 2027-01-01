@@ -1,7 +1,7 @@
 // Single source of truth for the ONE shared chromium instance (HTML export).
 // Sharing avoids doubling the ~100MB resident cost + racing shutdown hooks
-// (zombie risk). No `--no-sandbox` — chromium's default sandbox is the primary
-// defense layer for any JS the rendered HTML runs.
+// (zombie risk). Chromium's sandbox is on — the primary defense layer for any JS
+// the rendered HTML runs.
 
 import type { Browser } from "playwright";
 import { chromium } from "playwright";
@@ -11,6 +11,9 @@ import { errnoCode } from "../errno.js";
 
 // Browser launch timeout (ms) — Playwright's documented default, explicit for review.
 export const BROWSER_LAUNCH_TIMEOUT_MS = 30_000;
+
+// Playwright's wording, its error has no code of its own for this case.
+const PLAYWRIGHT_SANDBOX_FAILURE = "Chromium sandboxing failed!";
 
 /**
  * Thrown when Playwright cannot launch chromium. Callers map to a 503 envelope
@@ -127,6 +130,9 @@ export async function resetBrowserForTests(): Promise<void> {
 
 // internals
 
+/** The reason of a start the sandbox stopped; the boot log's advice keys on it (main.ts → probeStartupBrowser). */
+export const SANDBOX_FAIL_REASON = "chromium could not start with its sandbox";
+
 /**
  * Path-free reason for the public browser_reason field (red-team #21 sibling
  * site). A chromium launch failure — Playwright's "Executable doesn't exist at
@@ -138,15 +144,19 @@ export async function resetBrowserForTests(): Promise<void> {
  */
 export function buildLaunchFailReason(error: unknown): string {
   const code = errnoCode(error);
-  return code !== undefined ? `launch error (${code})` : "chromium launch failed";
+  if (code !== undefined) return `launch error (${code})`;
+  // named apart: the system stops this start → installing the browser again does not mend it
+  const isSandboxFailure = error instanceof Error && error.message.includes(PLAYWRIGHT_SANDBOX_FAILURE);
+  return isSandboxFailure ? SANDBOX_FAIL_REASON : "chromium launch failed";
 }
 
 async function launchBrowser(): Promise<Browser> {
   try {
-    // No --no-sandbox flag — keep chromium's default security boundary.
     const browser = await chromium.launch({
       timeout: BROWSER_LAUNCH_TIMEOUT_MS,
       headless: true,
+      // off unless asked for · a start that fails with it → launch error, no second try without it
+      chromiumSandbox: true,
     });
     // Browser disconnect (crash, OOM kill) → clear the cache so the next
     // acquireBrowser() relaunches instead of returning a dead handle.
