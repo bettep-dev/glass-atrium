@@ -45,12 +45,13 @@ fi
 
 readonly SPAWN_TYPE_OWNER="${BASH_SOURCE[0]%/*}/lib/spawn_type.py"
 
-# The registered type of the starting agent, the one decision its start hooks share; nothing when none is known.
+# The registered type of the starting agent, the one decision its start hooks share, or the owner's stand-in for
+# its name; nothing when the name is all there is.
 get_registered_type() {
-  local answer="" verdict="" registered=""
+  local answer="" registered=""
   answer="$(python3 -I -S "${SPAWN_TYPE_OWNER}" --bind --envelope <<<"${input}" 2>/dev/null || true)"
-  { IFS= read -r verdict && IFS= read -r registered; } <<<"${answer}" || true
-  [[ "${verdict}" != registered ]] || printf '%s\n' "${registered}"
+  { IFS= read -r _ && IFS= read -r registered; } <<<"${answer}" || true
+  printf '%s\n' "${registered}"
 }
 
 # Ahead of the jq and curl checks: an agent's rules hang on this record, not on the POST. Synchronous, so it is
@@ -125,7 +126,7 @@ case "${hook_event}" in
       exit 0
     fi
     source_label="subagent"
-    # agent_type holds a teammate's own name; without a registered type it is all there is to count by.
+    # agent_type holds a teammate's own name.
     agent_name="$(get_registered_type)"
     agent_name="${agent_name:-${subagent_type_raw}}"
     metadata_json="$(jq -n -c \

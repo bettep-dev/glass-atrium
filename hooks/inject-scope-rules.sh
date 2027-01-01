@@ -355,25 +355,26 @@ fi
 # slots, the budget hook and the recorder ask it too). It answers `registered` with a type only when
 # the registry lists that type: the envelope's own, or the one the spawn's Agent call or sidecar
 # names. Every block below, the canary arm and the MANIFEST then go by that type. A spawn whose type
-# is not known at start keeps the envelope's name — the emit block alone, no arm — and the owner
-# writes one UNRESOLVED line to ${HOOK_LOG_DIR}/spawn-type.diag.log. Such a name goes as `unknown`
-# unless the owner says that no registered type is called so: every lookup below would take it as one.
+# is not known at start goes by the envelope's name, or by the stand-in the owner answers for it: the
+# emit block and the wiki-untrusted clause, no arm. The owner writes one UNRESOLVED line for it to
+# ${HOOK_LOG_DIR}/spawn-type.diag.log.
 # No python3, no library or any other answer leaves AGENT_TYPE as the envelope gave it.
+IS_TYPE_UNRESOLVED=0
 set_registered_agent_type() {
-  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" registered="" listed=""
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" known=""
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -f "${owner}" ]] || return 0
+  # Four lines: verdict, type or stand-in, own name, reason.
   answer="$(python3 -I -S "${owner}" --bind --log --envelope <<<"${INPUT}" 2>/dev/null || true)"
-  if [[ "${answer}" == unresolved$'\n'* ]]; then
-    listed="$(python3 -I -S "${owner}" -- "${AGENT_TYPE}" "" "" "" 2>/dev/null || true)"
-    [[ "${listed}" == unresolved$'\n'* ]] || AGENT_TYPE="unknown"
-    return 0
-  fi
-  [[ "${answer}" == registered$'\n'* ]] || return 0
+  case "${answer}" in
+    registered$'\n'*) ;;
+    unresolved$'\n'*) IS_TYPE_UNRESOLVED=1 ;;
+    *) return 0 ;;
+  esac
   rest="${answer#*$'\n'}"
-  registered="${rest%%$'\n'*}"
-  [[ "${registered}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 0
-  AGENT_TYPE="${registered}"
+  known="${rest%%$'\n'*}"
+  [[ "${known}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 0
+  AGENT_TYPE="${known}"
 }
 set_registered_agent_type
 
@@ -1007,8 +1008,11 @@ BUDGET_DEV_BLOCK="$(extract_scope_block "${BUDGET_DEV_AGENTS}" "${BUDGET_SRC_FIL
 BUDGET_ANALYSIS_BLOCK="$(extract_scope_block "${BUDGET_ANALYSIS_AGENTS}" "${BUDGET_SRC_FILE}" "${BUDGET_ANALYSIS_MARKER_START}" "${BUDGET_ANALYSIS_MARKER_END}" "budget-analysis")"
 
 # wiki-untrusted security clause (H2/R2) — roster-gated to the Bash-holding wiki-reader cluster (an
-# empty extraction self-skips for every other agent).
-WIKI_UNTRUSTED_BLOCK="$(extract_scope_block "${WIKI_UNTRUSTED_AGENTS}" "${WIKI_UNTRUSTED_SRC_FILE}" "${WIKI_UNTRUSTED_MARKER_START}" "${WIKI_UNTRUSTED_MARKER_END}" "wiki-untrusted")"
+# empty extraction self-skips for every other agent). A spawn whose type is not known gets it too: it
+# may be one of that cluster.
+wiki_untrusted_roster="${WIKI_UNTRUSTED_AGENTS}"
+if [[ "${IS_TYPE_UNRESOLVED}" -eq 1 ]]; then wiki_untrusted_roster=" ${AGENT_TYPE} "; fi
+WIKI_UNTRUSTED_BLOCK="$(extract_scope_block "${wiki_untrusted_roster}" "${WIKI_UNTRUSTED_SRC_FILE}" "${WIKI_UNTRUSTED_MARKER_START}" "${WIKI_UNTRUSTED_MARKER_END}" "wiki-untrusted")"
 
 # The envelope agent_id the MANIFEST records — the same reduced string the canary arm hashes.
 MANIFEST_AGENT_ID="$(get_manifest_envelope_key "agent_id")"

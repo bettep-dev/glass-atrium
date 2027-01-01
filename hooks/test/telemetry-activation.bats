@@ -143,18 +143,28 @@ _wait_grep() {
 CALL_JSON='{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_use_id":"toolu_01","session_id":"sess-1","tool_input":{"name":"seat-one","subagent_type":"glass-atrium-dev-shell","prompt":"go"}}'
 MATE_JSON='{"hook_event_name":"SubagentStart","agent_type":"seat-one","agent_id":"aseat-one-0123456789abcdef","session_id":"sess-1"}'
 
-@test "a teammate's start is posted under its registered type and names the teammate" {
-  local posted
-  _fire "${CALL_JSON}"
-  [ "${status}" -eq 0 ] || return 1
-  _fire "${MATE_JSON}"
-  [ "${status}" -eq 0 ] || return 1
-  _wait_lines "${PAYLOAD_LOG}" 2 5 || return 1
-  posted="$(jq -c 'select(.source == "subagent") | [.agent_name, .metadata.name]' "${PAYLOAD_LOG}")"
-  [ "${posted}" = '["glass-atrium-dev-shell","seat-one"]' ] || {
-    echo "posted: ${posted}" >&2
-    return 1
-  }
+@test "a teammate's start is posted under its registered type, under no other type while that is unknown, and names the teammate" {
+  local row label name asked wanted posted sent=0
+  local rows=(
+    "an alias|seat-one|glass-atrium-dev-shell|glass-atrium-dev-shell"
+    "an alias of an unlisted type|seat-two|general-purpose|seat-two"
+    "a name that is a registered type, asked for as an unlisted one|glass-atrium-dev-shell|general-purpose|unknown"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name asked wanted <<<"${row}"
+    _fire "$(jq -c --arg n "${name}" --arg t "${asked}" '.tool_input += {name: $n, subagent_type: $t}' <<<"${CALL_JSON}")"
+    _fire "$(jq -c --arg n "${name}" '.agent_type = $n | .agent_id = "a\($n)-0123456789abcdef"' <<<"${MATE_JSON}")"
+    sent=$((sent + 2))
+    _wait_lines "${PAYLOAD_LOG}" "${sent}" 5 || {
+      echo "${label}: not posted: ${output}" >&2
+      return 1
+    }
+    posted="$(jq -r --arg n "${name}" 'select(.metadata.name == $n) | .agent_name' "${PAYLOAD_LOG}")"
+    [ "${posted}" = "${wanted}" ] || {
+      echo "${label}: posted ${posted}" >&2
+      return 1
+    }
+  done
 }
 
 @test "the type of an Agent call is kept where jq and curl are missing" {

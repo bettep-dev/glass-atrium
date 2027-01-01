@@ -47,8 +47,8 @@ agent_id = d.get("agent_id") or "unknown"
 
 
 # The type this event is stored under: the registered one lib/spawn_type.py knows, a start sharing the decision
-# of the start hooks beside it; else the name the event gives. A name that is a registered type of its own never
-# stands in for an unknown one. A fault in the owner costs the type, never the event.
+# of the start hooks beside it; else the stand-in the owner has for the name the event gives, else that name.
+# A fault in the owner costs the type, never the event.
 def get_agent_type(name):
     try:
         spec = importlib.util.spec_from_file_location("spawn_type", owner_lib_path)
@@ -56,9 +56,7 @@ def get_agent_type(name):
         spec.loader.exec_module(owner)
         ask = owner.bind_at_start if hook_event == "SubagentStart" else owner.resolve
         found = ask(*owner.get_envelope_values(envelope_text))
-        if not found.agent_type and name in (owner.get_registry_agents(None) or {}):
-            return "unknown"
-        return found.agent_type or name
+        return found.agent_type or owner.get_stand_in(name) or name
     except Exception as exc:
         sys.stderr.write(json.dumps({
             "hook": "agent-tracker",

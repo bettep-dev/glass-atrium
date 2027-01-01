@@ -24,6 +24,7 @@ TEAMMATE="seat-one"
 AGENT_ID="a1b2c3d4e5f60718"
 SESSION_ID="sess-0001"
 RULE_NEEDLE="RULE-NEEDLE-dev-shell-scope-body"
+CLAUSE_NEEDLE="CLAUSE-NEEDLE-rostered-block"
 
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
@@ -45,6 +46,10 @@ setup() {
   printf '# dev shell\n\n## Section\n\n%s\n' "${RULE_NEEDLE}" >"${ROOT}/scoped/dev-shell.md"
   # A salt alone gives the spawn an arm; delivery of a canary text is not what these rows measure.
   printf '{"salt": 7}\n' >"${GA_DATA_ROOT}/data/learning/canary/${REGISTERED}.json"
+  # A roster-gated block of the injector slot, whose roster does not hold ${REGISTERED}.
+  mkdir -p "${ROOT}/rules/glass-atrium"
+  printf '%s\n' '<!-- AGENT-INJECT:WIKI-UNTRUSTED:START -->' "${CLAUSE_NEEDLE}" '<!-- AGENT-INJECT:WIKI-UNTRUSTED:END -->' \
+    >"${ROOT}/rules/glass-atrium/core-wiki-reference.md"
 }
 
 # $1 = agentType, $2 = customAgentType ("" ⇒ null).
@@ -130,6 +135,15 @@ count_lines() {
   printf '%s\n' "${count:-0}"
 }
 
+# stdout: the labels of the blocks MANIFEST line $1 says the spawn received, in their order.
+get_kept_blocks() {
+  local entry labels=""
+  local entries
+  IFS=';' read -r -a entries <<<"${1#* blocks=}"
+  for entry in "${entries[@]}"; do labels+="${labels:+ }${entry%%:*}"; done
+  printf '%s\n' "${labels}"
+}
+
 # ---------------------------------------------------------------------------
 # The host's order: the Agent call, the start hooks, then the sidecar
 # ---------------------------------------------------------------------------
@@ -153,19 +167,19 @@ count_lines() {
 
 @test "a teammate named like another registered type is handled under the type its call asks for" {
   local other="glass-atrium-qa-debugger" registry="${ROOT}/agent-registry.json" listed
-  local row name asked delivered wants rules_ctx manifest
+  local row name asked delivered wants blocks rules_ctx manifest
   listed="$(jq -c --arg a "${other}" '.agents[$a] = {rules: {scope: "scoped/qa.md"}, tools: ["Read"]}' "${registry}")"
   printf '%s\n' "${listed}" >"${registry}"
   printf '%s\n' '---' 'maxTurns: 53' '---' >"${ROOT}/agents/${other}.md"
   printf '# qa\n\n## Section\n\nRULE-NEEDLE-qa-scope-body\n' >"${ROOT}/scoped/qa.md"
   printf '{"salt": 9}\n' >"${GA_DATA_ROOT}/data/learning/canary/${other}.json"
   local rows=(
-    "the call asks for a listed type|${REGISTERED}|${RULE_NEEDLE}|agent=${REGISTERED} "
-    "the call asks for a type the registry does not list|glass-atrium-not-installed|Scope rules NOT delivered|agent=unknown "
+    "the call asks for a listed type|${REGISTERED}|${RULE_NEEDLE}|agent=${REGISTERED} |emit meter"
+    "the call asks for a type the registry does not list|glass-atrium-not-installed|Scope rules NOT delivered|agent=unknown |emit wiki-untrusted"
   )
   set_teammate "${other}"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name asked delivered wants <<<"${row}"
+    IFS='|' read -r name asked delivered wants blocks <<<"${row}"
     AGENT_ID+="0" # each row starts an agent of its own
     run_call_hook "${other}" "${asked}"
     run_start_hook inject-scope-part-01.sh "${other}"
@@ -176,6 +190,7 @@ count_lines() {
       && assert_lacks "${rules_ctx}" "RULE-NEEDLE-qa-scope-body" \
       && assert_lacks "$(ctx_of)" "53" \
       && assert_has "${manifest}" " ${wants}" \
+      && assert_eq "$(get_kept_blocks "${manifest}")" "${blocks}" \
       && assert_lacks "${manifest}" " salt_id=9 "; } || {
       echo "${name}" >&2
       return 1
@@ -208,6 +223,8 @@ count_lines() {
   manifest="$(cat "${MANIFEST_LOG}")"
   assert_has "${manifest}" " agent=${TEAMMATE} "
   assert_has "${manifest}" " arm=none "
+  assert_eq "$(get_kept_blocks "${manifest}")" "emit wiki-untrusted"
+  assert_has "$(ctx_of)" "${CLAUSE_NEEDLE}"
   assert_eq "$(count_lines "${TYPE_LOG}" " UNRESOLVED agent_id=${AGENT_ID} reason=enoent name=${TEAMMATE}")" 1
   assert_eq "$(count_lines "${TYPE_LOG}" "spawn-type")" 1
 }
@@ -244,6 +261,7 @@ count_lines() {
   assert_eq "${status}" 0
   assert_has "$(ctx_of)" "maxTurns"
   assert_has "$(cat "${MANIFEST_LOG}")" " agent=${REGISTERED} "
+  assert_eq "$(get_kept_blocks "$(cat "${MANIFEST_LOG}")")" "emit meter"
   assert_eq "$(count_lines "${TYPE_LOG}" "")" 0
 }
 
@@ -312,6 +330,13 @@ run_budget_crossing() {
   run_budget_crossing
   assert_eq "${status}" 0
   assert_eq "$(jq -r '.agent_type' "${OVERAGE_ROWS}")" "${TEAMMATE}"
+}
+
+@test "budget hook: an own name that is a registered type is stored as unknown while the spawn's type is not known" {
+  write_sidecar "${REGISTERED}" "glass-atrium-not-installed"
+  run_budget_crossing
+  assert_eq "${status}" 0
+  assert_eq "$(jq -r '.agent_type' "${OVERAGE_ROWS}")" "unknown"
 }
 
 @test "budget hook: a missing sidecar stores no type" {
