@@ -751,13 +751,34 @@ describe("on a registered device", () => {
 
   test("while on, the state's own words open what to do when none appears, and close it", async () => {
     await openDevice(buildOn());
-    const getFold = () => [getButtons(TEXT.P4)[0]?.getAttribute("aria-expanded"), getShownTexts(), getSwitchButtons()];
+    const getFold = () => {
+      const words = getButtons(TEXT.P4)[0];
+      const id = words?.getAttribute("aria-controls") ?? null;
+      const controlled = id === null ? "names nothing" : document.getElementById(id)?.querySelector("p")?.textContent ?? "names what is not there";
+      return [words?.getAttribute("aria-expanded"), controlled, getShownTexts(), getSwitchButtons()];
+    };
     const atFirst = getFold();
     await press(TEXT.P4);
     const opened = getFold();
     await press(TEXT.P4);
-    const closed = ["false", ["P4"], ["Turn off"]];
-    assert.deepEqual([atFirst, opened, getFold()], [closed, ["true", ["P4", "P33"], ["Turn off", "Send it again"]], closed]);
+    const closed = ["false", "names nothing", ["P4"], ["Turn off"]];
+    assert.deepEqual([atFirst, opened, getFold()], [closed, ["true", TEXT.P33, ["P4", "P33"], ["Turn off", "Send it again"]], closed]);
+  });
+
+  test("what to do when none appears, opened before they were turned off, is closed once they are on again", async () => {
+    await openDevice(buildOn());
+    await press(TEXT.P4);
+    await press("Turn off");
+    await press(TEXT.P1);
+    await press("Turn on");
+    assert.deepEqual([getShownTexts(), getSwitchButtons()], [["P4"], ["Turn off"]]);
+  });
+
+  test("turned on, the button that turns them off takes the focus, not the words the status region has just said", async () => {
+    await openDevice({ monitor: withMonitor({ keyState: "ready" }) });
+    await press(TEXT.P1);
+    await press("Turn on");
+    assert.equal(document.activeElement?.textContent, "Turn off");
   });
 
   test("a key that is there already is read, not asked for: the press takes none of the device's switches", async () => {

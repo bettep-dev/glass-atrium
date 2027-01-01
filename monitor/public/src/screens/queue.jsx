@@ -949,7 +949,8 @@ function PushStateQ({ push }) {
 	const { kind, side } = push;
 	if (kind === "elsewhere") return <PushAddressQ />;
 	if (isPushSentQ(kind) && side.isUnseenFolded) {
-		return <DisclosureButton isOpen={push.isUnseenOpen} onToggle={push.toggleUnseen} label={PUSH_Q.STATE.on.text} controls={PUSH_Q.UNSEEN_ID} className="fs-meta" />;
+		const controls = push.isUnseenOpen ? PUSH_Q.UNSEEN_ID : undefined;
+		return <DisclosureButton isOpen={push.isUnseenOpen} onToggle={push.toggleUnseen} label={PUSH_Q.STATE.on.text} controls={controls} className="fs-meta" />;
 	}
 	return (
 		<>
@@ -1085,7 +1086,7 @@ function usePushQ(readAt) {
 		isUnseenOpen, toggleUnseen: () => setUnseenOpen((isOpen) => !isOpen),
 		ask: () => run(() => askPushQ(side)),
 		cancel: () => { markPressed(); setAct(PUSH_Q.ACT_REST); },
-		turnOn: () => run(() => turnOnPushQ(side, state.server, act.publicKey)),
+		turnOn: () => { setUnseenOpen(!side.isUnseenFolded); return run(() => turnOnPushQ(side, state.server, act.publicKey)); },
 		turnOff: () => run(() => turnOffPushQ(side, side.getOffBody(state.browser.subscription))),
 		turnOffAll: () => run(() => turnOffPushQ(side, { all: true })),
 		sendAgain: () => { startRest(); return run(async () => ({ ...(await putPushQ(side, state.browser.subscription, true)), isTest: true })); },
@@ -1104,8 +1105,8 @@ function useTestRestQ() {
 }
 
 /**
- * A pressed button that left the page hands its focus to the switch: to its button, to its words when it has none. Without a press nothing moves
- * the focus.
+ * A pressed button that left the page hands its focus to the switch: to its own button, never the fold in its words, and to those words when it has
+ * none. Without a press nothing moves the focus.
  * @returns markPressed()
  */
 function usePushFocusQ(isBusy) {
@@ -1114,7 +1115,7 @@ function usePushFocusQ(isBusy) {
 		if (!isPressed.current || isBusy) return;
 		isPressed.current = false;
 		if (document.activeElement !== document.body) return;
-		const target = document.querySelector(".queue-push-switch button") ?? document.querySelector(".queue-push-switch > [role=status]");
+		const target = document.querySelector(".queue-push-switch > button") ?? document.querySelector(".queue-push-switch > [role=status]");
 		target?.focus({ preventScroll: true });
 	});
 	return () => { isPressed.current = true; };
