@@ -85,13 +85,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   heavy run holds a slot and is counted; a command that runs through that call
   passes. `heavy_commands` of `[load_limit]` lists the commands that count, and
   `GA_MACHINE_GATE_OFF=1` turns this off too.
-- A shell or Python test run of an agent that takes a whole suite, a folder or a
-  pattern of tests, or more than 20 test files, is not started in a repository
-  with a `.ga-tests` file where the command's text shows it; in any other
+- A shell or Python test run that an agent sends through
+  `scripts/ga-wait.sh run heavy` is still not started in a repository with a
+  `.ga-tests` file where the command's text shows that it takes a whole suite, a
+  folder or a pattern of tests, or more than 20 test files; in any other
   repository, and for JavaScript or TypeScript tests, the agent gets advice.
-  `GA_WIDE_TESTS='<reason>'` in front of the test command starts it all the same.
-  `wide_tests` of `[load_limit]` sets the refusal, the advice alone or neither, and
-  `logs/test-width.log` keeps one line per judged test run, without its command.
+  `GA_WIDE_TESTS='<reason>'` in front of the `scripts/ga-wait.sh` call starts it
+  all the same. `wide_tests` of `[load_limit]` sets the refusal, the advice alone
+  or neither, and `logs/test-width.log` keeps one line per judged test run,
+  without its command.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
