@@ -339,7 +339,8 @@ def get_spawn_agent(cfg, agent, envelope_text):
     A registered agent started as a named teammate carries the teammate's name as its agent type.
     spawn_type.py is the one derivation of the registered type; it names one only when the
     registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
-    is planned under its envelope name, and the reason joins its NOMEMBERSHIP row.
+    is planned under its envelope name, or under the owner's stand-in for it, so as an agent without
+    an entry, and the reason joins its NOMEMBERSHIP row.
     """
     try:
         # -I drops the script dir from sys.path → the owner is loaded from it explicitly
@@ -353,7 +354,7 @@ def get_spawn_agent(cfg, agent, envelope_text):
         return agent, ""
     if found.agent_type:
         return found.agent_type, ""
-    return agent, found.reason
+    return spawn_type.get_stand_in(agent, cfg.registry) or agent, found.reason
 
 
 def get_membership(cfg, agent):

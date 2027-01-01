@@ -625,7 +625,8 @@ else:
     raw_id = d.get('agent_id', '')
     # The owner is asked for BOTH gaps: an absent envelope type AND a present-but-unregistered one
     # (the teammate-class ephemeral instance name). A registry-listed envelope type comes back as
-    # it is, with no sidecar read.
+    # it is, with no sidecar read, unless the agent id spells it as a teammate's name: then the
+    # sidecar is asked first.
     if raw_id:
         _resolved = _resolve_spawn_type(raw_type, raw_id)
         if _resolved:

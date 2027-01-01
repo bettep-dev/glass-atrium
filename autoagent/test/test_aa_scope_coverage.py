@@ -223,6 +223,13 @@ _BINDINGS = (
         "the recorder's program reads the spawn-type owner's path the hook hands it as SPAWN_TYPE_LIB",
     ),
     Binding(
+        "hooks/agent-tracker.sh",
+        "owner_lib_path",
+        "os.environ.get('SPAWN_TYPE_LIB', '')",
+        "hooks/lib/spawn_type.py",
+        "the tracker's program reads the spawn-type owner's path the hook hands it as SPAWN_TYPE_LIB",
+    ),
+    Binding(
         "hooks/lib/spawn_type.py",
         "ga_paths_file",
         "os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, 'ga_paths.py')",

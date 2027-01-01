@@ -108,6 +108,12 @@ answers() {
   answers "${seen}" '[1,null]'
 }
 
+@test "a teammate is listed under its registered type and its own name" {
+  write_sidecar m1 S1 "${HOME}/.claude-two" '"reviewer-b"' store-mate
+  start_agent m1 store-mate S1 "${HOME}/.claude-two"
+  answers '.agents.list[0] | [.type, .name]' '["reviewer-b","store-mate"]'
+}
+
 @test "an empty marker counts as a builder of no known session, and one from before the last boot not at all" {
   mkdir -p "${MARKERS}"
   : >"${MARKERS}/bare"

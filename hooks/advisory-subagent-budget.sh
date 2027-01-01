@@ -79,13 +79,13 @@ trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
 # recover_agent_type — the spawn's agent type for the overage row, asked of lib/spawn_type.py, the one
 # derivation the injector, the part slots and the recorder share: the registered type the spawn's
 # agent-<agent_id>.meta.json sidecar names (customAgentType first — a teammate's agentType is its
-# name), taken only when the registry lists it; else the spawn's own name. Echoes it, or nothing on
-# ANY failure (null fallback, accepted).
+# name), taken only when the registry lists it; else the owner's stand-in for the spawn's own name, else
+# that name. Echoes it, or nothing on ANY failure (null fallback, accepted).
 # Args: $1=transcript_path $2=session_id $3=agent_key.
 recover_agent_type() {
   local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" found=""
   [[ -n "${3}" && -f "${owner}" ]] || return 0
-  # Four lines: verdict, registered type, own name, reason.
+  # Four lines: verdict, registered type or stand-in, own name, reason.
   answer="$(python3 -I -S "${owner}" -- "" "${3}" "${2}" "${1}" 2>/dev/null || true)"
   [[ "${answer}" == *$'\n'* ]] || return 0
   rest="${answer#*$'\n'}"

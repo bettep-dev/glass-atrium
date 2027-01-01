@@ -952,13 +952,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   160 characters each. A note's line drops them too, except the joiners that
   Persian text and joined emoji need.
 - A registered agent started as a named teammate is handled under its
-  registered type when the spawn's sidecar file is already written at its
-  start: it gets its turn-budget meter, its scope rules and a trial arm, and
-  its tool-use overages are stored under the registered type instead of the
-  teammate's name. The sidecar is found in a session started with
-  `CLAUDE_CONFIG_DIR` pointing at another config directory too. A spawn whose
-  type is not yet known at start keeps the old delivery and is counted as
-  `UNRESOLVED` in `logs/spawn-type.diag.log`.
+  registered type from its first start: the type is taken from the Agent call
+  that started it, later from the spawn's sidecar file, and it wins over a name
+  that equals another type. The agent gets its turn-budget meter, its scope
+  rules and a trial arm. Its tool-use overages, its start and stop events, its
+  live-agent marker and its activation record are stored under that type; the
+  marker and the activation record hold the teammate's name in a field of its
+  own. The sidecar is found in a session started with `CLAUDE_CONFIG_DIR`
+  pointing at another config directory too. A spawn whose type is not known at
+  start is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`, its next start
+  decides again, and those records hold `unknown` when its name equals a
+  registered type. A start whose name stands as its type for want of a record or
+  a readable registry is counted there as `UNCONFIRMED`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used
