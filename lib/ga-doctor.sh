@@ -2343,9 +2343,9 @@ _get_notification_key_fault() {
 # "rights" when others have some too, else the path.
 _get_owner_only_fault() {
   local mode owner facts
-  # shellcheck disable=SC2311  # an unread path answers zeros, which no type matches
-  facts="$(_get_lstat_facts "$2")"
-  IFS=' ' read -r mode owner _ <<<"${facts}"
+  # lstat → a link is not followed; an unread path answers zeros, which no type matches
+  facts="$(perl -e 'printf "%06o %d\n", (lstat $ARGV[0])[2, 4]' -- "$2")"
+  IFS=' ' read -r mode owner <<<"${facts}"
   if [[ "${mode}" != "$1"* || "${owner}" != "${EUID}" ]]; then
     printf '%s' "$2"
   elif [[ "${mode}" != *00 ]]; then
@@ -2353,26 +2353,17 @@ _get_owner_only_fault() {
   fi
 }
 
-# "<type and rights, six octal digits> <user id> <names> <bytes>" of the path itself, a link not followed.
-_get_lstat_facts() {
-  perl -e 'printf "%06o %d %d %d\n", (lstat $ARGV[0])[2, 4, 3, 7]' -- "$1"
-}
-
 # One name, no longer than the monitor reads, and a P-256 pair whose halves belong together: openssl signs an empty text
 # with the file and checks the signature with the file's own public half.
-# Body in a subshell → the `<( )` children are not the caller's. The passphrase keeps openssl from asking for one.
-# shellcheck disable=SC2311,SC2312  # a read or a signature that fails leaves the check after it nothing to pass on
-_is_notification_key_usable() (
-  facts="$(_get_lstat_facts "$1")"
-  IFS=' ' read -r _ _ links bytes <<<"${facts}"
-  ((links == 1 && bytes <= 1024)) || return 1
+# The passphrase keeps openssl from asking for one.
+# shellcheck disable=SC2312  # a read or a signature that fails leaves the check after it nothing to pass on
+_is_notification_key_usable() {
+  [[ -n "$(find "$1" -links 1 ! -size +1024c)" ]] || return 1
   ga_remote_run openssl pkey -inform PEM -in "$1" -passin pass:none -noout -text_pub \
     | awk '$0 == "ASN1 OID: prime256v1" { found = 1 } END { exit !found }' || return 1
-  ga_remote_run openssl dgst -sha256 \
-    -verify <(ga_remote_run openssl pkey -inform PEM -in "$1" -passin pass:none -pubout) \
-    -signature <(ga_remote_run openssl dgst -sha256 -sign "$1" -passin pass:none /dev/null) \
-    /dev/null >/dev/null
-)
+  ga_remote_run openssl dgst -sha256 -sign "$1" -passin pass:none /dev/null \
+    | ga_remote_run openssl dgst -sha256 -prverify "$1" -passin pass:none -signature /dev/stdin /dev/null >/dev/null
+}
 
 # §36 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a
