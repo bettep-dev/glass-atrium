@@ -267,6 +267,7 @@
     - Xcode Command Line Tools 설치 대화상자 승인(macOS)
     - `claude` 로그인(통과하지 못하면 설치가 여기서 멈춥니다)
   - Linux 에서는 Node.js 24 이상과 bun 을 먼저 직접 설치해야 합니다. 기본 apt 저장소에 둘 다 없어서, 설치 프로그램이 이름을 알려 주고 멈춥니다. apt 가 없는 배포판에서는 직접 설치할 목록 전체를 보여 줍니다.
+  - 최근 Ubuntu 릴리스에서 HTML 내보내기를 쓰려면 시스템 설정 하나를 직접 해야 합니다. [Linux 에서 HTML 내보내기](#linux-에서-html-내보내기) 를 보세요.
 - 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 버전이 고정된 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
   - 이미 있는 것은 건너뜁니다.
   - 파이썬 라이브러리는 사용자·시스템 site-packages 가 아니라 하네스 전용 가상 환경(`~/.glass-atrium/venv`, `python3 -m venv` 로 생성)에 설치됩니다. `python3` 가 가상 환경을 만들 수 없는 곳에서는 설치 프로그램이 그 사실을 알리고 `pip install --user` 로 대신 설치합니다. 둘 중 무엇을 어떤 버전으로 쓰는지는 `glass-atrium doctor` 가 보여 주고, `glass-atrium update` 는 이미 있는 환경을 고정 버전에 맞춥니다.
@@ -294,6 +295,35 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - `CLAUDE_CONFIG_DIR` 로 쓰는 다른 설정 디렉터리(예: `~/.claude-work`)는 `agents`·`rules`·`skills`·`settings.json` 을 `~/.claude` 쪽으로 심링크해야 합니다.
 - 브랜치 세션에 아트리움 규칙이 로드되는지는 `$HOME` 밖 디렉터리에서 연 Claude 세션으로 확인하세요 — `$HOME` 안에서는 누락이 가려질 수 있습니다.
 - 프로필 브랜치의 링크와 설정은 사용자 몫입니다. Atrium은 브랜치를 검사하거나 복구하지 않으므로, `settings.json`이 `~/.claude/settings.json`에 연결되지 않은 브랜치는 Atrium 훅(비밀 검사, 커밋 가드) 없이 실행되며 아무 보고도 나오지 않습니다.
+
+### Linux 에서 HTML 내보내기
+
+- HTML 내보내기를 그리는 브라우저는 샌드박스를 켠 채로 실행됩니다. 모니터는 샌드박스 없이 이 브라우저를 시작하지 않습니다.
+- 샌드박스에는 비특권 사용자 네임스페이스(unprivileged user namespaces)가 필요한데, 최근 Ubuntu 릴리스는 이를 기본으로 막습니다. `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` 가 `1` 을 출력하면 막혀 있는 것입니다.
+- 그런 시스템에서는 브라우저가 시작되지 않으며, 결과는 문서 형식에 따라 다릅니다. 모니터의 나머지 기능은 그대로 동작합니다.
+  - HTML: 문서를 내려받을 수 없습니다.
+  - 다이어그램이 있는 Markdown: 내려받을 수 있지만, 다이어그램은 그려지지 않고 원본 텍스트로 남습니다.
+  - 다이어그램이 없는 Markdown, YAML, JSON, 텍스트: 영향이 없습니다.
+  - 여러 문서를 zip 하나로 받을 때: HTML 문서는 zip 에서 빠지고, 그 안의 `_manifest.json` 에 빠진 문서마다 `launch: render failed` 가 적힙니다. 고른 문서가 모두 HTML 이면 zip 을 받을 수 없습니다.
+- 모니터의 로그와 `http://127.0.0.1:16145/api/health`(`browser_reason`)에 원인이 `chromium could not start with its sandbox` 로 나옵니다.
+- 좁게 허용하는 방법: 이 브라우저 실행 파일 하나에만 비특권 사용자 네임스페이스를 허용하는 AppArmor 프로필입니다. 만드는 방법은 사용 중인 시스템의 문서에 나와 있습니다.
+  - 업데이트로 브라우저 경로가 바뀔 수 있어, 그때는 프로필도 고쳐야 할 수 있습니다.
+- 시스템 전체에 허용하는 방법: 커널 설정입니다. 시스템 전체의 보호가 느슨해져, 이 브라우저만이 아니라 모든 계정의 모든 프로그램이 비특권 사용자 네임스페이스를 쓸 수 있게 됩니다.
+  - 첫 줄은 재시작한 뒤에도 설정을 유지하고, 둘째 줄은 지금 바로 적용합니다.
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -p /etc/sysctl.d/60-glass-atrium-userns.conf
+```
+
+- 어느 방법이든 적용한 뒤에는 다음 HTML 내려받기 때 브라우저가 다시 시작됩니다. 모니터는 재시작하지 않아도 됩니다.
+- 모니터를 root 로 실행해도 같은 원인이 나오며, 이때는 두 방법 모두 소용이 없습니다. 일반 계정으로 실행하세요.
+- 커널 설정을 되돌리려면 설정 파일을 지우고 값을 바로 복원하세요.
+
+```sh
+sudo rm /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+```
 
 ### 업데이트
 
@@ -369,6 +399,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - 설치가 만든 파이썬 환경(`~/.glass-atrium/venv`)은 삭제하며, 재설치하면 다시 만들어집니다. 대체 설치로 사용자 site 에 들어간 파이썬 라이브러리는 남습니다.
 - PostgreSQL 자체와, 설치 때 동의를 받아 깐 패키지는 남습니다.
   - 서버는 계속 돌아갑니다. 다른 소프트웨어가 쓰고 있을 수 있어 제거 과정에서 멈추지 않습니다. 쓰는 곳이 없다면 직접 멈추세요(macOS 는 `brew services stop postgresql@<버전>`, Linux 는 `sudo systemctl stop postgresql`).
+- [Linux 에서 HTML 내보내기](#linux-에서-html-내보내기) 를 위해 커널 설정을 해 두었다면 그 파일(`/etc/sysctl.d/60-glass-atrium-userns.conf`)은 남습니다. 되돌리는 명령은 그 절에 있습니다.
 - `~/.claude` 가 완전히 비지는 **않습니다**.
   - 업데이트 기준선(`~/.claude/data/update/baseline-manifest.json`)과 base@install 에이전트 원본 보관소(`~/.claude/data/update/base-agents/`)는 기본적으로 남습니다.
   - 재설치했을 때 사용자가 손댄 에이전트 편집 내용을 3-앵커 병합으로 이어 가기 위한 기준점이기 때문입니다.

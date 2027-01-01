@@ -267,6 +267,7 @@
     - 批准 Xcode Command Line Tools 的安装对话框（macOS）
     - `claude` 登录（若未通过，安装就会停在这里）
   - 在 Linux 上，需要先自行安装 Node.js 24 及以上版本和 bun：默认的 apt 软件源里两者都没有，安装程序会列出它们并停止。没有 apt 的发行版会得到一份需要手动安装的完整清单。
+  - 在较新的 Ubuntu 版本上，HTML 导出需要你自行完成一项系统设置：请见 [在 Linux 上导出 HTML](#在-linux-上导出-html)。
 - 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 固定版本的 Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
   - 已经装好的会被跳过。
   - Python 库会装进本工具自己的虚拟环境（`~/.glass-atrium/venv`，用 `python3 -m venv` 创建），而不是你的用户或系统 site-packages。如果 `python3` 无法创建虚拟环境，安装程序会说明这一点并改用 `pip install --user`；`glass-atrium doctor` 会显示当前用的是哪一种以及各库的版本，`glass-atrium update` 会让已有的环境保持在固定版本。
@@ -294,6 +295,35 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - 你通过 `CLAUDE_CONFIG_DIR` 使用的其他配置目录（例如 `~/.claude-work`），必须把 `agents`、`rules`、`skills`、`settings.json` 符号链接到 `~/.claude` 一侧。
 - 要确认分支会话是否加载了 Atrium 规则，请在 `$HOME` 之外的目录中打开 Claude 会话进行检查——在 `$HOME` 之内，缺失可能会被掩盖。
 - 配置档分支的链接和设置由你自己负责。Atrium 不检查也不修复分支，因此 `settings.json` 未链接到 `~/.claude/settings.json` 的分支会在没有 Atrium 钩子（密钥扫描、提交守卫）的情况下运行，并且不会有任何报告。
+
+### 在 Linux 上导出 HTML
+
+- 绘制 HTML 导出的浏览器在开启沙箱的状态下运行。监控绝不会在没有沙箱的情况下启动它。
+- 沙箱需要非特权用户命名空间（unprivileged user namespaces），而较新的 Ubuntu 版本默认禁止它。如果 `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` 输出 `1`，就表示已被禁止。
+- 在这样的系统上，浏览器不会启动，结果因文档格式而异。监控的其余功能照常工作。
+  - HTML：文档无法下载。
+  - 含图表的 Markdown：可以下载，但图表不会绘出，只保留其源文本。
+  - 不含图表的 Markdown、YAML、JSON 和文本：不受影响。
+  - 把多个文档下载为一个 zip：其中会缺少 HTML 文档，zip 内的 `_manifest.json` 会为每个缺少的文档记下 `launch: render failed`。如果所选文档全是 HTML，就得不到 zip。
+- 监控的日志和 `http://127.0.0.1:16145/api/health`（`browser_reason`）会给出原因：`chromium could not start with its sandbox`。
+- 范围较小的允许方式：用一个 AppArmor 配置文件，只为这一个浏览器可执行文件允许非特权用户命名空间。做法请见你所用系统自己的文档。
+  - 浏览器的路径可能随更新而改变，因此这样的配置文件可能需要重新调整。
+- 针对整个系统的允许方式：一项内核设置。它会放松整个系统的一项保护：不只是这个浏览器，所有账号的所有程序都可以使用非特权用户命名空间。
+  - 第一行让该设置在重启后依然保留，第二行让它立即生效。
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -p /etc/sysctl.d/60-glass-atrium-userns.conf
+```
+
+- 无论采用哪种方式，下一次下载 HTML 时浏览器都会重新启动，监控无需重启。
+- 以 root 运行监控时也会给出同样的原因，而且两种方式都不起作用：请用普通账号运行。
+- 要撤销这项内核设置，请删除它的文件，并立即恢复原来的值：
+
+```sh
+sudo rm /etc/sysctl.d/60-glass-atrium-userns.conf
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+```
 
 ### 更新
 
@@ -369,6 +399,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
 - 安装时创建的 Python 环境（`~/.glass-atrium/venv`）会被删除，重新安装时会重建。通过备用方式装进用户 site 的 Python 库会保留。
 - PostgreSQL 本身以及安装时经你同意装上的软件包会保留。
   - 服务器会继续运行；其他软件可能正在使用它，所以卸载不会停止它。如果没有其他用途，请自行停止（macOS 为 `brew services stop postgresql@<版本>`，Linux 为 `sudo systemctl stop postgresql`）。
+- 如果你为 [在 Linux 上导出 HTML](#在-linux-上导出-html) 做过内核设置，它的文件（`/etc/sysctl.d/60-glass-atrium-userns.conf`）会保留；撤销它的命令就在那一节。
 - `~/.claude` 并**不会**被彻底清空。
   - 更新基线（`~/.claude/data/update/baseline-manifest.json`）与 base@install 的智能体原文保管处（`~/.claude/data/update/base-agents/`）默认会保留下来。
   - 因为重新安装时，正是靠这些基准点才能通过三锚点合并接续你对智能体所做的编辑。

@@ -1,8 +1,14 @@
 // Shared chromium browser pool regression test — PDF + HTML export share a single chromium, relaunch on reset.
-// real chromium (Playwright, a boundary, so no mocking) → requires `npx playwright install chromium` first.
+// real chromium in every case but the start that fails → requires `npx playwright install chromium` first.
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { chromium } from "playwright";
+import type { LaunchOptions } from "playwright";
 
 import {
   acquireBrowser,
@@ -18,6 +24,39 @@ after(async () => {
 test("acquireBrowser: returns a connected browser", async () => {
   const browser = await acquireBrowser();
   assert.ok(browser.isConnected(), "acquired browser is connected");
+});
+
+test("acquireBrowser: the browser runs with its sandbox on", async () => {
+  const browser = await acquireBrowser();
+  const session = await browser.newBrowserCDPSession();
+  const { commandLine } = await session.send("SystemInfo.getInfo");
+  await session.detach();
+  const switches: string[] = commandLine.match(/--[a-z][a-z-]*/g) ?? [];
+  assert.ok(switches.includes("--headless"), "the browser tells the switches it was started with");
+  assert.deepEqual(switches.filter((name) => name.includes("sandbox")), [], "no switch turns a sandbox off");
+});
+
+test("acquireBrowser: a browser that cannot start with its sandbox is a launch error naming it, never started without it", async (t) => {
+  await resetBrowserForTests();
+  const folder = await mkdtemp(join(tmpdir(), "browser-pool-"));
+  const executablePath = join(folder, "browser");
+  t.after(async () => {
+    await unlink(executablePath);
+    await rmdir(folder);
+  });
+  // chromium's own last line on a system that gives it no sandbox → the package's real launch error
+  await writeFile(executablePath, "#!/bin/sh\necho 'No usable sandbox!' >&2\nexit 1\n", { mode: 0o755 });
+  const start = chromium.launch.bind(chromium);
+  const launch = t.mock.method(chromium, "launch", (options?: LaunchOptions) => start({ ...options, executablePath }));
+  const reason = "chromium could not start with its sandbox";
+  await assert.rejects(acquireBrowser(), { name: "BrowserPoolError", message: reason });
+  assert.deepEqual(
+    launch.mock.calls.map((call) => call.arguments[0]?.chromiumSandbox),
+    [true],
+    "one start, with the sandbox",
+  );
+  const health = getBrowserLaunchHealth();
+  assert.deepEqual([health.status, health.reason], ["failed", reason], "the health answer tells it");
 });
 
 test("acquireBrowser: reuses the same instance across calls (single shared chromium)", async () => {

@@ -211,8 +211,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   Queue page, and which pull request or commit landed each stream of a plan; no
   page or command uses either yet. This change carries two database migrations
   that change no stored row.
-- `scripts/ga-page-look.sh` saves a picture of a page of the monitor, for a look
-  after an update.
+- `scripts/ga-page-look.sh` saves a picture of any page of the monitor's menu, for
+  a look after an update. What a killed run left goes with a later run.
 - The monitor's page is the owner's: the harness refuses an agent's browser tool
   that would open it.
 
@@ -513,6 +513,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   installed file changes (exit 21) and names both versions; `--allow-downgrade` or
   `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
   opt in to an older release, and its job row carries the reason.
+- The browser that draws an HTML export runs with its sandbox on. Where it cannot
+  start that way, HTML documents do not download and the monitor's health answer
+  names the cause; recent Ubuntu releases need one system setting first (README,
+  "HTML export on Linux").
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
