@@ -173,10 +173,9 @@ block_listing() {
   exit 2
 }
 
-# The command as typed and the lines it hands to a shell, each also with its continued lines joined. A failed reading or
-# join leaves the typed copy alone.
-# shellcheck disable=SC2310  # the reading's status is the verdict; errexit has nothing else to catch
-SHELL_LINES=$(hook_get_shell_lines "${CMD}") || SHELL_LINES=""
+# The command as typed and the lines it hands to a shell, each also with its continued lines joined. A failed join leaves
+# the typed copy alone.
+SHELL_LINES=$(hook_get_shell_lines "${CMD}")
 SPELLINGS=()
 for typed in "${CMD}" ${SHELL_LINES:+"${SHELL_LINES}"}; do
   SPELLINGS+=("${typed}")

@@ -705,8 +705,8 @@ hook_join_continued_lines() {
 # text reads a command there with its own quotes and its own start and end, as it reads a bare one.
 # Read as the heavy-command judge reads them (lib/heavy_command.py and lib/process_listing.py, whose heads name what that
 # reading does not see). A variable the outer shell fills in stays as written, a substitution stands as $().
-# Args: $1=command text · stdout: the lines, nothing where the command shows them as its shell reads them or has none ·
-# non-zero when they could not be read → a caller judges the command as typed
+# Args: $1=command text · stdout: the lines; nothing where the command shows them as its shell reads them, has none, or
+# could not be read → a caller judges the command as typed in every case
 hook_get_shell_lines() {
   # no quote and no backslash → every such line stands in the command as it is, and no interpreter is started
   [[ "${1}" == *[\"\'\\]* ]] || return 0
@@ -734,7 +734,7 @@ text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
 lines = "\n".join(get_lines(text)).replace(MARK + "${", "${").replace(MARK, "$()")
 sys.stdout.buffer.write(lines.encode("utf-8", "surrogateescape"))
 ' "${BASH_SOURCE[0]%/*}/lib"
-  } 2>/dev/null
+  } 2>/dev/null || true
 }
 
 # ERE of what may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a

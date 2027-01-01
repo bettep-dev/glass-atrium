@@ -144,16 +144,14 @@ add_subjects() {
   done
 }
 add_subjects "${COMMAND}"
-readonly TYPED_SUBJECTS="${#SUBJECTS[@]}"
-# The lines the command hands to a shell are subjects of their own; a failed reading leaves the typed command alone.
-# shellcheck disable=SC2310  # the reading's status is the verdict; errexit has nothing else to catch
-SHELL_LINES=$(hook_get_shell_lines "${COMMAND}") || SHELL_LINES=""
+# How many subjects a rule with an exempt is tried on
+EXEMPT_SUBJECTS="${#SUBJECTS[@]}"
+# The lines the command hands to a shell are subjects of their own.
+SHELL_LINES=$(hook_get_shell_lines "${COMMAND}")
 if [[ -n "${SHELL_LINES}" ]]; then add_subjects "${SHELL_LINES}"; fi
 # An index file set ahead of the shell holds for the lines it runs, and they do not show it → a rule with an exempt is
 # then tried on the typed command alone.
-EXEMPT_SUBJECTS="${#SUBJECTS[@]}"
-if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then EXEMPT_SUBJECTS="${TYPED_SUBJECTS}"; fi
-readonly EXEMPT_SUBJECTS
+if [[ "${COMMAND}" != *GIT_INDEX_FILE=* || "${SHELL_LINES}" == *GIT_INDEX_FILE=* ]]; then EXEMPT_SUBJECTS="${#SUBJECTS[@]}"; fi
 
 for rule in "${RULES[@]}"; do
   IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"

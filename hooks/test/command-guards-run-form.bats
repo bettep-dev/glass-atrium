@@ -177,8 +177,7 @@ assert_status_in_shell_line() {
   for row in "${rows[@]}"; do
     IFS='|' read -r guard command <<<"${row}"
     for form in "${forms[@]}"; do
-      run_guard "${guard}" "${form}${command}"
-      [ "${status}" -eq 2 ] || { echo "${guard}, form '${form}', '${command%% *}': exit ${status}: ${output}"; return 1; }
+      assert_status "${guard}" 2 "${form}${command}" || return 1
     done
   done
 }

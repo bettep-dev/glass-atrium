@@ -35,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT MARKED input blob marked cmd shell_lines unjoined bodies
+export -n INPUT CMD CONTENT MARKED input blob marked cmd shell_lines joined bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -527,19 +527,15 @@ CRED_VALUE='(AKIA[0-9A-Z]{16}|gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{
 
 # Inspect a Bash command for a high-signal secret write; exit 2 on match.
 # Read as typed, with the lines it hands to a shell below it and, below those, with all continued lines joined; a failed
-# reading or join leaves the text it was to add out.
+# join leaves its text out.
 # Args: $1=command string
 scan_bash_command() {
-  local cmd="${1}" shell_lines unjoined
+  local cmd="${1}" shell_lines joined
   [[ -z "${cmd}" ]] && return 0
-  # shellcheck disable=SC2310  # the reading's status is the verdict
-  shell_lines="$(hook_get_shell_lines "${cmd}")" || shell_lines=""
+  shell_lines="$(hook_get_shell_lines "${cmd}")"
   if [[ -n "${shell_lines}" ]]; then cmd+=$'\n'"${shell_lines}"; fi
-  unjoined="${cmd}"
-  if [[ "${cmd}" == *\\$'\n'* ]]; then
-    # shellcheck disable=SC2310  # the join's status is the verdict
-    cmd+=$'\n'"$(hook_join_continued_lines "${cmd}")" || cmd="${unjoined}"
-  fi
+  # shellcheck disable=SC2310  # the join's status is the verdict
+  if [[ "${cmd}" == *\\$'\n'* ]] && joined="$(hook_join_continued_lines "${cmd}")"; then cmd+=$'\n'"${joined}"; fi
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${SECRET_TARGET}" \
     && printf '%s\n' "${cmd}" | drain_after grep -qiE -- "${CRED_VALUE}"; then
