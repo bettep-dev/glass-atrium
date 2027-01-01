@@ -58,13 +58,29 @@ request_count() {
   wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' '
 }
 
-# blocks until the stub has logged $1 requests (at most 10 s)
+# blocks until the stub has logged $1 requests (at most 10 s); fewer → fails with the count, the background jobs that
+# still run, the stub's logs and every error file
 await_requests() {
+  local file
   poll_until 200 has_requests "$1"
+  if has_requests "$1"; then return 0; fi
+  {
+    printf 'await_requests: %s of %s requests in time; still running:\n' "$(request_count)" "$1"
+    jobs -l
+    for file in "${BATS_TEST_TMPDIR}"/{requests.log*,stub-stderr.*,*.err}; do
+      if [[ -e "${file}" ]]; then printf -- '-- %s\n%s\n' "${file##*/}" "$(<"${file}")"; fi
+    done
+  } >&2
+  return 1
 }
 
 has_requests() {
   (($(request_count) >= $1))
+}
+
+# → what ended each held ask (reply · time · caller), one line each
+held_ends() {
+  jq -r '.by' "${BATS_TEST_TMPDIR}/requests.log.held" 2>/dev/null || true
 }
 
 # the exit status of background process $1 once it ends (at most 10 s) → AWAITED_STATUS, else "running"

@@ -8,7 +8,7 @@ import test, { after, afterEach, before, describe, mock } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -321,16 +321,20 @@ describe("a hanging host call", () => {
     assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "answered", "the missed delivery is offered again");
   });
 
-  test("ends with the scheduler", async () => {
+  test("ends with the scheduler", async (t) => {
     const sessionId = await seedSession();
     await report(sessionId);
     const pidPath = path.join(fixtureRoot, "hang-pid");
     const scheduler = startQueueScheduler(buildDeps([sessionId], buildHost(`echo $$ > '${pidPath}'; sleep 30`, 25_000)), HOUR_MS);
-    for (let attempt = 0; attempt < 500 && !existsSync(pidPath); attempt += 1) await delay(20);
-    const pid = Number(readFileSync(pidPath, "utf8"));
-    await scheduler.stop();
-    await delay(100);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    const wait = { interval: 20, timeout: 10_000 };
+    // the shell makes the file before it writes the number → an empty one would read as 0, this test's own process group
+    const pid = await t.waitFor(() => {
+      const text = readFileSync(pidPath, "utf8");
+      assert.match(text, /^[1-9]\d*\n$/, `the host call wrote no whole pid: ${JSON.stringify(text)}`);
+      return Number(text);
+    }, wait);
+    // one limit over the stop and the end, far under the call's own → only the stop can end the call in time
+    await Promise.all([scheduler.stop(), t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, `the host call ${pid} still runs`), wait)]);
     assert.deepEqual(await getOutline(sessionId), []);
   });
 });

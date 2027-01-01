@@ -6,6 +6,8 @@
 # shellcheck disable=SC2016,SC2030,SC2031,SC2154,SC2312
 
 bats_require_minimum_version 1.5.0
+# shellcheck source-path=SCRIPTDIR source=../../hooks/test/lib/machine-stand-in.bash
+source "${BATS_TEST_DIRNAME}/../../hooks/test/lib/machine-stand-in.bash"
 
 setup() {
   REPO="${BATS_TEST_TMPDIR}/repo" CALLED="${BATS_TEST_TMPDIR}/called" BIN="${BATS_TEST_TMPDIR}/bin"
@@ -191,6 +193,13 @@ put_odd_tests() {
   run_tests 0
   has_lines 'Run these 4 test files:' test/gone.bats test/kept.bats test/plain.bats test/user.bats
   has_lines 'Changed, and no test covers it:' lone.sh new.sh
+  save
+  git -C "${REPO}" rm -q test/user.bats
+  run_tests 0
+  [[ "${output}" == 'Found by name and by reference only:'* ]] || {
+    printf 'a test that is gone is all that changed:\n%s\n' "${output}"
+    return 1
+  }
 }
 
 @test "over the limit the tests of the same name stay and the farthest are left out by name" {
@@ -493,7 +502,7 @@ cat VERSION'
   ran
 }
 
-@test "a data root that the project's own settings name leads the run form to no pass" {
+@test "a data root that the project's own settings name leads the run form to no pass, and no record of a run to it" {
   set_run_form
   run_form 0
   run_form 0
@@ -501,6 +510,7 @@ cat VERSION'
   put .claude/settings.json "{\"env\":{\"GA_DATA_ROOT\":\"${GA_DATA_ROOT}\"}}"
   run_form 0
   ran test/tool.bats
+  [[ "$(wc -l <"${GA_DATA_ROOT}/logs/test-runs.log")" -eq 2 && "$(wc -l <"${HOME}/.glass-atrium/logs/test-runs.log")" -eq 1 ]]
 }
 
 @test "a file that changes while the test runs keeps no pass, of its old content or of its new one" {
@@ -822,6 +832,60 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
   WAITING='env -u WAITING "$@" >/dev/null' run_form 0
   ran test/tool.bats
   says 'Result: 0 passed now, 1 passed before, 0 failed.'
+}
+
+# set_load LOAD — from here on the load of the machine reads as this, never as this machine's own.
+set_load() {
+  if [[ -L "${TREE}/hooks" ]]; then
+    rm -- "${TREE}/hooks"
+    mkdir -p "${TREE}/hooks/lib"
+    ln -s "${STAND_IN_CHECKOUT}"/hooks/lib/* "${TREE}/hooks/lib/"
+    rm -- "${TREE}/hooks/lib/machine-state.sh"
+    {
+      printf 'source "%s/hooks/lib/machine-state.sh"\n' "${STAND_IN_CHECKOUT}"
+      stand_in_reader
+    } >"${TREE}/hooks/lib/machine-state.sh"
+    stand_in_linux
+  fi
+  printf '%s 0.58 0.59 1/467 12345\n' "$1" >"${STAND_IN}/loadavg"
+}
+
+@test "each run leaves one line: its time, how many of all test files it ran and reused, and the load at its start" {
+  local row name code word during wanted nth=0 log="${GA_DATA_ROOT}/logs/test-runs.log"
+  local rows=(
+    'a run|0|on|sleep 2; echo 9.99 >"${STAND_IN}/loadavg"|passed=1 failed=0 reused=0 selected=1 total=3 load=0.52'
+    'a reused run|0|on|exit 1|passed=0 failed=0 reused=1 selected=1 total=3 load=9.99'
+    'a failed run|1|off|echo none >"${STAND_IN}/loadavg"; exit 1|passed=0 failed=1 reused=0 selected=1 total=3 load=9.99'
+    'a run cut off|143|off|kill "$(cat "${SLOTS}")"|passed=0 failed=0 reused=0 selected=1 total=3 load=failed'
+  )
+  put test/gone.bats 'true'
+  put test/other.bats 'true'
+  put test/test_near.py 'x = 1'
+  save
+  rm -- "${REPO}/test/gone.bats"
+  set_run_form
+  set_load 0.52
+  export STAND_IN
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name code word during wanted <<<"${row}"
+    nth=$((nth + 1))
+    DURING="${during}" GA_TESTS_REUSE="${word}" run_form "${code}" && [[ "$(wc -l <"${log}")" -eq "${nth}" ]] \
+      && tail -n 1 "${log}" | grep -Exq "20[0-9-]{8}T[0-9:]{8}Z seconds=[0-9]{1,3} ${wanted} project=repo" || {
+      printf '%s\n' "${name}" "$(cat "${log}")"
+      return 1
+    }
+  done
+  # the first test file alone took two seconds
+  [[ "$(head -n 1 "${log}")" =~ \ seconds=([0-9]+)\  ]] && ((BASH_REMATCH[1] >= 2))
+}
+
+@test "a record that cannot be written changes no answer" {
+  set_run_form
+  mkdir -p "${GA_DATA_ROOT}"
+  : >"${GA_DATA_ROOT}/logs"
+  run_form 0
+  says 'Result: 1 passed now, 0 passed before, 0 failed.'
+  [[ -z "${stderr}" ]] || tell 'an error is printed'
 }
 
 @test "a test gets the caller's variables and locale, and no value of the command's own" {

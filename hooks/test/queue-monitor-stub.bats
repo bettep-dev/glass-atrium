@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154  # BATS_* and run results are set by bats
-# The stand-in monitor's start helper. A suite that runs on without the stand-in's port asks the default port, where
-# a real monitor may listen.
+# The stand-in monitor and its helpers. A suite that runs on without the stand-in's port asks the default port, where
+# a real monitor may listen; one that runs on without the requests it waited for fails later, for a reason not its own.
 #
 # Run via: bats hooks/test/queue-monitor-stub.bats
 
@@ -48,4 +48,40 @@ runpy.run_path(sys.argv[0], run_name="__main__")
   }
   start_stub
   [[ "${ATRIUM_MONITOR_PORT}" =~ ^[0-9]+$ ]]
+}
+
+@test "a request shows in the log only once its reply is read, so a reply set after its line is not its own" {
+  local writer asked=0 logged
+  start_stub
+  mkfifo "${BATS_TEST_TMPDIR}/reply.1"
+  # the pipe opens when the stand-in opens the reply and holds it at the read → the count is taken before the reply is in
+  { request_count >"${BATS_TEST_TMPDIR}/logged-before" && printf '200\nfirst'; } >"${BATS_TEST_TMPDIR}/reply.1" 3>&- &
+  writer=$!
+  curl -sS --max-time 5 "http://127.0.0.1:${ATRIUM_MONITOR_PORT}/" >"${BATS_TEST_TMPDIR}/answer" || asked=$?
+  kill "${writer}" 2>/dev/null || true
+  logged="$(<"${BATS_TEST_TMPDIR}/logged-before") then $(request_count)"
+  [[ "${asked}" -eq 0 && "$(<"${BATS_TEST_TMPDIR}/answer")" == first && "${logged}" == "0 then 1" ]] || {
+    echo "curl ${asked}; logged before the reply was read and after the answer: ${logged}"
+    return 1
+  }
+}
+
+@test "a wait for requests that do not come fails with the count, the jobs that still run, the log and each error file" {
+  start_stub
+  set_reply 200 '{}'
+  curl -sS --max-time 5 "http://127.0.0.1:${ATRIUM_MONITOR_PORT}/the-only-ask" >/dev/null
+  echo "the wait gave up" >"${BATS_TEST_TMPDIR}/waiter.err"
+  # shellcheck disable=SC2329  # called by the helper: the second request never comes, so the polls need no real pause
+  sleep() { :; }
+  # not run: its subshell has no background jobs to name
+  local status=0 reason part
+  await_requests 2 2>"${BATS_TEST_TMPDIR}/reason" || status=$?
+  reason="$(<"${BATS_TEST_TMPDIR}/reason")"
+  for part in "await_requests: 1 of 2 requests in time" "${STUB_PID} Running" "-- requests.log" '"/the-only-ask"' \
+    "-- waiter.err" "the wait gave up"; do
+    [[ "${status}" -ne 0 && "${reason}" == *"${part}"* ]] || {
+      echo "no '${part}'; status ${status}: ${reason}"
+      return 1
+    }
+  done
 }

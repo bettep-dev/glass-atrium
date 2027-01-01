@@ -12,6 +12,8 @@ bats_require_minimum_version 1.5.0
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=../../hooks/test/lib/queue-monitor-stub.bash
+source "${GA}/hooks/test/lib/queue-monitor-stub.bash"
 CLI="${GA}/scripts/atrium-queue.sh"
 REGISTER_HOOK="${GA}/hooks/queue-session-register.sh"
 SESSION_ID="3f1c2b9a-7d4e-4f5a-9b6c-0e1d2c3b4a59"
@@ -64,14 +66,6 @@ stop_waiters() {
   done
   WAITER_PIDS=""
   OWNER_PIDS=""
-}
-
-# a live stand-in for this session's Claude process → CLAUDE_PID
-start_owner() {
-  sleep 300 3>&- &
-  OWNER_PID=$!
-  OWNER_PIDS="${OWNER_PIDS:-} ${OWNER_PID}"
-  export CLAUDE_PID="${OWNER_PID}"
 }
 
 # a one-second poll and a bound of $1 seconds, through the CLI's test seams
@@ -163,69 +157,9 @@ get_recorded_start() {
   printf '%s\n' "${started%"${started##*[![:space:]]}"}"
 }
 
-# blocks until the stub has logged $1 requests (at most 10 s)
-await_requests() {
-  local tries=0
-  while (($(wc -l <"${BATS_TEST_TMPDIR}/requests.log") < $1)) && ((tries < 200)); do
-    sleep 0.05
-    tries=$((tries + 1))
-  done
-}
-
-# the exit status of background process $1 once it ends (at most 10 s) → AWAITED_STATUS, else "running"
-await_exit() {
-  local tries=0
-  while kill -0 "$1" 2>/dev/null && ((tries < 200)); do
-    sleep 0.05
-    tries=$((tries + 1))
-  done
-  AWAITED_STATUS=running
-  if kill -0 "$1" 2>/dev/null; then return 0; fi
-  AWAITED_STATUS=0
-  wait "$1" || AWAITED_STATUS=$?
-}
-
-stop_stub() {
-  if [[ -n "${STUB_PID:-}" ]]; then
-    kill "${STUB_PID}" 2>/dev/null || true
-    wait "${STUB_PID}" 2>/dev/null || true
-  fi
-  STUB_PID=""
-}
-
-set_reply() {
-  printf '%s\n%s' "$1" "$2" >"${BATS_TEST_TMPDIR}/reply"
-}
-
-# the reply to the n-th request only
-set_nth_reply() {
-  printf '%s\n%s' "$2" "$3" >"${BATS_TEST_TMPDIR}/reply.$1"
-}
-
-start_stub() {
-  # a fresh port file per start → a stopped stub's port is never read back
-  STUB_COUNT=$((${STUB_COUNT:-0} + 1))
-  local port_file="${BATS_TEST_TMPDIR}/port.${STUB_COUNT}"
-  python3 -I "${GA}/hooks/test/lib/queue-monitor-stub.py" "${port_file}" \
-    "${BATS_TEST_TMPDIR}/requests.log" "${BATS_TEST_TMPDIR}/reply" &
-  STUB_PID=$!
-  local tries=0
-  while [[ ! -s "${port_file}" ]] && ((tries < 100)); do
-    sleep 0.05
-    tries=$((tries + 1))
-  done
-  ATRIUM_MONITOR_PORT="$(cat "${port_file}")"
-  export ATRIUM_MONITOR_PORT
-}
-
 # <path> → the body of each request on it, whatever its query
 request_body() {
   jq -r --arg p "$1" 'select((.path | split("?")[0]) == $p) | .body' "${BATS_TEST_TMPDIR}/requests.log"
-}
-
-# → what ended each held ask (reply · time · caller), one line each
-held_ends() {
-  jq -r '.by' "${BATS_TEST_TMPDIR}/requests.log.held" 2>/dev/null || true
 }
 
 run_cli() {
