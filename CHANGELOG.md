@@ -854,6 +854,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   turn-on that is refused leaves it off. A turn-on that was saved but failed to
   start can still take effect when the monitor next starts. The page's turn-off
   answers as done only once nothing can open any more.
+- A registered device that turns remote access off gets its answer once the
+  turn-off holds; it holds also when the device is gone before its answer. A
+  turn-off that could not be saved leaves an earlier saved one whole, and the
+  Remote access page then says on, as the settings do, while nothing listens.
+  When the monitor's start and a turn-on overlap, the Mac answers as soon as the
+  earlier listener has closed.
 - The monitor's log names a broken database connection (`EPIPE`) as an outage
   and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
