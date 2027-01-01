@@ -45,7 +45,7 @@ if [[ -r "${BASH_SOURCE%/*}/lib/bounded-wait.sh" ]]; then
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD JOINED SHELL_LINES input spelled typed
+export -n INPUT CMD JOINED SHELL_LINES input spelled
 INPUT=$(hook_read_input)
 
 # Fail-closed on a python3-less PATH, but ONLY when there is real input to guard.
@@ -173,37 +173,39 @@ block_listing() {
   exit 2
 }
 
-# The command as typed and the lines it hands to a shell, each also with its continued lines joined. A failed join leaves
-# the typed copy alone.
-SHELL_LINES=$(hook_get_shell_lines "${CMD}")
-SPELLINGS=()
-for typed in "${CMD}" ${SHELL_LINES:+"${SHELL_LINES}"}; do
-  SPELLINGS+=("${typed}")
+# Refuse a text that a deletion row matches, as it stands or with its continued lines joined; a failed join leaves the text
+# as it stands. Args: $1=command text
+block_deletion() {
+  local spelled row
+  local -a spellings=("${1}")
   # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
-  if [[ "${typed}" == *\\$'\n'* ]] && JOINED=$(hook_join_continued_lines "${typed}"); then
-    SPELLINGS+=("${JOINED}")
+  if [[ "${1}" == *\\$'\n'* ]] && JOINED=$(hook_join_continued_lines "${1}"); then
+    spellings+=("${JOINED}")
   fi
-done
-
-# One grep per spelling on the pass path; the per-row lookup runs only once a match is certain.
-for spelled in "${SPELLINGS[@]}"; do
-  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-  if printf '%s' "${spelled}" | drain_after grep -qE "${PATTERN}"; then
-    MATCHED_ROW="$(get_matched_row "${spelled}")"
-    if [[ -n "${MATCHED_ROW}" ]]; then
-      # Row names are script literals → the hand-built context stays valid JSON on the jq-less fallback.
-      emit_error "SEC-010" "block" \
-        "Dangerous system command blocked" \
-        "This hook blocks the command whatever the approval; if the user wants it run, ask them to run it themselves" \
-        "{\"row\":\"${MATCHED_ROW}\"}"
-      exit 2
+  # One grep per spelling on the pass path; the per-row lookup runs only once a match is certain.
+  for spelled in "${spellings[@]}"; do
+    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+    if printf '%s' "${spelled}" | drain_after grep -qE "${PATTERN}"; then
+      row="$(get_matched_row "${spelled}")"
+      if [[ -n "${row}" ]]; then
+        # Row names are script literals → the hand-built context stays valid JSON on the jq-less fallback.
+        emit_error "SEC-010" "block" \
+          "Dangerous system command blocked" \
+          "This hook blocks the command whatever the approval; if the user wants it run, ask them to run it themselves" \
+          "{\"row\":\"${row}\"}"
+        exit 2
+      fi
     fi
-  fi
-done
+  done
+}
 
-# The judge joins continued lines itself → the typed copy alone.
+block_deletion "${CMD}"
+# The judge joins continued lines and reads the lines of a shell itself → the typed copy alone.
 if [[ -n "${CMD}" ]]; then
   LISTING_ROW="$(get_listing_row "${CMD}")"
   [[ -z "${LISTING_ROW}" ]] || block_listing "${LISTING_ROW}"
 fi
+# shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
+SHELL_LINES=$(hook_get_shell_lines "${CMD}") || true
+[[ -z "${SHELL_LINES}" ]] || block_deletion "${SHELL_LINES}"
 exit 0

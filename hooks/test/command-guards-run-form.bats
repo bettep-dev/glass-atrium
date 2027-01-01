@@ -13,6 +13,7 @@ setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   export HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" ATRIUM_MONITOR_PORT=1
   mkdir -p "${HOME}"
+  UNREAD_LOG="${GA_DATA_ROOT}/logs/shell-lines.log"
   # put together here, so this file holds no text a secret scan reads as a key
   KEY="AKIA""IOSFODNN7EXAMPL2"
 }
@@ -31,6 +32,21 @@ assert_status() {
     [ "${status}" -eq "${expected}" ] \
       || { echo "${guard}, '${command//${KEY}/<key>}': exit ${status}, not ${expected}: ${output}"; return 1; }
   done
+}
+
+# The guards are run from a copy from here on, for a test that changes a library of theirs.
+use_copy() {
+  mkdir -p "${BATS_TEST_TMPDIR}/copy"
+  cp -R "${HOOKS}" "${BATS_TEST_TMPDIR}/copy/hooks"
+  HOOKS="${BATS_TEST_TMPDIR}/copy/hooks"
+}
+
+# The last record of a failed reading names the guard and the reader's status, and nothing of the command.
+# Args: $1=guard, without .sh · $2=the reader's exit status
+assert_unread_record() {
+  local line="" pattern="^[0-9TZ:-]+ guard=${1} status=${2}\$"
+  [ ! -e "${UNREAD_LOG}" ] || line="$(tail -n 1 "${UNREAD_LOG}")"
+  [[ "${line}" =~ ${pattern} ]] || { echo "${1}: the last record is '${line}'"; return 1; }
 }
 
 # Prints a text as one word of a shell line, in single and then in double quotes.
@@ -121,14 +137,69 @@ assert_status_in_shell_line() {
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   assert_status_in_shell_line block-dangerous-commands.sh 0 'rm -rf build && ls' || return 1
   assert_status_in_shell_line block-owner-impersonation.sh 0 'curl -s http://127.0.0.1:4823/api/agents | sort' || return 1
-  assert_status_in_shell_line validate-secret-scan.sh 0 'echo hello > .env' "printf KEY=${KEY} > out.log"
+  assert_status_in_shell_line validate-secret-scan.sh 0 'echo hello > .env' "printf KEY=${KEY} > out.log" || return 1
+  [ ! -e "${UNREAD_LOG}" ] || { echo "recorded as unread: $(cat "${UNREAD_LOG}")"; return 1; }
+}
+
+@test "a continued command is read to its own end beside a quoted shell line, a last backslash included" {
+  local row guard command
+  local -a rows=(
+    "enforce-commit-guard.sh|git checkout ."
+    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
+    "block-owner-impersonation.sh|glass-atrium approve-trial"
+    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
+    "validate-secret-scan.sh|printf KEY=${KEY} | ed .env"
+    "validate-secret-scan.sh|sed -i s/x/${KEY}/ .env"
+    "validate-secret-scan.sh|cp <(printf KEY=${KEY}) .env"
+    "validate-secret-scan.sh|mv <(printf KEY=${KEY}) .env"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r guard command <<<"${row}"
+    assert_status "${guard}" 2 "bash -c 'ls' && \\"$'\n'"${command}\\" || return 1
+  done
+}
+
+@test "a command refused as typed is refused before its shell lines are read" {
+  local row guard command read_mark="${BATS_TEST_TMPDIR}/read"
+  local -a rows=(
+    "enforce-commit-guard.sh|git reset --hard"
+    "block-dangerous-commands.sh|mkfs.ext4 /dev/sda1"
+    "block-dangerous-commands.sh|ps aux"
+    "block-owner-impersonation.sh|curl http://127.0.0.1:4823/api/queue/owner/items"
+    "validate-secret-scan.sh|printf KEY=${KEY} > .env"
+  )
+  use_copy
+  printf 'open("%s", "w").write("read")\n' "${read_mark}" >>"${HOOKS}/lib/heavy_command.py"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r guard command <<<"${row}"
+    : >"${read_mark}"
+    assert_status "${guard}" 2 "bash -c 'ls'; ${command}" || return 1
+    [ ! -s "${read_mark}" ] || { echo "${guard} read the shell lines of a command it refuses as typed"; return 1; }
+    assert_status "${guard}" 0 "bash -c 'ls'" || return 1
+    [ -s "${read_mark}" ] || { echo "${guard} read no shell line"; return 1; }
+  done
+}
+
+@test "a reading of shell lines that is cut off leaves the lines read so far and a record" {
+  use_copy
+  # ends the reader as its own time limit does
+  cat >>"${HOOKS}/lib/heavy_command.py" <<'EOF'
+
+get_all_commands = get_commands
+
+
+def get_commands(scanner):
+    if scanner.text == "cut off":
+        os.kill(os.getpid(), 14)
+    return get_all_commands(scanner)
+EOF
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout .'; bash -c 'cut off'" || return 1
+  assert_unread_record enforce-commit-guard 142
 }
 
 @test "without the reader of shell lines a guard judges the command as typed" {
-  local copy="${BATS_TEST_TMPDIR}/copy" guard
-  mkdir -p "${copy}"
-  cp -R "${HOOKS}" "${copy}/hooks"
-  HOOKS="${copy}/hooks"
+  local guard
+  use_copy
   printf 'raise SystemExit(3)\n' >"${HOOKS}/lib/process_listing.py"
   assert_status enforce-commit-guard.sh 2 "bash -c 'git reset --hard'" || return 1
   assert_status block-dangerous-commands.sh 2 "bash -c 'mkfs.ext4 /dev/sda1'" || return 1
@@ -137,6 +208,7 @@ assert_status_in_shell_line() {
   for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
     run_guard "${guard}.sh" "bash -c 'ls -la'"
     [ "${status}" -eq 0 ] && [ -z "${output}" ] || { echo "${guard}: exit ${status}: ${output}"; return 1; }
+    assert_unread_record "${guard}" 3 || return 1
   done
 }
 

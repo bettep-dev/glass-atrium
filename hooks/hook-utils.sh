@@ -705,9 +705,12 @@ hook_join_continued_lines() {
 # text reads a command there with its own quotes and its own start and end, as it reads a bare one.
 # Read as the heavy-command judge reads them (lib/heavy_command.py and lib/process_listing.py, whose heads name what that
 # reading does not see). A variable the outer shell fills in stays as written, a substitution stands as $().
-# Args: $1=command text · stdout: the lines; nothing where the command shows them as its shell reads them, has none, or
-# could not be read → a caller judges the command as typed in every case
+# Args: $1=command text · stdout: the lines, each once it is read; nothing where the command shows them as its shell reads
+# them, or has none.
+# Non-zero when the reading failed or ran out of time; the lines read until then stand on stdout, and the failure in
+# shell-lines.log → a caller judges the command as typed first, so that no reading can take from that verdict.
 hook_get_shell_lines() {
+  local rc=0
   # no quote and no backslash → every such line stands in the command as it is, and no interpreter is started
   [[ "${1}" == *[\"\'\\]* ]] || return 0
   # the group's own 2>: a reader stopped by its alarm is reported by the shell, not by python3
@@ -731,10 +734,24 @@ def get_lines(text, depth=0):
             words = get_call_words(child.words)
 
 text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-lines = "\n".join(get_lines(text)).replace(MARK + "${", "${").replace(MARK, "$()")
-sys.stdout.buffer.write(lines.encode("utf-8", "surrogateescape"))
+for line in get_lines(text):
+    line = line.replace(MARK + "${", "${").replace(MARK, "$()") + "\n"
+    sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape"))
+    sys.stdout.buffer.flush()
 ' "${BASH_SOURCE[0]%/*}/lib"
-  } 2>/dev/null || true
+  } 2>/dev/null || rc=$?
+  ((rc == 0)) || _hook_put_unread_record "${rc}"
+  return "${rc}"
+}
+
+# One line per failed reading of hook_get_shell_lines: time, guard and the reader's status, never a part of the command.
+# A record that cannot be written changes no verdict. Args: $1=exit status of the reader
+# ponytail: grows while a reader stays broken; rotate it once something reads it
+_hook_put_unread_record() {
+  local guard="${0##*/}" stamp
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || stamp=unknown-time
+  mkdir -p -- "${HOOK_LOG_DIR}" 2>/dev/null || return 0
+  (printf '%s guard=%s status=%s\n' "${stamp}" "${guard%.sh}" "${1}") 2>/dev/null >>"${HOOK_LOG_DIR}/shell-lines.log" || true
 }
 
 # ERE of what may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a

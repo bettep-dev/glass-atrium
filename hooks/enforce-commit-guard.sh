@@ -143,40 +143,37 @@ add_subjects() {
     done
   done
 }
-add_subjects "${COMMAND}"
-# How many subjects a rule with an exempt is tried on
-EXEMPT_SUBJECTS="${#SUBJECTS[@]}"
-# The lines the command hands to a shell are subjects of their own.
-SHELL_LINES=$(hook_get_shell_lines "${COMMAND}")
-if [[ -n "${SHELL_LINES}" ]]; then add_subjects "${SHELL_LINES}"; fi
-# An index file set ahead of the shell holds for the lines it runs, and they do not show it → a rule with an exempt is
-# then tried on the typed command alone.
-if [[ "${COMMAND}" != *GIT_INDEX_FILE=* || "${SHELL_LINES}" == *GIT_INDEX_FILE=* ]]; then EXEMPT_SUBJECTS="${#SUBJECTS[@]}"; fi
 
-for rule in "${RULES[@]}"; do
-  IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
-  # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
-  # shellcheck disable=SC2310
-  if ! pattern_compiles "${pattern}"; then
-    emit_error "GIT-000" "block" \
-      "commit-guard rule table malformed: pattern for ${code} does not compile" \
-      "Fix the RULES table delimiter/escaping in enforce-commit-guard.sh" \
-      "{\"rule\":\"${code}\"}"
-    exit 2
-  fi
-  subject_count="${#SUBJECTS[@]}"
-  if [[ -n "${exempt}" ]]; then subject_count="${EXEMPT_SUBJECTS}"; fi
-  for ((i = 0; i < subject_count; i++)); do
-    subject="${SUBJECTS[i]}"
-    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    printf '%s' "${subject}" | drain_after grep -qE "${pattern}" || continue
-    rest="${subject}"
-    if [[ -n "${exempt}" ]]; then
-      # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
-      rest=$(printf '%s' "${subject}" | sed -E "s${US}${exempt}${US}${US}g" 2>/dev/null) || rest="${subject}"
+# Whether a rule matches a text, the spans of its exempt cut out. Args: $1=pattern · $2=exempt, may be empty · $3=text
+matches_rule() {
+  local rest
+  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+  printf '%s' "${3}" | drain_after grep -qE "${1}" || return 1
+  [[ -n "${2}" ]] || return 0
+  # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
+  rest=$(printf '%s' "${3}" | sed -E "s${US}${2}${US}${US}g" 2>/dev/null) || rest="${3}"
+  printf '%s' "${rest}" | drain_after grep -qE "${1}"
+}
+
+# Refuses the command under the first rule that matches one of SUBJECTS.
+# Args: $1=1 leaves out the rules with an exempt (default 0)
+judge_subjects() {
+  local rule pattern code message suggestion exempt subject context
+  for rule in "${RULES[@]}"; do
+    IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
+    # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
+    # shellcheck disable=SC2310
+    if ! pattern_compiles "${pattern}"; then
+      emit_error "GIT-000" "block" \
+        "commit-guard rule table malformed: pattern for ${code} does not compile" \
+        "Fix the RULES table delimiter/escaping in enforce-commit-guard.sh" \
+        "{\"rule\":\"${code}\"}"
+      exit 2
     fi
-    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    if printf '%s' "${rest}" | drain_after grep -qE "${pattern}"; then
+    if [[ -n "${exempt}" && "${1:-0}" -eq 1 ]]; then continue; fi
+    for subject in "${SUBJECTS[@]}"; do
+      # shellcheck disable=SC2310  # a predicate — its status 1 is the no-match branch
+      matches_rule "${pattern}" "${exempt}" "${subject}" || continue
       context="{\"command\":\"${COMMAND}\"}"
       # emit_error hands the context to jq as one argument; Linux refuses one of 131072 bytes or more.
       if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
@@ -184,9 +181,22 @@ for rule in "${RULES[@]}"; do
         "${message}" "${suggestion}" \
         "${context}"
       exit 2
-    fi
+    done
   done
-done
+}
+
+add_subjects "${COMMAND}"
+judge_subjects
+# shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
+SHELL_LINES=$(hook_get_shell_lines "${COMMAND}") || true
+if [[ -n "${SHELL_LINES}" ]]; then
+  SUBJECTS=()
+  add_subjects "${SHELL_LINES}"
+  # An index file set ahead of the shell holds for the lines it runs, and they do not show it → no rule with an exempt then.
+  HAS_OUTER_INDEX=0
+  if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then HAS_OUTER_INDEX=1; fi
+  judge_subjects "${HAS_OUTER_INDEX}"
+fi
 
 # --- C1-H/C2-H live-child commit advisory (ADVISORY ONLY — never exit 2) -------
 # Fires when the MAIN session (no agent_id) runs `git commit` while at least one
