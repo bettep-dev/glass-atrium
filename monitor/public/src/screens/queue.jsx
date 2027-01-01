@@ -215,27 +215,18 @@ const PROMPT_Q = {
 const EMPTY_SCAN_READ_Q = Object.freeze({ status: "loading", data: null });
 // a notification's click on an item that was handled meanwhile
 const CLOSED_ITEM_Q = "This item is already closed.";
-// this computer's notification switch (server: routes/queue-push.ts); a browser keeps a subscription per address and this computer has three →
-// one address alone, else each item shows twice
+// the notification switch, on this computer's page and on a registered device's alike; what only one of them says or calls → PUSH_SIDE_Q
 const PUSH_Q = {
-	HOST: "127.0.0.1",
 	WORKER: "/push/worker.js",
-	HEADERS: { "x-glass-atrium-page": "remote-access" },
 	REST_MS: 60_000,
 	ACT_REST: Object.freeze({ isBusy: false, refusal: null, isTest: false, publicKey: null }),
 	// the browser drops a refused address → its next press brings a new one
 	ADDRESS_REFUSALS: new Set(["address_invalid", "host_refused", "keys_invalid", "address_conflict"]),
 	LABEL: { ask: "Turn on notifications", turnOn: "Turn on", cancel: "Cancel", turnOff: "Turn off", turnOffAll: "Turn off in all", sendAgain: "Send it again" },
-	QUESTION: {
-		SHOWN: "A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. Chrome must be running to show it.",
-		SYSTEM: "macOS must allow notifications from Chrome as well. If nothing appears, allow Chrome in the macOS notification settings and check that no Focus is on.",
-	},
 	STATE: {
 		on: { text: "Notifications on" },
 		stopped: { tone: "warn", text: "Notifications stopped in this browser. Turn them on again." },
 		blocked: { tone: "warn", text: "Notifications are blocked for this page. Allow them in the browser's site settings." },
-		keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal." },
-		unsupported: { text: "Notifications do not work in this browser. Use Chrome on this computer." },
 	},
 	// a refused act's line; `act` names the button beside it
 	REFUSAL: {
@@ -244,9 +235,50 @@ const PUSH_Q = {
 		stillOn: { tone: "crit", text: "Notifications are still on. Try again in a minute." },
 		notSent: { tone: "crit", text: "The test was not sent. Try again in a minute." },
 	},
-	NOTE: {
-		RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
+	RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
+};
+/**
+ * What the switch says and calls on one side alone.
+ * QUESTION → what the owner reads before turning on · UNSEEN → what to do when none appears
+ * send(path, body) → one request to the side's own three routes, as sendOwnerRequestQ
+ * getServer(data) → the state read as the switch holds it: `{ key, count, browsers, isPaused }`, null when it is none
+ * readKey() → the key a browser subscribes with, made at this call when there is none; another state, or undefined, when it cannot be had
+ * getOffBody(subscription) → what names this browser to the turning off
+ */
+const PUSH_SIDE_Q = {
+	// server: routes/queue-push.ts; a browser keeps a subscription per address and this computer has three → one address alone, else each item shows twice
+	computer: {
+		HOST: "127.0.0.1",
+		QUESTION: [
+			"A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. Chrome must be running to show it.",
+			"macOS must allow notifications from Chrome as well. If nothing appears, allow Chrome in the macOS notification settings and check that no Focus is on.",
+		],
+		STATE: {
+			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal." },
+			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this computer." },
+		},
 		UNSEEN: { key: "unseen", text: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.", act: "sendAgain" },
+		send: (path, body) => sendOwnerRequestQ(`/push${path}`, body, { pageHeaders: { "x-glass-atrium-page": "remote-access" } }),
+		getServer: (data) => (Array.isArray(data?.browsers) ? data : null),
+		readKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key,
+		getOffBody: (subscription) => ({ address: subscription.endpoint }),
+	},
+	// server: remote/push-routes.ts, which knows the device by its session → no request names one, and it is told of no other browser
+	device: {
+		QUESTION: [
+			"A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. It arrives on any network, but the Queue opens only on the Mac's Wi-Fi.",
+		],
+		STATE: {
+			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal on the Mac." },
+			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac." },
+			unserved: { text: "Notifications do not work on this device yet." },
+		},
+		UNSEEN: { key: "unseen", text: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.", act: "sendAgain" },
+		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
+		// a device is sent nothing and turned on nowhere while remote access is not known to be on
+		getServer: (data) => (data?.key ? { key: data.key, count: null, browsers: data.subscription ? [data.subscription] : [], isPaused: data.remoteAccess !== "on" } : null),
+		readKey: readDevicePushKeyQ,
+		getOffBody: () => null,
 	},
 };
 const COMPOSER_ERROR_Q = {
@@ -316,15 +348,19 @@ function getCountBadgesQ(countState) {
 /**
  * One owner request; never rejects on an HTTP status.
  * A 2xx whose body breaks off reads as no answer (status 0) → a cut send is never taken for a sent one.
- * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice
+ * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice · null → a send without content
+ * @param root - what the path stands under
  * @param pageHeaders - what a route asks of this page beyond its session
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
-async function sendOwnerRequestQ(path, body, pageHeaders = {}) {
-	const init = body === undefined
-		? { headers: { Accept: "application/json", ...pageHeaders } }
-		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", ...pageHeaders }, body: JSON.stringify(body) };
-	const ask = async (signal) => getAnswerQ(await fetch(`${OWNER_API_Q}${path}`, { ...init, signal }));
+async function sendOwnerRequestQ(path, body, { root = OWNER_API_Q, pageHeaders = {} } = {}) {
+	const hasContent = body !== undefined && body !== null;
+	const init = {
+		headers: { Accept: "application/json", ...(hasContent && { "Content-Type": "application/json" }), ...pageHeaders },
+		...(body !== undefined && { method: "POST" }),
+		...(hasContent && { body: JSON.stringify(body) }),
+	};
+	const ask = async (signal) => getAnswerQ(await fetch(`${root}${path}`, { ...init, signal }));
 	try {
 		return await (body === undefined ? getLimitedAnswer(ask) : ask());
 	} catch (error) {
@@ -892,10 +928,10 @@ function QueueHeaderQ({ queue, onOpenMenu }) {
 
 // the head's part of the notification switch: how they stand, and the one button that turns them on or off
 function PushSwitchQ({ push }) {
-	const { kind, publicKey } = push;
+	const { kind, side, publicKey } = push;
 	return (
 		<div className="queue-push-switch">
-			<div role="status">{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind]} />}</div>
+			<div role="status">{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />}</div>
 			{isPushOffQ(kind) && <PushButtonQ push={push} act="ask" isExpanded={publicKey !== null} onPress={publicKey === null ? push.ask : push.cancel} />}
 			{isPushOnQ(kind) && <PushButtonQ push={push} act="turnOff" />}
 		</div>
@@ -904,7 +940,7 @@ function PushSwitchQ({ push }) {
 
 function PushAddressQ() {
 	const { port } = window.location;
-	const origin = `http://${PUSH_Q.HOST}${port ? `:${port}` : ""}`;
+	const origin = `http://${PUSH_SIDE_Q.computer.HOST}${port ? `:${port}` : ""}`;
 	return <p className="fs-meta">To turn on notifications, open this page at <a className="prose-link" href={`${origin}/#queue`}>{origin}</a>.</p>;
 }
 
@@ -943,23 +979,22 @@ function PushNotesQ({ push }) {
 function PushQuestionQ({ push }) {
 	return (
 		<div role="group" aria-label={PUSH_Q.LABEL.ask} className="queue-push-question">
-			<p className="fs-meta">{PUSH_Q.QUESTION.SHOWN}</p>
-			<p className="fs-meta">{PUSH_Q.QUESTION.SYSTEM}</p>
+			{push.side.QUESTION.map((text) => <p key={text} className="fs-meta">{text}</p>)}
 			<div className="queue-push-line"><PushButtonQ push={push} act="turnOn" rank="primary" /><PushButtonQ push={push} act="cancel" /></div>
 		</div>
 	);
 }
 
 /** The lines under the head, in order: a refused act, a notification not sent, how many browsers get them, and — while on — what to do when none appears. */
-function getPushNotesQ({ kind, refusal, isTest, count }) {
+function getPushNotesQ({ kind, side, refusal, isTest, count }) {
 	const refused = getPushRefusalQ({ kind, refusal, isTest });
 	// phones among the browsers take words of their own
 	const isSeveral = count !== null && count.all > 1 && count.device === 0 && refused?.act !== "turnOffAll";
 	return [
 		refused && { key: "refused", role: "alert", ...refused },
-		kind === "retrying" && PUSH_Q.NOTE.RETRYING,
+		kind === "retrying" && PUSH_Q.RETRYING,
 		isSeveral && { key: "several", text: `Notifications are on in ${count.all} browsers.`, act: "turnOffAll" },
-		isPushOnQ(kind) && PUSH_Q.NOTE.UNSEEN,
+		isPushOnQ(kind) && kind !== "paused" && side.UNSEEN,
 	].filter(Boolean);
 }
 
@@ -969,20 +1004,21 @@ function getPushNotesQ({ kind, refusal, isTest, count }) {
  */
 function getPushRefusalQ({ kind, refusal, isTest }) {
 	if (refusal === "stillOn") return PUSH_Q.REFUSAL.stillOn;
-	if (isPushOffQ(kind)) return PUSH_Q.REFUSAL[refusal];
+	if (isPushOffQ(kind) || kind === "withheld") return PUSH_Q.REFUSAL[refusal];
 	return isPushOnQ(kind) && isTest && refusal !== null ? PUSH_Q.REFUSAL.notSent : undefined;
 }
 
-const isPushOnQ = (kind) => kind === "on" || kind === "retrying";
+const isPushOnQ = (kind) => kind === "on" || kind === "retrying" || kind === "paused";
 const isPushOffQ = (kind) => kind === "off" || kind === "stopped";
 
 /**
- * This computer's notification switch: its state and the owner's acts on it; null on a registered device's page and until the monitor has answered once.
- * Nothing here is told whether a notification was seen, so nothing says so.
+ * The page's own notification switch: its state and the owner's acts on it; null until the monitor has answered once, and while there is nothing to
+ * offer or say. Nothing here is told whether a notification was seen, so nothing says so.
  * @param readAt - the list's last good read → the state is read with it, so a page left open shows a stop
  */
 function usePushQ(readAt) {
 	const site = getPushSiteQ(window);
+	const side = PUSH_SIDE_Q[isRemotePage(window.location) ? "device" : "computer"];
 	const [state, setState] = useStateQ(null);
 	const [act, setAct] = useStateQ(PUSH_Q.ACT_REST);
 	const { isTestResting, startRest } = useTestRestQ();
@@ -992,26 +1028,29 @@ function usePushQ(readAt) {
 	useEffectQ(() => {
 		if (site !== "here" || readAt === null || act.isBusy) return;
 		const own = ++turn.current;
-		getPushStateQ().then((next) => { if (next !== null && own === turn.current) setState(next); });
+		getPushStateQ(side).then((next) => { if (next !== null && own === turn.current) setState(next); });
 	}, [readAt]);
+	// a refusal may tell of a state changed since → read again before the page says anything of it
 	const run = async (work) => {
 		turn.current += 1;
 		markPressed();
 		setAct({ ...PUSH_Q.ACT_REST, publicKey: act.publicKey, isBusy: true });
 		const outcome = await work();
-		const next = await getPushStateQ();
+		const next = await getPushStateQ(side);
 		if (next !== null) setState(next);
 		setAct({ ...PUSH_Q.ACT_REST, ...outcome });
 	};
-	if (site === "device" || (site === "here" && state === null)) return null;
+	if (site === "here" && state === null) return null;
+	const kind = state === null ? site : getPushKindQ(state, act.refusal);
+	if (kind === "withheld" && act.refusal === null) return null;
 	return {
-		...act, isTestResting, kind: state === null ? site : getPushKindQ(state, act.refusal), count: state?.server.count ?? null,
-		ask: () => run(askPushQ),
+		...act, side, isTestResting, kind, count: state?.server.count ?? null,
+		ask: () => run(() => askPushQ(side)),
 		cancel: () => { markPressed(); setAct(PUSH_Q.ACT_REST); },
-		turnOn: () => run(() => turnOnPushQ(state.server, act.publicKey)),
-		turnOff: () => run(() => turnOffPushQ({ address: state.browser.subscription.endpoint })),
-		turnOffAll: () => run(() => turnOffPushQ({ all: true })),
-		sendAgain: () => { startRest(); return run(async () => ({ ...(await putPushQ(state.browser.subscription, true)), isTest: true })); },
+		turnOn: () => run(() => turnOnPushQ(side, state.server, act.publicKey)),
+		turnOff: () => run(() => turnOffPushQ(side, side.getOffBody(state.browser.subscription))),
+		turnOffAll: () => run(() => turnOffPushQ(side, { all: true })),
+		sendAgain: () => { startRest(); return run(async () => ({ ...(await putPushQ(side, state.browser.subscription, true)), isTest: true })); },
 	};
 }
 
@@ -1040,15 +1079,29 @@ function usePushFocusQ(isBusy) {
 	return () => { isPressed.current = true; };
 }
 
-/** Where the page is open: `device` a registered device's page · `elsewhere` another address of this computer · `unsupported` a browser without push · `here`. */
+/**
+ * Whether the switch has its place on this page: `here` · `elsewhere` another address of this computer · `unserved` a registered device that is no
+ * Android phone · `unsupported` a browser without push, on a phone any browser but Chrome.
+ */
 function getPushSiteQ({ location, navigator, Notification, PushManager }) {
-	if (isRemotePage(location)) return "device";
-	if (location.hostname !== PUSH_Q.HOST) return "elsewhere";
-	return navigator.serviceWorker && Notification && PushManager ? "here" : "unsupported";
+	const isRemote = isRemotePage(location);
+	if (!isRemote && location.hostname !== PUSH_SIDE_Q.computer.HOST) return "elsewhere";
+	if (isRemote && !/\bAndroid\b/.test(navigator.userAgent)) return "unserved";
+	const canPush = navigator.serviceWorker && Notification && PushManager;
+	return canPush && (!isRemote || isChromeQ(navigator)) ? "here" : "unsupported";
 }
 
 /**
- * How the notifications stand, from what the monitor and this browser each hold.
+ * By the brand: every Android browser of the same engine carries Chrome's name in its user agent.
+ * What a browser says of itself chooses the words alone → the monitor takes or refuses its push host.
+ */
+function isChromeQ({ userAgentData }) {
+	return userAgentData?.brands.some(({ brand }) => brand === "Google Chrome") === true;
+}
+
+/**
+ * How the notifications stand, from what the monitor and this browser each hold. While the monitor sends a registered device nothing: `paused` its
+ * notifications are kept until then · `withheld` it has none, and turning on would be refused.
  * @param refusal - the last act's; `unsupported` = the browser's push host was refused
  */
 function getPushKindQ({ server, browser, permission }, refusal) {
@@ -1056,7 +1109,9 @@ function getPushKindQ({ server, browser, permission }, refusal) {
 	if (refusal === "unsupported") return "unsupported";
 	if (permission === "denied") return "blocked";
 	const own = getOwnPushQ(server, browser.digest);
-	if (server.key.state === "ready" && own !== undefined && own.trouble !== "stopped") return own.trouble ?? "on";
+	const isLive = server.key.state === "ready" && own !== undefined && own.trouble !== "stopped";
+	if (server.isPaused) return isLive ? "paused" : "withheld";
+	if (isLive) return own.trouble ?? "on";
 	// the worker is there from turning on to turning off → one without a working row is a stop, not an off
 	return own !== undefined || browser.registration !== null ? "stopped" : "off";
 }
@@ -1065,15 +1120,12 @@ function getOwnPushQ(server, digest) {
 	return server.browsers.find((one) => one.digest === digest);
 }
 
-function sendPushQ(path, body) {
-	return sendOwnerRequestQ(`/push${path}`, body, PUSH_Q.HEADERS);
-}
-
-// both sides at one moment; no answer from the monitor → null
-async function getPushStateQ() {
-	const answer = await sendPushQ("");
-	if (!isOkAnswerQ(answer) || !Array.isArray(answer.data?.browsers)) return null;
-	return { server: answer.data, browser: await getBrowserPushQ(), permission: window.Notification.permission };
+// the monitor's part and the browser's at one moment; no answer from the monitor → null
+async function getPushStateQ(side) {
+	const answer = await side.send("");
+	const server = isOkAnswerQ(answer) ? side.getServer(answer.data) : null;
+	if (server === null) return null;
+	return { server, browser: await getBrowserPushQ(), permission: window.Notification.permission };
 }
 
 // a browser that does not let its workers be read holds nothing
@@ -1094,22 +1146,31 @@ async function getAddressDigestQ(address) {
 }
 
 // the key is made and read at this press → the next one can put the browser's question at once
-async function askPushQ() {
-	const answer = await sendPushQ("?makeKey=true");
-	const key = isOkAnswerQ(answer) ? answer.data?.key : undefined;
+async function askPushQ(side) {
+	const key = await side.readKey();
 	if (key?.state === "ready") return { publicKey: key.publicKey };
 	return { refusal: "failed" };
 }
 
+// a key that is there already is read, never asked for again → the press takes nothing from the few switches a minute a device has
+async function readDevicePushKeyQ() {
+	const { send, getServer } = PUSH_SIDE_Q.device;
+	const server = getServer((await send("")).data);
+	if (server === null || server.isPaused) return undefined;
+	if (server.key.state !== "absent") return server.key;
+	const made = await send("/subscribe", { makeKey: true });
+	return isOkAnswerQ(made) ? { state: "ready", publicKey: made.data.publicKey } : undefined;
+}
+
 /** Turning on in this browser: nothing is awaited before the browser's question, so it follows the press. A failure leaves no worker behind. */
-async function turnOnPushQ(server, publicKey) {
+async function turnOnPushQ(side, server, publicKey) {
 	const permission = await window.Notification.requestPermission();
 	if (permission !== "granted") return { refusal: "failed" };
 	try {
 		const registration = await window.navigator.serviceWorker.register(PUSH_Q.WORKER);
 		await waitForWorkerQ(registration);
-		const isKnown = await deleteDeadPushQ(server, publicKey);
-		return await putPushQ(await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey }), isKnown);
+		const isKnown = await deleteDeadPushQ(side, server, publicKey);
+		return await putPushQ(side, await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey }), isKnown);
 	} catch {
 		await deleteBrowserPushQ();
 		return { refusal: "failed" };
@@ -1133,12 +1194,12 @@ function waitForWorkerQ(registration) {
  * the same dead one back.
  * @returns whether the one the browser holds goes on
  */
-async function deleteDeadPushQ(server, publicKey) {
+async function deleteDeadPushQ(side, server, publicKey) {
 	const { subscription, digest } = await getBrowserPushQ();
 	if (subscription === null) return false;
 	const isKnown = getOwnPushQ(server, digest) !== undefined;
 	if (isKnown && isSubscribedToQ(subscription, publicKey)) return true;
-	if (isKnown) await sendPushQ("/unsubscribe", { address: subscription.endpoint });
+	if (isKnown) await side.send("/unsubscribe", side.getOffBody(subscription));
 	await subscription.unsubscribe();
 	return false;
 }
@@ -1153,9 +1214,9 @@ function isSubscribedToQ({ options }, publicKey) {
  * Hands the subscription to the monitor, which then sends the test.
  * @param isKnown - the monitor holds its row already → a refusal that is not the address's own leaves it on
  */
-async function putPushQ(subscription, isKnown) {
+async function putPushQ(side, subscription, isKnown) {
 	const { p256dh, auth } = subscription.toJSON().keys;
-	const answer = await sendPushQ("/subscribe", { address: subscription.endpoint, keys: { p256dh, auth } });
+	const answer = await side.send("/subscribe", { address: subscription.endpoint, keys: { p256dh, auth } });
 	if (isOkAnswerQ(answer)) return {};
 	const error = answer.data?.error;
 	if (!isKnown || PUSH_Q.ADDRESS_REFUSALS.has(error)) await deleteBrowserPushQ();
@@ -1164,8 +1225,8 @@ async function putPushQ(subscription, isKnown) {
 }
 
 // a row that is gone already is off
-async function turnOffPushQ(body) {
-	const answer = await sendPushQ("/unsubscribe", body);
+async function turnOffPushQ(side, body) {
+	const answer = await side.send("/unsubscribe", body);
 	if (!isOkAnswerQ(answer) && answer.data?.error !== "not_subscribed") return { refusal: "stillOn" };
 	await deleteBrowserPushQ();
 	return {};

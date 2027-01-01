@@ -1,5 +1,5 @@
-// The notification switch in the Queue page's head: real React + react-dom on a jsdom document over the shipped client files,
-// with a browser's push interface and the monitor's three answers stood in for. Every text is compared with the approved wording.
+// The notification switch in the Queue page's head, on this computer and on a registered device: real React + react-dom on a jsdom document over
+// the shipped client files, with a browser's push interface and the monitor's answers stood in for. Every text is compared with the approved wording.
 //
 // Runner: npx tsx --test test/queue.push-switch.client.test.ts
 
@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 
 import { getAddressDigest } from "../src/server/queue/push-subscriptions.js";
-import { pushStateQuerySchema,pushSubscribeBodySchema, pushUnsubscribeBodySchema } from "../src/server/queue/schemas.js";
+import { pushStateQuerySchema, pushSubscribeBodySchema, pushUnsubscribeBodySchema, remotePushSubscribeBodySchema } from "../src/server/queue/schemas.js";
 import { MAC_PAGE_HEADER } from "../src/server/remote/admin-routes.js";
+import { REMOTE_PUSH_PATH } from "../src/server/remote/push-routes.js";
+import type { AccessState } from "../src/server/remote/start.js";
 import { PUSH_WORKER } from "../src/server/response-headers.js";
 import { PUSH_PATH } from "../src/server/routes/queue-push.js";
 import { buildPushInput } from "./lib/push-fixtures.js";
@@ -33,7 +35,12 @@ const TEXT = {
   P20: "To turn on notifications, open this page at http://127.0.0.1:16145.",
   P21: "Not turned on: notifications are already on in 10 browsers. Turn them off in all, then try again.",
   P22: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal.",
+  P24: "A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. It arrives on any network, but the Queue opens only on the Mac's Wi-Fi.",
+  P27: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal on the Mac.",
   P28: "Notifications do not work in this browser. Use Chrome on this computer.",
+  P29: "Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac.",
+  P32: "Notifications do not work on this device yet.",
+  P33: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.",
   P42: "Notifications are still on. Try again in a minute.",
   NOT_SENT: "The test was not sent. Try again in a minute.",
 } as const;
@@ -59,6 +66,7 @@ const { JSDOM } = require("jsdom") as { JSDOM: new (html: string, options: { url
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
 const MAC_PAGE = "http://127.0.0.1:16145/#queue";
+const DEVICE_PAGE = "https://owner-mac.local:16146/#queue";
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: MAC_PAGE });
 const { window } = dom;
 const { document } = window;
@@ -72,8 +80,25 @@ const REST_MS = 60_000;
 const PUBLIC_KEY = Buffer.alloc(65, 4).toString("base64url");
 const OLD_PUBLIC_KEY = Buffer.alloc(65, 5).toString("base64url");
 
+/** What a browser says of itself: its user agent, and its brands where its engine names them. */
+interface Agent {
+  userAgent: string;
+  brands: string[] | null;
+}
+const buildEngineAgent = (system: string, rest: string, ...brands: string[]): Agent => ({ userAgent: `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) ${rest}`, brands: ["Chromium", ...brands] });
+const ANDROID = "Linux; Android 10; K";
+const AGENT = {
+  ANDROID_CHROME: buildEngineAgent(ANDROID, "Chrome/149.0.0.0 Mobile Safari/537.36", "Google Chrome"),
+  ANDROID_SAMSUNG: buildEngineAgent(ANDROID, "SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36", "Samsung Internet"),
+  ANDROID_EDGE: buildEngineAgent(ANDROID, "Chrome/149.0.0.0 Mobile Safari/537.36 EdgA/149.0.0.0", "Microsoft Edge"),
+  ANDROID_FIREFOX: { userAgent: "Mozilla/5.0 (Android 16; Mobile; rv:147.0) Gecko/147.0 Firefox/147.0", brands: null },
+  IPHONE: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", brands: null },
+  WINDOWS_CHROME: buildEngineAgent("Windows NT 10.0; Win64; x64", "Chrome/149.0.0.0 Safari/537.36", "Google Chrome"),
+} satisfies Record<string, Agent>;
+
 /** One browser: its permission, its worker and its push subscription, each step written to `steps` in the order it happens. */
 class FakeBrowser {
+  agent: Agent = AGENT.ANDROID_CHROME;
   steps: string[] = [];
   permission = "default";
   /** what the owner answers to the browser's question */
@@ -180,6 +205,46 @@ class FakeMonitor {
     this.rows = kept;
     return isKnown ? { status: 200, body: { ok: true } } : { status: 404, body: { error: "not_subscribed" } };
   }
+
+  /** what a registered device reads of itself; `rows` holds its one subscription there */
+  remoteAccess: AccessState = "on";
+  /** what a refused switch of a device finds changed → the page's earlier read is out of date by then */
+  found: Partial<Pick<FakeMonitor, "keyState" | "remoteAccess" | "rows">> = {};
+
+  readDevice(): Answer {
+    if (this.isDown) return { status: 503, body: { error: "database_unavailable" } };
+    const [own] = this.rows;
+    return {
+      status: 200,
+      body: {
+        remoteAccess: this.remoteAccess,
+        key: this.keyState === "ready" ? { state: "ready", publicKey: PUBLIC_KEY } : { state: this.keyState },
+        subscription: own === undefined ? null : { digest: getAddressDigest(own.address), trouble: own.trouble },
+      },
+    };
+  }
+
+  postDevice(path: string, body: Record<string, unknown> | undefined): Answer {
+    this.posts.push({ path, body: body! });
+    if (this.refusal !== null) {
+      Object.assign(this, this.found);
+      return this.refusal;
+    }
+    if (path === REMOTE_PUSH_PATH.UNSUBSCRIBE) {
+      if (body !== undefined) return { status: 400, body: { error: "body_not_allowed" } };
+      const isKnown = this.rows.length > 0;
+      this.rows = [];
+      return isKnown ? { status: 200, body: { ok: true } } : { status: 404, body: { error: "not_subscribed" } };
+    }
+    const parsed = remotePushSubscribeBodySchema.parse(body);
+    if (this.remoteAccess !== "on") return { status: 409, body: { error: "access_not_on" } };
+    if ("makeKey" in parsed) {
+      this.keyState = "ready";
+      return { status: 200, body: { ok: true, publicKey: PUBLIC_KEY } };
+    }
+    this.rows = [{ address: parsed.address, trouble: null }];
+    return { status: 200, body: { ok: true } };
+  }
 }
 
 const OWN = buildPushInput(1).address;
@@ -191,8 +256,10 @@ interface PageState {
   monitor: FakeMonitor;
   check: () => Promise<void>;
   endRest: (() => void) | null;
+  /** every request below a notification route, this computer's or a device's */
+  pushCalls: string[];
 }
-const getRestPage = (): PageState => ({ root: null, browser: new FakeBrowser(), monitor: new FakeMonitor(), check: async () => undefined, endRest: null });
+const getRestPage = (): PageState => ({ root: null, browser: new FakeBrowser(), monitor: new FakeMonitor(), check: async () => undefined, endRest: null, pushCalls: [] });
 const page = getRestPage();
 
 const QUEUE_READS: Record<string, unknown> = { items: { items: [], nextCursor: null }, sessions: { sessions: [], hasMore: false }, orders: { items: [], nextCursor: null, refusals: [] }, line: EMPTY_LINE };
@@ -201,18 +268,30 @@ async function answerFetch(url: string, init: { method?: string; headers?: Recor
   const target = new URL(url, window.location.origin);
   // no change stream → the page's own checks alone read again (page.check)
   if (target.pathname.endsWith("/changes")) return Response.json({ error: "route_not_available" }, { status: 403 });
+  if (/\/push(\/|$)/.test(target.pathname)) page.pushCalls.push(target.pathname);
+  if (target.pathname.startsWith(REMOTE_PUSH_PATH.STATE)) return answerDevice(target, init);
   if (!target.pathname.startsWith(PUSH_PATH.STATE)) return Response.json(QUEUE_READS[target.pathname.split("/").at(-1) ?? ""] ?? {});
   if (init.headers?.[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return Response.json({ error: "not_mac_page" }, { status: 403 });
   const { status, body } = init.method === "POST" ? page.monitor.post(target.pathname, JSON.parse(init.body ?? "") as Record<string, unknown>) : page.monitor.read(target);
   return Response.json(body, { status });
 }
 
+// the server takes a content type without content for a broken body → the two come together or not at all
+function answerDevice(target: URL, { method, headers, body }: { method?: string; headers?: Record<string, string>; body?: string }): Response {
+  assert.equal(headers?.["Content-Type"] !== undefined, body !== undefined);
+  const content = body === undefined ? undefined : JSON.parse(body) as Record<string, unknown>;
+  const answer = method === "POST" ? page.monitor.postDevice(target.pathname, content) : page.monitor.readDevice();
+  return Response.json(answer.body, { status: answer.status });
+}
+
+const getNavigator = ({ serviceWorker, agent: { userAgent, brands } }: FakeBrowser) => ({ serviceWorker, userAgent, ...(brands && { userAgentData: { brands: brands.map((brand) => ({ brand, version: "149" })) } }) });
+
 // the screen's window: the document's own, with the push interface of the test's browser put on it
 const screenWindow = new Proxy(window, {
   get: (target, name) => {
     if (name === "Notification") return page.browser.Notification;
     if (name === "PushManager") return "PushManager" in page.browser ? undefined : class {};
-    if (name === "navigator") return { serviceWorker: page.browser.serviceWorker };
+    if (name === "navigator") return getNavigator(page.browser);
     const value: unknown = Reflect.get(target, name, target);
     return typeof value === "function" && !/^[A-Z]/.test(String(name)) ? value.bind(target) : value;
   },
@@ -272,15 +351,33 @@ const getShownTexts = (): TextId[] => (Object.keys(TEXT) as TextId[]).filter((id
 // P1 and P4 are words other sentences may hold → a whole element's text counts
 const hasOwnText = (text: string) => Array.from(document.querySelectorAll("button, p")).some((one) => one.childElementCount === 0 && one.textContent === text);
 
+const withMonitor = (patch: Partial<FakeMonitor>) => Object.assign(new FakeMonitor(), patch);
+const withBrowser = (patch: Partial<FakeBrowser>) => Object.assign(new FakeBrowser(), patch);
+
 const buildOn = ({ trouble = null as string | null, others = 0 } = {}): { browser: FakeBrowser; monitor: FakeMonitor } => ({
   browser: FakeBrowser.subscribed(),
-  monitor: Object.assign(new FakeMonitor(), { keyState: "ready", rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
+  monitor: withMonitor({ keyState: "ready", rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
 });
 
+const SWITCH_BUTTONS = ["Turn off", "Turn off in all", "Send it again", "Turn on", "Cancel"];
+const getSwitchButtons = () => SWITCH_BUTTONS.filter((label) => getButtons(label).length > 0);
+interface OpenedRow {
+  name: string;
+  open: NonNullable<Parameters<typeof openPage>[0]>;
+  texts: TextId[];
+  /** of SWITCH_BUTTONS */
+  buttons?: string[];
+}
+async function assertOpened({ open, texts, buttons = [] }: OpenedRow): Promise<void> {
+  await openPage(open);
+  assert.deepEqual(getShownTexts(), texts);
+  // nothing to say → no switch at all, whatever words it would hold
+  assert.equal(document.querySelectorAll(".queue-push-switch, .queue-push").length > 0, texts.length > 0);
+  assert.deepEqual(getSwitchButtons().sort(), [...buttons].sort());
+}
+
 describe("what the page says of its notifications when it is opened", () => {
-  const withMonitor = (patch: Partial<FakeMonitor>) => Object.assign(new FakeMonitor(), patch);
-  const withBrowser = (patch: Partial<FakeBrowser>) => Object.assign(new FakeBrowser(), patch);
-  const rows: Array<{ name: string; open: Parameters<typeof openPage>[0]; texts: TextId[]; buttons?: string[] }> = [
+  const rows: OpenedRow[] = [
     { name: "never turned on", open: {}, texts: ["P1"] },
     { name: "on", open: buildOn(), texts: ["P4", "P19"], buttons: ["Turn off", "Send it again"] },
     { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9", "P19"], buttons: ["Turn off", "Send it again"] },
@@ -296,19 +393,9 @@ describe("what the page says of its notifications when it is opened", () => {
     { name: "a browser without push", open: { browser: withBrowser({ PushManager: undefined } as Partial<FakeBrowser>) }, texts: ["P28"] },
     { name: "opened under localhost", open: { url: "http://localhost:16145/#queue" }, texts: ["P20"] },
     { name: "opened under [::1]", open: { url: "http://[::1]:16145/#queue" }, texts: ["P20"] },
-    { name: "opened on a registered device", open: { ...buildOn(), url: "https://owner-mac.local:16146/#queue" }, texts: [] },
     { name: "the monitor cannot say", open: { monitor: withMonitor({ isDown: true }) }, texts: [] },
   ];
-  const SWITCH_BUTTONS = ["Turn off", "Turn off in all", "Send it again", "Turn on", "Cancel"];
-  for (const { name, open, texts, buttons = [] } of rows) {
-    test(name, async () => {
-      await openPage(open);
-      assert.deepEqual(getShownTexts(), texts);
-      // nothing to say → no switch at all, whatever words it would hold
-      assert.equal(document.querySelectorAll(".queue-push-switch, .queue-push").length > 0, texts.length > 0);
-      assert.deepEqual(SWITCH_BUTTONS.filter((label) => getButtons(label).length > 0).sort(), [...buttons].sort());
-    });
-  }
+  for (const row of rows) test(row.name, () => assertOpened(row));
 
   test("a page load registers no worker, asks the owner nothing, makes no key and moves no focus", async () => {
     await openPage();
@@ -561,8 +648,170 @@ describe("sending the test again", () => {
   });
 });
 
+describe("on a registered device", () => {
+  const openDevice = (open: NonNullable<Parameters<typeof openPage>[0]> = {}) => openPage({ ...open, url: DEVICE_PAGE });
+  const buildDeviceOn = (remoteAccess: AccessState = "on") => {
+    const { browser, monitor } = buildOn();
+    return { browser, monitor: Object.assign(monitor, { remoteAccess }) };
+  };
+  const byAgent = (agent: Agent) => ({ browser: withBrowser({ agent }) });
+  /** every notification request goes to the device's own routes: this computer's are refused there, and each refusal leaves an audit row */
+  const assertOwnRoutesAlone = () => assert.deepEqual(page.pushCalls.filter((path) => !path.startsWith(REMOTE_PUSH_PATH.STATE)), []);
+
+  const rows: OpenedRow[] = [
+    { name: "never turned on", open: {}, texts: ["P1"] },
+    { name: "on", open: buildOn(), texts: ["P4", "P33"], buttons: ["Turn off", "Send it again"] },
+    { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9", "P33"], buttons: ["Turn off", "Send it again"] },
+    { name: "refused by the push service", open: buildOn({ trouble: "stopped" }), texts: ["P1", "P8"] },
+    { name: "ended from the Mac", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready" }) }, texts: ["P1", "P8"] },
+    { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8"] },
+    { name: "known to the monitor with another address than the browser's", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", rows: [{ address: OTHER, trouble: null }] }) }, texts: ["P1", "P8"] },
+    { name: "blocked in the browser", open: { browser: withBrowser({ permission: "denied" }) }, texts: ["P5"] },
+    { name: "a key file that cannot be used", open: { ...buildOn(), monitor: withMonitor({ keyState: "refused", rows: [{ address: OWN, trouble: null }] }) }, texts: ["P27"] },
+    { name: "Samsung Internet on an Android phone", open: byAgent(AGENT.ANDROID_SAMSUNG), texts: ["P29"] },
+    { name: "Edge on an Android phone", open: byAgent(AGENT.ANDROID_EDGE), texts: ["P29"] },
+    { name: "Firefox on an Android phone", open: byAgent(AGENT.ANDROID_FIREFOX), texts: ["P29"] },
+    { name: "Chrome without push on an Android phone", open: { browser: withBrowser({ PushManager: undefined } as Partial<FakeBrowser>) }, texts: ["P29"] },
+    { name: "an iPhone", open: byAgent(AGENT.IPHONE), texts: ["P32"] },
+    { name: "Chrome on another computer", open: byAgent(AGENT.WINDOWS_CHROME), texts: ["P32"] },
+    { name: "on, while it is not known whether remote access is on", open: buildDeviceOn("unknown"), texts: ["P4"], buttons: ["Turn off"] },
+    { name: "never turned on, while it is not known whether remote access is on", open: { monitor: withMonitor({ remoteAccess: "unknown" }) }, texts: [] },
+    { name: "ended with remote access off", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready", remoteAccess: "off" }) }, texts: [] },
+    { name: "the monitor cannot say", open: { monitor: withMonitor({ isDown: true }) }, texts: [] },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      await assertOpened({ ...row, open: { ...row.open, url: DEVICE_PAGE } });
+      assertOwnRoutesAlone();
+    });
+  }
+
+  test("a page load registers no worker, asks the owner nothing, makes no key and moves no focus", async () => {
+    await openDevice();
+    assert.deepEqual([page.browser.steps, page.monitor.keyState, page.monitor.posts], [[], "absent", []]);
+    assert.equal(document.activeElement?.tagName, "BODY");
+  });
+
+  test("a device that cannot have them asks the monitor nothing", async () => {
+    for (const agent of [AGENT.IPHONE, AGENT.ANDROID_SAMSUNG]) {
+      await openDevice(byAgent(agent));
+      await checkPage();
+      assert.deepEqual(page.pushCalls, []);
+      await React.act(async () => page.root?.unmount());
+    }
+  });
+
+  test("the first press makes the key, the second puts the browser's question at once and hands its subscription over", async () => {
+    await openDevice();
+    await press(TEXT.P1);
+    assert.deepEqual([getShownTexts(), page.browser.steps], [["P1", "P24"], []]);
+    await press("Turn on");
+    assert.deepEqual(page.browser.steps, ["ask", `register /${PUSH_WORKER.FILE}`, "subscribe"]);
+    assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.SUBSCRIBE, body: { makeKey: true } }, { path: REMOTE_PUSH_PATH.SUBSCRIBE, body: buildPushInput(1) }]);
+    assert.deepEqual(getShownTexts(), ["P4", "P33"]);
+    assertOwnRoutesAlone();
+  });
+
+  test("a key that is there already is read, not asked for: the press takes none of the device's switches", async () => {
+    await openDevice({ monitor: withMonitor({ keyState: "ready" }) });
+    await press(TEXT.P1);
+    assert.deepEqual([getShownTexts(), page.monitor.posts], [["P1", "P24"], []]);
+  });
+
+  interface Refusal {
+    name: string;
+    answer: Answer;
+    found?: FakeMonitor["found"];
+    texts: TextId[];
+  }
+  const refuse = (status: number, error: string): Answer => ({ status, body: { error } });
+  const pressRefusals: Refusal[] = [
+    { name: "a key file that cannot be written", answer: refuse(503, "key_not_made"), texts: ["P1", "P7"] },
+    { name: "too many presses", answer: refuse(429, "too_many_requests"), texts: ["P1", "P7"] },
+    { name: "a key file found unusable", answer: refuse(409, "key_refused"), found: { keyState: "refused" }, texts: ["P27"] },
+    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown" }, texts: ["P7"] },
+  ];
+  for (const { name, answer, found = {}, texts } of pressRefusals) {
+    test(`the first press refused for ${name}: no question, and the page says what it has read again`, async () => {
+      await openDevice();
+      Object.assign(page.monitor, { refusal: answer, found });
+      await press(TEXT.P1);
+      assert.deepEqual([getShownTexts(), getSwitchButtons(), page.browser.steps], [texts, [], []]);
+      assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.SUBSCRIBE, body: { makeKey: true } }]);
+    });
+  }
+
+  test("a first press after remote access was lost posts nothing and says that they are not on", async () => {
+    await openDevice();
+    page.monitor.remoteAccess = "off";
+    await press(TEXT.P1);
+    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.monitor.posts], [["P7"], [], []]);
+  });
+
+  const turnOnRefusals: Refusal[] = [
+    { name: "a push host that is not supported", answer: refuse(400, "host_refused"), texts: ["P29"] },
+    { name: "an address in use", answer: refuse(409, "address_conflict"), texts: ["P1", "P7"] },
+    { name: "a key that is gone", answer: refuse(409, "key_absent"), found: { keyState: "absent" }, texts: ["P1", "P7"] },
+    { name: "a record that cannot be written", answer: refuse(503, "audit_unavailable"), texts: ["P1", "P7"] },
+    // the monitor may have stored it before it looked at remote access again
+    { name: "remote access not known to be on any more", answer: refuse(409, "access_not_on"), found: { remoteAccess: "unknown", rows: [{ address: OWN, trouble: null }] }, texts: ["P7"] },
+  ];
+  for (const { name, answer, found = {}, texts } of turnOnRefusals) {
+    test(`turning on refused for ${name}: the page says so and the browser keeps no subscription and no worker`, async () => {
+      await openDevice();
+      await press(TEXT.P1);
+      Object.assign(page.monitor, { refusal: answer, found });
+      await press("Turn on");
+      assert.deepEqual([getShownTexts(), getSwitchButtons()], [texts, []]);
+      assert.deepEqual([page.browser.subscription, page.browser.isRegistered], [null, false]);
+    });
+  }
+
+  for (const remoteAccess of ["on", "unknown"] as const) {
+    test(`Turn off names nothing to the monitor, and the browser drops its subscription and the worker, with remote access ${remoteAccess}`, async () => {
+      await openDevice(buildDeviceOn(remoteAccess));
+      await press("Turn off");
+      assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.UNSUBSCRIBE, body: undefined }]);
+      assert.deepEqual([page.browser.steps, page.monitor.rows], [["unsubscribe", "unregister"], []]);
+      assert.deepEqual(getShownTexts(), remoteAccess === "on" ? ["P1"] : []);
+    });
+  }
+
+  test("turned off from the Mac meanwhile, the device is off all the same", async () => {
+    await openDevice(buildOn());
+    page.monitor.rows = [];
+    await press("Turn off");
+    assert.deepEqual([getShownTexts(), page.browser.isRegistered], [["P1"], false]);
+  });
+
+  test("a failed press on Turn off says that they are still on, and nothing is dropped", async () => {
+    await openDevice(buildOn());
+    page.monitor.refusal = refuse(429, "too_many_requests");
+    await press("Turn off");
+    assert.deepEqual([getShownTexts(), page.browser.steps], [["P4", "P33", "P42"], []]);
+  });
+
+  test("the test hands the same subscription over again and then rests for a minute", async () => {
+    await openDevice(buildOn());
+    await press("Send it again");
+    await press("Send it again");
+    assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.SUBSCRIBE, body: buildPushInput(1) }]);
+    assert.deepEqual([getShownTexts(), getButtons("Send it again")[0]?.getAttribute("aria-disabled")], [["P4", "P33"], "true"]);
+  });
+
+  test("a test refused because remote access is not known to be on: not sent, still on here, and no further test offered", async () => {
+    await openDevice(buildOn());
+    page.monitor.remoteAccess = "unknown";
+    await press("Send it again");
+    assert.deepEqual([getShownTexts(), getSwitchButtons(), page.browser.isRegistered], [["P4", "NOT_SENT"], ["Turn off"], true]);
+  });
+});
+
 test("no line of the page claims that a notification was seen or shown", async () => {
-  await openPage(buildOn());
-  await press("Send it again");
-  assert.doesNotMatch(document.body.textContent!, /\b(seen|delivered|arrived|was shown|sent to)\b/i);
+  for (const url of [MAC_PAGE, DEVICE_PAGE]) {
+    await openPage({ ...buildOn(), url });
+    await press("Send it again");
+    assert.doesNotMatch(document.body.textContent!, /\b(seen|delivered|arrived|was shown|sent to)\b/i);
+    await React.act(async () => page.root?.unmount());
+  }
 });
