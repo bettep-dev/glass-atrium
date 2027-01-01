@@ -219,6 +219,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   a look after an update. What a killed run left goes with a later run.
 - The monitor's page is the owner's: the harness refuses an agent's browser tool
   that would open it.
+- The Queue can notify you while its page is closed: in Chrome on this computer,
+  and in Chrome on a registered Android phone. Press **Turn on notifications** on
+  the Queue page of each device. Off by default; nothing is sent until you turn
+  it on. A notification shows the kind and number of waiting items, never their
+  text, and may appear on a locked screen. It goes encrypted through Google's
+  push service, with a key the monitor makes itself; no account and no Firebase
+  project are needed. The push service sees when one is sent, to which browser
+  and from which internet address, not what it says. A phone gets it on any
+  network, but the Queue opens only on the trusted Wi-Fi. Removing a device ends
+  its notifications.
 
 ### Changed
 
