@@ -223,6 +223,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- After an update that changes a rule file loaded at session start,
+  `glass-atrium update` ends by saying what a session that was running keeps:
+  the rule text it loaded, for itself and the subagents it starts, until it is
+  compacted or started anew.
 - Agents search a repository's tracked text with `git grep -n` and everything
   else with a form of `rg` that reads hidden folders, and a repeated `git grep`
   that only reads is not held by the no-progress brake.
