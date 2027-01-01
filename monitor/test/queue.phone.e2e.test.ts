@@ -412,31 +412,28 @@ describe("the Queue page on a phone", () => {
         assert.deepEqual({ ...facts, isNamed: tree.includes(`Remote device · ${DEVICE_LABEL}`) }, { height: 45, acts: [act, act], isInside: true, isNamed: true });
       });
 
-      // the owner's case: the Account filter in the list head, so the bar under it is the statement's line alone; notifications off, with the key
-      // there, so the head holds their button and no line stands under it
-      test(`at ${viewport.width} under the remote banner with two accounts and notifications off the list's bar holds its statement alone and the first row starts at 220 or above`, async () => {
+      // the owner's case: the Account filter in the list head, so the bar under it is the statement's line alone; the head holds the
+      // notification switch whole, and no line stands under it
+      for (const push of ["off", "on"] as const) {
+        test(`at ${viewport.width} under the remote banner with two accounts and notifications ${push} the list's bar holds its statement alone and the first row starts at 220 or above`, async () => {
+          harness.fixture = getTwoAccountFixture();
+          const page = await openRemoteQueuePage(viewport, push);
+          const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
+          const firstRowTop = await getFirstRowTop(page);
+          await closeRemotePage(page);
+
+          assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
+        });
+      }
+
+      // the owner's decision: without a key the line on what a new one ends keeps its place → in this state the first row stays past the bound
+      test(`at ${viewport.width} without a key the line on what a new one ends keeps its place under the head and the first row starts at 272`, async () => {
         harness.fixture = getTwoAccountFixture();
-        const page = await openRemoteQueuePage(viewport, "off");
-        const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
+        const page = await openRemoteQueuePage(viewport, "noKey");
         const firstRowTop = await getFirstRowTop(page);
         await closeRemotePage(page);
 
-        assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
-      });
-
-      // OPEN QUESTION for the owner: whether the bound of 220 holds in these two states too. The line that a new key ends other browsers'
-      // notifications, and the one on what to do when none appears, stand under the head and push the list down → this pins where the page puts
-      // the first row today, not where it should be
-      test(`at ${viewport.width} the line under the head puts the first row past 220 without a key and with notifications on`, async () => {
-        harness.fixture = getTwoAccountFixture();
-        const tops: Record<string, number> = {};
-        for (const push of ["noKey", "on"] as const) {
-          const page = await openRemoteQueuePage(viewport, push);
-          tops[push] = Math.round(await getFirstRowTop(page));
-          await closeRemotePage(page);
-        }
-
-        assert.deepEqual(tops, { noKey: 272, on: viewport.width === 360 ? 338 : 320 });
+        assert.equal(Math.round(firstRowTop), 272);
       });
 
       test(`at ${viewport.width} the header is one 44 line at the top, the title and the menu on one centre, the menu glyph on the column of Sessions' and every sheet's back arrow`, async () => {

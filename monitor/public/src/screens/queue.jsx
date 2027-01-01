@@ -218,6 +218,7 @@ const CLOSED_ITEM_Q = "This item is already closed.";
 // the notification switch, on this computer's page and on a registered device's alike; what only one of them says or calls → PUSH_SIDE_Q
 const PUSH_Q = {
 	WORKER: "/push/worker.js",
+	UNSEEN_ID: "queue-push-unseen",
 	REST_MS: 60_000,
 	ACT_REST: Object.freeze({ isBusy: false, refusal: null, isTest: false, publicKey: null }),
 	// the browser drops a refused address → its next press brings a new one
@@ -241,6 +242,7 @@ const PUSH_Q = {
 /**
  * What the switch says and calls on one side alone.
  * QUESTION → what the owner reads before turning on · UNSEEN → what to do when none appears
+ * isUnseenFolded → UNSEEN stands behind the words of the on state, which a phone's head holds in one line
  * send(path, body) → one request to the side's own three routes, as sendOwnerRequestQ
  * getServer(data) → the state read as the switch holds it: `{ key, count, browsers, isPaused }`, null when it is none
  * createKey() → the key a browser subscribes with, made at this call when there is none; undefined when it cannot be had
@@ -259,6 +261,7 @@ const PUSH_SIDE_Q = {
 			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this computer." },
 		},
 		UNSEEN: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.",
+		isUnseenFolded: false,
 		send: (path, body) => sendOwnerRequestQ(`/push${path}`, body, { pageHeaders: { "x-glass-atrium-page": "remote-access" } }),
 		getServer: (data) => (Array.isArray(data?.browsers) ? data : null),
 		createKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key?.publicKey,
@@ -277,6 +280,7 @@ const PUSH_SIDE_Q = {
 			withheld: { text: "Notifications need remote access. Turn it on again on the Mac." },
 		},
 		UNSEEN: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.",
+		isUnseenFolded: true,
 		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
 		// a device is sent nothing and turned on nowhere while remote access is not known to be on
 		getServer: (data) => (data?.key ? { key: data.key, count: null, browsers: data.subscription ? [data.subscription] : [], isPaused: data.remoteAccess !== "on" } : null),
@@ -931,16 +935,27 @@ function QueueHeaderQ({ queue, onOpenMenu }) {
 
 // the head's part of the notification switch: how they stand, and the one button that turns them on or off
 function PushSwitchQ({ push }) {
-	const { kind, side, publicKey } = push;
+	const { kind, publicKey } = push;
 	return (
 		<div className="queue-push-switch">
-			<div role="status" tabIndex={-1}>
-				{kind === "elsewhere" ? <PushAddressQ /> : <PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />}
-				{kind === "paused" && <PushTextQ {...side.STATE.paused} />}
-			</div>
+			<div role="status" tabIndex={-1}><PushStateQ push={push} /></div>
 			{isPushOffQ(kind) && <PushButtonQ push={push} act="ask" isExpanded={publicKey !== null} onPress={publicKey === null ? push.ask : push.cancel} />}
 			{isPushOnQ(kind) && <PushButtonQ push={push} act="turnOff" />}
 		</div>
+	);
+}
+
+function PushStateQ({ push }) {
+	const { kind, side } = push;
+	if (kind === "elsewhere") return <PushAddressQ />;
+	if (isPushSentQ(kind) && side.isUnseenFolded) {
+		return <DisclosureButton isOpen={push.isUnseenOpen} onToggle={push.toggleUnseen} label={PUSH_Q.STATE.on.text} controls={PUSH_Q.UNSEEN_ID} className="fs-meta" />;
+	}
+	return (
+		<>
+			<PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />
+			{kind === "paused" && <PushTextQ {...side.STATE.paused} />}
+		</>
 	);
 }
 
@@ -975,8 +990,8 @@ function PushNotesQ({ push }) {
 	return (
 		<div className="queue-push">
 			{isAsking && <PushQuestionQ push={push} />}
-			{notes.map(({ key, act, ...text }) => (
-				<div key={key} className="queue-push-line"><PushTextQ {...text} />{act && <PushButtonQ push={push} act={act} />}</div>
+			{notes.map(({ key, id, act, ...text }) => (
+				<div key={key} id={id} className="queue-push-line"><PushTextQ {...text} />{act && <PushButtonQ push={push} act={act} />}</div>
 			))}
 		</div>
 	);
@@ -993,17 +1008,17 @@ function PushQuestionQ({ push }) {
 
 /**
  * The lines under the head, in order: a refused act, a notification not sent, what the press on turning on ends elsewhere, how many browsers get them,
- * and — while on — what to do when none appears.
+ * and — while on, unless folded — what to do when none appears.
  * @param isKeyAbsent - the next press makes a key, which deletes every stored subscription
  */
-function getPushNotesQ({ kind, side, refusal, isTest, count, isKeyAbsent }) {
+function getPushNotesQ({ kind, side, refusal, isTest, count, isKeyAbsent, isUnseenOpen }) {
 	const refused = getPushRefusalQ({ kind, refusal, isTest });
 	return [
 		refused && { key: "refused", role: "alert", ...refused },
 		kind === "retrying" && PUSH_Q.RETRYING,
 		isPushOffQ(kind) && isKeyAbsent && PUSH_Q.NEW_KEY,
 		getPushCountNoteQ(count, refused?.act === "turnOffAll"),
-		isPushOnQ(kind) && kind !== "paused" && { key: "unseen", text: side.UNSEEN, act: "sendAgain" },
+		isPushSentQ(kind) && isUnseenOpen && { key: "unseen", id: PUSH_Q.UNSEEN_ID, text: side.UNSEEN, act: "sendAgain" },
 	].filter(Boolean);
 }
 
@@ -1029,7 +1044,8 @@ function getPushRefusalQ({ kind, refusal, isTest }) {
 	return isPushOnQ(kind) && isTest && refusal !== null ? PUSH_Q.REFUSAL.notSent : undefined;
 }
 
-const isPushOnQ = (kind) => kind === "on" || kind === "retrying" || kind === "paused";
+const isPushSentQ = (kind) => kind === "on" || kind === "retrying";
+const isPushOnQ = (kind) => isPushSentQ(kind) || kind === "paused";
 const isPushOffQ = (kind) => kind === "off" || kind === "stopped";
 
 /**
@@ -1042,6 +1058,7 @@ function usePushQ(readAt) {
 	const side = PUSH_SIDE_Q[isRemotePage(window.location) ? "device" : "computer"];
 	const [state, setState] = useStateQ(null);
 	const [act, setAct] = useStateQ(PUSH_Q.ACT_REST);
+	const [isUnseenOpen, setUnseenOpen] = useStateQ(!side.isUnseenFolded);
 	const { isTestResting, startRest } = useTestRestQ();
 	const markPressed = usePushFocusQ(act.isBusy);
 	// an act overtakes a read in flight, whose answer is then dropped
@@ -1065,6 +1082,7 @@ function usePushQ(readAt) {
 	const kind = state === null ? site : getPushKindQ(state, act.refusal);
 	return {
 		...act, side, isTestResting, kind, count: state?.server.count ?? null, isKeyAbsent: state?.server.key.state === "absent",
+		isUnseenOpen, toggleUnseen: () => setUnseenOpen((isOpen) => !isOpen),
 		ask: () => run(() => askPushQ(side)),
 		cancel: () => { markPressed(); setAct(PUSH_Q.ACT_REST); },
 		turnOn: () => run(() => turnOnPushQ(side, state.server, act.publicKey)),

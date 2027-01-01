@@ -357,7 +357,7 @@ async function press(name: string): Promise<void> {
 /** The approved texts the page shows now, by their number. */
 const getShownTexts = (): TextId[] => (Object.keys(TEXT) as TextId[]).filter((id) => (id === "P1" || id === "P4" ? hasOwnText(TEXT[id]) : document.body.textContent!.includes(TEXT[id])));
 // P1 and P4 are words other sentences may hold → a whole element's text counts
-const hasOwnText = (text: string) => Array.from(document.querySelectorAll("button, p")).some((one) => one.childElementCount === 0 && one.textContent === text);
+const hasOwnText = (text: string) => Array.from(document.querySelectorAll("button, button > span, p")).some((one) => one.childElementCount === 0 && one.textContent === text);
 
 const withMonitor = (patch: Partial<FakeMonitor>) => Object.assign(new FakeMonitor(), patch);
 const withBrowser = (patch: Partial<FakeBrowser>) => Object.assign(new FakeBrowser(), patch);
@@ -688,8 +688,8 @@ describe("on a registered device", () => {
 
   const rows: OpenedRow[] = [
     { name: "never turned on", open: {}, texts: ["P1", "NEW_KEY"] },
-    { name: "on", open: buildOn(), texts: ["P4", "P33"], buttons: ["Turn off", "Send it again"] },
-    { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9", "P33"], buttons: ["Turn off", "Send it again"] },
+    { name: "on", open: buildOn(), texts: ["P4"], buttons: ["Turn off"] },
+    { name: "on, the last one not sent", open: buildOn({ trouble: "retrying" }), texts: ["P4", "P9"], buttons: ["Turn off"] },
     { name: "refused by the push service", open: buildOn({ trouble: "stopped" }), texts: ["P1", "P8"] },
     { name: "ended from the Mac", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ keyState: "ready" }) }, texts: ["P1", "P8"] },
     { name: "known to the monitor, whose key is gone", open: { browser: FakeBrowser.subscribed(), monitor: withMonitor({ rows: [{ address: OWN, trouble: null }] }) }, texts: ["P1", "P8", "NEW_KEY"] },
@@ -736,8 +736,28 @@ describe("on a registered device", () => {
     await press("Turn on");
     assert.deepEqual(page.browser.steps, ["ask", `register /${PUSH_WORKER.FILE}`, "subscribe"]);
     assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.SUBSCRIBE, body: { makeKey: true } }, { path: REMOTE_PUSH_PATH.SUBSCRIBE, body: buildPushInput(1) }]);
-    assert.deepEqual(getShownTexts(), ["P4", "P33"]);
+    assert.deepEqual(getShownTexts(), ["P4"]);
     assertOwnRoutesAlone();
+  });
+
+  test("turning on is announced: the status region that was there says so", async () => {
+    await openDevice({ monitor: withMonitor({ keyState: "ready" }) });
+    const status = document.querySelector(".queue-push-switch > [role=status]")!;
+    const before = status.textContent;
+    await press(TEXT.P1);
+    await press("Turn on");
+    assert.deepEqual([before, status.isConnected, status.textContent], ["", true, TEXT.P4]);
+  });
+
+  test("while on, the state's own words open what to do when none appears, and close it", async () => {
+    await openDevice(buildOn());
+    const getFold = () => [getButtons(TEXT.P4)[0]?.getAttribute("aria-expanded"), getShownTexts(), getSwitchButtons()];
+    const atFirst = getFold();
+    await press(TEXT.P4);
+    const opened = getFold();
+    await press(TEXT.P4);
+    const closed = ["false", ["P4"], ["Turn off"]];
+    assert.deepEqual([atFirst, opened, getFold()], [closed, ["true", ["P4", "P33"], ["Turn off", "Send it again"]], closed]);
   });
 
   test("a key that is there already is read, not asked for: the press takes none of the device's switches", async () => {
@@ -830,11 +850,12 @@ describe("on a registered device", () => {
     await openDevice(buildOn());
     page.monitor.refusal = refuse(429, "too_many_requests");
     await press("Turn off");
-    assert.deepEqual([getShownTexts(), page.browser.steps], [["P4", "P33", "P42"], []]);
+    assert.deepEqual([getShownTexts(), page.browser.steps], [["P4", "P42"], []]);
   });
 
   test("the test hands the same subscription over again and then rests for a minute", async () => {
     await openDevice(buildOn());
+    await press(TEXT.P4);
     await press("Send it again");
     await press("Send it again");
     assert.deepEqual(page.monitor.posts, [{ path: REMOTE_PUSH_PATH.SUBSCRIBE, body: buildPushInput(1) }]);
@@ -843,6 +864,7 @@ describe("on a registered device", () => {
 
   test("a test refused because remote access is not known to be on: not sent, still on here, and no further test offered", async () => {
     await openDevice(buildOn());
+    await press(TEXT.P4);
     page.monitor.remoteAccess = "unknown";
     await press("Send it again");
     assert.deepEqual([getShownTexts(), getSwitchButtons(), page.browser.isRegistered], [["P4", "NOT_SENT", "PAUSED"], ["Turn off"], true]);
@@ -852,6 +874,7 @@ describe("on a registered device", () => {
 test("no line of the page claims that a notification was seen or shown", async () => {
   for (const url of [MAC_PAGE, DEVICE_PAGE]) {
     await openPage({ ...buildOn(), url });
+    if (url === DEVICE_PAGE) await press(TEXT.P4);
     await press("Send it again");
     assert.doesNotMatch(document.body.textContent!, /\b(seen|delivered|arrived|was shown|sent to)\b/i);
     await React.act(async () => page.root?.unmount());

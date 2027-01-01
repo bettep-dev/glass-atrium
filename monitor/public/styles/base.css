@@ -828,6 +828,10 @@ button.remote-banner-device {
 	.queue-menu.btn.icon {
 		margin-inline-start: calc(-1 * var(--space-3));
 	}
+	/* the on state's words and their chevron need the gap a cadence line out of sight would keep → at 360 the switch stays on the header's line */
+	.queue-screen .page-head-cluster:has(.queue-cadence):has(.queue-push-switch .disclosure) {
+		column-gap: 0;
+	}
 	/* a failed check's line (spec §4.4) on its own line under the title */
 	.queue-screen .page-head-cluster:not(:has(.queue-cadence)) {
 		flex-basis: 100%;

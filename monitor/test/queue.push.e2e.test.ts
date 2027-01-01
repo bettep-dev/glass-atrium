@@ -281,24 +281,27 @@ describe("a registered phone's Queue page, at the phone's width", () => {
   });
 
   const P33 = "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.";
-  const states: Array<{ name: string; state?: DeviceState; phone?: Phone; lines: string[]; buttons: string[] }> = [
+  const ON = "Notifications on";
+  const states: Array<{ name: string; state?: DeviceState; phone?: Phone; /** the button tapped first */ tapped?: string; lines: string[]; buttons: string[] }> = [
     { name: "off, with no key yet", lines: ["Turning them on here makes a new key. Any other browser that had notifications must turn them on again."], buttons: ["Turn on notifications"] },
     { name: "off", state: { ...DEVICE_OFF, key: READY_KEY }, lines: [], buttons: ["Turn on notifications"] },
-    { name: "on, with remote access not known to be on", state: { ...buildDeviceOn(), remoteAccess: "unknown" }, phone: { isSubscribed: true }, lines: ["Notifications on", "None is sent until remote access is turned on again on the Mac."], buttons: ["Turn off"] },
+    { name: "on, with remote access not known to be on", state: { ...buildDeviceOn(), remoteAccess: "unknown" }, phone: { isSubscribed: true }, lines: [ON, "None is sent until remote access is turned on again on the Mac."], buttons: ["Turn off"] },
     { name: "off, with remote access not known to be on", state: { ...DEVICE_OFF, remoteAccess: "unknown" }, lines: ["Notifications need remote access. Turn it on again on the Mac."], buttons: [] },
-    { name: "on", state: buildDeviceOn(), phone: { isSubscribed: true }, lines: ["Notifications on", P33], buttons: ["Turn off", "Send it again"] },
-    { name: "on, the last one not sent", state: buildDeviceOn("retrying"), phone: { isSubscribed: true }, lines: ["Notifications on", "The last notification was not sent. The monitor keeps trying.", P33], buttons: ["Turn off", "Send it again"] },
+    { name: "on", state: buildDeviceOn(), phone: { isSubscribed: true }, lines: [], buttons: [ON, "Turn off"] },
+    { name: "on, its words tapped", state: buildDeviceOn(), phone: { isSubscribed: true }, tapped: ON, lines: [P33], buttons: [ON, "Turn off", "Send it again"] },
+    { name: "on, the last one not sent", state: buildDeviceOn("retrying"), phone: { isSubscribed: true }, lines: ["The last notification was not sent. The monitor keeps trying."], buttons: [ON, "Turn off"] },
     { name: "stopped", state: buildDeviceOn("stopped"), phone: { isSubscribed: true }, lines: ["Notifications stopped in this browser. Turn them on again."], buttons: ["Turn on notifications"] },
     { name: "blocked", phone: { permission: "denied" }, lines: ["Notifications are blocked for this page. Allow them in the browser's site settings."], buttons: [] },
     { name: "a key file that cannot be used", state: { ...DEVICE_OFF, key: { state: "refused" } }, lines: ["Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal on the Mac."], buttons: [] },
     { name: "another browser", phone: { brand: "Samsung Internet" }, lines: ["Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac."], buttons: [] },
     { name: "a device of another kind", phone: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", brand: "" }, lines: ["Notifications do not work on this device yet."], buttons: [] },
   ];
-  for (const { name, state = DEVICE_OFF, phone, lines, buttons } of states) {
+  for (const { name, state = DEVICE_OFF, phone, tapped, lines, buttons } of states) {
     test(`${name}: its own lines and buttons, each inside the screen, each button large enough for a finger`, async () => {
       deviceState = state;
       const page = await openPhone(phone);
       await page.locator(".queue-push-switch").waitFor({ timeout: TIMEOUT_MS });
+      if (tapped !== undefined) await page.getByRole("button", { name: tapped }).tap({ timeout: TIMEOUT_MS });
       const facts = await getFacts(page);
 
       assert.deepEqual({ lines: facts.lines, buttons: facts.buttons }, { lines, buttons });
@@ -306,6 +309,19 @@ describe("a registered phone's Queue page, at the phone's width", () => {
       assert.ok(facts.smallest >= TARGET_PX, `smallest ${facts.smallest}`);
     });
   }
+
+  test("on, the keyboard reaches the state's words, which Enter opens, and the button that turns them off", async () => {
+    deviceState = buildDeviceOn();
+    const page = await openPhone({ isSubscribed: true });
+    await page.getByRole("button", { name: "Turn off", exact: true }).waitFor({ timeout: TIMEOUT_MS });
+    await page.getByRole("button", { name: "Open the menu" }).focus();
+    const reached: Array<string | null | undefined> = [];
+    for (const key of ["Tab", "Enter", "Tab"]) {
+      await page.keyboard.press(key);
+      reached.push(await page.evaluate(() => document.activeElement?.textContent));
+    }
+    assert.deepEqual([reached, await page.getByText(P33).isVisible()], [[ON, ON, "Turn off"], true]);
+  });
 
   test("the question stands under the head with its two buttons, above the list", async () => {
     const page = await openPhone();
