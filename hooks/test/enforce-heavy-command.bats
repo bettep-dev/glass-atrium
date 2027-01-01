@@ -572,9 +572,10 @@ answers_width() {
   }
 }
 
-@test "no call that ga-tests.sh prints is refused for its width, since its limit is the cap of this guard" {
+@test "no call that ga-tests.sh prints is refused, as one started directly or for its width, since its limit is the cap of this guard" {
   local cap limit call calls count=0 lister="${STAND_IN_CHECKOUT}/scripts/ga-tests.sh"
   set_projects
+  : >"${ATRIUM_CONFIG_TOML}"
   cap="$(sed -n 's/^readonly WIDE_CAP=//p' "${GUARD}")"
   limit="$(sed -n 's/^readonly LIMIT=//p' "${lister}")"
   [[ "${cap}" =~ ^[0-9]+$ && "${limit}" == "${cap}" ]] || {
@@ -585,7 +586,7 @@ answers_width() {
   git -C "${SHOP}" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first
   # shellcheck disable=SC2046  # one word per file
   (cd -- "${SHOP}" && touch tests/test_a.py $(suites $((2 * cap + 1))))
-  calls="$(cd -- "${SHOP}" && "${lister}" | sed -n -E 's/^  ((bats|python3) .*)/\1/p')"
+  calls="$(cd -- "${SHOP}" && "${lister}" | sed -n '/^The calls, /,/^$/s/^  //p')"
   while IFS= read -r call; do
     answers_width "a printed call" "${SHOP}" "${call}" passed || return 1
     count=$((count + 1))
