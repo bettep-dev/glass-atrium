@@ -97,9 +97,10 @@ The canonical rule for what language this system writes in.
     - No hit → the anchor is unverified: find the real one or report the miss, and do not cite it.
     - Several hits → qualify it.
   - Why: a stale line still resolves, so it is silently wrong; a renamed symbol resolves to nothing, so it is loudly wrong and stops the reader.
-- **Search tool**: when you compose a search, use `git grep -n` for a repository's tracked text and `rg -n --hidden -g '!{.git,.env*,.netrc,.npmrc,.pypirc,.ssh,.aws,.gnupg,secrets,*.pem,*.key,id_rsa*,id_ed25519*}'` for anything else.
-  - Why that form: bare `rg` silently skips hidden folders; this form reads them and leaves out `.git`, ignored files and the secret-file names it lists.
-  - Before claiming something exists nowhere, add `--no-ignore -l`: ignored files are read too, and only paths print, since those files can be large or secret.
+- **Search tool**: when you compose a search, use `git grep -n` for a repository's tracked text and `rg -n --hidden -g '!{.git,.env*,*.env,.netrc,.npmrc,.pypirc,.git-credentials,.ssh,.aws,.gnupg,secrets,*.pem,*.key,id_rsa*,id_ed25519*}'` for anything else.
+  - Why that form: bare `rg` silently skips hidden folders; this form reads them and leaves out `.git`, the secret-file names it lists and, inside a git repository, ignored files.
+  - The list guards a broad search inside a project only: a file you name, a search rooted inside a listed folder and a home folder's unlisted credential files are still read, so **Sensitive data protection** still binds.
+  - Before claiming something exists nowhere, add `--no-ignore -l`: ignored files are read too, and only paths print, since those files can be large or secret; the claim says the listed names were not searched.
   - Traps in `rg`: `-rn` replaces each match with `n` and still reports success; `-E` sets the encoding, not extended patterns.
   - Where there is no `rg` — a script, `bash -c`, `sh` — use `grep`; the harness's shipped code stays on `grep` for that reason.
   - No shell → the host's Grep tool: it reads hidden folders and skips ignored files, so an absence claim from it says ignored files were not searched.
