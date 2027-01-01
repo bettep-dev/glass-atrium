@@ -199,7 +199,8 @@ signs = "pressure,swap,heat"
 # or 0: none.
 # extra_heavy_slots = <number or "room">
 #
-# What happens to a test command that runs a whole suite, a folder or a pattern of tests, or more than 20 test files.
+# What happens to a test command that is not refused as a heavy one started directly (`heavy_commands`, below) and runs
+# a whole suite, a folder or a pattern of tests, or more than 20 test files.
 # "refuse": it is not started in a project with a .ga-tests file, and gets advice in any other. "advise": advice
 # everywhere. "off": neither. Missing: refuse. A run of JavaScript or TypeScript tests gets advice at most.
 # wide_tests = "<refuse, advise or off>"

@@ -8,9 +8,9 @@
 # the start of that judge.
 # A test run that is not refused as a heavy command is judged for its width, inside a heavy slot too: what is wide, and
 # where a wide one is refused or only advised against, lib/wide_tests.py; wide_tests of [load_limit] sets it.
-# Never refused: a call this hook could not judge — a list or a judge that cannot be read, no folder in the call, a
-# fault of its own — and any call on an install without the helper. A helper that is there and cannot start is not
-# looked for: the call that the refusal names then ends in the helper's own error.
+# Never refused: a call this hook could not judge — a list or a judge that cannot be read, a fault of its own; no folder
+# in the call, for the width — and any call on an install without the helper. A helper that is there and cannot start is
+# not looked for: the call that the refusal names then ends in the helper's own error.
 #
 # Log: one line per test run judged for its width in WIDTH_LOG — time and the judge's line, or UNJUDGED_LINE where that
 # judge failed on a command that can hold a test run; never a part of the command.
