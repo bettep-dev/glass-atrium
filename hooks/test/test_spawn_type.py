@@ -345,8 +345,8 @@ def get_named_id(name, tail="1f2e3d4c5b6a7980"):
 class NamedStartTest(SpawnTypeCase):
     """Starts of named teammates in the host's order: the Agent call, the start hooks, the sidecar."""
 
-    def start(self, name=TEAMMATE, tail="1f2e3d4c5b6a7980", session=SESSION):
-        return self.bind(envelope=name, agent_id=get_named_id(name, tail), session=session)
+    def start(self, name=TEAMMATE, **tail):
+        return self.bind(envelope=name, agent_id=get_named_id(name, **tail))
 
     def test_every_hook_of_a_first_start_gets_the_type_of_its_call_before_the_sidecar_exists(self):
         self.call_agent()
@@ -444,43 +444,6 @@ class NamedStartTest(SpawnTypeCase):
             with self.subTest(label):
                 self.assertFalse(spawn_type.create_call_record(text))
         self.assertEqual(self.get_call_files(), [])
-
-
-class RulePartTest(SpawnTypeCase):
-    """The rule-part core run for a start, with no sidecar in place."""
-
-    RULE = "RULE-NEEDLE-dev-shell-scope-body"
-
-    def setUp(self):
-        super().setUp()
-        self.root = self.home / ".glass-atrium"
-        (self.root / "scoped").mkdir(parents=True)
-        (self.root / "scoped" / "dev-shell.md").write_text("# dev shell\n\n## Section\n\n%s\n" % self.RULE)
-        entry = {"rules": {"scope": "scoped/dev-shell.md"}, "tools": ["Read"]}
-        (self.root / "agent-registry.json").write_text(json.dumps({"agents": {REGISTERED: entry, OTHER: {}}}))
-
-    def get_part(self, name):
-        envelope = {"agent_type": name, "agent_id": get_named_id(name), "session_id": SESSION, "transcript_path": ""}
-        done = subprocess.run(
-            [sys.executable, "-I", "-S", str(LIB / "inject_chunk.py"), "--agent", name, "--part", "1", "--spawn-envelope"],
-            input=json.dumps(envelope), capture_output=True, text=True, check=True, timeout=60,
-            env={
-                "HOME": str(self.home), "GA_DATA_ROOT": str(self.data), "PATH": os.environ["PATH"],
-                "GA_CHUNK_RULES_ROOT": str(self.root), "GA_CHUNK_SCOPE_RULES": "inline",
-                "GA_CHUNK_SINK": str(self.home / "chunk.log"),
-            },
-        )
-        return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
-
-    def test_a_first_start_gets_the_rules_of_the_type_its_call_asked_for(self):
-        self.call_agent(asked=REGISTERED)
-        self.assertIn(self.RULE, self.get_part(TEAMMATE))
-
-    def test_a_spawn_recorded_under_another_type_does_not_get_the_rules_its_name_spells(self):
-        self.call_agent(name=REGISTERED, asked="general-purpose")
-        part = self.get_part(REGISTERED)
-        self.assertNotIn(self.RULE, part)
-        self.assertIn("Scope rules NOT delivered", part)
 
 
 class CommandLineTest(SpawnTypeCase):

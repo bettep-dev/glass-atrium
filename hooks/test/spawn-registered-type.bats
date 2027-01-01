@@ -152,31 +152,31 @@ count_lines() {
 }
 
 @test "a teammate named like another registered type is handled under the type its call asks for" {
-  local other="glass-atrium-qa-debugger" registry="${ROOT}/agent-registry.json" listed row name asked wants rules_ctx
+  local other="glass-atrium-qa-debugger" registry="${ROOT}/agent-registry.json" listed
+  local row name asked delivered wants rules_ctx manifest
   listed="$(jq -c --arg a "${other}" '.agents[$a] = {rules: {scope: "scoped/qa.md"}, tools: ["Read"]}' "${registry}")"
   printf '%s\n' "${listed}" >"${registry}"
   printf '%s\n' '---' 'maxTurns: 53' '---' >"${ROOT}/agents/${other}.md"
   printf '# qa\n\n## Section\n\nRULE-NEEDLE-qa-scope-body\n' >"${ROOT}/scoped/qa.md"
   printf '{"salt": 9}\n' >"${GA_DATA_ROOT}/data/learning/canary/${other}.json"
   local rows=(
-    "the call asks for a listed type|${REGISTERED}|agent=${REGISTERED} "
-    "the call asks for a type the registry does not list|glass-atrium-not-installed|agent=unknown "
+    "the call asks for a listed type|${REGISTERED}|${RULE_NEEDLE}|agent=${REGISTERED} "
+    "the call asks for a type the registry does not list|glass-atrium-not-installed|Scope rules NOT delivered|agent=unknown "
   )
   set_teammate "${other}"
-  mkdir -p "${MANIFEST_LOG%/*}"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name asked wants <<<"${row}"
-    SESSION_ID="sess-${asked}"
-    AGENT_ID="${AGENT_ID%-*}-$(printf '%s' "${asked}" | cksum | cut -d' ' -f1)"
-    : >"${MANIFEST_LOG}"
+    IFS='|' read -r name asked delivered wants <<<"${row}"
+    AGENT_ID+="0" # each row starts an agent of its own
     run_call_hook "${other}" "${asked}"
     run_start_hook inject-scope-part-01.sh "${other}"
     rules_ctx="$(ctx_of)"
     run_start_hook inject-scope-rules.sh "${other}"
-    { assert_lacks "${rules_ctx}" "RULE-NEEDLE-qa-scope-body" \
+    manifest="$(tail -n 1 "${MANIFEST_LOG}")"
+    { assert_has "${rules_ctx}" "${delivered}" \
+      && assert_lacks "${rules_ctx}" "RULE-NEEDLE-qa-scope-body" \
       && assert_lacks "$(ctx_of)" "53" \
-      && assert_has "$(cat "${MANIFEST_LOG}")" " ${wants}" \
-      && assert_lacks "$(cat "${MANIFEST_LOG}")" " salt_id=9 "; } || {
+      && assert_has "${manifest}" " ${wants}" \
+      && assert_lacks "${manifest}" " salt_id=9 "; } || {
       echo "${name}" >&2
       return 1
     }

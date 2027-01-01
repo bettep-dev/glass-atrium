@@ -3,9 +3,7 @@
 
 A plain spawn reports its registered type as the envelope's agent type. A spawn started as a named
 teammate reports the teammate's name there, and the host keeps the registered type in the spawn's
-sidecar file (agent-<agent_id>.meta.json → customAgentType). Every hook that needs the type asks
-here: the injector slot (inject-scope-rules.sh), the rule-part core (inject_chunk.py), the budget
-hook (advisory-subagent-budget.sh) and the outcome recorder (track-outcome.sh).
+sidecar file (agent-<agent_id>.meta.json → customAgentType). A hook that needs the type asks here.
 
 The rule (resolve): the envelope type when the registry lists it; otherwise the sidecar's
 customAgentType, else its agentType unless that is a teammate's own name, and only when the
@@ -34,8 +32,7 @@ spawn's ids, get_teammate_sidecar by a sidecar path the caller already knows.
 
 Stdlib only. Started as `python3 -I -S spawn_type.py [--bind] [--log] -- TYPE ID SESSION TRANSCRIPT`,
 or with `--envelope` in place of the four values to read them from a hook envelope on stdin, or as
-`spawn_type.py --record-call` with the envelope of an Agent call on stdin; loaded as a module by the
-recorder, the rule-part core and cut_teammates.py.
+`spawn_type.py --record-call` with the envelope of an Agent call on stdin; also loaded as a module.
 """
 
 import collections
@@ -53,7 +50,7 @@ import time
 # verified: the registry was read and lists agent_type. reason: why no type is known, or why a
 # teammate's listed name stands as its type.
 # name: the spawn's own name (envelope type, else the sidecar's agentType), one line.
-# discarded: a sidecar value the registry does not list.
+# discarded: a recorded value the registry does not list.
 Resolution = collections.namedtuple(
     "Resolution", "agent_type source verified reason name discarded"
 )
@@ -75,10 +72,9 @@ NAME_ONLY_REASONS = ("unregistered", "unsafe_type", "untyped", "call_ambiguous")
 LOG_NAME = "spawn-type.diag.log"
 LOG_MAX_BYTES = 1048576
 NAME_MAX_CHARS = 200
-# A type taken from a sidecar or a decision record: a plain name, so it is one path segment
-# wherever a caller puts it.
+# A type taken from any record: a plain name, so it is one path segment wherever a caller puts it.
 TYPE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
-# An agent id a decision record is keyed by: the id itself, never a reduced form of it.
+# An agent or call id a record is keyed by: the id itself, never a reduced form of it.
 RECORD_KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
 REASON_RE = re.compile(r"[a-z_]{1,40}\Z")
 UNKNOWN_TYPE = "-"
@@ -101,14 +97,19 @@ def get_registry_agents(path):
     return agents if isinstance(agents, dict) else None
 
 
-def get_envelope_values(text):
-    """(agent type, agent id, session id, transcript path) of a hook envelope; a value that is not
-    a string, or an envelope that is not one JSON object, reads as empty."""
+def _get_envelope(text):
+    """The JSON object of a hook envelope; an envelope that is not one reads as an empty object."""
     try:
         data = json.loads(text)
     except ValueError:
-        data = None
-    data = data if isinstance(data, dict) else {}
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def get_envelope_values(text):
+    """(agent type, agent id, session id, transcript path) of a hook envelope; a value that is not
+    a string, or an envelope that is not one JSON object, reads as empty."""
+    data = _get_envelope(text)
     return tuple(v if isinstance(v, str) else "" for v in (data.get(k) for k in ENVELOPE_KEYS))
 
 
@@ -346,11 +347,8 @@ def _get_call_prefix(session_id, name):
 def create_call_record(envelope_text):
     """Keeps the type one Agent call asks for, for the start of the teammate the call names. True
     when a record was written; a call that names no teammate leaves none."""
-    try:
-        data = json.loads(envelope_text)
-    except ValueError:
-        return False
-    if not isinstance(data, dict) or data.get("tool_name") != "Agent" or data.get("hook_event_name") != "PreToolUse":
+    data = _get_envelope(envelope_text)
+    if data.get("tool_name") != "Agent" or data.get("hook_event_name") != "PreToolUse":
         return False
     call, session_id, call_id = data.get("tool_input"), data.get("session_id"), data.get("tool_use_id")
     name = call.get("name") if isinstance(call, dict) else None
@@ -462,9 +460,7 @@ def bind_at_start(envelope_type, agent_id, session_id, transcript_path, registry
         return _get_untyped(agents, envelope_type, name, "record_unwritable")
     if not bound:
         return _get_untyped(agents, envelope_type, name, reason)
-    if bound not in agents:
-        return Resolution("", "", False, "unregistered", name, bound)
-    return Resolution(bound, "record", True, "", name, "")
+    return _get_checked(agents, bound, "record", name)
 
 
 def append_start_line(found, agent_id):
