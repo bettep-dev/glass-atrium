@@ -11,6 +11,8 @@ source "${BATS_TEST_DIRNAME}/../../hooks/test/lib/machine-stand-in.bash"
 
 setup() {
   REPO="${BATS_TEST_TMPDIR}/repo" CALLED="${BATS_TEST_TMPDIR}/called" BIN="${BATS_TEST_TMPDIR}/bin"
+  # how each printed call of a runner starts
+  IN_SLOT="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)/ga-wait.sh run heavy --"
   local runner
   # with the marks of a session the store of passes lies in the account's own folder, whatever HOME says
   unset -v CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR GA_ROOT ATRIUM_CONFIG_TOML GA_TESTS_REUSE GA_WIDE_TESTS CI
@@ -226,7 +228,8 @@ put_odd_tests() {
   run_tests 0
   has_lines 'Run these 42 test files:' t{10..50}.bats test_a.py
   has_lines 'The calls, from the top of the repository, each as a command of its own:' \
-    "bats$(printf ' %s' t{10..29}.bats)" "bats$(printf ' %s' t{30..49}.bats)" 'bats t50.bats' 'python3 -m pytest test_a.py'
+    "${IN_SLOT} bats$(printf ' %s' t{10..29}.bats)" "${IN_SLOT} bats$(printf ' %s' t{30..49}.bats)" \
+    "${IN_SLOT} bats t50.bats" "${IN_SLOT} python3 -m pytest test_a.py"
 }
 
 @test "a change without a test ends as an answer, and a kind of file that is not read is never called uncovered" {
@@ -256,7 +259,7 @@ put_odd_tests() {
   FROM="${REPO}/test" run_tests 0 main
   has_lines 'Run these 2 test files:' b.bats test/a.bats
   has_lines 'Changed'
-  has_lines 'The call, from the top of the repository:' 'bats b.bats test/a.bats'
+  has_lines 'The call, from the top of the repository:' "${IN_SLOT} bats b.bats test/a.bats"
   run_tests 0 main work
   has_lines 'Run this test file:' test/a.bats
 }
@@ -345,14 +348,15 @@ put_git() {
 }
 
 @test "the printed call holds each path as one word of the shell" {
-  local name
+  local name call
   # the last one reads like git's own line for a deleted file
   local -a names=('-dash.bats' "it's \$(here).bats" $'line\nbreak.bats' $'it\'s\ttabbed.bats' ' delete mode 100644 a.bats')
   for name in "${names[@]}"; do put "${name}" 'true'; done
   run_tests 0
   # the stand-in's place: a function that prints the words the shell hands to it
   bats() { printf '<%s>\n' "$@"; }
-  run eval "$(awk '/^  bats / { print; exit }' <<<"${output}")"
+  call="$(awk '/ -- bats / { print; exit }' <<<"${output}")"
+  run eval "${call#* -- }"
   [[ "$(sort <<<"${output}")" == "$(printf '<%s>\n' "./${names[0]}" "${names[@]:1}" | sort)" ]]
 }
 
@@ -778,7 +782,7 @@ because the store of passes cannot be used" ]] || tell 'the earlier pass'
     }
   done
   run_tests 0 HEAD~1
-  has_lines 'The call, from the top of the repository:' 'bats test/tool.bats'
+  has_lines 'The call, from the top of the repository:' "${IN_SLOT} bats test/tool.bats"
 }
 
 @test "the run form starts 20 test files one by one in one slot, and none of more, with the word of the width guard too" {

@@ -41,10 +41,11 @@ usage() {
   cat <<TEXT
 Usage, inside a repository: ga-tests.sh [<base> [<head>]] or ga-tests.sh run [<base>]
 
-Lists the tests that belong to a change and prints the call that runs them. Without "run" it runs nothing. With "run" it
-runs them, except a test that passed before on the same content. GA_TESTS_REUSE=off in front of the command runs all of
-them, as any value but "on" or an empty one does. Without a base it reads the working tree, with one the branch since
-that base. The branch ends with what is not committed yet; with a head it ends there, and only commits are read.
+Lists the tests that belong to a change and prints the call that runs them in a heavy slot of ga-wait.sh. Without "run"
+it runs nothing. With "run" it runs them, except a test that passed before on the same content. GA_TESTS_REUSE=off in
+front of the command runs all of them, as any value but "on" or an empty one does. Without a base it reads the working
+tree, with one the branch since that base. The branch ends with what is not committed yet; with a head it ends there,
+and only commits are read.
 
 These tests belong to a changed shell or Python file, the nearest first:
   the file itself, where it is a test, and the tests of the same name
@@ -922,19 +923,21 @@ print_list() {
 }
 
 # Prints the calls for the given tests, of LIMIT files at most: those for the bats files, then those for the Python files.
-# hooks/enforce-heavy-command.sh refuses a command with more files than that, those of all its calls taken together.
+# Each takes a heavy slot of its own: hooks/enforce-heavy-command.sh refuses one that is started directly, and a command
+# with more files than LIMIT, those of all its calls taken together.
 print_calls() {
-  local test nth bats_files=0 python_files=0 title="The call, from the top of the repository:"
+  local test nth in_slot bats_files=0 python_files=0 title="The call, from the top of the repository:"
   local -a bats=() python=() calls
+  in_slot="$(print_word "${SCRIPT_DIR}/ga-wait.sh") run heavy --"
   for test in "$@"; do
     case "${test}" in
       *.bats | *.bats\")
         nth=$((bats_files++ / LIMIT))
-        bats[nth]="${bats[nth]:-bats} $(print_word "${test}")"
+        bats[nth]="${bats[nth]:-${in_slot} bats} $(print_word "${test}")"
         ;;
       *)
         nth=$((python_files++ / LIMIT))
-        python[nth]="${python[nth]:-python3 -m pytest} $(print_word "${test}")"
+        python[nth]="${python[nth]:-${in_slot} python3 -m pytest} $(print_word "${test}")"
         ;;
     esac
   done

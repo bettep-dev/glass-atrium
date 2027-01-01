@@ -780,8 +780,8 @@ dispatch_stubs_limit() {
 # someone decides which it is.
 @test "fail-closed gate: every bound PreToolUse hook that can block is listed or named as fail-open" {
   source "${HOOKS}/lib/hook-dispatch.sh"
-  # fail-open on purpose: a stuck-loop brake, two gates on this machine's load, a lint, and a gate whose only exit 2
-  # is its --lint CLI
+  # fail-open on purpose: a stuck-loop brake, the gate that sends heavy commands to their slots, the one on this
+  # machine's load, a lint, and a gate whose only exit 2 is its --lint CLI
   local fail_open=" advisory-subagent-budget.sh enforce-heavy-command.sh enforce-machine-load.sh lint-workflow-template-literal.sh enforce-workflow-verify-stage.sh "
   local listed bound base bad=""
   listed="$(hook_dispatch_fail_closed_gates "${SOT}")"
