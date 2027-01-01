@@ -2044,7 +2044,7 @@
     "hooks/test/enforce-commit-guard-live-child-advisory.bats": "27b4db93434b8023af6a88affde1ada46007c04db803f582a37f66b868e37ea1",
     "hooks/test/enforce-commit-guard.bats": "82f3e6cfcd1204528d3070f7bf645f0c4fc09843b6449ea971849702ca957610",
     "hooks/test/enforce-delegation.bats": "8ef610b856a49fc9b17c7d25a108394e815c9551c0358768ffbda35560825bf5",
-    "hooks/test/enforce-heavy-command.bats": "b6793541c7e25c3a691037b2928d7f914baf09b6394a22b3f3d6fe26ee55e1eb",
+    "hooks/test/enforce-heavy-command.bats": "46d6f680563ade0de40d3c75cd54240132a486897e2a16e383f16323403b51d7",
     "hooks/test/enforce-machine-load.bats": "c48a921eb432f91ba470b4d50b0f942ce66ba7d881dc792babc6f91bc993643b",
     "hooks/test/enforce-verification-gate-implementing.bats": "94252b409107c8d0bf1fdae40e337e75099e0b01f13b610ca6e4a2973124319a",
     "hooks/test/enforce-verification-gate-plan-subset.bats": "590e95e142f257ca316ad7881d079df96e587c3ec385322d54c07639cf1a5a05",
