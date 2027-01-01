@@ -1280,6 +1280,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   registry row names, with the guardrails of that scope. When the database driver
   is missing, a loop event that could not be written is named in the log and not
   counted as stored.
+- `logs/telemetry-activation.log` starts anew once it is past 1 MiB, and a cost
+  cache in `logs/cost-subagent-mtime` that has not changed for 30 days goes to
+  the Trash when a session starts.
 
 ### Fixed
 
