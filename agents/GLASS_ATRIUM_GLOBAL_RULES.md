@@ -93,10 +93,17 @@ The canonical rule for what language this system writes in.
 
 - File names, class names, symbols, APIs → use only verified references.
 - **Anchor by symbol, never by line** — cite as `<path> → <anchor>`: an identifier, a marker literal, a heading, a table row's first cell, a bullet's bolded lead, or for bare prose a short verbatim quote.
-  - Resolve it by bare-name `grep`/`jq` before citing.
+  - Resolve it by a bare-name search or `jq` before citing.
     - No hit → the anchor is unverified: find the real one or report the miss, and do not cite it.
     - Several hits → qualify it.
   - Why: a stale line still resolves, so it is silently wrong; a renamed symbol resolves to nothing, so it is loudly wrong and stops the reader.
+- **Search tool**: when you compose a search, use `git grep -n` for a repository's tracked text and `rg -n --hidden -g '!{.git,.env*,*.env,.netrc,.npmrc,.pypirc,.git-credentials,.ssh,.aws,.gnupg,secrets,*.pem,*.key,id_rsa*,id_ed25519*}'` for anything else.
+  - Why that form: bare `rg` silently skips hidden folders; this form reads them and leaves out `.git`, the secret-file names it lists and, inside a git repository, ignored files.
+  - The list guards a broad search inside a project only: a file you name, a search rooted inside a listed folder and a home folder's unlisted credential files are still read, so **Sensitive data protection** still binds.
+  - Before claiming something exists nowhere, add `--no-ignore -l`: ignored files are read too, and only paths print, since those files can be large or secret; the claim says the listed names were not searched.
+  - Traps in `rg`: `-rn` replaces each match with `n` and still reports success; `-E` sets the encoding, not extended patterns.
+  - Where there is no `rg` — a script, `bash -c`, `sh` — use `grep`; the harness's shipped code stays on `grep` for that reason.
+  - No shell → the host's Grep tool: it reads hidden folders and skips ignored files, so an absence claim from it says ignored files were not searched.
 - **A line number is an observation, never a target**: reporting what a tool returned — diff hunk, stack trace, measured span, a count — is permitted and carries its revision (`parseBody() (L410, @ 7cda954)`).
   - Telling a later actor where to go and edit is not permitted.
 - **Existence is not relation**: any claim that one artifact caused, superseded, documents, covers, or feeds another — or that one came first — is a claim about a relation, and confirming both texts exist establishes nothing about it.

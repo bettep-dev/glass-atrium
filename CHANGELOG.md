@@ -223,6 +223,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- Agents search a repository's tracked text with `git grep -n` and everything
+  else with a form of `rg` that reads hidden folders, and a repeated `git grep`
+  that only reads is not held by the no-progress brake.
 - Agents run the tests that belong to a change and no others — also at a job's
   last step, before a push and before a pull request. The whole suite runs
   once, right before a merge into main. Lint, structure guards, the secret
@@ -865,6 +868,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   turn-on that is refused leaves it off. A turn-on that was saved but failed to
   start can still take effect when the monitor next starts. The page's turn-off
   answers as done only once nothing can open any more.
+- A registered device that turns remote access off gets its answer once the
+  turn-off holds; it holds also when the device is gone before its answer. When
+  a turn-off cannot be saved, one saved before it still holds. With none saved,
+  the Remote access page says on, as the settings do, while nothing listens, and
+  access can open again when the monitor next starts. When the monitor's start
+  and a turn-on overlap, the Mac answers as soon as the earlier listener has
+  closed.
 - The monitor's log names a broken database connection (`EPIPE`) as an outage
   and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the

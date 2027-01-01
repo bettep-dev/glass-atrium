@@ -126,11 +126,6 @@ function getEventRows() {
   return events.map((event) => [event.actor, event.actionKind, event.result, event.targetId]);
 }
 
-// onResponse runs after inject resolves → bounded turns of the event loop, never a wall-clock sleep
-async function waitForTurnOff(): Promise<void> {
-  for (let turn = 0; turn < 100 && turnOffCount === 0; turn += 1) await nextTurn();
-}
-
 function getSetCookies(header: string | string[] | number | undefined): string[] {
   if (header === undefined) return [];
   return Array.isArray(header) ? header : [String(header)];
@@ -204,7 +199,6 @@ describe("turning remote access off", () => {
       const other = await addDevice("Owner iPad");
       const caller = await addDevice("Owner iPhone");
       const response = await app.inject({ method: "POST", url: "/api/remote/off", remoteAddress: PHONE, headers: asPageMutation(caller.presented) });
-      await waitForTurnOff();
       assert.equal(response.statusCode, 200, response.body);
       assert.deepEqual([await findActiveDevice(db, caller.presented), await findActiveDevice(db, other.presented), turnOffCount], [null, null, 1]);
       assert.deepEqual(getEventRows(), [[`remote:${caller.id}@${PHONE}`, "remote.off", "success", caller.id]]);
@@ -225,7 +219,6 @@ describe("turning remote access off", () => {
         failures.isRevokeDown = false;
         failures[row.failure] = true;
         await app.inject({ method: "POST", url: "/api/remote/off", remoteAddress: PHONE, headers: asPageMutation(caller.presented) });
-        await waitForTurnOff();
         assert.equal(turnOffCount, 1, row.name);
       }
     });
