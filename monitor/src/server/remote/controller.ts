@@ -65,9 +65,10 @@ type ListenTarget = { readonly target: Target } | { readonly reason: ListenReaso
 
 export class RemoteListenerController {
   #current: OpenListener | null = null;
-  // closes not yet settled, an abandoned one included → still counted while it listens
+  // closes not yet settled, an abandoned one included, and those that ended with the socket open → counted while it listens
   readonly #closing = new Set<RemoteListenerHandle>();
   #isTurnedOff = false;
+  #isStopped = false;
   #isOpening = false;
   #queue: Promise<void> = Promise.resolve();
   #pendingSync: Promise<void> | null = null;
@@ -89,7 +90,7 @@ export class RemoteListenerController {
     return [this.#current?.handle, ...this.#closing].some((handle) => handle?.isListening === true);
   }
 
-  /** The open a check waits on, else a close not yet settled (an abandoned one included); null when neither → an off names what it overtook. */
+  /** The open a check waits on, else a close still counted; null when neither → an off names what it overtook. */
   get pendingStage(): ActStage | null {
     if (this.#isOpening) return "open";
     return this.#closing.size > 0 ? "close" : null;
@@ -117,7 +118,9 @@ export class RemoteListenerController {
     return this.#close("turned_off");
   }
 
+  /** Closes behind a running check, and no check asked for later opens → the process can end. */
   stop(): Promise<void> {
+    this.#isStopped = true;
     this.#stopWatch();
     return this.#enqueue(() => this.#close("stopped"));
   }
@@ -133,7 +136,7 @@ export class RemoteListenerController {
   }
 
   async #sync(): Promise<void> {
-    if (this.#isTurnedOff) return;
+    if (this.#isTurnedOff || this.#isStopped) return;
     try {
       const found = await this.#getTarget();
       if (!("target" in found)) return await this.#close(found.reason);
@@ -184,18 +187,19 @@ export class RemoteListenerController {
   async #open(target: Target, tls: RemoteTls): Promise<void> {
     if (this.#isTurnedOff) return;
     this.#isOpening = true;
-    const opening = this.deps.open(target.address, target.hostName, tls).finally(() => {
-      this.#isOpening = false;
-    });
     try {
-      this.#current = { handle: await opening, key: target.key, cert: tls.cert };
-      // an off while it opened → closed on landing, never left listening
-      if (this.#isTurnedOff) return await this.#close("turned_off");
-      this.deps.log?.info({ address: target.address }, "remote listener open");
+      this.#current = { handle: await this.deps.open(target.address, target.hostName, tls), key: target.key, cert: tls.cert };
     } catch (error) {
       // the next check retries → a transient bind failure never needs a restart
       this.deps.log?.warn({ err: error, address: target.address }, "remote listener open failed — stays closed");
+      return;
+    } finally {
+      // one step with the landing, no await between → an off reads it as opening or as listening at every turn
+      this.#isOpening = false;
     }
+    // an off while it opened → closed on landing, never left listening
+    if (this.#isTurnedOff) return this.#close("turned_off");
+    this.deps.log?.info({ address: target.address }, "remote listener open");
   }
 
   #refreshTls(current: OpenListener, tls: RemoteTls): void {
@@ -218,7 +222,9 @@ export class RemoteListenerController {
         (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
         (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),
       )
-      .finally(() => this.#closing.delete(current.handle));
+      .finally(() => {
+        if (!current.handle.isListening) this.#closing.delete(current.handle);
+      });
     await getWithin(closed, { waitTimeoutMs: CLOSE_TIMEOUT_MS }).catch(() => {
       this.deps.log?.warn({ reason, timeoutMs: CLOSE_TIMEOUT_MS }, "remote listener close_timeout: the old listener is abandoned");
     });

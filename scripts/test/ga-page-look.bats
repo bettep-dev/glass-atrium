@@ -91,6 +91,7 @@ const log = (name, request) => fs.appendFileSync(`${site}/${name}.log`, `${reque
 const server = require("node:http").createServer((request, response) => {
   log(["GET", "HEAD"].includes(request.method) ? "reads" : "changes", request);
   if (request.url === "/held") return;
+  if (request.url === "/stream") return response.writeHead(200, { "content-type": "text/event-stream" }).write(": open\n\n");
   response.writeHead(200, { "content-type": request.url.endsWith(".js") ? "text/javascript" : "text/html" });
   response.end(request.url === "/" ? fs.readFileSync(`${site}/page.html`) : BODIES[request.url]);
 });
@@ -146,23 +147,29 @@ check_picture_alone() {
     || { echo "$1: readable by others"; return 1; }
 }
 
+# Starts a run in the background and returns once its page holds a read open. Sets HELD_PID.
+start_held_run() {
+  local tries
+  : >"${SITE}/reads.log"
+  TMPDIR="${LOOKS}" ATRIUM_MONITOR_PORT="${SERVER_PORT}" bash "${LOOK_SH}" dashboard >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&- &
+  HELD_PID="$!"
+  for ((tries = 0; tries < 300; tries++)); do
+    grep -qxF "GET /held" "${SITE}/reads.log" && break
+    sleep 0.1
+  done
+  # process numbers alone; every process of the run but its shell names its folder
+  [[ -n "$(pgrep -f "${LOOKS}/ga-page-look")" ]] || { echo "no browser was up: $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
+}
+
 # Stops a run once its page holds a read open, by each signal, and fails unless nothing of it stays
 check_stopped_runs() {
-  local row name signal code pid tries stopped
+  local row name signal code stopped
   for row in "ended|TERM|143" "terminal closed|HUP|129"; do
     IFS='|' read -r name signal code <<<"${row}"
-    : >"${SITE}/reads.log"
-    TMPDIR="${LOOKS}" ATRIUM_MONITOR_PORT="${SERVER_PORT}" bash "${LOOK_SH}" dashboard >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&- &
-    pid="$!"
-    for ((tries = 0; tries < 300; tries++)); do
-      grep -qxF "GET /held" "${SITE}/reads.log" && break
-      sleep 0.1
-    done
-    # process numbers alone; every process of the run names its folder
-    [[ -n "$(pgrep -f "${LOOKS}/ga-page-look")" ]] || { echo "${name}: no browser was up: $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
-    kill "-${signal}" "${pid}"
+    start_held_run || { echo "${name}: not started"; return 1; }
+    kill "-${signal}" "${HELD_PID}"
     stopped=0
-    wait "${pid}" || stopped=$?
+    wait "${HELD_PID}" || stopped=$?
     [[ "${stopped}" -eq "${code}" ]] || { echo "${name}: ${stopped} $(cat "${BATS_TEST_TMPDIR}/out")"; return 1; }
     [[ -z "$(pgrep -f "${LOOKS}/ga-page-look" || true)" ]] || { echo "${name}: a process of the run is still there"; return 1; }
     [[ -z "$(get_left_behind)" && ! -s "${BATS_TEST_TMPDIR}/out" ]] \
@@ -174,9 +181,9 @@ check_stopped_runs() {
   local -a rows=(
     "an address|http://127.0.0.1:1/"
     "an address as an option|--url=http://127.0.0.1:1/"
-    "the page of the owner's items|queue"
-    "the page of the owner's devices|remote-access"
     "an item of a page|clauded-docs?item=12"
+    "an item of the queue|queue/12"
+    "an item of the queue as the browser spells it|queue?item=12"
     "a page as the browser spells it|#wiki"
     "a page in another case|Wiki"
     "two pages in one argument|wiki cost"
@@ -201,13 +208,13 @@ check_stopped_runs() {
   [[ -z "$(get_left_behind)" ]]
 }
 
-@test "the page list is the monitor's own menu less the owner's queue and devices" {
+@test "the page list is the monitor's own menu" {
   local menu listed
   menu="$(sed -n '/^const NAV = \[/,/^\];/s/.*{ id: "\([a-z-]*\)".*/\1/p' "${REPO_ROOT}/monitor/public/src/app.jsx" | sort)"
   run_look --help
   [[ "${status}" -eq 0 ]] || { echo "${output} ${stderr}"; return 1; }
-  listed="$(sed -n 's/^Pages: //p' <<<"${output}" | tr ' ' '\n')"
-  [[ -n "${menu}" && "$(printf '%s\n' "${listed}" queue remote-access | sort)" == "${menu}" ]] \
+  listed="$(sed -n 's/^Pages: //p' <<<"${output}" | tr ' ' '\n' | sort)"
+  [[ -n "${menu}" && "${listed}" == "${menu}" ]] \
     || { echo "menu: ${menu}"; echo "listed: ${listed}"; return 1; }
 }
 
@@ -331,6 +338,28 @@ tab.screenshot = async () => {
   check_no_picture "no change" 1 "improvement: The run ended without a picture" "browser.close: Target closed"
 }
 
+@test "a page that keeps a stream open is pictured without a wait for the stream's end" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  # a run that waits for the loading limit is ended by the timer
+  write_package "const { goto } = tab;
+let stream;
+tab.goto = async (page) => {
+  const answer = await goto(page);
+  stream = http.get(wayOut, { path: new URL('/stream', page).href, agent: false });
+  await new Promise((resolve) => stream.on('response', resolve));
+  setTimeout(() => process.exit(9), 10_000).unref();
+  return answer;
+};
+browser.close = async () => stream.on('error', () => {}).destroy();"
+  ATRIUM_MONITOR_PORT="${SERVER_PORT}" run_look queue
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
+  grep -qxF "GET /stream" "${SITE}/reads.log" || { cat "${SITE}/reads.log"; return 1; }
+  check_picture_alone "an open stream" "${output}"
+}
+
 @test "a run stopped in the middle leaves no process and no folder" {
   require_node
   create_install
@@ -338,6 +367,60 @@ tab.screenshot = async () => {
   write_page
   write_package "sends.push('GET /held');"
   check_stopped_runs
+}
+
+@test "what a killed run left goes with a later run, once it is old; every other folder stays" {
+  require_node
+  create_install
+  start_server "${SITE}"
+  write_page
+  local row name folder left finished link empty
+  export ATRIUM_MONITOR_PORT="${SERVER_PORT}"
+  write_package
+  run_look wiki
+  finished="${output%/*}"
+  write_package "sends.push('GET /held');"
+  start_held_run
+  left="$(find "${LOOKS}" -mindepth 2 -maxdepth 2 -name work)"
+  left="${left%/work}"
+  write_package
+
+  touch -t 202001010000 "${left}"
+  run_look wiki
+  [[ -d "${left}/work" ]] || { echo "a living run lost its folder"; return 1; }
+  # the shell and all it started, so nobody cleans up
+  # shellcheck disable=SC2046  # one process number a word
+  kill -KILL "${HELD_PID}" $(pgrep -f "${left}")
+  wait "${HELD_PID}" || true
+  touch "${left}"
+  run_look wiki
+  [[ -d "${left}/work" ]] || { echo "a folder of just now is gone"; return 1; }
+
+  local -a stays=(
+    "another command's folder|${LOOKS}/ga-page-looks.${HELD_PID}.abcdef"
+    "a name without a run's number|${LOOKS}/ga-page-look.abcdef"
+    "a longer name|${LOOKS}/ga-page-look.${HELD_PID}.abcdef.kept"
+    "a run's name in another folder|${LOOKS}/other/ga-page-look.${HELD_PID}.abcdef"
+    "a run's name above the root|${BATS_TEST_TMPDIR}/ga-page-look.${HELD_PID}.abcdef"
+    "a link's target|${BATS_TEST_TMPDIR}/target"
+  )
+  for folder in "${stays[@]#*|}"; do
+    mkdir -p "${folder}/work"
+  done
+  link="${LOOKS}/ga-page-look.${HELD_PID}.linked"
+  ln -s "${BATS_TEST_TMPDIR}/target" "${link}"
+  # a run killed before it made anything in its folder
+  empty="${LOOKS}/ga-page-look.${HELD_PID}.before"
+  mkdir "${empty}"
+  touch -h -t 202001010000 "${left}" "${finished}" "${empty}" "${link}" "${stays[@]#*|}"
+  run_look wiki
+  [[ "${status}" -eq 0 && -z "${stderr}" ]] || { echo "${status} ${output} ${stderr}"; return 1; }
+  [[ ! -e "${left}" && ! -e "${empty}" ]] || { echo "left: $(get_left_behind)"; return 1; }
+  [[ -s "${finished}/wiki-desktop.png" && -L "${link}" ]] || { echo "gone: a picture or a link"; return 1; }
+  for row in "${stays[@]}"; do
+    IFS='|' read -r name folder <<<"${row}"
+    [[ -d "${folder}/work" ]] || { echo "gone: ${name}"; return 1; }
+  done
 }
 
 @test "every page is pictured at both widths, in a folder only this account reads" {

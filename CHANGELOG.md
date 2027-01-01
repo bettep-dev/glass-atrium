@@ -26,6 +26,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   they pass. Passes are reused only in a project whose `.ga-tests` says at which
   step its whole suite runs; `GA_TESTS_REUSE=off` in front of the command runs
   every test.
+- Each `scripts/ga-tests.sh run` adds a line to `logs/test-runs.log` in the
+  install's data folder: how long it took, how many of all test files it ran or
+  reused, and the machine's load at its start. The line holds no command and no
+  value of a variable; `--help` names its parts.
 - `scripts/lib/test-passes.sh` keeps which test files passed, by the content of
   the test, of the files it is tied to and of the call, for every session and
   worktree on this machine: one small file for each pass in `data/test-passes`
@@ -211,13 +215,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   Queue page, and which pull request or commit landed each stream of a plan; no
   page or command uses either yet. This change carries two database migrations
   that change no stored row.
-- `scripts/ga-page-look.sh` saves a picture of a page of the monitor, for a look
-  after an update.
+- `scripts/ga-page-look.sh` saves a picture of any page of the monitor's menu, for
+  a look after an update. What a killed run left goes with a later run.
 - The monitor's page is the owner's: the harness refuses an agent's browser tool
   that would open it.
 
 ### Changed
 
+- Agents search a repository's tracked text with `git grep -n` and everything
+  else with a form of `rg` that reads hidden folders, and a repeated `git grep`
+  that only reads is not held by the no-progress brake.
 - Agents run the tests that belong to a change and no others — also at a job's
   last step, before a push and before a pull request. The whole suite runs
   once, right before a merge into main. Lint, structure guards, the secret
@@ -506,6 +513,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
   covers every raw source. `--limit` is still accepted without effect, and a
   value that is not a number no longer stops the job.
+- The gate that keeps agents off the monitor's page judges the addresses in a
+  tool call more strictly.
 
 ### Fixed
 
@@ -513,6 +522,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   installed file changes (exit 21) and names both versions; `--allow-downgrade` or
   `GA_ALLOW_DOWNGRADE=1` applies it anyway. An update started from the Dashboard cannot
   opt in to an older release, and its job row carries the reason.
+- The browser that draws an HTML export runs with its sandbox on. Where it cannot
+  start that way, HTML documents do not download and the monitor's health answer
+  names the cause; recent Ubuntu releases need one system setting first (README,
+  "HTML export on Linux").
 - A diagram stays drawn in the monitor's document viewer when an edit of the open
   document leaves it alone.
 - The monitor's Queue page goes on checking for new items when the monitor leaves
@@ -854,6 +867,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   turn-on that is refused leaves it off. A turn-on that was saved but failed to
   start can still take effect when the monitor next starts. The page's turn-off
   answers as done only once nothing can open any more.
+- A registered device that turns remote access off gets its answer once the
+  turn-off holds; it holds also when the device is gone before its answer. When
+  a turn-off cannot be saved, one saved before it still holds. With none saved,
+  the Remote access page says on, as the settings do, while nothing listens, and
+  access can open again when the monitor next starts. When the monitor's start
+  and a turn-on overlap, the Mac answers as soon as the earlier listener has
+  closed.
 - The monitor's log names a broken database connection (`EPIPE`) as an outage
   and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
@@ -932,13 +952,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   160 characters each. A note's line drops them too, except the joiners that
   Persian text and joined emoji need.
 - A registered agent started as a named teammate is handled under its
-  registered type when the spawn's sidecar file is already written at its
-  start: it gets its turn-budget meter, its scope rules and a trial arm, and
-  its tool-use overages are stored under the registered type instead of the
-  teammate's name. The sidecar is found in a session started with
-  `CLAUDE_CONFIG_DIR` pointing at another config directory too. A spawn whose
-  type is not yet known at start keeps the old delivery and is counted as
-  `UNRESOLVED` in `logs/spawn-type.diag.log`.
+  registered type from its first start: the type is taken from the Agent call
+  that started it, later from the spawn's sidecar file, and it wins over a name
+  that equals another type. The agent gets its turn-budget meter, its scope
+  rules and a trial arm. Its tool-use overages, its start and stop events, its
+  live-agent marker and its activation record are stored under that type; the
+  marker and the activation record hold the teammate's name in a field of its
+  own. The sidecar is found in a session started with `CLAUDE_CONFIG_DIR`
+  pointing at another config directory too. A spawn whose type is not known at
+  start is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`, its next start
+  decides again, and those records hold `unknown` when its name equals a
+  registered type. A start whose name stands as its type for want of a record or
+  a readable registry is counted there as `UNCONFIRMED`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used

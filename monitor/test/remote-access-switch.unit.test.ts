@@ -5,10 +5,14 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { type AddressInfo, type Socket, connect } from "node:net";
+import { writeFileSync } from "node:fs";
+import fsPromises, { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { request as httpsRequest } from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+import { type AddressInfo, type Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { text as readText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -25,9 +29,14 @@ import {
   registerRemoteAdminRoutes,
 } from "../src/server/remote/admin-routes.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
-import { REMOTE_TIMEOUTS, closeRemoteApp, setRemoteSocketLimits } from "../src/server/remote/listener.js";
+import { type RemoteListenerHandle, RemoteListenerController } from "../src/server/remote/controller.js";
+import { registerRemoteGate } from "../src/server/remote/gate.js";
+import { REMOTE_TIMEOUTS, closeRemoteApp, getRemoteServerOptions, setRemoteSocketLimits } from "../src/server/remote/listener.js";
 import type { NetworkIdentity, NetworkLink } from "../src/server/remote/network.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
+import { getRouteClass } from "../src/server/remote/route-classes.js";
+import { type RemoteDeviceDeps, REMOTE_DEVICE_PATH, registerRemoteDeviceRoutes } from "../src/server/remote/routes.js";
+import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import type { RemoteSettings } from "../src/server/remote/settings.js";
 import {
   type AccessState,
@@ -40,9 +49,11 @@ import {
   buildDeviceActs,
   readDeviceOff,
   runAccessStep,
+  setDeviceOff,
 } from "../src/server/remote/start.js";
 import type { WaitBound } from "../src/server/wait.js";
 import { IDLE_REMOTE_PUSH } from "./lib/push-fixtures.js";
+import { createStandInTls } from "./lib/remote-tls.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
 
@@ -91,6 +102,8 @@ class StandInController {
     this.isOpen = false;
     return Promise.resolve();
   }
+  // open from the start → a check asked for finds nothing to open
+  async sync(): Promise<void> {}
   async stop(): Promise<void> {
     this.isOpen = false;
   }
@@ -109,8 +122,8 @@ interface SwitchCase {
   readonly bootedClose?: ListenerClose;
   /** how the close of a listener an act opened goes */
   readonly openedClose?: ListenerClose;
-  /** a real listener booted in place of the stand-in */
-  readonly bootedListener?: SwitchedController;
+  /** the real listener the start and each open bring in place of the stand-in */
+  readonly openListener?: () => Promise<SwitchedController>;
   /** the read of the written settings answers only once released; entered marks its start */
   readonly readHold?: { readonly entered: () => void; readonly released: Promise<void> };
   /** each open answers only when the test resolves it */
@@ -166,7 +179,8 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
     boot: async (settings, onDeviceOff) => {
       await input.bootHold;
       if (input.isBootFailing === true) throw new Error("boot failed");
-      return input.bootedListener ?? (settings.enabled && input.isOffAtBoot !== true ? land(settings, onDeviceOff, input.bootedClose) : null);
+      if (!settings.enabled || input.isOffAtBoot === true) return null;
+      return input.openListener?.() ?? land(settings, onDeviceOff, input.bootedClose);
     },
     runStep: async (step) => {
       steps.push(step.act);
@@ -183,7 +197,7 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
     open: async (settings, onDeviceOff) => {
       if (input.isOpenFailing === true) throw new Error("listener build failed");
       await input.openHold;
-      return land(settings, onDeviceOff, input.openedClose);
+      return input.openListener?.() ?? land(settings, onDeviceOff, input.openedClose);
     },
     readDeviceOff: async () => (input.dataDir === undefined ? (input.isDeviceOff ?? false) : readDeviceOff(input.dataDir)),
     setDeviceOff: async () => {
@@ -199,7 +213,8 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
     readCertificate: async () => null,
     log: pino({ level: "silent" }),
     now: () => network.clock,
-    waitTimeoutMs: WAIT_TIMEOUT_MS,
+    // a real listener binds and closes in real time → the production bound
+    ...(input.openListener === undefined ? { waitTimeoutMs: WAIT_TIMEOUT_MS } : {}),
   };
   const access = new RemoteAccessSwitch(deps, input.booted ?? OFF);
   await input.beforeBoot?.(access);
@@ -221,12 +236,17 @@ async function confirmThen<T>(access: RemoteAccessSwitch, act: (confirm: string 
   return act(confirm);
 }
 
-/** A registered device's off as its route runs it once it answered, through the listener the device came by; the marker goes to dataDir. */
-function turnOffByDevice(listener: StandInController | undefined, dataDir: string): void {
+/** What a registered device may do through the listener it came by, which closeListener closes; the marker goes to dataDir. */
+function getDeviceActs(listener: StandInController | undefined, dataDir: string, closeListener?: () => Promise<void>): RemoteDeviceDeps {
   assert.ok(listener !== undefined);
   // a flag of its own → the switch's flag learns of this off through onDeviceOff alone
   const parts = { flag: new AccessFlag(), push: IDLE_REMOTE_PUSH, connections: new DeviceConnections(), codes: new RegistrationCodes(), log: pino({ level: "silent" }) };
-  buildDeviceActs({ ...parts, dataDir, onDeviceOff: listener.onDeviceOff }, () => listener.turnOff()).turnOff();
+  return buildDeviceActs({ ...parts, dataDir, onDeviceOff: listener.onDeviceOff }, closeListener ?? (() => listener.turnOff()));
+}
+
+/** A registered device's off as its route runs it. */
+function turnOffByDevice(listener: StandInController | undefined, dataDir: string): void {
+  getDeviceActs(listener, dataDir).turnOff();
 }
 
 /** A wait the test ends itself, by calling release. */
@@ -701,6 +721,207 @@ describe("a registered device turning access off", () => {
     await confirmThen(access, (confirm) => access.trust(confirm));
     assert.deepEqual(opened.map((controller) => controller.isListening), [false, false, true]);
   });
+
+  test("leaves its earlier marker whole, and nothing beside it, when the write of a new one is cut off", async (context) => {
+    const dir = await mkdtemp(path.join(dataDir, "cut-off-"));
+    await setDeviceOff(dir);
+    // the first letter reaches the disk, then the write fails, as on a full disk
+    const cutOff = context.mock.method(fsPromises, "writeFile", async (file: string, word: string) => {
+      writeFileSync(file, word.slice(0, 1));
+      throw new Error("no space left on device");
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(setDeviceOff(dir), /no space left/);
+    } finally {
+      cutOff.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual([await readDeviceOff(dir), await readdir(dir)], [true, ["access-state"]]);
+  });
+
+  interface OffAnswer {
+    readonly status: number;
+    readonly body: unknown;
+  }
+
+  interface DeviceListener {
+    /** presses the off as the device's page does */
+    readonly pressOff: () => { readonly answer: Promise<OffAnswer>; readonly hangUp: () => void };
+    /** the listener the switch holds */
+    readonly held: StandInController;
+    /** whether it was turned off as the off's answer left */
+    readonly wasOffAtAnswer: boolean[];
+    readonly server: FastifyInstance["server"];
+  }
+
+  /** The device's own routes behind the real gate, on a loopback listener with the remote TLS options that the off closes as production does. */
+  async function openDeviceListener(context: TestContext, revokeAll: () => Promise<bigint[]>): Promise<DeviceListener> {
+    const { opened } = await buildSwitch({ booted: ON });
+    const [held] = opened;
+    assert.ok(held !== undefined);
+    const tls = await createStandInTls();
+    const app = Fastify(getRemoteServerOptions(tls, () => undefined));
+    setRemoteSocketLimits(app, () => undefined);
+    let host = "";
+    const connections = new DeviceConnections();
+    const audit = { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined };
+    await registerRemoteGate(app, {
+      getHosts: () => new Set([host]),
+      getPageOrigins: () => new Set([`https://${host}`]),
+      findDevice: async () => ({ id: 7n, label: "Owner iPhone" }),
+      getRouteClass,
+      preAuthRoutes: new Set(),
+      connections,
+      audit,
+    });
+    const wasOffAtAnswer: boolean[] = [];
+    app.addHook("onSend", async (_request, _reply, payload) => {
+      wasOffAtAnswer.push(held.isTurnedOff);
+      return payload;
+    });
+    const closeListener = async () => {
+      await closeRemoteApp(app);
+    };
+    await registerRemoteDeviceRoutes(app, {
+      preAuthRoutes: new Set(),
+      registration: { codes: { consume: () => "refused" }, createDevice: async () => ({ outcome: "cap_reached" }) },
+      device: { ...getDeviceActs(held, dataDir, closeListener), revokeAll },
+      connections,
+      audit,
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    host = `127.0.0.1:${port}`;
+    context.after(async () => {
+      if (app.server.listening) await closeRemoteApp(app);
+      deleteDirectory(tls.dir);
+    });
+    const pressOff = () => {
+      const headers = { cookie: `${DEVICE_COOKIE.NAME}=presented`, origin: `https://${host}`, [CSRF_HEADER]: getCsrfToken("presented") };
+      const request = httpsRequest({ host: "127.0.0.1", port, method: "POST", path: REMOTE_DEVICE_PATH.OFF, ca: tls.cert, agent: false, headers });
+      const answer = new Promise<OffAnswer>((resolve, reject) => {
+        request.on("error", reject);
+        request.on("response", (response) => {
+          readText(response).then((body) => resolve({ status: response.statusCode ?? 0, body: JSON.parse(body) }), reject);
+        });
+      });
+      request.end();
+      return { answer, hangUp: () => request.destroy() };
+    };
+    return { pressOff, wasOffAtAnswer, server: app.server, held };
+  }
+
+  for (const row of [
+    { name: "every device is removed", revokeAll: async () => [7n], answer: { status: 200, body: { remoteAccess: "closed" } } },
+    { name: "the devices could not be removed", revokeAll: () => Promise.reject(new Error("device store down")), answer: { status: 500, body: { error: "revoke_failed" } } },
+  ]) {
+    test(`holds before its answer leaves when ${row.name}, and the answer still arrives through the listener it closes`, { timeout: 10_000 }, async (context) => {
+      const { pressOff, wasOffAtAnswer, server } = await openDeviceListener(context, row.revokeAll);
+      const closed = once(server, "close");
+      const answer = await pressOff().answer;
+      await closed;
+      assert.deepEqual([answer, wasOffAtAnswer], [row.answer, [true]]);
+    });
+  }
+
+  test("holds also when the device is gone before its answer", { timeout: 10_000 }, async (context) => {
+    const reading = buildHold();
+    const hold = buildHold();
+    const { pressOff, held, server } = await openDeviceListener(context, async () => {
+      reading.release();
+      await hold.released;
+      return [7n];
+    });
+    const connected = once(server, "secureConnection") as Promise<[Socket]>;
+    const { answer, hangUp } = pressOff();
+    const [socket] = await connected;
+    await reading.released;
+    // a reset ends it with an error first, which once() would reject on
+    const ended = new Promise((resolve) => socket.on("close", resolve));
+    hangUp();
+    await assert.rejects(answer);
+    await ended;
+    hold.release();
+    for (let turn = 0; turn < 100 && !held.isTurnedOff; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(held.isTurnedOff, true);
+  });
+});
+
+describe("a listener replaced on one address", () => {
+  /** Real controllers whose listeners bind one loopback port, each after its first check; nothing but a check asked for opens one later. */
+  function buildOnePortOpener(context: TestContext): { readonly openListener: () => Promise<SwitchedController>; readonly controllers: RemoteListenerController[] } {
+    const controllers: RemoteListenerController[] = [];
+    let port = 0;
+    const open = async (): Promise<RemoteListenerHandle> => {
+      const server = createServer().listen(port, "127.0.0.1");
+      await once(server, "listening");
+      port = (server.address() as AddressInfo).port;
+      const close = () => new Promise<number>((resolve) => server.close(() => resolve(0)));
+      return { close, setTls: () => undefined, get isListening() { return server.listening; } };
+    };
+    const openListener = async () => {
+      const controller = new RemoteListenerController({
+        settings: ON,
+        readIdentity: async () => ({ ...HOME_NETWORK, interface: "en0" }),
+        readHostName: async () => null,
+        getAddress: () => "192.168.0.24",
+        readTls: async () => ({ key: Buffer.alloc(0), cert: Buffer.alloc(0) }),
+        isLeafDue: () => false,
+        reissueLeaf: async () => undefined,
+        open,
+      });
+      controllers.push(controller);
+      await controller.sync();
+      return controller;
+    };
+    context.after(() => Promise.all(controllers.map((controller) => controller.stop())));
+    return { openListener, controllers };
+  }
+
+  /** The later listener listens, or the wait for it is over: well inside the interval of the network checks. */
+  async function waitForLater(controllers: RemoteListenerController[]): Promise<void> {
+    const until = performance.now() + 2_000;
+    while (controllers[1]?.isListening !== true && performance.now() < until) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  test("by a start that lands over a finished turn-on, listens as soon as the earlier one has closed", { timeout: 5_000 }, async (context) => {
+    const { openListener, controllers } = buildOnePortOpener(context);
+    await buildSwitch({ booted: ON, written: ON, openListener, beforeBoot: (before) => confirmThen(before, (confirm) => before.turnOn(confirm)) });
+    await waitForLater(controllers);
+    assert.deepEqual(controllers.map((controller) => controller.isListening), [false, true]);
+  });
+
+  test("by a turn-on that opens after the start landed, listens as soon as the earlier one has closed", { timeout: 5_000 }, async (context) => {
+    const { openListener, controllers } = buildOnePortOpener(context);
+    const reading = buildHold();
+    const hold = buildHold();
+    let on: Promise<unknown> = Promise.resolve();
+    await buildSwitch({
+      booted: ON,
+      written: ON,
+      openListener,
+      readHold: { entered: reading.release, released: hold.released },
+      beforeBoot: (before) => {
+        on = confirmThen(before, (confirm) => before.turnOn(confirm));
+        return reading.released;
+      },
+    });
+    hold.release();
+    await on;
+    await waitForLater(controllers);
+    assert.deepEqual(controllers.map((controller) => controller.isListening), [false, true]);
+  });
+
+  test("by a start that lands over a finished turn-on, opens nothing when an off comes while the earlier one closes", { timeout: 5_000 }, async (context) => {
+    const { openListener, controllers } = buildOnePortOpener(context);
+    const { access } = await buildSwitch({ booted: ON, written: ON, openListener, beforeBoot: (before) => confirmThen(before, (confirm) => before.turnOn(confirm)) });
+    await access.close();
+    while (controllers[0]?.isListening === true) await new Promise((resolve) => setImmediate(resolve));
+    // the check the earlier one's close asks for has run by then
+    await controllers[1]?.sync();
+    assert.deepEqual([controllers.map((controller) => controller.isListening), access.isListening], [[false, false], false]);
+  });
 });
 
 describe("the Mac page's off overtaking a pending close or open", () => {
@@ -776,7 +997,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     const turnOff = async () => {
       await closeRemoteApp(app);
     };
-    const controller = { isOpen: true, pendingStage: null, turnOff, stop: turnOff, get isListening() { return app.server.listening; } };
+    const controller = { isOpen: true, pendingStage: null, sync: async () => undefined, turnOff, stop: turnOff, get isListening() { return app.server.listening; } };
     return { controller, held: await entered };
   }
 
@@ -792,7 +1013,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     const listener = await openHeldListener();
     // a failed run still ends the held connection → the file never waits on it
     context.after(() => listener.held.destroy());
-    const built = await buildSwitch({ booted: ON, bootedListener: listener.controller });
+    const built = await buildSwitch({ booted: ON, openListener: async () => listener.controller });
     const route = await buildOffRoute(built, {});
     await route.app.ready();
     context.mock.timers.enable({ apis: ["setTimeout"] });
@@ -1200,6 +1421,32 @@ describe("the setup facts", () => {
     const { enabled, listenReason, isAnswering } = await access.getSetupFacts();
     assert.deepEqual({ enabled, listenReason, isAnswering }, { enabled: false, listenReason: "disabled", isAnswering: false });
   });
+
+  for (const act of ["turnOn", "trust"] as const) {
+    for (const moment of ["step", "settings read"] as const) {
+      test(`after a registered device's off without a marker came during the ${moment} of ${act}, the facts say on and not answering, as config does`, async () => {
+        const missingDir = path.join(tmpdir(), "no-such-directory", "access-state");
+        const reading = buildHold();
+        const hold = buildHold();
+        const built: BuiltSwitch = await buildSwitch({
+          booted: ON,
+          written: ON,
+          dataDir: missingDir,
+          readHold: { entered: reading.release, released: hold.released },
+          afterStep: () => {
+            if (moment === "step") turnOffByDevice(built.opened[0], missingDir);
+          },
+        });
+        const running = confirmThen(built.access, (confirm) => built.access[act](confirm));
+        await reading.released;
+        if (moment === "settings read") turnOffByDevice(built.opened[0], missingDir);
+        hold.release();
+        await running;
+        const { enabled, listenReason, isAnswering } = await built.access.getSetupFacts();
+        assert.deepEqual({ enabled, listenReason, isAnswering, isListening: built.access.isListening }, { enabled: true, listenReason: "trusted", isAnswering: false, isListening: false });
+      });
+    }
+  }
 });
 
 test("setup reads that overlap share one network read, and a read after them reads again", async () => {

@@ -66,7 +66,13 @@ FORMS = {
     "curl": re.compile(
         r"(\0-[sSfLIk]+|\0(-m|--max-time)\0\d+|\0-o\0/dev/null|\0-w\0(?!@|[^\0]*%output)[^\0\x01]+|\0https?://[^\0]+)+"
     ),
-    "git": re.compile(r"(\0--no-pager|\0-C\0[^\0]+)*\0(status|log|diff|show)(?!.*\0--(ou|ext-))(\0.*)?", re.S),
+    # grep starts a program by -O, --open-files-in-pager and --textconv, and git takes a long option cut short
+    # in a bundle, what follows e, f, A, B, C or m is its value
+    "git": re.compile(
+        r"(\0--no-pager|\0-C\0[^\0]+)*"
+        r"\0((status|log|diff|show)(?!.*\0--(ou|ext-))|grep(?!.*\0-(-(op|textc)|[^\0efABCm]*O)))(\0.*)?",
+        re.S,
+    ),
     # -w and --web open a browser, but -w of run list names a workflow
     "gh": re.compile(
         r"\0(pr\0(checks|view|list)|run\0view)(?!.*\0-(\w*w|-web))(\0.*)?|\0run\0(list|watch)(\0.*)?"

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -59,6 +60,28 @@ class SpawnTypeCase(unittest.TestCase):
 
     def record(self, agent_id=AGENT_ID):
         return self.data / "data" / "agent-tool-budget" / (agent_id + ".type")
+
+    def set_age(self, path, seconds):
+        then = time.time() - seconds
+        os.utime(path, (then, then))
+
+    def get_call_text(self, name=TEAMMATE, asked=OTHER, session=SESSION, call_id="toolu_01", **changes):
+        """The envelope a hook gets before an Agent call; None leaves a field out."""
+        call = {"description": "d", "prompt": "p", "name": name, "subagent_type": asked}
+        envelope = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": session,
+            "tool_use_id": call_id,
+            "tool_input": {key: value for key, value in call.items() if value is not None},
+        }
+        return json.dumps({**envelope, **changes})
+
+    def call_agent(self, *args, **changes):
+        return spawn_type.create_call_record(self.get_call_text(*args, **changes))
+
+    def get_call_files(self):
+        return sorted((self.data / "data" / "agent-tool-budget").glob("*.call"))
 
 
 class ResolveTest(SpawnTypeCase):
@@ -251,12 +274,30 @@ class BindAtStartTest(SpawnTypeCase):
         found = self.bind()
         self.assertEqual((found.agent_type, found.source, found.verified), (OTHER, "record", True))
 
-    def test_an_unresolved_start_stays_unresolved_when_the_sidecar_appears_later(self):
-        first = self.bind()
-        self.assertEqual((first.agent_type, first.reason), ("", "enoent"))
-        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
+    def test_a_miss_holds_for_the_hooks_of_its_start_and_a_later_start_decides_again(self):
+        self.assertEqual(self.bind().reason, "enoent")
+        sidecar = self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
+        beside = self.bind()
+        self.assertEqual((beside.agent_type, beside.reason), ("", "enoent"), "same start")
+        self.set_age(self.record(), spawn_type.MISS_HOLD_S + 1)
         later = self.bind()
-        self.assertEqual((later.agent_type, later.reason), ("", "enoent"))
+        self.assertEqual((later.agent_type, later.source), (OTHER, "sidecar"), "later start")
+        sidecar.unlink()
+        self.assertEqual(self.bind().agent_type, OTHER, "beside the later start")
+
+    def test_a_later_start_hook_that_waited_follows_the_decision_made_meanwhile(self):
+        self.bind()
+        self.set_age(self.record(), spawn_type.MISS_HOLD_S + 1)
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
+
+        def write_rival_while_waiting(_handle, _operation):
+            rival = self.record().with_name("rival")
+            rival.write_text(REGISTERED + "\t\n", encoding="utf-8")
+            rival.replace(self.record())
+
+        with unittest.mock.patch.object(spawn_type.fcntl, "flock", write_rival_while_waiting):
+            found = self.bind()
+        self.assertEqual((found.agent_type, found.source), (REGISTERED, "record"))
 
     def test_a_start_hook_that_finds_a_rival_record_at_its_write_follows_that_record(self):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
@@ -296,13 +337,125 @@ class BindAtStartTest(SpawnTypeCase):
         self.assertEqual((found.agent_type, found.reason), ("", "record_unwritable"))
 
 
+def get_named_id(name, tail="1f2e3d4c5b6a7980"):
+    """The agent id the host gives a teammate started under `name`."""
+    return "a%s-%s" % (name, tail)
+
+
+class NamedStartTest(SpawnTypeCase):
+    """Starts of named teammates in the host's order: the Agent call, the start hooks, the sidecar."""
+
+    def start(self, name=TEAMMATE, **tail):
+        return self.bind(envelope=name, agent_id=get_named_id(name, **tail))
+
+    def test_every_hook_of_a_first_start_gets_the_type_of_its_call_before_the_sidecar_exists(self):
+        self.call_agent()
+        first = self.start()
+        self.assertEqual((first.agent_type, first.source, first.verified), (OTHER, "call", True))
+        self.assertEqual(first.name, TEAMMATE)
+        beside = self.start()
+        self.assertEqual((beside.agent_type, beside.source), (OTHER, "record"))
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER}, agent_id=get_named_id(TEAMMATE))
+        self.assertEqual(self.start().agent_type, OTHER)
+
+    def test_the_recorded_type_wins_over_a_name_that_is_another_type(self):
+        self.call_agent(name=REGISTERED, asked=OTHER)
+        self.assertEqual(self.start(REGISTERED).agent_type, OTHER, "type of the call")
+        named = get_named_id(REGISTERED)
+        self.write_sidecar({"agentType": REGISTERED, "customAgentType": OTHER}, agent_id=named)
+        found = self.resolve(envelope=REGISTERED, agent_id=named)
+        self.assertEqual((found.agent_type, found.source), (OTHER, "sidecar"), "type of the sidecar")
+
+    def test_a_name_is_no_type_when_the_record_says_the_spawn_has_another_or_none(self):
+        rows = [
+            ("call without a type", None, "untyped"),
+            ("call of an unlisted type", "general-purpose", "unregistered"),
+            ("call of a type that is no plain name", "../" + REGISTERED, "unsafe_type"),
+        ]
+        for number, (label, asked, reason) in enumerate(rows):
+            with self.subTest(label):
+                self.call_agent(name=REGISTERED, asked=asked)
+                found = self.start(REGISTERED, tail="%016x" % number)
+                self.assertEqual((found.agent_type, found.reason), ("", reason))
+
+    def test_a_teammate_sidecar_without_a_type_gives_its_agent_type_only_when_that_is_not_its_name(self):
+        named = get_named_id(REGISTERED)
+        teammate = {"agentType": REGISTERED, "taskKind": "in_process_teammate"}
+        rows = [("its name", {"name": REGISTERED}, ("", "untyped")), ("another name", {"name": "seat"}, (REGISTERED, ""))]
+        for label, own_name, expected in rows:
+            with self.subTest(label):
+                self.write_sidecar({**teammate, **own_name}, agent_id=named)
+                found = self.resolve(envelope=REGISTERED, agent_id=named)
+                self.assertEqual((found.agent_type, found.reason), expected)
+
+    def test_a_listed_name_stands_while_nothing_is_recorded_and_is_not_kept_past_it(self):
+        named = get_named_id(REGISTERED)
+        found = self.start(REGISTERED)
+        self.assertEqual((found.agent_type, found.source, found.verified), (REGISTERED, "envelope", True))
+        self.assertEqual(self.start(REGISTERED).agent_type, REGISTERED, "beside the first hook")
+        self.assertEqual(self.resolve(envelope=REGISTERED, agent_id=named).agent_type, REGISTERED)
+        self.write_sidecar({"agentType": REGISTERED, "customAgentType": OTHER}, agent_id=named)
+        self.set_age(self.record(named), spawn_type.MISS_HOLD_S + 1)
+        self.assertEqual(self.start(REGISTERED).agent_type, OTHER)
+
+    def test_a_spawn_whose_id_holds_no_name_never_takes_the_type_of_a_call(self):
+        self.call_agent(name=REGISTERED, asked=OTHER)
+        self.assertEqual(self.bind(envelope=REGISTERED).agent_type, REGISTERED)
+        self.call_agent(name="Explore", asked=OTHER)
+        self.assertEqual(self.bind(envelope="Explore").agent_type, "")
+        self.assertEqual(len(self.get_call_files()), 2)
+
+    def test_open_calls_of_one_name_with_two_types_give_no_type(self):
+        self.call_agent(asked=OTHER, call_id="toolu_01")
+        self.call_agent(asked=REGISTERED, call_id="toolu_02")
+        found = self.start()
+        self.assertEqual((found.agent_type, found.reason), ("", "call_ambiguous"))
+
+    def test_each_start_uses_up_one_call(self):
+        self.call_agent(call_id="toolu_01")
+        self.call_agent(call_id="toolu_02")
+        self.assertEqual([self.start(tail=tail).agent_type for tail in ("a1", "a2", "a3")], [OTHER, OTHER, ""])
+        self.call_agent(asked=REGISTERED, call_id="toolu_03")
+        self.assertEqual(self.start(tail="a4").agent_type, REGISTERED)
+        self.assertEqual(self.get_call_files(), [])
+
+    def test_a_call_of_another_session_or_name_or_an_old_one_is_not_this_starts(self):
+        self.call_agent(session="sess-0002")
+        self.call_agent(name="seat-two")
+        self.call_agent()
+        for path in self.get_call_files():
+            self.set_age(path, spawn_type.CALL_MAX_AGE_S + 1)
+        self.assertEqual(self.start().reason, "enoent", "all old")
+        self.call_agent(session="sess-0002", call_id="toolu_02")
+        self.call_agent(name="seat-two", call_id="toolu_02")
+        self.assertEqual(self.start(tail="a2").reason, "enoent", "fresh ones of others")
+
+    def test_only_an_agent_call_that_names_a_teammate_is_recorded(self):
+        rows = [
+            ("no name", self.get_call_text(name=None)),
+            ("no session", self.get_call_text(session="")),
+            ("after the call", self.get_call_text(hook_event_name="PostToolUse")),
+            ("another tool", self.get_call_text(tool_name="Bash")),
+            ("input that is no object", self.get_call_text(tool_input="x")),
+            ("not JSON", "{not json"),
+            ("not an object", "[1]"),
+        ]
+        for label, text in rows:
+            with self.subTest(label):
+                self.assertFalse(spawn_type.create_call_record(text))
+        self.assertEqual(self.get_call_files(), [])
+
+
 class CommandLineTest(SpawnTypeCase):
-    def run_cli(self, *args):
-        done = subprocess.run(
+    def run_program(self, *args, text=""):
+        return subprocess.run(
             [sys.executable, "-I", "-S", str(LIB / "spawn_type.py"), *args],
-            capture_output=True, text=True, check=False,
+            input=text, capture_output=True, text=True, check=False, timeout=60,
             env={"HOME": str(self.home), "GA_DATA_ROOT": str(self.data), "PATH": os.environ["PATH"]},
         )
+
+    def run_cli(self, *args):
+        done = self.run_program(*args)
         return done.returncode, done.stdout.split("\n")
 
     def log_lines(self):
@@ -327,6 +480,41 @@ class CommandLineTest(SpawnTypeCase):
         self.assertEqual((code, lines[:2], lines[3]), (0, ["unresolved", ""], "enoent"))
         (line,) = self.log_lines()
         self.assertIn(" [spawn-type] UNRESOLVED agent_id=%s reason=enoent name=seat?UNRESOLVED x" % AGENT_ID, line)
+
+    def test_a_name_that_stands_as_the_type_logs_one_line_with_the_reason_nothing_was_read(self):
+        records = self.record().parent
+        for reason in ("enoent", "record_unwritable"):
+            with self.subTest(reason):
+                if reason == "record_unwritable":
+                    records.rename(records.with_name("moved"))
+                    records.write_text("a file, not a directory")
+                named = get_named_id(REGISTERED, tail="%016x" % len(reason))
+                code, lines = self.run_cli("--bind", "--log", "--", REGISTERED, named, SESSION, "")
+                self.assertEqual((code, lines[:4]), (0, ["registered", REGISTERED, REGISTERED, reason]))
+                (line,) = [line for line in self.log_lines() if " agent_id=%s " % named in line]
+                self.assertIn(" [spawn-type] UNCONFIRMED agent_id=%s reason=%s name=%s" % (named, reason, REGISTERED), line)
+
+    def test_a_start_without_a_type_is_printed_as_unknown_only_when_its_name_is_a_registered_type(self):
+        for name, shown in ((REGISTERED, "unknown"), (TEAMMATE, "")):
+            with self.subTest(name):
+                self.run_program("--record-call", text=self.get_call_text(name=name, asked="general-purpose"))
+                code, lines = self.run_cli("--bind", "--", name, get_named_id(name), SESSION, "")
+                self.assertEqual((code, lines[:4]), (0, ["unresolved", shown, name, "unregistered"]))
+
+    def test_a_recorded_call_is_silent_and_its_start_logs_the_type_it_gave(self):
+        done = self.run_program("--record-call", text=self.get_call_text())
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        named = get_named_id(TEAMMATE)
+        code, lines = self.run_cli("--bind", "--log", "--", TEAMMATE, named, SESSION, "")
+        self.assertEqual((code, lines[:4]), (0, ["registered", OTHER, TEAMMATE, ""]))
+        (line,) = self.log_lines()
+        self.assertIn(" [spawn-type] RESOLVED agent_id=%s type=%s source=call name=%s" % (named, OTHER, TEAMMATE), line)
+
+    def test_a_call_that_cannot_be_recorded_says_so_and_fails(self):
+        self.data.write_text("a file, not a directory")
+        done = self.run_program("--record-call", text=self.get_call_text())
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("[spawn-type] the agent type of this Agent call was not recorded: ", done.stderr)
 
     def test_registered_envelope_and_calls_without_the_log_flag_write_no_line(self):
         self.run_cli("--bind", "--log", "--", REGISTERED, AGENT_ID, SESSION, "")

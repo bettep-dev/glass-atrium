@@ -160,8 +160,9 @@ expected_rearm() {
   await_requests 1
   set_reply 200 '{"answeredWaiting":1}'
   await_exit "${BG_PID}"
-  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_wake 1)" && "$(request_count)" == 1 ]] || {
-    echo "status=${AWAITED_STATUS} requests=$(request_count) $(cat "${BATS_TEST_TMPDIR}/listener.err")"
+  [[ "${AWAITED_STATUS}" == 2 && "$(cat "${BATS_TEST_TMPDIR}/listener.err")" == "$(expected_wake 1)" && "$(held_ends)" == reply &&
+  "$(request_count)" == 1 ]] || {
+    echo "status=${AWAITED_STATUS} ends=$(held_ends) requests=$(request_count) $(cat "${BATS_TEST_TMPDIR}/listener.err")"
     return 1
   }
 }
@@ -322,12 +323,11 @@ has_cut_asks() {
 
 @test "the same answered set is announced twice per Claude process, twice more after each of three nudge-interval passes, then only by the lifetime-end re-arm until it changes or a claim starts it over" {
   start_stub
-  export ATRIUM_QUEUE_LISTEN_LIFETIME_S=3
   set_reply 200 '{"answeredWaiting":2,"answeredItemIds":[4101,4107]}'
   local row before polls expected nudge_min
   # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/queue-session.sh
   nudge_min="$(source "${GA}/scripts/lib/queue-session.sh" && printf '%s\n' "${QUEUE_NUDGE_INTERVAL_MIN}")"
-  # <row>:<1 when the wake waits for the lifetime end> — at the first poll, else only at the re-arm after 2+ polls
+  # <row>:<1 when the wake waits for the lifetime end> — at the first poll, else a further ask, then only the re-arm
   for row in first:0 second:0 capped:1 still-capped:1 \
     interval-1:0 interval-1-second:0 interval-1-capped:1 interval-2:0 interval-2-second:0 interval-3:0 \
     interval-3-second:0 interval-4-resets-spent:1 \
@@ -357,10 +357,23 @@ has_cut_asks() {
       *) ;;
     esac
     before="$(request_count)"
-    run_hook
+    if ((${row##*:} == 1)); then
+      start_hook capped
+      # a further ask → the read before it woke nobody, however late each answer comes
+      await_requests "$((before + 2))" || {
+        echo "row ${row}: no further ask after the first read"
+        return 1
+      }
+      kill -TERM "${BG_PID}"
+      await_exit "${BG_PID}"
+      # a short lifetime for the re-arm alone → in any other run its wake could pass for the announcement
+      ATRIUM_QUEUE_LISTEN_LIFETIME_S=3 run_hook
+    else
+      run_hook
+    fi
     polls=$(($(request_count) - before))
     expected="$(expected_wake "$(tail -n +2 "${BATS_TEST_TMPDIR}/reply" | jq -r '.answeredWaiting')")"
-    [[ "${status}" -eq 2 && "${stderr}" == "${expected}" ]] && ((${row##*:} == 1 ? polls >= 2 : polls == 1)) || {
+    [[ "${status}" -eq 2 && "${stderr}" == "${expected}" ]] && ((${row##*:} == 1 || polls == 1)) || {
       echo "row ${row}: status=${status} after ${polls} poll(s) err=${stderr}"
       return 1
     }

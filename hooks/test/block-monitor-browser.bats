@@ -202,44 +202,114 @@ get_url_input() {
 
 @test "another tool is refused a value that is nothing but the page's address" {
   local row
+  # "target" is no address key (lib/monitor_page.py → ADDRESS_KEY)
   local rows=(
-    "an address={\"url\":\"http://localhost:${PORT}/docs/1?x=2#y\"}"
+    "an address={\"target\":\"http://localhost:${PORT}/docs/1?x=2#y\"}"
     "without http={\"target\":\"localhost:${PORT}\"}"
-    "one slash too many={\"url\":\"http:///localhost:${PORT}/\"}"
-    "no slash={\"url\":\"http:localhost:${PORT}\"}"
-    "slashes and no scheme={\"url\":\"//localhost:${PORT}/\"}"
-    "the same digits in its user part={\"url\":\"http://x:${PORT}@localhost:${PORT}/\"}"
-    "the same digits in its host={\"url\":\"http://[fe80:${PORT}::1]:${PORT}/\"}"
-    "one scheme inside another={\"url\":\"view-source:http://localhost:${PORT}/\"}"
-    "marks around it={\"url\":\"<http://localhost:${PORT}/>\"}"
-    "blanks around it={\"url\":\"  http://localhost:${PORT}/ \\n\"}"
-    "a tab inside it={\"url\":\"http://localhost:48\\t23/\"}"
-    "a line feed inside it={\"url\":\"http://localhost:48\\n23/\"}"
-    "a carriage return inside it={\"url\":\"http://localhost:48\\r23/\"}"
-    "a line feed in its scheme={\"url\":\"ht\\ntp://localhost:${PORT}/\"}"
-    "a line feed in its host={\"url\":\"http://local\\nhost:${PORT}/\"}"
-    "a line feed behind the same digits in its user part={\"url\":\"http://x:${PORT}\\n@localhost:${PORT}/\"}"
-    "a line feed before its fragment={\"url\":\"http://localhost:${PORT}/\\n#/queue\"}"
-    "a line feed inside its marks={\"url\":\"<\\nhttp://localhost:${PORT}/\\n>\"}"
-    "a line feed between two schemes={\"url\":\"view-source:\\nhttp://localhost:${PORT}/\"}"
-    "a line feed inside its path={\"url\":\"http://localhost:${PORT}/do\\ncs/12\"}"
-    "a carriage return inside its path={\"url\":\"http://localhost:${PORT}/do\\rcs/12\"}"
-    "a line feed inside its fragment={\"url\":\"http://localhost:${PORT}/#/que\\nue\"}"
-    "a carriage return inside its fragment={\"url\":\"http://localhost:${PORT}/#/que\\rue\"}"
-    "another web address on the next line={\"url\":\"http://localhost:${PORT}/\\nhttps://example.com/\"}"
-    "two links={\"url\":\"http://localhost:${PORT}/docs/12\\nhttp://localhost:${PORT}/docs/123\"}"
-    "a link and a word={\"url\":\"http://localhost:${PORT}/docs/12\\nDone\"}"
-    "a word on the line behind its port={\"url\":\"http://localhost:${PORT}\\nDone\"}"
-    "a digit on the line behind its port={\"url\":\"http://localhost:${PORT}\\n5\"}"
-    "a tab in its long form={\"url\":\"http://localhost:48\\u000923/\"}"
-    "digits in their long form={\"url\":\"http://localhost:\\u0034823/\"}"
+    "one slash too many={\"target\":\"http:///localhost:${PORT}/\"}"
+    "no slash={\"target\":\"http:localhost:${PORT}\"}"
+    "slashes and no scheme={\"target\":\"//localhost:${PORT}/\"}"
+    "the same digits in its user part={\"target\":\"http://x:${PORT}@localhost:${PORT}/\"}"
+    "the same digits in its host={\"target\":\"http://[fe80:${PORT}::1]:${PORT}/\"}"
+    "one scheme inside another={\"target\":\"view-source:http://localhost:${PORT}/\"}"
+    "marks around it={\"target\":\"<http://localhost:${PORT}/>\"}"
+    "blanks around it={\"target\":\"  http://localhost:${PORT}/ \\n\"}"
+    "a tab inside it={\"target\":\"http://localhost:48\\t23/\"}"
+    "a line feed inside it={\"target\":\"http://localhost:48\\n23/\"}"
+    "a carriage return inside it={\"target\":\"http://localhost:48\\r23/\"}"
+    "a line feed in its scheme={\"target\":\"ht\\ntp://localhost:${PORT}/\"}"
+    "a line feed in its host={\"target\":\"http://local\\nhost:${PORT}/\"}"
+    "a line feed behind the same digits in its user part={\"target\":\"http://x:${PORT}\\n@localhost:${PORT}/\"}"
+    "a line feed before its fragment={\"target\":\"http://localhost:${PORT}/\\n#/queue\"}"
+    "a line feed inside its marks={\"target\":\"<\\nhttp://localhost:${PORT}/\\n>\"}"
+    "a line feed between two schemes={\"target\":\"view-source:\\nhttp://localhost:${PORT}/\"}"
+    "a line feed inside its path={\"target\":\"http://localhost:${PORT}/do\\ncs/12\"}"
+    "a carriage return inside its path={\"target\":\"http://localhost:${PORT}/do\\rcs/12\"}"
+    "a line feed inside its fragment={\"target\":\"http://localhost:${PORT}/#/que\\nue\"}"
+    "a carriage return inside its fragment={\"target\":\"http://localhost:${PORT}/#/que\\rue\"}"
+    "another web address on the next line={\"target\":\"http://localhost:${PORT}/\\nhttps://example.com/\"}"
+    "two links={\"target\":\"http://localhost:${PORT}/docs/12\\nhttp://localhost:${PORT}/docs/123\"}"
+    "a link and a word={\"target\":\"http://localhost:${PORT}/docs/12\\nDone\"}"
+    "a word on the line behind its port={\"target\":\"http://localhost:${PORT}\\nDone\"}"
+    "a digit on the line behind its port={\"target\":\"http://localhost:${PORT}\\n5\"}"
+    "a tab in its long form={\"target\":\"http://localhost:48\\u000923/\"}"
+    "digits in their long form={\"target\":\"http://localhost:\\u0034823/\"}"
     "a nested value={\"pages\":[{\"at\":{\"href\":\"http://localhost:${PORT}/\"}}]}"
+    "a backslash in its user part={\"target\":\"http://x\\\\@localhost:${PORT}/\"}"
+    "a backslash in its user part, no scheme={\"target\":\"x\\\\y@localhost:${PORT}\"}"
+    "a backslash behind its port={\"target\":\"http://localhost:${PORT}\\\\@example.com/\"}"
   )
   for row in "${rows[@]}"; do
     # the envelope is written by hand: jq would shorten the long forms
     run --separate-stderr "${HOOK_SH}" <<<"{\"tool_name\":\"mcp__pages__fetch\",\"tool_input\":${row#*=}}"
     check_refusal "${row%%=*}" bare-address || return 1
   done
+}
+
+@test "an address handed to another tool is judged against the page's address" {
+  local page="http://localhost:${PORT}" key text row
+  text="${page}/?q=two words"
+  for key in url uri href link src address targetUrl image_URLs; do
+    refused "${key}" bare-address mcp__pages__fetch "$(jq -cn --arg key "${key}" --arg text "${text}" '{($key): $text}')" || return 1
+  done
+  refused "a list" bare-address mcp__pages__fetch "$(jq -cn --arg text "${text}" '{urls: ["https://example.com/", $text]}')" || return 1
+  refused "an object" bare-address mcp__pages__fetch "$(jq -cn --arg text "${text}" '{url: {raw: $text}}')" || return 1
+  passed "a text" mcp__pages__fetch "$(jq -cn --arg text "${text}" '{url: "https://example.com/", body: $text}')" || return 1
+  local begins=(
+    "${page} and more"
+    "<${page}/> and more"
+    "http://two words@localhost:${PORT}/"
+    "${page}/"$'\u00a0'"more"
+    "URL: ${page}/"
+    "<URL: ${page}>"
+    "URL: localhost:${PORT}"
+    # a host of that name, not a label
+    "url:${PORT}"
+  )
+  for row in "${begins[@]}"; do
+    refused "${row}" bare-address mcp__pages__fetch "$(get_url_input "${row}")" || return 1
+  done
+  local begins_otherwise=(
+    "see ${page}/ for more"
+    "see localhost:${PORT}"
+    "Report"$'\n'"${page}/ and more"
+    "https://example.com/?q=two words&from=${page}/"
+    "https://example.com is not localhost:${PORT}"
+  )
+  for row in "${begins_otherwise[@]}"; do
+    passed "${row}" mcp__pages__fetch "$(get_url_input "${row}")" || return 1
+  done
+}
+
+@test "a line of a name, a colon and the port is the page's address, whatever the lines around it hold" {
+  local row
+  # any name can be a host, so what the lines are about cannot be told from them
+  local addresses=(
+    "localhost:${PORT}"$'\n'"other:1"
+    "first:1"$'\n'"localhost:${PORT}"$'\n'"other:2"
+    "first:1"$'\n'"rows:${PORT}"$'\n'"other:2"
+  )
+  for row in "${addresses[@]}"; do
+    refused "$(printf '%q' "${row}")" bare-address mcp__pages__write "$(jq -cn --arg text "${row}" '{text: $text}')" || return 1
+  done
+  local texts=(
+    "first:1"$'\n'"rows: ${PORT}"$'\n'"other:2"
+    "first=1"$'\n'"rows=${PORT}"$'\n'"other=2"
+    "first:1"$'\n'"rows:${PORT},"$'\n'"other:2"
+    "first:1"$'\n'"rows:${PORT}7"$'\n'"other:2"
+    "first:1"$'\n'"${PORT}"$'\n'"other:2"
+  )
+  for row in "${texts[@]}"; do
+    passed "$(printf '%q' "${row}")" mcp__pages__write "$(jq -cn --arg text "${row}" '{text: $text}')" || return 1
+  done
+}
+
+# Processor time, not time on the clock: a busy machine changes nothing. A process over its limit ends without a verdict.
+@test "the gate gives its verdict within its time limit" {
+  local input="${BATS_TEST_TMPDIR}/long.json"
+  jq -cn --arg port "${PORT}" '{tool_name: "mcp__pages__fetch", tool_input: {target: ("http://x:" + ("0\n" * 300000) + $port)}}' >"${input}"
+  run --separate-stderr bash -c 'ulimit -t 10 && exec "$1" <"$2"' _ "${HOOK_SH}" "${input}"
+  check_refusal "a long value" bare-address
 }
 
 @test "a tool that writes is not mistaken for one that opens the page" {

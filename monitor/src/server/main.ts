@@ -12,7 +12,7 @@ import { buildApp, warmHotRoutes } from "./app.js";
 import { logger } from "./logger.js";
 import { assertSessionTimezoneIsUtc, disconnectPrisma, getPrisma } from "./db.js";
 import { getErrorFacts } from "./errno.js";
-import { probeBrowserLaunch } from "./clauded-docs/browser-pool.js";
+import { probeBrowserLaunch, SANDBOX_FAIL_REASON } from "./clauded-docs/browser-pool.js";
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
 import { getMonitorPort } from "./monitor-port.js";
@@ -205,10 +205,12 @@ async function probeStartupBrowser(app: FastifyInstance): Promise<void> {
     app.log.info("chromium launch probe passed");
     return;
   }
-  app.log.error(
-    { reason: health.reason },
-    "chromium launch probe FAILED — html export is broken; run `npx playwright install chromium` then restart the monitor",
-  );
+  // a reinstall does not mend a start the sandbox stopped
+  const advice =
+    health.reason === SANDBOX_FAIL_REASON
+      ? 'this system does not allow the browser its sandbox, see "HTML export on Linux" in the Glass Atrium README'
+      : "run `npx playwright install chromium` then restart the monitor";
+  app.log.error({ reason: health.reason }, `chromium launch probe FAILED — html export is broken; ${advice}`);
 }
 
 /**

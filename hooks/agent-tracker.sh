@@ -24,11 +24,14 @@ TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S%z)
 # the hook non-blocking without swallowing the signal. Values cross via os.environ, never shell expansion
 # (SC2016 pattern).
 # shellcheck disable=SC2016
-PARSED=$(TIMESTAMP="${TIMESTAMP}" python3 -I -S -c '
-import json, os, sys, time
+PARSED=$(TIMESTAMP="${TIMESTAMP}" SPAWN_TYPE_LIB="${BASH_SOURCE%/*}/lib/spawn_type.py" python3 -I -S -c '
+import importlib.util, json, os, sys, time
+
+owner_lib_path = os.environ.get("SPAWN_TYPE_LIB", "")
 
 try:
-    d = json.load(sys.stdin)
+    envelope_text = sys.stdin.read()
+    d = json.loads(envelope_text)
     if not isinstance(d, dict):
         raise ValueError("hook input is not a JSON object")
 except Exception as exc:
@@ -41,7 +44,32 @@ except Exception as exc:
 
 hook_event = d.get("hook_event_name") or d.get("hook_event") or "unknown"
 agent_id = d.get("agent_id") or "unknown"
+
+
+# The type this event is stored under: the registered one lib/spawn_type.py knows, a start sharing the decision
+# of the start hooks beside it; else the stand-in the owner has for the name the event gives, else that name.
+# A fault in the owner costs the type, never the event.
+def get_agent_type(name):
+    try:
+        spec = importlib.util.spec_from_file_location("spawn_type", owner_lib_path)
+        owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(owner)
+        ask = owner.bind_at_start if hook_event == "SubagentStart" else owner.resolve
+        found = ask(*owner.get_envelope_values(envelope_text))
+        return found.agent_type or owner.get_stand_in(name) or name
+    except Exception as exc:
+        sys.stderr.write(json.dumps({
+            "hook": "agent-tracker",
+            "error_kind": "spawn_type_error",
+            "message": str(exc),
+        }) + "\n")
+        return name
+
+
 agent_type = d.get("agent_type") or ""
+if hook_event in ("SubagentStart", "SubagentStop"):
+    agent_type = get_agent_type(agent_type)
+marker_type = agent_type
 # Disambiguate a missing agent_type by event: main-session events (Stop/PreCompact/
 # SessionStart) legitimately lack it -> orchestrator; a SubagentStart/Stop gap ->
 # unknown (a genuine subagent metadata gap, not the main session).
@@ -67,13 +95,15 @@ log_aid = agent_id.replace("\t", " ").replace("\n", " ")
 log_active = "true" if d.get("stop_hook_active") is True else "false"
 sys.stdout.write(log_event + "\t" + log_type + "\t" + log_aid + "\t" + log_active + "\n")
 # The live-child marker, one key=value line each: values are cut and hold no control character, so none
-# can add a line. The project is the start directory the event names.
+# can add a line. The name is the agent type the event gives, a teammate its own name; the project is the start
+# directory the event names.
 def get_line(value):
     text = value if isinstance(value, str) else ""
     return "".join(ch if ch.isprintable() else " " for ch in text)[:1024]
 
-for key, value in (("type", d.get("agent_type")), ("session", d.get("session_id")), ("project", d.get("cwd")),
-                   ("transcript", d.get("transcript_path")), ("started", str(int(time.time())))):
+for key, value in (("type", marker_type), ("name", d.get("agent_type")), ("session", d.get("session_id")),
+                   ("project", d.get("cwd")), ("transcript", d.get("transcript_path")),
+                   ("started", str(int(time.time())))):
     sys.stdout.write(key + "=" + get_line(value) + "\n")
 # Last line: the single-row envelope handed straight to the writer below.
 sys.stdout.write(json.dumps(envelope) + "\n")

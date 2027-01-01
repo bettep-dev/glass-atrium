@@ -2,8 +2,8 @@
 // listener controller on a timer. main.ts calls startRemoteAccess once, after the loopback listener is up.
 
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,7 +247,7 @@ async function openRemoteAccess(settings: RemoteSettings, input: RemoteStartInpu
   return controller;
 }
 
-export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "pendingStage" | "turnOff" | "stop">;
+export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "pendingStage" | "sync" | "turnOff" | "stop">;
 
 export interface AccessSwitchDeps {
   readonly flag: AccessFlag;
@@ -481,9 +481,10 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       this.#stage = "close";
       await getWithin(this.#closeCurrent(), this.deps);
       this.#stage = null;
+      const held = this.#settings;
       const settings = await this.deps.readSettings();
-      // an off since the act began may write after this read → off; else what config says, also where a trust may not open
-      this.#settings = this.#offCount === offCount ? settings : { ...settings, enabled: false };
+      // an off step that wrote during this read replaced the held settings → off; else what config says, no open depends on it
+      this.#settings = this.#settings === held ? settings : { ...settings, enabled: false };
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
       const { enabled } = await getEffectiveSettings(settings, this.deps.readDeviceOff);
       // asked again after the last read, no await before the open → an off during the reads opens nothing
@@ -527,18 +528,20 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       this.#openings.delete(opening);
     }
     if (this.#awaited !== opening) {
-      if (landed !== null) this.#closeLate(landed);
+      if (landed !== null) void this.#closeLate(landed);
       return null;
     }
     const replaced = this.#controller;
     this.#controller = landed;
     // a start and an act may each bring a listener → the earlier one is closed, counted while it still listens
-    if (replaced !== null) this.#closeLate(replaced);
+    if (replaced !== null) void this.#closeLate(replaced);
     return landed;
   }
 
-  #closeLate(late: SwitchedController): void {
-    this.#turnOff(late).catch((error: unknown) => this.deps.log.error({ err: error }, "remote access: a listener opened past its bound or the off, or replaced by a later one, did not close"));
+  /** Never rejects. The held listener could not bind an address this one listened on → its check runs once this one closed, not at its next interval. */
+  async #closeLate(late: SwitchedController): Promise<void> {
+    await this.#turnOff(late).catch((error: unknown) => this.deps.log.error({ err: error }, "remote access: a listener opened past its bound or the off, or replaced by a later one, did not close"));
+    await this.#controller?.sync();
   }
 
   async #closeCurrent(): Promise<void> {
@@ -660,8 +663,18 @@ export async function readDeviceOff(dataDir: string): Promise<boolean | null> {
   }
 }
 
+/** By a draft beside it and a rename → a write cut off leaves the word that stood there, never a part of one read as config in charge. */
 export async function setDeviceOff(dataDir: string): Promise<void> {
-  await writeFile(path.join(dataDir, ACCESS_STATE_FILE), `${DEVICE_OFF}\n`, { mode: 0o600 });
+  // a device's off writes twice, the second possibly beside the first → each its own draft
+  const draftPath = path.join(dataDir, `.${ACCESS_STATE_FILE}.${randomUUID()}`);
+  try {
+    await writeFile(draftPath, `${DEVICE_OFF}\n`, { mode: 0o600, flag: "wx", flush: true });
+    await rename(draftPath, path.join(dataDir, ACCESS_STATE_FILE));
+  } catch (error) {
+    // the draft may never have been made → the write's own error is the one to report
+    await unlink(draftPath).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

@@ -953,9 +953,10 @@ describe("relay text checks", () => {
       assert.ok(!JSON.stringify(logged).includes("feature/queue-mcp"), `${row.name}: no text in the log`);
     }
     assert.equal((await findRelaysFrom(sender)).length, 0);
-    const hungPid = Number(readFileSync(pidFile, "utf8"));
-    await delay(50);
-    assert.throws(() => process.kill(hungPid, 0), { code: "ESRCH" }, "the hung scanner is killed, not left behind");
+    const hungPid = readFileSync(pidFile, "utf8");
+    assert.match(hungPid, /^[1-9]\d*\n$/, `the hung scanner wrote no whole pid: ${JSON.stringify(hungPid)}`);
+    // far under the scanner's own 30 s → only the kill can end it in time
+    await t.waitFor(() => assert.throws(() => process.kill(Number(hungPid), 0), { code: "ESRCH" }, `the hung scanner ${hungPid.trim()} is left behind`), { interval: 20, timeout: 10_000 });
     assert.ok(!existsSync(path.join(fixtureRoot, "scanners", "absent.sh")));
   });
 });

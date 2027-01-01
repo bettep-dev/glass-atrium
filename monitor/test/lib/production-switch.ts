@@ -73,7 +73,7 @@ let renderedAccess: "on" | "off" = "on";
 
 // what start.ts gets in place of its own imports
 
-export { writeFile } from "node:fs/promises";
+export { rename, unlink, writeFile } from "node:fs/promises";
 export { closeRemoteApp, setRemoteCertificate } from "../../src/server/remote/listener.js";
 export { getListenDecision, isTrustedNetwork } from "../../src/server/remote/network.js";
 
