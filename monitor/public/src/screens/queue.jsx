@@ -1242,7 +1242,8 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	// an order is never the landed item → the loaded rows alone, whose object stays the same between reads
 	const openOrderRow = useOrderRowQ({ list: loaded, setCurrentId, sessions, orders, setView });
 	const push = usePushQ(loaded.readAt);
-	const isLandedClosed = landed !== null && landed.status !== "open" && openId === String(landed.id) && sheet.kind === "none" && isThreadSettledQ(done.thread);
+	const isDoneLanded = useDoneLandedQ({ openId, sheet, groups, doneItems: done.thread.items });
+	const isLandedClosed = isDoneLanded || (landed !== null && landed.status !== "open" && openId === String(landed.id) && sheet.kind === "none" && isThreadSettledQ(done.thread));
 	return {
 		push, isLandedClosed, list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
@@ -1685,6 +1686,18 @@ function useLandedItemQ(list) {
 		return () => { isLatest = false; };
 	}, [list.data, isAsked]);
 	return landed;
+}
+
+/**
+ * On a registered device, whether the loaded Done rows hold the item the address named at the page's load: all its page can know of a closed one
+ * (useLandedItemQ), said on the sheet it opens. It ends with the first item the owner opens or leaves, so one he handles here himself is never told so.
+ */
+function useDoneLandedQ({ openId, sheet, groups, doneItems }) {
+	const landing = useRefQ(openId);
+	if (landing.current !== openId) landing.current = null;
+	if (landing.current === null || !isRemotePage(window.location)) return false;
+	const isDrawn = sheet.kind === "none" || (sheet.kind === "item" && getRowQ(groups, sheet.id)?.isDone === true);
+	return isDrawn && doneItems.some((item) => String(item.id) === openId);
 }
 
 // an open landed item stands behind the loaded rows
@@ -2318,11 +2331,16 @@ function QueueListQ({ queue }) {
 		<Card className="queue-pane queue-list" title={<ScopeTitleQ scope={scope} onOpen={() => queue.setView("sessions")} />}
 			sub={queue.list.data === null ? null : `${visible.filter((item) => item.status === "open").length} waiting`}
 			right={<ListHeadEndQ queue={queue} items={loaded} />}
-			bar={<><NamesNoteQ />{queue.isLandedClosed && <p role="status" className="fs-meta">{CLOSED_ITEM_Q}</p>}{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
+			bar={<><NamesNoteQ />{queue.sheet.kind === "none" && <LandedClosedQ queue={queue} />}{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
 			foot={<ListFootQ queue={queue} offView={offView} onShowNew={putNewRowInViewQ} />} isFlush>
 			<ListBodyQ queue={queue} items={items} />
 		</Card>
 	);
+}
+
+// above the list, or above the text of the sheet that stands in its place
+function LandedClosedQ({ queue }) {
+	return queue.isLandedClosed ? <p role="status" className="fs-meta">{CLOSED_ITEM_Q}</p> : null;
 }
 
 /**
@@ -3077,7 +3095,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 	return (
 		<div className="card queue-pane queue-sheet">
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
-			<div className="card-bar"><NamesNoteQ /></div>
+			<div className="card-bar"><NamesNoteQ /><LandedClosedQ queue={queue} /></div>
 			<div className="card-body" tabIndex={-1}>
 				<SheetBodyQ item={item} copies={copies} busy={queue.busy} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>

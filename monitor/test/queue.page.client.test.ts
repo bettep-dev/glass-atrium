@@ -467,6 +467,53 @@ describe("the page a notification leads to", () => {
     });
   });
 
+  describe("on a registered device, whose page may not read a single item", () => {
+    const done = { ...getDoneFixture().done!.find((one) => one.kind === "decision")!, title: "Which day the archive runs" };
+    const getSaidCount = () => Array.from(document.querySelectorAll("p")).filter((one) => one.textContent === CLOSED).length;
+    let asked: string[] = [];
+    /** Opens the item's address with `done` among the Done rows. */
+    const openOnDevice = async (id: number) => {
+      asked = [];
+      page.read = (url) => {
+        asked.push(getPath(url));
+        return getPath(url) === "/orders" && url.searchParams.get("kind") === "item" ? { items: [done], nextCursor: null, refusals: [] } : getRead(url);
+      };
+      dom.reconfigure({ url: "https://owner-mac.local/#queue" });
+      await openPage(`#queue?item=${id}`);
+      await checkPage();
+    };
+    const getLanding = () => ({
+      sheet: [decision, done].find((item) => getSheet()?.textContent?.includes(item.title))?.id ?? null, said: getSaidCount(),
+      focus: document.activeElement?.tagName, picked: getOptions().filter((option) => option.checked).length, posts: page.posts,
+      reads: asked.filter((path) => path.startsWith("/items/")),
+    });
+    const untouched = { focus: "BODY", picked: 0, posts: [], reads: [] };
+
+    test("an open item in the list is opened, with nothing chosen and no focus moved", async () => {
+      await openOnDevice(decision.id);
+      assert.deepEqual(getLanding(), { sheet: decision.id, said: 0, ...untouched });
+    });
+
+    test("a closed one among the Done rows is opened and said to be closed, until the owner leaves it", async () => {
+      await openOnDevice(done.id);
+      assert.deepEqual(getLanding(), { sheet: done.id, said: 1, ...untouched });
+
+      // the sheet's own way back: the Sessions view has one of the same name, earlier in the document
+      await React.act(async () => getSheet()!.querySelector<HTMLElement>(".queue-back button")!.click());
+      await settle();
+      assert.deepEqual([getSheet(), getSaidCount()], [null, 0]);
+
+      await press(done.title);
+      assert.deepEqual([getSheet()?.textContent?.includes(done.title), getSaidCount()], [true, 0]);
+    });
+
+    test("one in neither leaves the list alone", async () => {
+      await openOnDevice(424_242);
+      assert.deepEqual(getLanding(), { sheet: null, said: 0, ...untouched });
+      assert.ok(document.querySelectorAll("[role=option]").length > 0);
+    });
+  });
+
   const unsaid = [
     { name: "a number no item has", hash: "#queue?item=424242", read: getRead },
     { name: "an item whose own read fails", hash: "#queue?item=424242", read: (url: URL) => { if (getPath(url) === "/items/424242") throw new Error("no connection"); return getRead(url); } },
