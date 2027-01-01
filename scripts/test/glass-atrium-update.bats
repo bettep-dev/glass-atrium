@@ -254,6 +254,53 @@ load_skill() {
     = "$(jq -r '.hashes["rules/glass-atrium/GLASS_ATRIUM_GLOBAL_RULES.md"]' "${WORK}/manifest.json")" ] || return 1
 }
 
+# One update over a fresh install whose only difference is the rule file $3. The notice on what a
+# running session keeps must be the run's last line ($1 = shown) or nowhere in it ($1 = hidden).
+# Args: $2 = row name · $4 = installed text · $5 = released text, empty when the release retires $3.
+check_session_notice() {
+  local expected="$1" name="$2" rel="$3" old="$4" new="$5" row seen=hidden
+  local same="rules/glass-atrium/core-same.md" notice="keeps the rule text it loaded"
+  row="$(mktemp -d "${WORK}/row.XXXXXX")"
+  local INSTALL="${row}/install" NEWSRC="${row}/newsrc" STATE="${row}/state"
+  seed_file "${INSTALL}" "${same}" "same"
+  seed_file "${NEWSRC}" "${same}" "same"
+  seed_file "${INSTALL}" "${rel}" "${old}"
+  if [[ -n "${new}" ]]; then
+    seed_file "${NEWSRC}" "${rel}" "${new}"
+    write_manifest "${WORK}/manifest.json" "${same}" "${rel}"
+  else
+    RETIRED_JSON="$(retired_live_map "${rel}")" write_manifest "${WORK}/manifest.json" "${same}"
+  fi
+
+  run_update_sweep
+
+  [[ "${output}" != *"${notice}"* ]] || seen=misplaced
+  [[ "${lines[${#lines[@]} - 1]}" != *"${notice}"* ]] || seen=shown
+  [[ "${status}" -eq 0 ]] && [[ "${seen}" == "${expected}" ]] \
+    && [[ "$(cat "${INSTALL}/${rel}" 2>/dev/null)" == "${new}" ]] || {
+    printf '%s: notice %s, want %s (status %s)\n%s\n' \
+      "${name}" "${seen}" "${expected}" "${status}" "${output}"
+    return 1
+  }
+}
+
+@test "an update ends by naming what a running session keeps exactly when a rule file loaded at session start changed" {
+  local by_path=$'---\npaths:\n  - "**/agents/*.md"\n---\n'
+  sweep_sandbox
+  check_session_notice shown "the charter" \
+    agents/GLASS_ATRIUM_GLOBAL_RULES.md "old" "new" || return 1
+  check_session_notice shown "a rule file with paths: in its text alone" \
+    rules/glass-atrium/core-rule.md "old" $'# Rule\n\npaths: see below\n---\npaths: again' || return 1
+  check_session_notice shown "a rule file that stops loading at session start" \
+    rules/glass-atrium/core-rule.md "old" "${by_path}new" || return 1
+  check_session_notice shown "a retired rule file" \
+    rules/glass-atrium/core-rule.md "old" "" || return 1
+  check_session_notice hidden "a rule file that loads by path" \
+    rules/glass-atrium/core-rule.md "${by_path}old" "${by_path}new" || return 1
+  check_session_notice hidden "a file outside the set loaded at session start" \
+    scoped/scope-security.md "old" "new" || return 1
+}
+
 @test "a run under a caller's umask 077 lands new files 644 and new dirs 755, while a mapped 600 stays 600" {
   # The updater's own mask decides what it creates; the modes map still decides every row it lists.
   seed_file "${INSTALL}" "scripts/tool.sh" "old"

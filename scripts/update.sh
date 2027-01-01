@@ -4383,6 +4383,24 @@ update_finalize_success() {
   update_job_complete
 }
 
+# Name what a running session keeps, when this update changed, added or retired a rule file the
+# host loads at session start: the charter, or a rules/glass-atrium/ file without a `paths:` key.
+# The replaced and the retired copy count too: a running session may hold that text.
+update_report_session_rules() {
+  local root path dir
+  root="$(update_ga_root)"
+  while IFS= read -r path; do
+    [[ "${path}" == agents/GLASS_ATRIUM_GLOBAL_RULES.md || "${path}" == rules/glass-atrium/*.md ]] || continue
+    for dir in "${root}" "${_update_snapshot:-${root}}" "${_update_removal_dest:-${root}}"; do
+      [[ -f "${dir}/${path}" ]] || continue
+      [[ -z "$(awk '/^---[[:space:]]*$/ { if (++fence == 2) exit; next } !fence { exit } /^paths:/ { print; exit }' \
+        "${dir}/${path}")" ]] || continue
+      update_log "A session that was running during this update keeps the rule text it loaded, and gives it to the subagents it starts, until it is compacted or started anew. A changed check in a hook it already uses applies at once."
+      return 0
+    done
+  done <<<"${_update_apply_paths}"$'\n'"${_update_removal_moved:-}"
+}
+
 # CLI apply whose set touches monitor/ → rebuild, so the served bundle is not stale.
 # The restart stays headless-only.
 update_build_monitor_cli() {
@@ -5125,6 +5143,7 @@ update_run() {
     update_persist_root_manifest "${manifest}" "${root}"
     update_report_integrity after
     update_finalize_success 0
+    update_report_session_rules
     return 0
   fi
   if [[ -n "${changed}" ]]; then
@@ -5213,6 +5232,7 @@ update_run() {
   update_finalize_success 1
   update_delete_inflight_marker
   update_log "update complete"
+  update_report_session_rules
 }
 
 # Usage checks for the operator reset flags, once every argument is read (flag order is
