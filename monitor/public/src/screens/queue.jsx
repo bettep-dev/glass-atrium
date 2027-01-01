@@ -988,14 +988,24 @@ function PushQuestionQ({ push }) {
 /** The lines under the head, in order: a refused act, a notification not sent, how many browsers get them, and — while on — what to do when none appears. */
 function getPushNotesQ({ kind, side, refusal, isTest, count }) {
 	const refused = getPushRefusalQ({ kind, refusal, isTest });
-	// phones among the browsers take words of their own
-	const isSeveral = count !== null && count.all > 1 && count.device === 0 && refused?.act !== "turnOffAll";
 	return [
 		refused && { key: "refused", role: "alert", ...refused },
 		kind === "retrying" && PUSH_Q.RETRYING,
-		isSeveral && { key: "several", text: `Notifications are on in ${count.all} browsers.`, act: "turnOffAll" },
+		getPushCountNoteQ(count, refused?.act === "turnOffAll"),
 		isPushOnQ(kind) && kind !== "paused" && side.UNSEEN,
 	].filter(Boolean);
+}
+
+/**
+ * How many browsers get notifications, from two on; registered devices among them are named, since the one button ends theirs too.
+ * @param count - `{ all, device }`, null on a registered device's page, which is told of itself alone
+ * @param hasButton - the line above has that button already → the devices' line stands without a second one, any other not at all
+ */
+function getPushCountNoteQ(count, hasButton) {
+	if (count === null || count.all < 2 || (count.device === 0 && hasButton)) return null;
+	const devices = count.device === 1 ? "one of them on a registered device" : `${count.device} of them on registered devices`;
+	const text = `Notifications are on in ${count.all} browsers${count.device === 0 ? "" : `, ${devices}`}.`;
+	return { key: "several", text, act: hasButton ? undefined : "turnOffAll" };
 }
 
 /**

@@ -41,6 +41,8 @@ const TEXT = {
   P29: "Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac.",
   P32: "Notifications do not work on this device yet.",
   P33: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.",
+  P35_ONE: "Notifications are on in 2 browsers, one of them on a registered device.",
+  P35_SEVERAL: "Notifications are on in 4 browsers, 2 of them on registered devices.",
   P42: "Notifications are still on. Try again in a minute.",
   NOT_SENT: "The test was not sent. Try again in a minute.",
 } as const;
@@ -354,9 +356,10 @@ const hasOwnText = (text: string) => Array.from(document.querySelectorAll("butto
 const withMonitor = (patch: Partial<FakeMonitor>) => Object.assign(new FakeMonitor(), patch);
 const withBrowser = (patch: Partial<FakeBrowser>) => Object.assign(new FakeBrowser(), patch);
 
-const buildOn = ({ trouble = null as string | null, others = 0 } = {}): { browser: FakeBrowser; monitor: FakeMonitor } => ({
+/** @param deviceCount - the registered devices that have notifications too */
+const buildOn = ({ trouble = null as string | null, others = 0, deviceCount = 0 } = {}): { browser: FakeBrowser; monitor: FakeMonitor } => ({
   browser: FakeBrowser.subscribed(),
-  monitor: withMonitor({ keyState: "ready", rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
+  monitor: withMonitor({ keyState: "ready", deviceCount, rows: [{ address: OWN, trouble }, ...Array.from({ length: others }, (_, index) => ({ address: buildPushInput(200 + index).address, trouble: null }))] }),
 });
 
 const SWITCH_BUTTONS = ["Turn off", "Turn off in all", "Send it again", "Turn on", "Cancel"];
@@ -393,6 +396,9 @@ describe("what the page says of its notifications when it is opened", () => {
     { name: "a browser without push", open: { browser: withBrowser({ PushManager: undefined } as Partial<FakeBrowser>) }, texts: ["P28"] },
     { name: "opened under localhost", open: { url: "http://localhost:16145/#queue" }, texts: ["P20"] },
     { name: "opened under [::1]", open: { url: "http://[::1]:16145/#queue" }, texts: ["P20"] },
+    { name: "on here and on one registered device", open: buildOn({ deviceCount: 1 }), texts: ["P4", "P19", "P35_ONE"], buttons: ["Turn off", "Turn off in all", "Send it again"] },
+    { name: "on here, in one more browser and on two registered devices", open: buildOn({ others: 1, deviceCount: 2 }), texts: ["P4", "P19", "P35_SEVERAL"], buttons: ["Turn off", "Turn off in all", "Send it again"] },
+    { name: "off here, on on one registered device", open: { monitor: withMonitor({ keyState: "ready", deviceCount: 1 }) }, texts: ["P1"] },
     { name: "the monitor cannot say", open: { monitor: withMonitor({ isDown: true }) }, texts: [] },
   ];
   for (const row of rows) test(row.name, () => assertOpened(row));
@@ -487,6 +493,14 @@ describe("turning on", () => {
     await press("Turn off in all");
     assert.deepEqual(page.monitor.posts.at(-1), { path: PUSH_PATH.UNSUBSCRIBE, body: { all: true } });
     assert.deepEqual(getShownTexts(), ["P1"]);
+  });
+
+  test("a full list names the registered devices too, beside the one button that ends theirs with it", async () => {
+    await openPage({ monitor: withMonitor({ keyState: "ready", deviceCount: 1, rows: [{ address: OTHER, trouble: null }] }) });
+    await press(TEXT.P1);
+    page.monitor.refusal = { status: 409, body: { error: "list_full" } };
+    await press("Turn on");
+    assert.deepEqual([getShownTexts(), getButtons("Turn off in all").length], [["P1", "P21", "P35_ONE"], 1]);
   });
 
   test("blocked by the owner: the page names the browser's settings and leaves nothing behind", async () => {
