@@ -1,5 +1,6 @@
 // A register whose folder the usage store cannot take: the same answer as ever, and a log line that never names the folder.
-// Runner: npx tsx --test test/usage.folder-note.unit.test.ts (no connection is ever given out → no database is needed)
+// Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/usage.folder-note.unit.test.ts
+// No connection is ever given out → the address need not name a running database.
 
 import test, { type TestContext, after } from "node:test";
 import assert from "node:assert/strict";
@@ -43,7 +44,7 @@ async function getWarnings(logLines: string[]): Promise<Array<Record<string, unk
 
 test("a register whose folder the store cannot take is answered by the folder check alone, and one warning tells of it without the folder", async (t) => {
   for (const folder of Object.values(dir)) mkdirSync(folder, { recursive: true });
-  t.mock.method(pg.Pool.prototype, "connect", async () => {
+  const connect = t.mock.method(pg.Pool.prototype, "connect", async () => {
     throw new Error(`no connection for ${dir.unusual}`);
   });
   const logLines: string[] = [];
@@ -57,6 +58,8 @@ test("a register whose folder the store cannot take is answered by the folder ch
   });
 
   const warnings = await getWarnings(logLines);
+  // any earlier failure names no folder → the checks below would prove nothing
+  assert.notEqual(connect.mock.callCount(), 0, "the store asked for no connection → run this file as its header says");
   assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_config_dir"]);
   assert.deepEqual(warnings.map((line) => "err" in line), [false]);
   assert.deepEqual(logLines.filter((line) => line.includes(path.basename(dir.unusual))), []);
