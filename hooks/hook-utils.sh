@@ -742,7 +742,8 @@ _hook_names_line_starter() {
 
 # One line per incomplete reading of hook_get_shell_lines: time, guard and the reader's status, no part of the command.
 # A record that cannot be written changes no verdict. Args: $1=exit status of the reader
-# ponytail: grows while a reader stays broken; rotate it once something reads it
+# ponytail: grows while a reader stays broken, and by a line per guard (status 65) for a command with a text that
+# cannot be split; rotate it once something reads it
 _hook_put_unread_record() {
   local guard="${0##*/}" stamp
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || stamp=unknown-time
