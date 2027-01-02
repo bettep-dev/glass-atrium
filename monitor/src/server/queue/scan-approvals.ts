@@ -222,6 +222,12 @@ export class SecretRequestRepository {
     };
   }
 
+  /** Whether the item naming the request stands: its row alone cannot tell, a refused link deletes it only afterwards. */
+  isLinked(id: string): boolean {
+    this.deleteExpired();
+    return this.requests.get(id)?.isLinked === true;
+  }
+
   /** The owner's read of a pending request's lines → null once approved, declined or expired. */
   findLines(id: string): SecretLineView[] | null {
     this.deleteExpired();

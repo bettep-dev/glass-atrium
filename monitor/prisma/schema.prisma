@@ -1733,6 +1733,28 @@ model QueuePress {
   @@schema("monitor")
 }
 
+/// One browser that gets push notifications; remote_device_id NULL → a browser of this computer.
+/// SECURITY: address, p256dh and auth are secrets → read only by queue/push-subscriptions.ts, never logged or sent to a caller.
+/// CHECK (migration raw SQL only): p256dh is exactly 65 bytes, auth exactly 16.
+model QueuePushSubscription {
+  id                  BigInt   @id @default(autoincrement())
+  // One subscription per registered device
+  remoteDeviceId      BigInt?  @unique(map: "queue_push_subscriptions_remote_device_id_key") @map("remote_device_id")
+  // Length → PUSH.ADDRESS_LENGTH_MAX (queue/push-subscriptions.ts)
+  address             String   @unique(map: "queue_push_subscriptions_address_key") @db.VarChar(1024)
+  // The browser's public key and shared secret, as its push subscription names them
+  p256dh              Bytes
+  auth                Bytes
+  // Newest queue item announced to this browser; no relation → the number outlives its item
+  lastAnnouncedItemId BigInt   @map("last_announced_item_id")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  remoteDevice RemoteDevice? @relation(fields: [remoteDeviceId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@map("queue_push_subscriptions")
+  @@schema("monitor")
+}
+
 /// One device registered for the remote (Wi-Fi) listener; revoked_at NULL → active.
 /// CHECK (migration raw SQL only): token_hash is exactly 32 bytes, a SHA-256 digest.
 model RemoteDevice {
@@ -1745,6 +1767,8 @@ model RemoteDevice {
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(6)
   revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  pushSubscription QueuePushSubscription?
 
   @@map("remote_devices")
   @@schema("monitor")

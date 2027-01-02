@@ -102,10 +102,11 @@ describe("monitor.remote_devices registration defaults", () => {
 });
 
 describe("monitor.remote_devices reversal", () => {
-  // The migration's reversal note is a plain DROP TABLE → it stays valid only while no other relation depends on this one.
-  test("dropping the table without cascade removes it and its token index", async () => {
+  // The migration's reversal note is a plain DROP TABLE → it stays valid only while no relation but the push subscriptions depends on this one.
+  test("dropping the push subscriptions and then the table, without cascade, removes it and its token index", async () => {
     await assert.rejects(
       runRolledBack(async (tx) => {
+        await tx.$executeRaw`DROP TABLE "monitor"."queue_push_subscriptions"`;
         await tx.$executeRaw`DROP TABLE "monitor"."remote_devices"`;
         const [left] = await tx.$queryRaw<Array<{ table: string | null; index: string | null }>>`
           SELECT to_regclass('"monitor"."remote_devices"')::text AS "table",

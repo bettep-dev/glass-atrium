@@ -1,15 +1,25 @@
 // Remote-only device routes, registered on the remote app alone (never on loopback): the pre-auth code POST that turns
-// an accepted registration code into a device cookie, and the caller's own session, logout and off.
+// an accepted registration code into a device cookie, and the caller's own session, logout, off and notifications (push-routes.ts).
 // A device action only removes the caller's access or everyone's — it never selects another device, never restores.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { DeviceConnections } from "./connections.js";
 import { DEVICE, type DeviceCreation, type DeviceSummary } from "./devices.js";
-import { type RemoteAuditWriter, closeAuditResult, getAdmittedDevice, getRemoteActor, getSourceAddress, recordEvent } from "./gate.js";
+import {
+  type RemoteAuditWriter,
+  closeAuditResult,
+  getAdmittedDevice,
+  getAdmittedDeviceOrThrow,
+  getRemoteActor,
+  getSourceAddress,
+  recordEvent,
+  refuseOtherOrigin,
+} from "./gate.js";
 import { REMOTE_LIMITS, WindowLimiter } from "./limits.js";
+import { type RemotePushDeps, registerRemotePushRoutes } from "./push-routes.js";
 import type { RegistrationCodes } from "./registration-code.js";
-import { EMPTY_BODY_LIMIT_BYTES, hasBody } from "./request-body.js";
+import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 import { DEVICE_COOKIE, DEVICE_COOKIE_OPTIONS, getCsrfToken } from "./session.js";
 
 export const REMOTE_DEVICE_PATH = {
@@ -28,8 +38,12 @@ export interface RemoteRegistrationDeps {
 export interface RemoteDeviceDeps {
   readonly revoke: (id: bigint) => Promise<boolean>;
   readonly revokeAll: () => Promise<bigint[]>;
+  /** tells this process that access is off, before any device is removed → known also when the removal or the persist fails */
+  readonly markOff: () => void;
   /** closes the remote listener and keeps it closed while the process lives; the close lets a request it still serves be answered */
   readonly turnOff: () => void;
+  /** the caller's own notifications; absent → their routes are not registered (tests building the bare surface) */
+  readonly push?: RemotePushDeps;
 }
 
 export interface RemoteRoutesDeps {
@@ -83,13 +97,14 @@ export async function registerRemoteDeviceRoutes(app: FastifyInstance, deps: Rem
     onResponse: (request, reply) => closeAuditResult(request, reply, { audit: deps.audit, auditId: REGISTER_AUDIT.get(request) }),
     handler: (request, reply) => register(request, reply, deps),
   });
-  app.get(REMOTE_DEVICE_PATH.SESSION, (request, reply) => readSession(request, reply));
+  app.get(REMOTE_DEVICE_PATH.SESSION, { onRequest: refuseOtherOrigin }, (request, reply) => readSession(request, reply));
   app.post(REMOTE_DEVICE_PATH.LOGOUT, { ...EMPTY_BODY_OPTIONS, onResponse: (request) => closeCallerSockets(request, deps) }, (request, reply) =>
     logout(request, reply, deps),
   );
   app.post(REMOTE_DEVICE_PATH.OFF, { ...EMPTY_BODY_OPTIONS, onResponse: (request) => finishOff(request, deps) }, (request, reply) =>
     turnOff(request, reply, deps),
   );
+  if (deps.device.push !== undefined) registerRemotePushRoutes(app, deps.device.push, now);
 }
 
 /** The only files a pre-auth key may serve (signed sign-in rows) → the shared stylesheets name the feature set. */
@@ -151,8 +166,6 @@ async function writeRegisterAudit(request: FastifyRequest, deps: RemoteRoutesDep
 }
 
 async function readSession(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
-  const site = request.headers["sec-fetch-site"];
-  if (site !== undefined && site !== "same-origin") return reply.code(403).send({ error: "not_page_origin" });
   const device = getAdmittedDeviceOrThrow(request);
   const presented = request.cookies[DEVICE_COOKIE.NAME] ?? "";
   return reply.send({ csrf: getCsrfToken(presented), device: { id: String(device.id), label: device.label } });
@@ -170,6 +183,7 @@ async function logout(request: FastifyRequest, reply: FastifyReply, deps: Remote
 async function turnOff(request: FastifyRequest, reply: FastifyReply, deps: RemoteRoutesDeps): Promise<FastifyReply> {
   const device = getAdmittedDeviceOrThrow(request);
   OFF_REQUESTS.add(request);
+  deps.device.markOff();
   reply.clearCookie(DEVICE_COOKIE.NAME, DEVICE_COOKIE_OPTIONS);
   let isRevoked = false;
   try {
@@ -194,17 +208,6 @@ async function closeCallerSockets(request: FastifyRequest, deps: RemoteRoutesDep
 
 async function finishOff(request: FastifyRequest, deps: RemoteRoutesDeps): Promise<void> {
   if (OFF_REQUESTS.has(request)) await closeCallerSockets(request, deps);
-}
-
-async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
-  return hasBody(request) ? reply.code(400).send({ error: "body_not_allowed" }) : undefined;
-}
-
-// the gate admits every request these handlers see → a missing device is a wiring fault, never a client state
-function getAdmittedDeviceOrThrow(request: FastifyRequest): DeviceSummary {
-  const device = getAdmittedDevice(request);
-  if (device === null) throw new Error(`remote route reached without an admitted device: ${request.routeOptions.url ?? ""}`);
-  return device;
 }
 
 function getActor(request: FastifyRequest, device: DeviceSummary): string {

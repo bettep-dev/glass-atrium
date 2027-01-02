@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 
 import { type Browser, type Locator, type Page } from "playwright";
 
+import { getAddressDigest } from "../src/server/queue/push-subscriptions.js";
+import { REMOTE_PUSH_PATH } from "../src/server/remote/push-routes.js";
 import { createBrowser } from "./lib/house-face.js";
 import {
   closeHarness, getImageFile, getLineFacts, getRestReadyText, getSelfNamedFixture, type Harness, LINE_FOLD, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
@@ -19,6 +21,7 @@ import {
   BUSY_LINE, EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getPermissionPromptFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, PROMPT_ID, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
+import { buildPushAddress } from "./lib/push-fixtures.js";
 
 const PHONES: Viewport[] = [{ width: 360, height: 740, isMobile: true }, { width: 412, height: 915, isMobile: true }];
 const PHONE = PHONES[0]!;
@@ -170,18 +173,42 @@ describe("the Queue page on a phone", () => {
 
   const REMOTE_ORIGIN = "https://phone.remote.test";
   const DEVICE_LABEL = "Galaxy S26";
-  // the remote listener's page: an https origin the harness answers, this device's session read answered here
-  const openRemoteQueuePage = async (viewport: Viewport) => {
+  const PUSH_ADDRESS = buildPushAddress(1);
+  const PUSH_KEY = { state: "ready", publicKey: Buffer.alloc(65, 4).toString("base64url") };
+  // the phone's notifications as the remote listener answers them
+  const PHONE_PUSH = {
+    off: { remoteAccess: "on", key: PUSH_KEY, subscription: null },
+    noKey: { remoteAccess: "on", key: { state: "absent" }, subscription: null },
+    on: { remoteAccess: "on", key: PUSH_KEY, subscription: { digest: getAddressDigest(PUSH_ADDRESS), trouble: null } },
+  };
+  // the remote listener's page: an https origin the harness answers, this device's session and notification reads answered here
+  // the owner's phone, Chrome on Android; while on, the browser holds the subscription its monitor names
+  const openRemoteQueuePage = async (viewport: Viewport, push: keyof typeof PHONE_PUSH = "off") => {
     const page = await openShellPage(harness, viewport, "queue");
+    await page.addInitScript((address) => {
+      Object.defineProperties(Navigator.prototype, {
+        userAgent: { get: () => "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36" },
+        userAgentData: { get: () => ({ brands: [{ brand: "Google Chrome", version: "149" }] }) },
+      });
+      Object.defineProperty(Notification, "permission", { get: () => (address === null ? "default" : "granted") });
+      if (address !== null) ServiceWorkerContainer.prototype.getRegistration = async () => ({ pushManager: { getSubscription: async () => ({ endpoint: address }) } }) as unknown as ServiceWorkerRegistration;
+    }, push === "on" ? PUSH_ADDRESS : null);
     await page.route(`${REMOTE_ORIGIN}/**`, async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname === "/api/remote/session") return route.fulfill({ json: { csrf: "c3Jm", device: { id: "3", label: DEVICE_LABEL } } });
+      if (url.pathname === REMOTE_PUSH_PATH.STATE) return route.fulfill({ json: PHONE_PUSH[push] });
       return route.fulfill({ response: await route.fetch({ url: `${harness.url}${url.pathname}${url.search}` }) });
     });
     await openPage(page, `${REMOTE_ORIGIN}/#queue`);
     await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
     await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
+    await page.locator(".queue-push-switch").getByRole("button", { name: push === "on" ? "Turn off" : "Turn on notifications" }).waitFor({ timeout: READY_TIMEOUT_MS });
     return page;
+  };
+  // the browser asks for its icon as late as the close → an answer still under way then fails no case
+  const closeRemotePage = async (page: Page) => {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.close();
   };
 
   describe("lays out at the device width, as every other screen does", () => {
@@ -357,6 +384,7 @@ describe("the Queue page on a phone", () => {
   // the chrome above the first row: the remote banner, the header and each pane's head one line apiece, the cadence line out of sight until a check fails
   describe("keeps the top of the screen to one line per part", () => {
     const STATUS = ".queue-screen .page-head [role=status]";
+    const getFirstRowTop = (page: Page) => page.locator(".queue-list .queue-row").first().evaluate((node) => node.getBoundingClientRect().top);
 
     for (const viewport of PHONES) {
       // each act drawn 32 with 6 of air above and below; its tap still reaches the banner's top and bottom. A label the banner cuts is a
@@ -378,21 +406,34 @@ describe("the Queue page on a phone", () => {
           };
         });
         const tree = await banner.ariaSnapshot();
-        await page.close();
+        await closeRemotePage(page);
 
         const act = { height: 32, air: 6, isTapped: [true, true] };
         assert.deepEqual({ ...facts, isNamed: tree.includes(`Remote device · ${DEVICE_LABEL}`) }, { height: 45, acts: [act, act], isInside: true, isNamed: true });
       });
 
-      // the owner's case: the Account filter in the list head, so the bar under it is the statement's line alone
-      test(`at ${viewport.width} under the remote banner with two accounts the list's bar holds its statement alone and the first row starts at 220 or above`, async () => {
-        harness.fixture = getTwoAccountFixture();
-        const page = await openRemoteQueuePage(viewport);
-        const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
-        const firstRowTop = await page.locator(".queue-list .queue-row").first().evaluate((node) => node.getBoundingClientRect().top);
-        await page.close();
+      // the owner's case: the Account filter in the list head, so the bar under it is the statement's line alone; the head holds the
+      // notification switch whole, and no line stands under it
+      for (const push of ["off", "on"] as const) {
+        test(`at ${viewport.width} under the remote banner with two accounts and notifications ${push} the list's bar holds its statement alone and the first row starts at 220 or above`, async () => {
+          harness.fixture = getTwoAccountFixture();
+          const page = await openRemoteQueuePage(viewport, push);
+          const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
+          const firstRowTop = await getFirstRowTop(page);
+          await closeRemotePage(page);
 
-        assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
+          assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
+        });
+      }
+
+      // the owner's decision: without a key the line on what a new one ends keeps its place → in this state the first row stays past the bound
+      test(`at ${viewport.width} without a key the line on what a new one ends keeps its place under the head and the first row starts at 272`, async () => {
+        harness.fixture = getTwoAccountFixture();
+        const page = await openRemoteQueuePage(viewport, "noKey");
+        const firstRowTop = await getFirstRowTop(page);
+        await closeRemotePage(page);
+
+        assert.equal(Math.round(firstRowTop), 272);
       });
 
       test(`at ${viewport.width} the header is one 44 line at the top, the title and the menu on one centre, the menu glyph on the column of Sessions' and every sheet's back arrow`, async () => {
@@ -1781,7 +1822,7 @@ describe("the Queue page on a phone", () => {
         }), foot.field);
         const labelText = (await page.locator(`label[for="${foot.field}"]`).textContent())!;
         const named = await page.getByRole("textbox", { name: labelText, exact: true }).count();
-        await page.close();
+        await closeRemotePage(page);
 
         assert.deepEqual({ isRowInView: shown.row[0]! >= shown.head - 0.5 && shown.row[1]! <= KEYBOARD_UP.height + 0.5, label: shown.label, named },
           { isRowInView: true, label: [1, 1], named: 1 }, JSON.stringify(shown));

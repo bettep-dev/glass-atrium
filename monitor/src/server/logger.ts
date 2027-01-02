@@ -12,10 +12,21 @@ const SESSION_REDACT_PATHS = ["headers", "req.headers", "res.headers"].flatMap((
   `${base}["${CSRF_HEADER}"]`,
 ]);
 
+// a browser's push subscription as its page posts it and as the sender holds it, and the signed header of a request to it
+// a bare `address` stays readable → the remote listener names its own and a refused caller's under it
+const PUSH_REDACT_PATHS = [
+  "keys",
+  "p256dh",
+  "auth",
+  ...["address", "keys", "p256dh", "auth"].flatMap((name) => [`*.${name}`, `*.body.${name}`]),
+  "*.authorization",
+  "*.headers.authorization",
+];
+
 export const LOGGER_OPTIONS: LoggerOptions = {
   // SECURITY: never expose secrets; redact known sensitive keys at the logger layer.
   redact: {
-    paths: ["password", "token", "authorization", "*.password", "*.token", ...SESSION_REDACT_PATHS, "body.code", "*.body.code"],
+    paths: ["password", "token", "authorization", "*.password", "*.token", ...SESSION_REDACT_PATHS, ...PUSH_REDACT_PATHS, "body.code", "*.body.code"],
     censor: "[REDACTED]",
   },
   level: process.env.LOG_LEVEL ?? "info",

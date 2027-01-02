@@ -33,6 +33,7 @@ import {
   getNetworkLink,
   isTrustedNetwork,
 } from "./network.js";
+import type { RemotePushParts } from "./push-routes.js";
 import type { RegistrationCodes } from "./registration-code.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "./route-classes.js";
 import type { RemoteDeviceDeps, RemoteRegistrationDeps } from "./routes.js";
@@ -63,10 +64,58 @@ const BOOT_ACTOR = "monitor-boot";
 // "off" once a device turned access off → outlives a restart; the CLI's on writes "on"
 const ACCESS_STATE_FILE = "access-state";
 const DEVICE_OFF = "off";
+const CLI_ON = "on";
 /** How long the network a confirm showed stays the one an on or trust may act on → the page keeps it only while its dialog is open. */
 export const CONFIRM_TTL_MS = 120_000;
 // unguessable by another page → an act names the read it showed, never a read it did not
 const CONFIRM_VALUE_BYTES = 16;
+
+/**
+ * `unknown`, for one of:
+ * - no start has settled it: one that failed does not, nor one that finds an access-state file it cannot read or that holds neither word
+ * - an on or a trust that could not be applied ended a mark of on, or kept a start still running from making one
+ * - a trust that found access off in the settings or in the access-state file did the same: nobody asked this process for an off
+ *
+ * None of these changes a mark of off. → Neither deletes what an off deletes nor allows what an on allows.
+ */
+export type AccessState = "on" | "off" | "unknown";
+
+/**
+ * Whether remote access is off, in this process. An off counts from the moment it is asked for, whatever fails after it, and only
+ * an on ends it. On says that the network watch was started, not that the listener is open: away from the trusted network, or with
+ * a certificate or a port the listener cannot use, it is closed and nobody turned access off.
+ */
+export class AccessFlag {
+  #state: AccessState = "unknown";
+  // offs and acts that opened nothing so far → what began before one of them marks nothing on
+  #endCount = 0;
+
+  get state(): AccessState {
+    return this.#state;
+  }
+
+  setOff(): void {
+    this.#state = "off";
+    this.#endCount += 1;
+  }
+
+  /** Called as a start or an on begins. @returns what marks access on once it has worked → an off asked for since the beginning holds */
+  beginOn(): () => void {
+    const endCount = this.#endCount;
+    return () => {
+      if (this.#endCount === endCount) this.#state = "on";
+    };
+  }
+
+  /**
+   * An on or a trust wrote its step, closed the listener and opened none, as it failed or as access reads as off: ends a mark of on,
+   * that of a start still running too, whose listener the act let go of; an off holds.
+   */
+  endOn(): void {
+    this.#endCount += 1;
+    if (this.#state === "on") this.#state = "unknown";
+  }
+}
 
 export interface BootAccessDeps {
   readonly revokeAll: () => Promise<bigint[]>;
@@ -83,6 +132,9 @@ export interface RemoteAccessInput {
   readonly db?: Prisma.TransactionClient;
   /** leaf and access-state directory; tests pass a temporary one, production the fixed data dir */
   readonly dataDir?: string;
+  /** the switch's own → every part that turns access on or off tells the same one */
+  readonly flag: AccessFlag;
+  readonly push: RemotePushParts;
 }
 
 /** One start or open: the boot input and the switch's own hold on a device's off. */
@@ -129,7 +181,9 @@ export function buildRemoteOpener(input: RemoteOpenerInput): RemoteListenerOpene
  * @returns the controller → main.ts stops it on shutdown
  */
 export async function startRemoteAccess(input: RemoteStartInput & { readonly settings: RemoteSettings }): Promise<RemoteListenerController | null> {
-  const settings = await getEffectiveSettings(input.settings, () => isDeviceOff(input.dataDir ?? REMOTE_DATA_DIR));
+  const settings = await getEffectiveSettings(input.settings, () => readDeviceOff(input.dataDir ?? REMOTE_DATA_DIR));
+  // before the devices are removed → known also when that fails
+  if (!settings.enabled) input.flag.setOff();
   const getDb = () => input.db ?? getPrisma();
   await putBootAccessState(settings, {
     revokeAll: () => revokeAllDevices(getDb()),
@@ -141,12 +195,12 @@ export async function startRemoteAccess(input: RemoteStartInput & { readonly set
 }
 
 // a device's off holds over config on until an on writes access-state again
-async function getEffectiveSettings(settings: RemoteSettings, isOff: () => Promise<boolean> | boolean): Promise<RemoteSettings> {
-  return settings.enabled && (await isOff()) ? { ...settings, enabled: false } : settings;
+async function getEffectiveSettings(settings: RemoteSettings, readOff: () => Promise<boolean | null> | boolean): Promise<RemoteSettings> {
+  return settings.enabled && (await readOff()) === true ? { ...settings, enabled: false } : settings;
 }
 
 /**
- * What a registered device may do to remote access: remove devices and turn it off, never on.
+ * What a registered device may do: to access, remove devices and turn it off, never on; beside it, its own notifications alone.
  * @param closeListener - closes the listener the device came through and keeps it closed
  */
 export function buildDeviceActs(input: RemoteStartInput, closeListener: () => Promise<void>): RemoteDeviceDeps {
@@ -154,6 +208,7 @@ export function buildDeviceActs(input: RemoteStartInput, closeListener: () => Pr
   return {
     revoke: (id) => revokeDevice(getDb(), id),
     revokeAll: () => revokeAllDevices(getDb()),
+    markOff: () => input.flag.setOff(),
     turnOff: () => {
       void closeListener();
       input.onDeviceOff();
@@ -161,6 +216,7 @@ export function buildDeviceActs(input: RemoteStartInput, closeListener: () => Pr
         input.log.error({ err: error }, "remote off not persisted: the listener may reopen at the next restart"),
       );
     },
+    push: { ...input.push, getRemoteState: () => input.flag.state },
   };
 }
 
@@ -194,13 +250,15 @@ async function openRemoteAccess(settings: RemoteSettings, input: RemoteStartInpu
 export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "pendingStage" | "sync" | "turnOff" | "stop">;
 
 export interface AccessSwitchDeps {
+  readonly flag: AccessFlag;
   /** the boot path → its own audit row and device-off rule; null when it finds access off */
   readonly boot: (settings: RemoteSettings, onDeviceOff: () => void) => Promise<SwitchedController | null>;
   readonly runStep: (step: AccessStep) => Promise<AccessStepOutcome>;
   /** the settings the step rendered */
   readonly readSettings: () => Promise<RemoteSettings>;
   readonly open: (settings: RemoteSettings, onDeviceOff: () => void) => Promise<SwitchedController>;
-  readonly isDeviceOff: () => Promise<boolean>;
+  /** null → it cannot be told */
+  readonly readDeviceOff: () => Promise<boolean | null>;
   readonly setDeviceOff: () => Promise<void>;
   readonly readIdentity: () => Promise<NetworkIdentity | null>;
   readonly readLink: (networkInterface: string) => Promise<NetworkLink>;
@@ -248,6 +306,10 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     this.#settings = settings;
   }
 
+  get state(): AccessState {
+    return this.deps.flag.state;
+  }
+
   /** true also while a start or an open still runs → an off never answers success before what it brings has landed and closed */
   get isListening(): boolean {
     return this.#openings.size > 0 || [this.#controller, ...this.#closing].some((controller) => controller !== null && canListen(controller));
@@ -258,11 +320,15 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   async boot(): Promise<void> {
+    const markOn = this.deps.flag.beginOn();
     // an off may come before the start → the start then finds access off, whatever config says
     const settings = this.#isTurnedOff ? { ...this.#settings, enabled: false } : this.#settings;
     const start = this.deps.boot(settings, () => this.#putDeviceOff());
     await this.#land(start);
     if ((await start) === null && this.#controller === null) this.#isTurnedOff = true;
+    // the start's own result, not the held listener → a start also counts when an act that is opening its own let go of what it brought
+    // an access-state file that cannot be read may hold a device's off → the listener opens on config, the state stays unknown
+    if ((await start) !== null && (await this.deps.readDeviceOff()) === false) markOn();
   }
 
   async getConfirmFacts(): Promise<ConfirmFacts> {
@@ -277,11 +343,13 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   async turnOn(confirm: string | null): Promise<TurnOnResult> {
     const offCount = this.#offCount;
+    const markOn = this.deps.flag.beginOn();
     const shown = this.#takeShown(confirm);
     if (shown === null) return { outcome: "confirm_stale", trustedCount: null, trust: null };
     const refusal = await this.#getChange(shown);
     if (refusal !== null) return { outcome: refusal, trustedCount: null, trust: null };
     const on = await this.#write({ act: "on" }, offCount);
+    if (on.outcome === "written" && this.#controller !== null) markOn();
     if (on.outcome !== "written" || isTrustedNetwork(this.#settings.trusted, shown)) return { ...on, trust: null };
     return { ...on, trust: await this.#trustShown(shown, offCount) };
   }
@@ -305,6 +373,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   close(): Promise<void> {
+    this.deps.flag.setOff();
     this.#isTurnedOff = true;
     this.#offCount += 1;
     return this.#closeCurrent();
@@ -326,7 +395,8 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   async #readSetupFacts(): Promise<SetupFacts> {
-    const [identity, hostName, isOffByDevice] = await Promise.all([this.deps.readIdentity(), this.deps.readHostName(), this.deps.isDeviceOff()]);
+    const [identity, hostName, deviceOff] = await Promise.all([this.deps.readIdentity(), this.deps.readHostName(), this.deps.readDeviceOff()]);
+    const isOffByDevice = deviceOff === true;
     const settings = await getEffectiveSettings(this.#settings, () => isOffByDevice);
     const address = identity === null ? null : this.deps.getAddress(identity.interface);
     return {
@@ -416,16 +486,20 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
       // an off step that wrote during this read replaced the held settings → off; else what config says, no open depends on it
       this.#settings = this.#settings === held ? settings : { ...settings, enabled: false };
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
-      const { enabled } = await getEffectiveSettings(settings, this.deps.isDeviceOff);
+      const { enabled } = await getEffectiveSettings(settings, this.deps.readDeviceOff);
       // asked again after the last read, no await before the open → an off during the reads opens nothing
       if (enabled && this.#canOpen(act, offCount)) {
         this.#stage = "open";
         const opened = await this.#openWithin(settings);
         // an on ends the off only once it has worked, and never an off asked for since it began
         if (act === "on" && opened !== null && this.#offCount === offCount) this.#isTurnedOff = false;
+      } else {
+        // access reads as off, or an off holds → no device may be sent to on the word of the listener closed above
+        this.deps.flag.endOn();
       }
       return { outcome: "written", trustedCount: settings.trusted.length };
     } catch (error) {
+      this.deps.flag.endOn();
       this.deps.log.error({ err: error, act }, "remote access written but not applied: the listener stays closed until the next restart");
       await getWithin(this.#closeCurrent(), this.deps).catch(() => undefined);
       return { outcome: "start_failed", trustedCount: null };
@@ -491,15 +565,19 @@ function canListen(controller: SwitchedController): boolean {
 }
 
 /** The production switch: the fixed write step, the rendered env file and the fixed data dir. */
-export function buildRemoteAccessSwitch(input: RemoteAccessInput & { readonly settings: RemoteSettings; readonly monitorPort: number }): RemoteAccessSwitch {
+export function buildRemoteAccessSwitch(
+  input: Omit<RemoteAccessInput, "flag"> & { readonly settings: RemoteSettings; readonly monitorPort: number },
+): RemoteAccessSwitch {
   const dataDir = input.dataDir ?? REMOTE_DATA_DIR;
+  const flag = new AccessFlag();
   return new RemoteAccessSwitch(
     {
-      boot: (settings, onDeviceOff) => startRemoteAccess({ ...input, settings, onDeviceOff }),
+      flag,
+      boot: (settings, onDeviceOff) => startRemoteAccess({ ...input, flag, settings, onDeviceOff }),
       runStep: (step) => runAccessStep(step),
       readSettings: () => readRenderedSettings(input.monitorPort),
-      open: (settings, onDeviceOff) => openRemoteAccess(settings, { ...input, onDeviceOff }),
-      isDeviceOff: () => isDeviceOff(dataDir),
+      open: (settings, onDeviceOff) => openRemoteAccess(settings, { ...input, flag, onDeviceOff }),
+      readDeviceOff: () => readDeviceOff(dataDir),
       setDeviceOff: () => setDeviceOff(dataDir),
       // the Mac page's reads show a failed command as nothing read → only the listener's own check closes on it
       readIdentity: () => getNetworkIdentity().catch(() => null),
@@ -571,10 +649,18 @@ function getCliEnv(): NodeJS.ProcessEnv {
   return { PATH: CLI_CALL.PATH, LC_ALL: "C", GA_ROOT: ATRIUM_ROOT, ...home };
 }
 
-/** true only for the exact off a device wrote; a missing or unreadable file leaves config in charge */
-export async function isDeviceOff(dataDir: string): Promise<boolean> {
-  const state = await readFile(path.join(dataDir, ACCESS_STATE_FILE), "utf8").catch(() => "");
-  return state.trim() === DEVICE_OFF;
+/**
+ * Whether a device's off is in force; anything but true leaves config in charge.
+ * @returns true only for the exact off a device wrote · false for the CLI's on or no file · null when the file cannot be read or holds neither word
+ */
+export async function readDeviceOff(dataDir: string): Promise<boolean | null> {
+  try {
+    const state = (await readFile(path.join(dataDir, ACCESS_STATE_FILE), "utf8")).trim();
+    if (state === DEVICE_OFF) return true;
+    return state === CLI_ON ? false : null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
+  }
 }
 
 /** By a draft beside it and a rename → a write cut off leaves the word that stood there, never a part of one read as config in charge. */

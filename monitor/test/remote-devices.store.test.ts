@@ -17,6 +17,7 @@ import {
   revokeAllDevices,
   revokeDevice,
 } from "../src/server/remote/devices.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
 
 class Rollback extends Error {}
 
@@ -27,6 +28,7 @@ after(async () => {
 function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(async (tx) => {
+      await shareDeviceRows(tx);
       await tx.remoteDevice.deleteMany({});
       await work(tx);
       throw new Rollback();

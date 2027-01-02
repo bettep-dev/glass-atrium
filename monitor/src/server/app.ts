@@ -2,7 +2,7 @@
 // with no side effect: no listen, no timer, no process.exit, no DB connection (Prisma stays lazy). main.ts owns those.
 
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
@@ -12,7 +12,7 @@ import { registerRoutes } from "./routes/index.js";
 import { registerBrowserShutdownHook } from "./clauded-docs/browser-pool.js";
 import { registerAuditLogHook } from "./middleware/audit-log.js";
 import { registerRequestGuards } from "./request-guards.js";
-import { FRAME_DENY_HEADERS } from "./response-headers.js";
+import { getStaticHeaders } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
 import { setDisplayZone } from "./display-zone.js";
 import { createOwnerSession, setOwnerSession, setOwnerSessionGuardedElsewhere } from "./owner-session.js";
@@ -24,6 +24,7 @@ import { buildRefusalLog } from "./remote/limits.js";
 import { type RemoteTls, getRemoteServerOptions, setRemoteSocketLimits } from "./remote/listener.js";
 import { type RemoteDeviceDeps, type RemoteRegistrationDeps, registerRemoteDeviceRoutes } from "./remote/routes.js";
 import type { QueueRouteOptions } from "./routes/queue.js";
+import { type PushRouteDeps, registerPushRoutes } from "./routes/queue-push.js";
 import { DAY_BUCKET_TIMEZONE } from "./timezone.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,8 @@ const PUBLIC_ROOT = resolve(HERE, "..", "..", "public");
 export interface LoopbackAppOptions {
   /** the Mac page's remote-access admin routes and the CLI's remote-cli routes; absent → neither registered (tests building the bare surface) */
   readonly admin?: RemoteAdminDeps;
+  /** the page's notification switch; absent → its routes are not registered */
+  readonly push?: PushRouteDeps;
 }
 
 export async function buildApp(port: number = getMonitorPort(), options: LoopbackAppOptions = {}): Promise<FastifyInstance> {
@@ -52,6 +55,7 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
     await registerRemoteAdminRoutes(app, options.admin);
     await registerRemoteCliRoutes(app, options.admin);
   }
+  if (options.push !== undefined) await registerPushRoutes(app, options.push);
 
   // audit-trail hook — records mutating writes to monitor.audit_log fire-and-forget (never blocks the mutation)
   registerAuditLogHook(app);
@@ -121,13 +125,17 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
 export async function registerSurface(app: FastifyInstance, queue?: QueueRouteOptions): Promise<void> {
   // the zone /api/health reports, sent with the shell → the page's first render is already in it
   setDisplayZone(app, DAY_BUCKET_TIMEZONE);
+  await registerStaticFiles(app);
+  await registerRoutes(app, queue);
+}
+
+export async function registerStaticFiles(app: FastifyInstance): Promise<void> {
   await app.register(fastifyStatic, {
     root: PUBLIC_ROOT,
     prefix: "/",
     index: ["index.html"],
-    setHeaders: (reply) => {
-      reply.headers(FRAME_DENY_HEADERS);
+    setHeaders: (reply, file) => {
+      reply.headers(getStaticHeaders(relative(PUBLIC_ROOT, file)));
     },
   });
-  await registerRoutes(app, queue);
 }

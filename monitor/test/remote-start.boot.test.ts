@@ -19,7 +19,9 @@ import { DeviceConnections } from "../src/server/remote/connections.js";
 import { createDevice, listActiveDevices, revokeAllDevices } from "../src/server/remote/devices.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRemoteSettings } from "../src/server/remote/settings.js";
-import { isDeviceOff, putBootAccessState, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
+import { type RemoteStartInput, AccessFlag, putBootAccessState, readDeviceOff, setDeviceOff, startRemoteAccess } from "../src/server/remote/start.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
+import { IDLE_REMOTE_PUSH, subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
 const MONITOR_PORT = 16145;
@@ -29,8 +31,6 @@ const ON = getRemoteSettings(
   MONITOR_PORT,
 );
 const log = pino({ level: "silent" });
-// no listener opens in these cases → no device turns access off through one
-const STARTED = { log, onDeviceOff: () => undefined };
 
 class Rollback extends Error {}
 
@@ -40,6 +40,7 @@ function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): P
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         await work(tx);
         throw new Rollback();
@@ -48,6 +49,19 @@ function runRolledBack(work: (tx: Prisma.TransactionClient) => Promise<void>): P
     ),
     Rollback,
   );
+}
+
+/** No listener opens in these cases → no device turns access off through one. */
+function buildInput(tx: Prisma.TransactionClient): RemoteStartInput {
+  return {
+    flag: new AccessFlag(),
+    connections: new DeviceConnections(),
+    codes: new RegistrationCodes(),
+    log,
+    db: tx,
+    push: IDLE_REMOTE_PUSH,
+    onDeviceOff: () => undefined,
+  };
 }
 
 async function addDevices(tx: Prisma.TransactionClient, labels: string[]): Promise<void> {
@@ -63,20 +77,21 @@ async function getBootRows(tx: Prisma.TransactionClient): Promise<unknown[][]> {
 }
 
 describe("booting with remote access off", () => {
-  test("revokes every active device, writes one audit row with the count and opens nothing", async () => {
+  test("revokes every active device with its notifications, writes one audit row with the count and opens nothing", async () => {
     await runRolledBack(async (tx) => {
       await addDevices(tx, ["Owner iPhone", "Owner iPad"]);
-      const controller = await startRemoteAccess({ ...STARTED, settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx });
+      const readSubscribed = await subscribeDevices(tx, (await listActiveDevices(tx)).map((device) => device.id));
+      const controller = await startRemoteAccess({ ...buildInput(tx), settings: OFF });
       assert.deepEqual(
-        [controller, await listActiveDevices(tx), await getBootRows(tx)],
-        [null, [], [["remote.revoke", "success", { count: 2 }]]],
+        [controller, await listActiveDevices(tx), await getBootRows(tx), await readSubscribed()],
+        [null, [], [["remote.revoke", "success", { count: 2 }]], [null]],
       );
     });
   });
 
   test("with no active device writes no row", async () => {
     await runRolledBack(async (tx) => {
-      await startRemoteAccess({ ...STARTED, settings: OFF, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx });
+      await startRemoteAccess({ ...buildInput(tx), settings: OFF });
       assert.deepEqual(await getBootRows(tx), []);
     });
   });
@@ -112,7 +127,7 @@ describe("a device's off across a restart", () => {
       await setDeviceOff(dataDir);
       await runRolledBack(async (tx) => {
         await addDevices(tx, ["Owner iPhone"]);
-        const controller = await startRemoteAccess({ ...STARTED, settings: ON, connections: new DeviceConnections(), codes: new RegistrationCodes(), db: tx, dataDir });
+        const controller = await startRemoteAccess({ ...buildInput(tx), settings: ON, dataDir });
         assert.deepEqual([controller, await listActiveDevices(tx)], [null, []]);
       });
     } finally {
@@ -125,14 +140,14 @@ describe("a device's off across a restart", () => {
     const rows = [
       { name: "a device turned access off", content: "off\n", expected: true },
       { name: "the CLI turned access on again", content: "on\n", expected: false },
-      { name: "unexpected text", content: "OFF please\n", expected: false },
+      { name: "unexpected text", content: "OFF please\n", expected: null },
       { name: "no state file", content: null, expected: false },
     ];
     try {
       for (const row of rows) {
         const rowDir = await mkdtemp(path.join(dataDir, "row-"));
         if (row.content !== null) await writeFile(path.join(rowDir, "access-state"), row.content);
-        assert.equal(await isDeviceOff(rowDir), row.expected, row.name);
+        assert.equal(await readDeviceOff(rowDir), row.expected, row.name);
       }
     } finally {
       deleteDirectory(dataDir);

@@ -1750,6 +1750,14 @@ run_doctor() {
   #     dialog first; the project's own files are part of 34. Read-only.
   _doctor_report_permission_hooks
 
+  # 37. the key file the monitor signs its notifications with — a file or folder the monitor refuses is a FAIL; the
+  #     folder not kept out of Time Machine is registration kind A. Read-only.
+  local notification_key_findings notification_key_warns=0
+  # shellcheck disable=SC2311  # stdout-only answer
+  notification_key_findings="$(_doctor_report_notification_key)"
+  [[ "${notification_key_findings}" != *refused* ]] || fail=1
+  [[ "${notification_key_findings}" != *copied* ]] || notification_key_warns=1
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -1757,7 +1765,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env + port_pin))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env + port_pin + notification_key_warns))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1765,7 +1773,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env + ${port_pin} port-pin — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env + ${port_pin} port-pin + ${notification_key_warns} notification-key — see above) =="
     fi
     return 0
   fi
@@ -2275,6 +2283,114 @@ _doctor_report_port_pin() {
     fi
   fi
   printf '%d\n' "${found}"
+}
+
+# §37 body: the monitor's notification key file, judged as the monitor judges it before each send
+# (monitor/src/server/queue/push-key.ts → readSigner). No folder, or a sound one without a key file → no line.
+# SECURITY: nothing of the file reaches a variable or the output; the system's openssl and a silent grep alone read it.
+# stdout = "refused" when the monitor refuses the file or its folder, "copied" when Time Machine copies the folder.
+_doctor_report_notification_key() {
+  local dir="${GA_ROOT}/monitor/data/web-push" state
+  local file="${dir}/signing.key"
+  # shellcheck disable=SC2311  # stdout-only answer; every branch inside prints one
+  state="$(_get_notification_key_state "${dir}" "${file}")"
+  case "${state}" in
+    absent) return 0 ;;
+    unchecked)
+      log "  note : notification key file: check skipped — needs openssl, perl and find, and a user other than root"
+      return 0
+      ;;
+    sound) log "  ok   : notification key file owner-only" ;;
+    rights) log "  FAIL : notification key file not owner-only: ${file} — chmod 700 the folder, 600 the file" ;;
+    file) log "  FAIL : notification key file not usable: ${file} — move it to the Trash, then turn notifications on again in each browser" ;;
+    folder) log "  FAIL : notification key file not usable: ${dir} — move it to the Trash, then turn notifications on again in each browser" ;;
+    bare-rights) log "  FAIL : notification key folder not owner-only: ${dir} — chmod 700 the folder" ;;
+    *) log "  FAIL : notification key folder not usable: ${dir} — move it to the Trash, then turn notifications on again in each browser" ;;
+  esac
+  # a folder that holds no key, or is to be moved away, needs no exclusion
+  case "${state}" in sound | rights | file) _doctor_report_notification_key_backup "${dir}" ;; *) ;; esac
+  [[ "${state}" == "sound" ]] || printf 'refused\n'
+}
+
+# tmutil not there (exit 127) → a host without Time Machine, no line. stdout = "copied" beside the warning.
+_doctor_report_notification_key_backup() {
+  local answer rc=0
+  # shellcheck disable=SC2310,SC2311  # the status is branched on
+  answer="$(_get_command_output ga_remote_run tmutil isexcluded "$1")" || rc=$?
+  if [[ "${rc}" -eq 127 ]]; then
+    return 0
+  elif [[ "${answer}" == *"[Excluded]"* ]]; then
+    log "  ok   : notification key folder excluded from Time Machine"
+  else
+    log "  warn : notification key folder not excluded from Time Machine — run 'tmutil addexclusion $1'"
+    printf 'copied\n'
+  fi
+}
+
+# <folder> <file> → absent | unchecked | sound, else the fault: rights | file | folder, and bare-rights | bare-path for
+# the folder's own where no file shows.
+# What is to be moved away comes before any rights: a chmod follows a link, and changes a file under its other name too.
+_get_notification_key_state() {
+  local dir="$1" file="$2" folder_fault file_fault="none" state
+  # shellcheck disable=SC2310  # the status is the verdict
+  if [[ ! -e "${dir}" && ! -L "${dir}" ]]; then
+    printf 'absent'
+    return 0
+  elif ! _can_check_notification_key; then
+    printf 'unchecked'
+    return 0
+  fi
+  # shellcheck disable=SC2311  # stdout-only answer
+  folder_fault="$(_get_owner_only_fault 04 "${dir}")"
+  # shellcheck disable=SC2311  # stdout-only answer
+  [[ ! -e "${file}" && ! -L "${file}" ]] || file_fault="$(_get_owner_only_fault 10 "${file}")"
+  # shellcheck disable=SC2310  # the status is the verdict
+  case "${folder_fault}:${file_fault}" in
+    # a folder its owner may not enter hides whether a file is there, and the monitor refuses it
+    :none) if [[ -x "${dir}" ]]; then state="absent"; else state="folder"; fi ;;
+    *:none) state="bare-${folder_fault}" ;;
+    path:*) state="folder" ;;
+    *:path) state="file" ;;
+    *rights*) state="rights" ;;
+    *) if _is_notification_key_usable "${file}" 2>/dev/null; then state="sound"; else state="file"; fi ;;
+  esac
+  printf '%s' "${state}"
+}
+
+# Without one of the tools a sound key reads as a damaged one, and as root the user's own files as another user's.
+_can_check_notification_key() {
+  local uid
+  uid="$(id -u)"
+  [[ "${uid}" != 0 ]] && command -v perl >/dev/null && command -v find >/dev/null \
+    && ga_remote_run openssl version >/dev/null 2>&1
+}
+
+# <file type, 04 = folder, 10 = file> <path> → empty for a path of this type with rights for this user alone,
+# "rights" when others have some too, "path" for another type, another user's path or a file with a second name.
+_get_owner_only_fault() {
+  local mode links owner facts
+  # lstat → a link is not followed; an unread path answers zeros, which no type matches
+  facts="$(perl -e 'printf "%06o %d %d\n", (lstat $ARGV[0])[2, 3, 4]' -- "$2")"
+  IFS=' ' read -r mode links owner <<<"${facts}"
+  if [[ "${mode}" != "$1"* || "${owner}" != "${EUID}" || ("$1" == 10 && "${links}" != 1) ]]; then
+    printf 'path'
+  elif [[ "${mode}" != *00 ]]; then
+    printf 'rights'
+  fi
+}
+
+# No longer than the monitor reads, not locked, and a P-256 pair whose halves belong together: openssl signs an empty
+# text with the file and checks the signature with the file's own public half.
+# The monitor has no passphrase → a locked file is refused by its mark, whatever word opens it; the one handed to
+# openssl only keeps it from asking. The blank or comma before the mark never stands in a key's own text.
+# shellcheck disable=SC2312  # a read or a signature that fails leaves the check after it nothing to pass on
+_is_notification_key_usable() {
+  [[ -n "$(find "$1" ! -size +1024c)" ]] || return 1
+  ! grep -q '[[:blank:],]ENCRYPTED' "$1" || return 1
+  ga_remote_run openssl pkey -inform PEM -in "$1" -passin pass:none -noout -text_pub \
+    | awk '$0 == "ASN1 OID: prime256v1" { found = 1 } END { exit !found }' || return 1
+  ga_remote_run openssl dgst -sha256 -sign "$1" -passin pass:none /dev/null \
+    | ga_remote_run openssl dgst -sha256 -prverify "$1" -passin pass:none -signature /dev/stdin /dev/null >/dev/null
 }
 
 # §36 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
