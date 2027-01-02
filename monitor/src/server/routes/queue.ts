@@ -7,6 +7,8 @@ import path from "node:path";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
+import { getPrisma } from "../db.js";
+import { getErrorFacts } from "../errno.js";
 import { insertAudit, setAuditRecorded, setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { getCallerSignal } from "../page-reads.js";
@@ -32,6 +34,7 @@ import { secretRequests } from "../queue/scan-approvals.js";
 import { buildHostAllowlistHook } from "../queue/request-gate.js";
 import { hasBrowserSignal } from "../request-guards.js";
 import { setNoStoreHeader } from "../response-headers.js";
+import { putUsageFolder } from "../usage/store.js";
 import {
   CALL_DIGEST_HEADER,
   ackBodySchema,
@@ -122,7 +125,10 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       work: (body): Promise<object> => {
         const isRegister = "cwd" in body;
         setAuditTarget(request, { sessionId: body.sessionId, kind: isRegister ? "register" : "name" });
-        return isRegister ? registerSession(body, homeDir) : putSessionName(body).then(() => ({ ok: true }));
+        if (!isRegister) return putSessionName(body).then(() => ({ ok: true }));
+        // ahead of the registration's own folder check, which refuses folders this list takes · not awaited → a store that fails or hangs changes no answer
+        void putSessionFolder(request, body.configDir ?? null);
+        return registerSession(body, homeDir);
       },
     }),
   );
@@ -139,6 +145,16 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       },
     }),
   );
+}
+
+/** Never rejects. The error's text can name the folder → only its facts are logged. */
+async function putSessionFolder(request: FastifyRequest, configDir: string | null): Promise<void> {
+  try {
+    const isListed = await getPrisma().$transaction((tx) => putUsageFolder(tx, configDir));
+    if (!isListed) request.log.info("session's config folder not listed for the usage display: the list is full");
+  } catch (error) {
+    request.log.warn(getErrorFacts(error), "session's config folder not listed for the usage display: the store failed; its next start tries again");
+  }
 }
 
 function registerItemRoutes(app: FastifyInstance, imageDir: string, scannerPath: string): void {

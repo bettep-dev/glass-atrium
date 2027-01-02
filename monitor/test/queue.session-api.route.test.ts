@@ -67,6 +67,7 @@ after(async () => {
   await prisma.queueDelivery.deleteMany({ where: { item: { sessionId: { in: trackedSessionIds } } } });
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await prisma.usageFolder.deleteMany({ where: { configDir: { contains: path.basename(fixtureRoot) } } });
   await unlockQueueRows();
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
@@ -179,6 +180,13 @@ function makeFixtureDir(name: string): string {
   const fixtureDir = path.join(fixtureRoot, `${name}-${randomUUID().slice(0, 8)}`);
   mkdirSync(fixtureDir, { recursive: true });
   return realpathSync(fixtureDir);
+}
+
+/** How often the usage store lists this folder, read once it does → the route lists it unawaited. */
+async function getListedCount(configDir: string | null): Promise<number> {
+  const where = { configDir };
+  for (let attempt = 0; attempt < 200 && (await getPrisma().usageFolder.count({ where })) === 0; attempt += 1) await delay(25);
+  return getPrisma().usageFolder.count({ where });
 }
 
 function registerBody(sessionId: string, extra: object = {}): object {
@@ -314,6 +322,36 @@ describe("register", () => {
       assert.equal(stored.profileLabel, row.label, row.name);
       assert.equal(stored.isConfigDirSet, row.isSet, row.name);
     }
+  });
+
+  test("lists each folder a register names once, as spelled, whatever the folder check then answers", async () => {
+    const unusual = path.join(fixtureRoot, "Claude profiles", "클로드 설정 (2)");
+    mkdirSync(unusual, { recursive: true });
+    const rows = [
+      { name: "a folder of another name", extra: { configDir: unusual }, answer: [400, "invalid_config_dir"] },
+      { name: "a folder that is gone", extra: { configDir: path.join(fixtureRoot, "gone", ".claude-work") }, answer: [400, "invalid_configDir"] },
+      { name: "an accepted folder, spelled with a trailing slash", extra: { configDir: `${path.join(dir.home, ".claude-work")}/` }, answer: [200, undefined] },
+      { name: "no folder named", extra: {}, answer: [200, undefined] },
+    ];
+    for (const row of rows) {
+      const answers = [];
+      for (let start = 0; start < 2; start += 1) {
+        const response = await send("POST", "/api/queue/sessions/register", registerBody(trackSessionId(), row.extra));
+        answers.push([response.statusCode, response.json().error]);
+      }
+      assert.deepEqual(answers, [row.answer, row.answer], row.name);
+      assert.equal(await getListedCount(row.extra.configDir ?? null), 1, row.name);
+    }
+  });
+
+  test("is answered while another transaction holds the usage store", async () => {
+    const sessionId = trackSessionId();
+    const response = await getPrisma().$transaction(async (tx) => {
+      await tx.$executeRaw`LOCK TABLE "monitor"."usage_folders" IN ACCESS EXCLUSIVE MODE`;
+      return send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+    });
+    const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
+    assert.deepEqual([response.statusCode, stored.state], [200, "live"]);
   });
 
   test("a derived name labels a session until it registers an explicit name, which only another explicit name replaces", async () => {
