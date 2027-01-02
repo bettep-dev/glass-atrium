@@ -537,10 +537,7 @@ with os.fdopen(os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK), "rb") as trans
 if line.endswith(b"\n"):
     record = json.loads(line)
     if record["type"] == "user":
-        text = record["message"]["content"]
-        if isinstance(text, list):
-            text = "\n".join(part["text"] for part in text if part["type"] == "text")
-        sys.stdout.buffer.write(text.replace("\0", " ").encode("utf-8", "replace"))
+        sys.stdout.buffer.write(record["message"]["content"].replace("\0", " ").encode("utf-8", "replace"))
 ' "${1}" "${TASK_BYTES_MAX}" 2>/dev/null || true
 }
 

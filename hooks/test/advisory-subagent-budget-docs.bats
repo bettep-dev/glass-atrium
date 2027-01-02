@@ -80,7 +80,8 @@ write_transcript() {
     "a task whose record is not whole yet") get_task_record "${TASK}" | head -c 150 ;;
     "a record that is no JSON") printf 'clauded-docs/205\n' ;;
     "a record of another shape") printf '["clauded-docs/205"]\n{"type":"user","message":"clauded-docs/205"}\n' ;;
-    "only an answer that names one") jq -nc '{type: "assistant", message: {content: [{type: "text", text: "clauded-docs/205"}]}}' ;;
+    "a task that is no plain text") jq -nc '{type: "user", message: {role: "user", content: [{type: "text", text: "clauded-docs/205"}]}}' ;;
+    "only an answer that names one") jq -nc '{type: "assistant", message: {role: "assistant", content: "clauded-docs/205"}}' ;;
     "a record longer than is read") get_task_record "clauded-docs/205 $(printf '%2097152s' x)" ;;
     "an empty transcript") : ;;
     *) return 1 ;;
@@ -90,8 +91,8 @@ write_transcript() {
 @test "a task that names none, or that cannot be read, leaves no file and the call goes through" {
   local name
   for name in "no transcript" "a pipe nobody writes" "a folder" "a task that names none" "a task whose record is not whole yet" \
-    "a record that is no JSON" "a record of another shape" "only an answer that names one" "a record longer than is read" \
-    "an empty transcript"; do
+    "a record that is no JSON" "a record of another shape" "a task that is no plain text" "only an answer that names one" \
+    "a record longer than is read" "an empty transcript"; do
     STORE="${BATS_TEST_TMPDIR}/store of ${name}"
     TRANSCRIPT="${SESSION_DIR}/subagents/agent-${AGENT}.jsonl"
     [[ ! -e "${TRANSCRIPT}" ]] || mv "${TRANSCRIPT}" "${BATS_TEST_TMPDIR}/before ${name}"
