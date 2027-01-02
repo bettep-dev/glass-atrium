@@ -47,6 +47,28 @@ safe_session_id="$(hook_path_safe_key "${SESSION_ID}")"
 if [[ "${safe_session_id}" != "${SESSION_ID}" ]]; then
   exit 0
 fi
+
+# Input record — one line per compaction, to be read beside the host's own compaction records of the same time
+#   · the host runs this hook at a subagent's own compaction too, on the main session's id and transcript, and no input
+#     key is known to tell the two apart → a subagent's run writes a copy and a packet and counts toward BACKUP_KEEP
+#   · key names and one true/false only, never a value; any failure writes nothing and the backup goes on
+readonly INPUT_LOG="${HOOK_LOG_DIR}/pre-compact.diag.log"
+readonly INPUT_LOG_MAX_BYTES=1048576 # emptied past it, like the other hooks' diagnostic logs
+append_input_line() {
+  local facts size stamp
+  facts="$(jq -r 'select(type == "object")
+    | "transcript_is_session=\((.transcript_path | tostring | split("/") | last) == "\(.session_id).jsonl")"
+      + " keys=\(keys | map(gsub("[^A-Za-z0-9_.-]"; "?")) | join(","))"' <<<"${INPUT}")" || return 0
+  [[ -n "${facts}" ]] || return 0
+  mkdir -p -- "${INPUT_LOG%/*}" || return 0
+  size="$(wc -c <"${INPUT_LOG}")" || size=0 # no log yet
+  ((size <= INPUT_LOG_MAX_BYTES)) || : >"${INPUT_LOG}"
+  stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 0
+  printf '%s COMPACT-INPUT %s\n' "${stamp}" "${facts}" >>"${INPUT_LOG}"
+}
+# shellcheck disable=SC2310  # the record is best effort: a failed write never ends the backup
+append_input_line 2>/dev/null || true
+
 TRIGGER="$(printf '%s' "${INPUT}" | jq -r '.trigger // "unknown"' 2>/dev/null || printf '%s' "unknown")"
 TRANSCRIPT="$(printf '%s' "${INPUT}" | jq -r '.transcript_path // ""' 2>/dev/null || printf '%s' "")"
 TIMESTAMP="$(date +"%Y-%m-%d_%H-%M-%S")"
