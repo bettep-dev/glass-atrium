@@ -572,28 +572,42 @@ ga_remote_install_opt_in() {
   printf '%s\n' "${GA_REMOTE_INSTALL_ON_LINE}" >&2
 }
 
-# Uninstall: the device rows (before the pre-drop backup copies them), the key dir, access off, and the
-# owner's per-device step. Never fails the uninstall.
+# Uninstall: the device rows with their subscriptions (before the pre-drop backup copies them), both key dirs,
+# access off, and the owner's per-device step. Never fails the uninstall.
 ga_remote_uninstall() {
-  local dir enabled
+  local dir push_dir enabled
   dir="$(ga_remote_get_key_dir)"
+  push_dir="${dir%/*}/web-push" # monitor/src/server/queue/push-key.ts → PUSH_KEY.DIR
   if "${DRY_RUN:-false}"; then
-    printf 'dry-run: remote access keys (%s) and device rows left in place\n' "${dir}" >&2
+    printf 'dry-run: remote access keys (%s), notification key (%s) and device rows left in place\n' "${dir}" "${push_dir}" >&2
     return 0
   fi
   if ! psql -h "${PG_SOCKET:-}" -d "${DB_NAME:-glass_atrium}" -v ON_ERROR_STOP=1 -qtA >/dev/null 2>&1 \
     <<<'DELETE FROM monitor.remote_devices;'; then
     printf 'uninstall: remote access device rows were not deleted (database unreachable or table absent)\n' >&2
   fi
-  # shellcheck disable=SC2310  # guard verdict branched on — a refusal is a skip, never an abort
-  if ga_guard_path "${dir}"; then rm -rf -- "${dir:?}"; fi
+  _ga_remote_drop_key_dir "${dir}" 'remote access key folder'
+  _ga_remote_drop_key_dir "${push_dir}" 'notification key folder'
   enabled="$(atrium_toml_get "[remote_access]" "enabled")" || enabled=""
   if [[ "${enabled}" == "true" ]]; then
     ga_remote_set_config enabled false || printf 'uninstall: [remote_access].enabled could not be set to false\n' >&2
   fi
-  printf '%s\n' 'uninstall: remote access keys removed. On each device that trusted it, remove the' \
+  printf '%s\n' 'uninstall: on each device that trusted it, remove the' \
     '  Glass Atrium Local CA (iPhone/iPad: Settings → General → VPN & Device Management; Android:' \
     '  Settings → Security → Encryption & credentials → User credentials).' >&2
+}
+
+# One key dir of the uninstall: gone, or named as still there. A linked dir loses its link, never what it leads to.
+_ga_remote_drop_key_dir() {
+  local dir="$1" name="$2"
+  [[ -e "${dir}" || -L "${dir}" ]] || return 0
+  # shellcheck disable=SC2310  # the dir still being there is the verdict, whatever kept it
+  _ga_remote_drop_work_dir "${dir}" || true
+  if [[ -e "${dir}" || -L "${dir}" ]]; then
+    printf 'uninstall: warn: could not remove the %s (%s) — remove it by hand\n' "${name}" "${dir}" >&2
+  else
+    printf 'uninstall: removed the %s (%s)\n' "${name}" "${dir}" >&2
+  fi
 }
 
 # Doctor rows, one "<ok|warn|FAIL>|<text>" per line; reads only, never repairs.

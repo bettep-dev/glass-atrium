@@ -7,8 +7,10 @@
 GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 
 setup() {
-  SANDBOX="$(mktemp -d)"
-  export GA_ROOT="${SANDBOX}"
+  load 'lib/bats-db-seal'
+  ga_bats_db_seal
+  SANDBOX="$(mktemp -d "${BATS_TEST_TMPDIR}/install.XXXXXX")"
+  export GA_ROOT="${SANDBOX}" HOME="${SANDBOX}"
   unset ATRIUM_CONFIG_TOML
   KEY_DIR="${SANDBOX}/monitor/data/remote-access"
   CALLS="${SANDBOX}/calls.log"
@@ -49,6 +51,18 @@ file_sum() { cksum <"$1"; }
 create_keys() {
   ga_remote_create_ca "${KEY_DIR}"
   ga_remote_issue_leaf "${KEY_DIR}"
+}
+
+# A key at the place the monitor declares: a folder moved there turns the uninstall tests red.
+create_notification_key() {
+  local source="${GA}/monitor/src/server/queue/push-key.ts" folder name
+  folder="$(sed -n 's/^  DIR: .*"\.\.", "\([a-z-]*\)", "\([a-z-]*\)"),$/\1\/\2/p' "${source}")"
+  name="$(sed -n 's/^  FILE: "\([a-z.]*\)",$/\1/p' "${source}")"
+  [[ -n "${folder}" && -n "${name}" ]] || return 1
+  PUSH_DIR="${SANDBOX}/monitor/${folder}"
+  PUSH_KEY="${PUSH_DIR}/${name}"
+  mkdir -m 700 "${PUSH_DIR}"
+  (umask 077 && /usr/bin/openssl ecparam -name prime256v1 -genkey -noout | /usr/bin/openssl pkcs8 -topk8 -nocrypt >"${PUSH_KEY}")
 }
 
 turn_on_config() {
@@ -237,12 +251,81 @@ run_tui_install_panel() {
   [[ ! -e "${KEY_DIR}" ]] || return 1
 }
 
-@test "a dry-run uninstall touches neither the keys nor the database" {
+@test "uninstall removes the notification signing key with its folder, never what a link leads to, and says so only when there was one" {
+  local rows=('a key in its folder|folder|removed' 'the key file is a link|file-link|removed' 'the folder is a link|folder-link|removed'
+    'a link that leads nowhere|dead-link|removed' 'notifications never turned on|absent|silent')
+  local row name state expected aside="${SANDBOX}/aside" aside_before
+  mkdir "${aside}"
+  printf 'a document\n' >"${SANDBOX}/monitor/data/kept.html"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name state expected <<<"${row}"
+    create_notification_key
+    case "${state}" in
+      file-link) mv -- "${PUSH_KEY}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_KEY}" ;;
+      folder-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_DIR}" ;;
+      dead-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/gone" "${PUSH_DIR}" ;;
+      absent) mv -- "${PUSH_DIR}" "${aside}/${state}" ;;
+      *) ;;
+    esac
+    aside_before="$(find "${aside}" -type f -exec cksum {} + | sort)"
+    run ga_remote_uninstall
+    [[ "${status}" -eq 0 && ! -e "${PUSH_DIR}" && ! -L "${PUSH_DIR}" ]] || {
+      echo "${name}: ${status} ${output}"
+      return 1
+    }
+    [[ -f "${SANDBOX}/monitor/data/kept.html" && "$(find "${aside}" -type f -exec cksum {} + | sort)" == "${aside_before}" ]] || {
+      echo "${name}: a file outside the folder changed"
+      return 1
+    }
+    [[ "${expected}" == "removed" && "${output}" == *"removed the notification key folder (${PUSH_DIR})"* ]] \
+      || [[ "${expected}" == "silent" && "${output}" != *"notification key"* ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a key folder that cannot be removed is named, the other one still goes and the uninstall runs on" {
+  local rows=('remote access|KEY_DIR|PUSH_DIR|remote access key folder' 'notifications|PUSH_DIR|KEY_DIR|notification key folder')
+  local row name stuck other words
+  create_keys
+  create_notification_key
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name stuck other words <<<"${row}"
+    [[ -d "${KEY_DIR}" ]] || create_keys
+    [[ -d "${PUSH_DIR}" ]] || create_notification_key
+    chmod 500 "${!stuck}"
+    run bash -c 'set -Eeuo pipefail; source "$1/scripts/lib/atrium-config.sh"; source "$1/lib/ga-remote.sh"; ga_remote_uninstall; echo ran-on' _ "${GA}"
+    chmod 700 "${!stuck}"
+    [[ "${status}" -eq 0 && "${output}" == *"ran-on" && ! -e "${!other}" && -d "${!stuck}" ]] || {
+      echo "${name}: ${status} ${output}"
+      return 1
+    }
+    [[ "${output}" == *"could not remove the ${words} (${!stuck})"* && "${output}" != *"removed the ${words}"* ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "uninstall removes no key folder the path guard refuses" {
+  uninstall_from_relative_root() { cd -- "${SANDBOX}" && GA_ROOT="." && ga_remote_uninstall; }
+  create_keys
+  create_notification_key
+  run uninstall_from_relative_root
+  [[ "${status}" -eq 0 && -f "${KEY_DIR}/ca.key" && -f "${PUSH_KEY}" && "${output}" != *": removed the"* ]] || {
+    echo "${status} ${output}"
+    return 1
+  }
+}
+
+@test "a dry-run uninstall touches neither the keys nor the database, and names both key folders" {
   turn_on_config ""
   create_keys
+  create_notification_key
   DRY_RUN=true
   run ga_remote_uninstall
-  [[ "${status}" -eq 0 && -f "${KEY_DIR}/ca.key" ]] || {
+  [[ "${status}" -eq 0 && -f "${KEY_DIR}/ca.key" && -f "${PUSH_KEY}" && "${output}" == *"${KEY_DIR}"*"${PUSH_DIR}"* ]] || {
     echo "${output}"
     return 1
   }
