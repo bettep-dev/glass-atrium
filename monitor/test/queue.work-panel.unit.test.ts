@@ -9,9 +9,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
+import { logger } from "../src/server/logger.js";
 import { setListenerContext } from "../src/server/queue/request-gate.js";
 import { type WorkPanel, WorkPanelProvider } from "../src/server/queue/work-panel.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
@@ -154,6 +156,18 @@ describe("what is answered", () => {
     });
   }
 
+  const longest = "memory in use 95 %, full from 90 %; heavy heat, level 4; memory pressure critical; not read: cpu, swapouts";
+  const reasons = [
+    { name: "the longest reason the script gives this call, whole as it came,", given: longest, shown: longest },
+    { name: "a reason with a line end and a reordering character", given: "memory\npress\u202Eure", shown: "memory\uFFFDpress\uFFFDure" },
+    { name: "a very long reason", given: "x".repeat(5_000), shown: `${"x".repeat(199)}…` },
+  ];
+  for (const { name, given, shown } of reasons) {
+    test(`${name} is shown on one line of bounded length`, async () => {
+      assert.equal((await readReport({ ...REPORT, reason: given })).machine?.reason, shown);
+    });
+  }
+
   test("a start no date can hold is none, and the other agents stand", async () => {
     const { agents } = await readReport({ ...REPORT, agents: { list: [{ ...AGENT, started: 1e18 }, AGENT] } });
     assert.deepEqual(agents?.map(({ since }) => since), [null, EXPECTED.agents?.[0]?.since]);
@@ -181,8 +195,12 @@ describe("a failed read", () => {
     { name: "a report that comes past the time limit", getPath: () => writeScript(`sleep 8\n${getReportBody(REPORT)}`) },
   ];
   for (const { name, getPath } of failures) {
-    test(`${name} is an empty state with its code, never an empty list and never the script's text`, async () => {
+    test(`${name} is an empty state with its code, never an empty list, and the script's text is neither answered nor logged`, async (t) => {
+      const warned = t.mock.method(logger, "warn", () => undefined);
       assert.deepEqual(await new WorkPanelProvider(getPath(), { timeoutMs: 3_000 }).getPanel(), UNREAD);
+      const lines = warned.mock.calls.map((call) => inspect(call.arguments, { depth: null }));
+      assert.equal(lines.length, 1);
+      assert.doesNotMatch(lines[0] ?? "", /\/srv\/|harbor|5b1d8c1e/);
     });
   }
 
@@ -247,7 +265,7 @@ describe("the owner route", () => {
   }
 });
 
-test("the repository's own script over a marker folder with three agents gives their types, projects and starts and a state of this machine", async () => {
+test("the repository's own script over a marker folder with three agents gives their types, projects and starts, and this machine's state with its readings", async () => {
   const markersPath = path.join(HOME, ".glass-atrium", "data", "live-children");
   mkdirSync(markersPath, { recursive: true });
   // the form hooks/agent-tracker.sh writes
@@ -265,7 +283,12 @@ test("the repository's own script over a marker folder with three agents gives t
     { type: "glass-atrium-qa-debugger", project: "atrium", since: "2026-12-29T05:10:00.000Z" },
     { type: null, project: "meadow", since: "2026-12-29T05:10:00.000Z" },
   ], null]);
-  assert.match(machine?.state ?? "", /^(free|busy|cpu-full|strained|over-limit|unknown)$/);
+  assert.ok(machine);
+  assert.match(machine.state, /^(free|busy|cpu-full|strained|over-limit)$/);
+  const { cpu, memory } = machine.usedPercent;
+  assert.ok(memory !== null && memory >= 0 && memory <= 100, `memory in use: ${memory}`);
+  // the script names each reading it could not take → one that is null without that was lost on the way here
+  assert.equal(cpu === null, machine.reason.includes("not read: cpu"), `processor in use: ${cpu}, reason: ${machine.reason}`);
 });
 
 function restoreEnv(name: string, value: string | undefined): void {
