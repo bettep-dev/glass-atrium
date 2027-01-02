@@ -30,6 +30,8 @@
 # surface). Counter store: ~/.glass-atrium/data/agent-tool-budget/<key> — a DISJOINT path, NOT
 # session-spawns/ (consumed by advisory-spawn-budget.sh + enforce-verification-gate.sh; appending
 # there would corrupt both).
+# Beside the counter, as long as it stays: <key>.docs, the numbers of the monitor documents the agent's task names
+# (put_task_docs).
 # fail-open on every fault: missing agent_id, absent jq, un-writable/corrupt counter, internal error →
 # exit 0, so a fault costs a missing or spurious advisory line.
 #
@@ -367,15 +369,22 @@ list_open_stops() {
   hook_add_advisory "[subagent-open-stop-advisory] ${note}"
 }
 
-# is_session_agent <subagents_dir> <key> — the agent's transcript sits under this session: the flat
-# Agent-tool / teammate layout, or a workflow run's.
+# is_session_agent <subagents_dir> <key> — the agent's transcript sits under this session
 is_session_agent() {
-  local match
-  [[ -f "${1}/agent-${2}.jsonl" ]] && return 0
-  for match in "${1}/workflows/wf_"*"/agent-${2}.jsonl"; do
-    [[ -f "${match}" ]] && return 0
+  set_agent_transcript "${1}" "${2}"
+  [[ -n "${agent_transcript}" ]]
+}
+
+# set_agent_transcript <subagents_dir> <key> — sets agent_transcript to the agent's transcript under this session, in
+# the flat Agent-tool / teammate layout or a workflow run's; empty when there is none.
+agent_transcript=""
+set_agent_transcript() {
+  agent_transcript="${1}/agent-${2}.jsonl"
+  [[ ! -f "${agent_transcript}" ]] || return 0
+  for agent_transcript in "${1}/workflows/wf_"*"/agent-${2}.jsonl"; do
+    [[ ! -f "${agent_transcript}" ]] || return 0
   done
-  return 1
+  agent_transcript=""
 }
 
 # The notes sessions leave for their running agents (scripts/ga-agent-note.sh saves them), one file per agent id.
@@ -470,6 +479,69 @@ delete_note_file() {
   if ga_guard_path "${target}"; then
     rm -f -- "${target:?}"
   fi 2>/dev/null || true
+}
+
+# TUNE: the calls that look for the task. The host writes it before the first one; the others are for a late write.
+readonly TASK_LOOK_CALLS=3
+readonly TASK_BYTES_MAX=1048576
+# TUNE: a longer digit run is no document number (the monitor's ids are exact JavaScript integers) → left out whole
+readonly DOC_ID_DIGITS_MAX=16
+readonly DOC_IDS_MAX=32
+
+# put_task_docs — keeps the numbers of the documents this agent's task names in <counter>.docs, written once. The file
+# always carries the counter's time: prune-session-spawns.sh sweeps the store by age, and the two go together.
+put_task_docs() {
+  local docs="${counter_file}.docs"
+  if [[ ! -s "${docs}" ]] && ((new_count <= TASK_LOOK_CALLS)); then
+    create_task_docs "${docs}"
+  fi
+  [[ ! -s "${docs}" ]] || touch -c -r "${counter_file}" -- "${docs}" 2>/dev/null || true
+}
+
+# create_task_docs <file> — writes the numbers, digits alone; a task that names none, or that cannot be read, leaves no
+# file.
+create_task_docs() {
+  local docs="${1}" session_transcript ids
+  session_transcript="$(hook_get_field "${input}" "transcript_path")"
+  [[ -n "${session_transcript}" ]] || return 0
+  set_agent_transcript "${session_transcript%.jsonl}/subagents" "${agent_key}"
+  [[ -n "${agent_transcript}" ]] || return 0
+  # shellcheck disable=SC2310,SC2311  # a task that cannot be read names no document
+  ids="$(get_task_doc_ids "${agent_transcript}" 2>/dev/null)" || ids=""
+  [[ -z "${ids}" ]] || printf '%s\n' "${ids}" 2>/dev/null >"${docs}" || true
+}
+
+# get_task_doc_ids <transcript> — prints the numbers (lib/doc-ids.sh) a record keeps: the first DOC_IDS_MAX of those no
+# longer than DOC_ID_DIGITS_MAX. Called in a command substitution: bash 3.2 ends the shell on a library that does not
+# parse, with the status that blocks a tool call, and then that is the substitution's shell, not the hook's.
+get_task_doc_ids() {
+  local reader="${BASH_SOURCE[0]%/*}/lib/doc-ids.sh" task
+  [[ -r "${reader}" ]] || return 0
+  # shellcheck source-path=SCRIPTDIR source=lib/doc-ids.sh
+  source "${reader}" || return 0
+  task="$(get_task_text "${1}")"
+  get_doc_ids "${task}" \
+    | awk -v digits="${DOC_ID_DIGITS_MAX}" -v most="${DOC_IDS_MAX}" 'length($0) <= digits && kept++ < most'
+}
+
+# get_task_text <transcript> — prints the agent's task: the text of the transcript's first record. Prints nothing for a
+# record that is not whole yet, is longer than TASK_BYTES_MAX or has another shape, and never waits for a writer.
+get_task_text() {
+  python3 -I -S -c '
+import json, os, stat, sys
+
+with os.fdopen(os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK), "rb") as transcript:
+    if not stat.S_ISREG(os.fstat(transcript.fileno()).st_mode):
+        sys.exit(0)
+    line = transcript.readline(int(sys.argv[2]))
+if line.endswith(b"\n"):
+    record = json.loads(line)
+    if record["type"] == "user":
+        text = record["message"]["content"]
+        if isinstance(text, list):
+            text = "\n".join(part["text"] for part in text if part["type"] == "text")
+        sys.stdout.buffer.write(text.replace("\0", " ").encode("utf-8", "replace"))
+' "${1}" "${TASK_BYTES_MAX}" 2>/dev/null || true
 }
 
 # 1. Read input. This hook has matcher "" (all tools) — every inner tool_use is one count.
@@ -632,6 +704,7 @@ release_counter_lock
 
 # Below the brake: exit 2 shows the model no stdout, so a note taken above it would be lost.
 show_agent_note
+put_task_docs
 
 # 6. Threshold comparison. Fire ONCE at each crossing: the call that moves the count from below a
 #    threshold to at-or-above it. A crossing test (not bare equality) still fires once if the count
