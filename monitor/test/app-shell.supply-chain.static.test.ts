@@ -114,6 +114,11 @@ describe("the shell loads nothing from another origin", () => {
     assert.deepEqual(refs.filter((path) => !existsSync(resolve(PUBLIC_ROOT, path))), []);
   });
 
+  // the server answers each request for a file by its content (an entity tag, no age: app-assembly.unit.test.ts) → a value kept by hand on a link only goes stale
+  test("no stylesheet link carries a value of its own beside the file it names", () => {
+    assert.deepEqual(getStylesheetHrefs().filter((href) => /[?#]/.test(href)), []);
+  });
+
   test("a script carrying an integrity attribute names the sha384 of the bytes on disk", () => {
     const pinned = scripts.filter((node) => node.hasAttribute("integrity"));
     assert.ok(pinned.length >= 10, `only ${pinned.length} scripts carry an integrity attribute`);

@@ -198,7 +198,11 @@ const getAsSentTexts = (tree: RenderedNode) => byClass(tree, "prose-text--as-sen
   return typeof child === "string" && rest.length === 0 ? child : `${(node.children ?? []).length} children`;
 });
 
-const buttonLabelled = (tree: RenderedNode, label: string) => findNodes(tree, (node) => node.type === "button" && collectText(node).trim() === label);
+// a button's name as assistive technology reads it: its label where it draws a glyph, else its words
+const nameOf = (button: RenderedNode) => String(button.props["aria-label"] ?? collectText(button)).replace(/\s+/g, " ").trim();
+const buttonLabelled = (tree: RenderedNode, label: string) => findNodes(tree, (node) => node.type === "button" && nameOf(node) === label);
+// the sentences behind the "?" marks of a part, in drawn order, never printed beside them
+const getHints = (tree: RenderedNode) => findNodes(tree, (node) => node.props?.atom === "CardInfo" && node.props.isHint === true).map((node) => collectText(node));
 
 describe("queue nav slot", () => {
   const ready = (awaiting: number, deviations: number) => ({ status: "ready", data: { awaiting, deviations, oldestAgeSeconds: 120 } });
@@ -966,8 +970,8 @@ describe("sheet composer buttons", () => {
   for (const row of inkRows) {
     test(`the report's ink button with ${row.name} is ${row.ink}, the order staying Mark as read then Send order`, () => {
       const buttons = findNodes(foot(buildItem({ kind: "report" }), row.draft).tree, (node) => node.type === "button" && /\bbtn lg\b/.test(String(node.props.className)));
-      assert.deepEqual(buttons.map((node) => collectText(node)), ["Mark as read", "Send order"]);
-      assert.deepEqual(buttons.filter((node) => /\bprimary\b/.test(String(node.props.className))).map((node) => collectText(node)), [row.ink]);
+      assert.deepEqual(buttons.map(nameOf), ["Mark as read", "Send order"]);
+      assert.deepEqual(buttons.filter((node) => /\bprimary\b/.test(String(node.props.className))).map(nameOf), [row.ink]);
     });
   }
 });
@@ -1012,7 +1016,7 @@ describe("report reply", () => {
       [
         findNodes(tree, (node) => node.type === "textarea").length,
         findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length,
-        findNodes(tree, (node) => node.type === "button" && collectText(node) === "Send order").length,
+        buttonLabelled(tree, "Send order").length,
       ],
       [1, 1, 1],
     );
@@ -1090,8 +1094,7 @@ describe("queue filter bar", () => {
     });
   }
 
-  // one account and no account filter → nothing to choose: no Account filter in the bar, which holds the phone's statement on names alone,
-  // nor its phone glyph in the head
+  // one account and no account filter → nothing to choose: no Account filter in the bar, nor its phone glyph in the head
   const cardRows = [
     { name: "open items of two accounts draw the Account filter", open: items, done: [], filter: { profile: "" }, hasFilter: true },
     { name: "an open and a done item of two accounts draw the Account filter", open: [items[0]], done: [{ ...items[1], id: 3, status: "seen", closedAt: "2026-11-10T07:00:00.000Z" }], filter: { profile: "" }, hasFilter: true },
@@ -1918,47 +1921,46 @@ describe("a relay on its way", () => {
     const shape = getSheetShape(toMeadow());
     assert.deepEqual(
       { head: shape.head, title: shape.title, foot: shape.foot, controls: shape.controls, buttons: shape.buttons },
-      { head: `Relay from ${NAMED} → to meadow`, title: "Message from quartz to meadow", foot: "Read-only. It reaches meadow by itself. Redact text", controls: 0, buttons: QUIET_REDACT },
+      { head: `Relay from ${NAMED} → to meadow`, title: "Message from quartz to meadow", foot: "Read-only. Redact text", controls: 0, buttons: QUIET_REDACT },
     );
     assert.match(shape.date, /^Not yet\s+Sent\s+2026-11-19 14:20 KST$/);
     for (const part of ["What quartz wrote", `${NAMED} sent this as its message, not yours.`, "It carries none of your authority."]) assert.ok(shape.body.includes(part), part);
     assert.doesNotMatch(shape.body, /Run in that session|Answered/);
   });
 
-  test("a relay to several sessions reads received of sent on its sheet, and its foot names each session", () => {
+  test("a relay to several sessions reads received of sent on its sheet, its foot read-only", () => {
     const shape = getSheetShape(toThree());
     assert.deepEqual(
       { head: shape.head, title: shape.title, foot: shape.foot, controls: shape.controls },
-      { head: `Relay from ${NAMED} → to 3 sessions`, title: "Message from quartz to 3 sessions", foot: "Read-only. It reaches each session by itself. Redact text", controls: 0 },
+      { head: `Relay from ${NAMED} → to 3 sessions`, title: "Message from quartz to 3 sessions", foot: "Read-only. Redact text", controls: 0 },
     );
     assert.match(shape.date, /^1 of 3 received/);
   });
 
-  // a relay has no Remove → its line names none; offered no more to a session, no line and no note says that it still arrives
+  // a relay has no Remove → its line names none; offered no more to a session, no line says that it still arrives, and the foot promises nothing either way
   const LAST_MISS = "2026-11-12 13:05 KST";
-  const ARRIVES = "Read-only. It reaches meadow by itself. Redact text";
   const STOPPED = { status: "unacked", ...buildMisses(3) };
   const missedRows = [
-    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], foot: ARRIVES, isPromised: true },
-    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], foot: ARRIVES, isPromised: true },
-    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false },
+    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], isPromised: true },
+    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], isPromised: true },
+    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], isPromised: false },
     {
       name: "offered no more to one of several", copies: toThree().map((copy, index) => (index === 1 ? { ...copy, ...STOPPED } : copy)),
-      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false,
+      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], isPromised: false,
     },
     {
       name: "its session ended and the last delivery is over but not settled",
       copies: toMeadow({ status: "delivering", isDeliveryWindowOpen: false, ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }),
-      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], foot: ARRIVES, isPromised: true,
+      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], isPromised: false,
     },
-    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], foot: ARRIVES, isPromised: true },
+    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], isPromised: false },
   ];
   for (const row of missedRows) {
     test(`a missed relay's sheet: ${row.name}`, () => {
       const tree = renderSheet({ item: row.copies[0], copies: row.copies, queue: buildQueue().queue });
       const lines = findNodes(tree, (node) => node.type === "p").map(getLineText).filter((line) => line.includes(" missed "));
       const isPromised = /by itself|next try|being delivered|next turn|picks up/.test(flat(tree));
-      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: row.foot, isPromised: row.isPromised });
+      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: "Read-only. Redact text", isPromised: row.isPromised });
     });
   }
 
@@ -2124,12 +2126,11 @@ describe("a relay on its way", () => {
 
   // layout §2 → Foot: the note line, and the quiet Redact text at its end only while a copy holds its text
   const footRows = [
-    { name: "on its way to one session it reaches it by itself", copies: toMeadow(), props: {}, note: "Read-only. It reaches meadow by itself.", buttons: QUIET_REDACT },
-    { name: "on its way to several it reaches each by itself", copies: toThree(), props: {}, note: "Read-only. It reaches each session by itself.", buttons: QUIET_REDACT },
+    { name: "on its way it is read-only", copies: toThree(), props: {}, note: "Read-only.", buttons: QUIET_REDACT },
     { name: "done and received reads how and when it ended", copies: [receive(toMeadow()[0]!)], props: { isDone: true }, note: "Received · Nov 19 14:24", buttons: QUIET_REDACT },
     { name: "done with some lapsed counts each, at the last copy's end", copies: ended(1), props: { isDone: true }, note: "2 received, 1 lapsed · Nov 22 14:20", buttons: QUIET_REDACT },
     { name: "done with every copy lapsed reads Lapsed", copies: ended(3), props: { isDone: true }, note: "Lapsed · Nov 22 14:20", buttons: QUIET_REDACT },
-    { name: "redacted on its way keeps the note and offers nothing", copies: redacted(toMeadow()), props: {}, note: "Read-only. It reaches meadow by itself.", buttons: [] },
+    { name: "redacted on its way keeps the note and offers nothing", copies: redacted(toMeadow()), props: {}, note: "Read-only.", buttons: [] },
     { name: "redacted and done keeps the end line and offers nothing", copies: redacted(ended(1)), props: { isDone: true }, note: "2 received, 1 lapsed · Nov 22 14:20", buttons: [] },
     { name: "a row that left the list says so and offers nothing", copies: toThree(), props: { hasLeft: true }, note: "ℹ This relay left the list.", buttons: [] },
   ];
@@ -2542,7 +2543,7 @@ describe("the page re-reads itself", () => {
     const queue = { ...withList(buildQueue(), [buildItem()]), status: "New report from meadow: Nightly sweep done" };
     const tree = render("ListFootQ", { queue, offView: { count: 1, direction: "below", id: 7 }, onShowNew: (id: number) => shown.push(id) });
     assert.match(collectText(tree).replace(/\s+/g, " "), /^New report from meadow: Nightly sweep done 1 new below Show$/);
-    for (const button of buttonLabelled(tree, "Show")) (button.props.onClick as () => void)();
+    for (const button of buttonLabelled(tree, "Show the new item below")) (button.props.onClick as () => void)();
     assert.deepEqual(shown, [7]);
   });
 
@@ -2738,7 +2739,7 @@ describe("page header freshness", () => {
   const readAt = () => new Date().toISOString();
   const list = (overrides: Record<string, unknown> = {}) => ({ status: "ready", data: { items: [] }, error: null, readAt: readAt(), ...overrides });
   const getHeader = (queue: Record<string, unknown>) => {
-    const [header] = findNodes(render("QueueHeaderQ", { queue: { reload: () => undefined, sessions: buildSessions(), ...queue } }), (node) => node.props?.atom === "PageHeader");
+    const [header] = findNodes(render("QueueHeaderQ", { queue: { ...buildQueue().queue, ...queue } }), (node) => node.props?.atom === "PageHeader");
     const freshness = header?.props.freshness as { props: Record<string, unknown> };
     const line = renderScreen(freshness) as RenderedNode;
     const stamp = collectText(line).replace(/\s+/g, " ");
@@ -2859,7 +2860,7 @@ function renderRail(sessions: Record<string, unknown> = {}) {
 
 const railRowOf = (tree: RenderedNode, id: string) => findNodes(tree, (node) => node.props?.["data-session"] === id)[0] as RenderedNode;
 
-// one page-drawn statement heads the rail in every state, read in place → never a tooltip, never hidden from a reader
+// one "?" of the page heads the rail in every state, the statement behind it → not printed, and no bar stands empty under the head
 const RAIL_STATEMENT = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
 describe("the rail's statement on names", () => {
   const regions = [
@@ -2869,18 +2870,41 @@ describe("the rail's statement on names", () => {
     { name: "with sessions and Ended closed", region: buildSessions().region },
   ];
   for (const row of regions) {
-    test(`the rail's head says names are the sessions' own unverified writing and only the id identifies a session, ${row.name}`, () => {
+    test(`behind the ? in the rail's head stands that names are the sessions' own unverified writing and only the id identifies a session, ${row.name}`, () => {
       const { queue } = buildQueue({ sessions: buildSessions({ region: row.region }) });
       const [card] = findNodes(render("SessionsRegionQ", { queue: withList(queue, []) }), (node) => node.props?.atom === "Card");
-      const bar = renderScreen(card?.props.bar) as RenderedNode;
-      const concealed = findNodes(bar, (node) => ["aria-hidden", "hidden", "title"].some((key) => node.props?.[key] !== undefined));
-      assert.deepEqual([bar.type, collectText(bar), concealed.length], ["p", RAIL_STATEMENT, 0]);
+      const head = renderScreen(card?.props.right) as RenderedNode;
+      const concealed = findNodes(head, (node) => ["aria-hidden", "hidden"].some((key) => node.props?.[key] !== undefined));
+      assert.deepEqual([getHints(head), collectText(head), concealed.length, card?.props.bar], [[RAIL_STATEMENT], RAIL_STATEMENT, 0, undefined]);
     });
   }
 });
 
-// every sheet states once, outside its body, that names are unverified: its foot or body may draw the session's name away from the head's mark
+// every sheet states once, behind the "?" in its head, that names are unverified: its foot or body may draw the session's name away from the head's mark
 const SHORT_STATEMENT = "Names are self-written and unverified. Only the id identifies a session.";
+describe("the phone list's statement on names", () => {
+  const views = [
+    { name: "on the list", queue: { view: "list" }, hints: [SHORT_STATEMENT] },
+    { name: "on Sessions", queue: { view: "sessions" }, hints: [] },
+    { name: "on Orders", queue: { view: "orders" }, hints: [] },
+    { name: "with a sheet in the list's place", queue: { view: "list", sheet: { kind: "item", id: 41, item: buildItem() } }, hints: [] },
+  ];
+  for (const row of views) {
+    test(`${row.name} the page's header holds ${row.hints.length === 1 ? "the ? that says it" : "no ?, the view's own head has one"}`, () => {
+      const [header] = findNodes(render("QueueHeaderQ", { queue: buildQueue(row.queue).queue }), (node) => node.props?.atom === "PageHeader");
+      const status = header?.props.status;
+      assert.deepEqual(status ? getHints(renderScreen(status as never) as RenderedNode) : [], row.hints);
+    });
+  }
+
+  // the list head's width is the scope words', the account's and Orders'
+  test("the list's own head holds no ?", () => {
+    const { queue } = buildQueue({ filter: { profile: null }, setFilter: () => undefined, setView: () => undefined });
+    const tree = render("ListHeadEndQ", { queue, items: [] });
+    assert.deepEqual([getHints(tree), buttonLabelled(tree, "Orders").length], [[], 1]);
+  });
+});
+
 describe("the sheet's statement on names", () => {
   const relaySender = withSenderKey({ sessionIdPrefix: "9d2f4c10", profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" });
   const rows = [
@@ -2890,14 +2914,12 @@ describe("the sheet's statement on names", () => {
     { name: "a decision under a Done band", item: buildItem({ status: "answered", answeredAt: "2026-11-10T06:20:00.000Z", answer: { code: "R2", text: null } }), isDone: true },
   ];
   for (const row of rows) {
-    test(`${row.name} states it once, as a plain line outside the body`, () => {
+    test(`${row.name} states it once, behind the ? in the sheet's head, with no line of it in the sheet`, () => {
       const tree = renderSheet({ item: row.item, queue: buildQueue().queue, isDone: row.isDone });
-      const [body] = byClass(tree, "card-body");
-      const notes = findNodes(tree, (node) => typeof node.type === "string" && collectText(node) === SHORT_STATEMENT && (node.children ?? []).every((child) => typeof child === "string"));
-      const concealed = notes.flatMap((note) => ["aria-hidden", "hidden", "title", "aria-live", "role"].filter((key) => note.props?.[key] !== undefined));
+      const [head] = byClass(tree, "card-head");
       assert.deepEqual(
-        { notes: notes.map((note) => note.type), concealed, isInBody: notes.some((note) => findNodes(body!, (node) => node === note).length > 0) },
-        { notes: ["p"], concealed: [], isInBody: false },
+        { hints: getHints(head as RenderedNode), said: collectText(tree).split(SHORT_STATEMENT).length - 1, bars: byClass(tree, "card-bar").length },
+        { hints: [SHORT_STATEMENT], said: 1, bars: 0 },
       );
     });
   }
@@ -3185,12 +3207,26 @@ describe("order composer", () => {
 
   // spec §9.2 → Foot: the send button names who the order goes to
   const labels = [
-    { name: "no tick", targets: { ids: [], names: [], endedCount: 0 }, label: "Send order" },
-    { name: "one target names it", targets: { ids: [SESSION_ID], names: ["harbor"], endedCount: 0 }, label: "Send to harbor" },
-    { name: "several targets count them", targets: { ids: [SESSION_ID, ENDED_ID], names: ["harbor", "meadow"], endedCount: 0 }, label: "Send to 2 sessions" },
-    { name: "an ended target among them", targets: { ids: [SESSION_ID, ENDED_ID], names: ["harbor", "meadow"], endedCount: 1 }, label: "Send to 2 sessions · resumes 1 ended" },
+    { name: "no tick", targets: { ids: [], names: [], endedCount: 0 }, label: "Send order", words: "" },
+    { name: "one target names it", targets: { ids: [SESSION_ID], names: ["harbor"], endedCount: 0 }, label: "Send to harbor", words: "" },
+    { name: "several targets count them", targets: { ids: [SESSION_ID, ENDED_ID], names: ["harbor", "meadow"], endedCount: 0 }, label: "Send to 2 sessions", words: "" },
+    { name: "an ended target among them", targets: { ids: [SESSION_ID, ENDED_ID], names: ["harbor", "meadow"], endedCount: 1 }, label: "Send to 2 sessions · resumes 1 ended", words: "resumes 1 ended" },
   ];
-  for (const row of labels) test(`the send label: ${row.name}`, () => assert.equal(call("getSendLabelQ", call("getSendPartsQ", row.targets)), row.label));
+  // the glyph carries the whole label as its name and title; what the press resumes is never left to them
+  for (const row of labels) {
+    test(`the order send is its glyph, named and titled by the whole label, only the resume count in words: ${row.name}`, () => {
+      const tree = render("OrderComposerQ", { queue: buildQueue().queue, targets: row.targets, box: { text: "rebase", shots: [], isBusy: false, error: null }, tray: null });
+      const [send] = findNodes(byClass(tree, "queue-compose-buttons")[0] as RenderedNode, (node) => node.type === "button");
+      const glyphs = findNodes(send as RenderedNode, (node) => node.props?.atom === "Icon").map((node) => node.props.name);
+      assert.deepEqual([send?.props["aria-label"], send?.props.title, flat(send as RenderedNode), glyphs], [row.label, row.label, row.words, ["send"]]);
+    });
+  }
+
+  test("a pressed send says it is on its way in words, and is named by them", () => {
+    const tree = render("SheetFootQ", { item: buildItem(), draft: { code: "R1" }, queue: buildQueue().queue, isBusy: true, error: null });
+    const [send] = buttonLabelled(tree, "Sending…");
+    assert.deepEqual([flat(send as RenderedNode), send?.props["aria-busy"], buttonLabelled(tree, "Send answer").length], ["Sending…", true, 0]);
+  });
 
   const MAX_TARGETS = vm.runInContext("MESSAGE_Q.MAX_TARGETS", screen) as number;
   const targetsOf = (count: number) => ({ ids: Array.from({ length: count }, () => randomUUID()), names: Array.from({ length: count }, (_v, index) => `s${index}`), endedCount: 0 });
@@ -4121,23 +4157,23 @@ describe("images in a composer", () => {
     assert.deepEqual(getPlain(calls).filter(([name]) => name === "setDraft"), [["setDraft", 41, { imageError: "Up to 8 images per answer: 1 was not added." }]]);
   });
 
-  // C-approval-line: no image, upload or refusal line ever takes the approval line's place
+  // C-approval-line: no image, upload or refusal line ever takes the approval line's place; at rest the tray line and the note line say nothing
   const approvalRows = [
     { name: "an upload in flight and a missing answer", draft: { images: [shot(0, { status: "uploading" })], error: "Pick an option or write an answer, then send." }, tray: "Uploading 1 image…", note: "✕ Pick an option or write an answer, then send." },
-    { name: "an image refused at the door", draft: { imageError: "plan.pdf was not added: only PNG, JPEG, WebP or GIF images." }, tray: "✕ plan.pdf was not added: only PNG, JPEG, WebP or GIF images.", note: "No option picked. Goes to glass-atrium (self-named)." },
-    { name: "a stored image at rest", draft: { code: "R1", images: [shot(0)] }, tray: "Reference only — not part of the approval.", note: "R1 picked. Goes to glass-atrium (self-named)." },
+    { name: "an image refused at the door", draft: { imageError: "plan.pdf was not added: only PNG, JPEG, WebP or GIF images." }, tray: "✕ plan.pdf was not added: only PNG, JPEG, WebP or GIF images.", note: "" },
+    { name: "a stored image at rest", draft: { code: "R1", images: [shot(0)] }, tray: "", note: "" },
   ];
   for (const row of approvalRows) {
-    test(`an approval-class decision with ${row.name} shows the approval line, the tray line and the note line apart`, () => {
-      const { lines } = decision({ isApprovalClass: true }, row.draft);
-      assert.deepEqual([lines("queue-approval-line").length, lines("queue-tray-line"), lines("queue-note-text")], [1, [row.tray], [row.note]]);
+    test(`an approval-class decision with ${row.name} shows the approval line, the tray line and the note line apart, the images' ? beside them`, () => {
+      const { lines, tree } = decision({ isApprovalClass: true }, row.draft);
+      const reference = "images" in row.draft ? ["Reference only — not part of the approval."] : [];
+      assert.deepEqual([lines("queue-approval-line"), getHints(tree), byClass(tree, "queue-thumbs").flatMap(getHints), lines("queue-tray-line"), lines("queue-note-text")],
+        [["ℹ Approves the action once. No terminal prompt."], reference, reference, [row.tray], [row.note]]);
     });
   }
 
-  // the foot's note line names its session as the letterhead does: a name the session wrote with the page's mark element, a start directory's name with its label
+  // the letterhead names the session an answer goes to; a report's note line names it the same way: a name the session wrote with the page's mark element, a start directory's name with its label
   const footNameRows = [
-    { name: "a decision's Goes to line, a self-named session", item: { isApprovalClass: true }, session: {}, note: "No option picked. Goes to glass-atrium (self-named).", marks: [SELF_MARK_CLASS] },
-    { name: "a decision's Goes to line, a start-directory name", item: { isApprovalClass: true }, session: { isNameRegistered: false }, note: "No option picked. Goes to glass-atrium start directory.", marks: [] },
     { name: "a report's Mark as read line, a self-named session", item: { kind: "report", options: [] }, session: {}, note: "Mark as read closes this report. glass-atrium (self-named) hears nothing.", marks: [SELF_MARK_CLASS] },
     { name: "a report's Mark as read line, a start-directory name", item: { kind: "report", options: [] }, session: { isNameRegistered: false }, note: "Mark as read closes this report. glass-atrium start directory hears nothing.", marks: [] },
   ];
@@ -4153,9 +4189,23 @@ describe("images in a composer", () => {
     });
   }
 
-  test("a plain decision's tray line stays empty with a stored image: the reference line is the approval's alone", () => {
-    const { lines } = decision({}, { code: "R1", images: [shot(0)] });
-    assert.deepEqual(lines("queue-tray-line"), [""]);
+  for (const row of [
+    { name: "a name the session wrote", session: {}, head: "glass-atrium (self-named)" },
+    { name: "a start directory's name", session: { isNameRegistered: false }, head: "glass-atrium start directory" },
+  ]) {
+    test(`a decision's head alone says who gets the answer, its note line silent with an option picked or none: ${row.name}`, () => {
+      const shown = [{}, { code: "R1" }].map((draft) => {
+        const tree = renderSheet({ item: buildItem({ isApprovalClass: true, session: buildSession(row.session) }), queue: buildQueue({ drafts: { 41: draft } }).queue });
+        const head = byClass(tree, "queue-letter-name").map((node) => getLineText(node).replace(byClass(node, "queue-letter-id").map(getLineText).join(""), "").replace(/\s+/g, " ").trim());
+        return { head, notes: byClass(tree, "queue-note-text").map(flat) };
+      });
+      assert.deepEqual(shown, [{ head: [row.head], notes: [""] }, { head: [row.head], notes: [""] }]);
+    });
+  }
+
+  test("a plain decision carries no ? with a stored image: the reference hint is the approval's alone", () => {
+    const { lines, tree } = decision({}, { code: "R1", images: [shot(0)] });
+    assert.deepEqual([lines("queue-tray-line"), getHints(tree)], [[""], []]);
   });
 
   // spec §8: an image counts as content for the ink and for Mark as read; an order is text, so images alone are refused
@@ -4169,7 +4219,7 @@ describe("images in a composer", () => {
     test(`a report with images: ${row.name}`, () => {
       const { calls, tree } = report(row.draft);
       const buttons = findNodes(tree, (node) => node.type === "button" && /\bbtn lg\b/.test(String(node.props.className)));
-      assert.deepEqual(buttons.filter((node) => /\bprimary\b/.test(String(node.props.className))).map((node) => collectText(node)), [row.ink]);
+      assert.deepEqual(buttons.filter((node) => /\bprimary\b/.test(String(node.props.className))).map(nameOf), [row.ink]);
       if (row.press) (buttonLabelled(tree, row.press)[0]?.props.onClick as () => void)();
       assert.deepEqual(getPlain(calls), row.calls);
     });
@@ -4281,17 +4331,17 @@ describe("images on an answer", () => {
   const reference = "Reference only — not part of the approval.";
 
   const rows = [
-    { name: "a plain decision's answer shows its thumbnails with no reference line", item: answered({}), opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: false },
-    { name: "an approval's answer shows its thumbnails and the reference line", item: answered({ isApprovalClass: true }), opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: true },
-    { name: "a handled approval's answer keeps its thumbnails and the reference line", item: answered({ isApprovalClass: true }), isDone: true, opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: true },
-    { name: "an answer with no images draws no row and no reference line", item: answered({ isApprovalClass: true, attachments: [] }), opens: [], hasReference: false },
+    { name: "a plain decision's answer shows its thumbnails with no ?", item: answered({}), opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: false },
+    { name: "an approval's answer shows its thumbnails and the reference hint behind the ? beside them", item: answered({ isApprovalClass: true }), opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: true },
+    { name: "a handled approval's answer keeps its thumbnails and the ? beside them", item: answered({ isApprovalClass: true }), isDone: true, opens: ["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-2.png"], hasReference: true },
+    { name: "an answer with no images draws no row and no ?", item: answered({ isApprovalClass: true, attachments: [] }), opens: [], hasReference: false },
   ];
   for (const row of rows) {
     test(`under Your answer: ${row.name}`, () => {
       const tree = render("YourAnswerQ", { item: row.item, isDone: row.isDone });
       const opens = findNodes(tree, (node) => node.type === "button" && /^Open image /.test(String(node.props["aria-label"])));
-      assert.deepEqual([opens.map((node) => node.props["aria-label"]), findNodes(tree, (node) => node.type === "img").map((node) => node.props.src), collectText(tree).includes(reference)],
-        [row.opens, row.opens.map((_, index) => `/api/queue/owner/images/${IMAGE_ID[index]}`), row.hasReference]);
+      assert.deepEqual([opens.map((node) => node.props["aria-label"]), findNodes(tree, (node) => node.type === "img").map((node) => node.props.src), byClass(tree, "queue-answer-images").flatMap(getHints)],
+        [row.opens, row.opens.map((_, index) => `/api/queue/owner/images/${IMAGE_ID[index]}`), row.hasReference ? [reference] : []]);
     });
   }
 
@@ -4527,7 +4577,7 @@ describe("the sheet's letterhead and record", () => {
 
   // the rail's row of the sheet's own session, under the name its items carry
   const SHEET_SESSIONS = buildSessions({ region: { status: "ready", data: { sessions: [buildSessionRow({ name: "glass-atrium" })], hasMore: false }, error: null, busy: false } });
-  test("the sheet's head holds the way back, the item's queue number, the kind tag and name as its h2, the position and the stepping", () => {
+  test("the sheet's head holds the way back, the item's queue number, the kind tag and name as its h2, the ? on names, the position and the stepping", () => {
     const { calls, queue } = buildQueue({ steps: { index: 0, count: 8, prevId: null, nextId: 7 }, sessions: SHEET_SESSIONS });
     const tree = renderSheet({ item: buildItem(), queue });
     const [head] = byClass(tree, "card-head");
@@ -4536,8 +4586,8 @@ describe("the sheet's letterhead and record", () => {
     const parts = ((head as RenderedNode).children ?? []).flatMap((child) => (typeof child === "object" && child !== null ? [child as RenderedNode] : []));
     const [number] = byClass(head as RenderedNode, "queue-sheet-id");
     assert.deepEqual(
-      [parts.map((part) => String(part.props?.className ?? "")), collectText(number as RenderedNode), findNodes(number as RenderedNode, (node) => node.props?.atom === "MachineString").length, number?.props.title],
-      [["queue-back", "queue-sheet-id", "card-title", "queue-steps"], "#41", 1, undefined],
+      [parts.map((part) => (byClass(part, "queue-names-hint").length > 0 ? "queue-names-hint" : String(part.props?.className ?? ""))), collectText(number as RenderedNode), findNodes(number as RenderedNode, (node) => node.props?.atom === "MachineString").length, number?.props.title],
+      [["queue-back", "queue-sheet-id", "card-title", "queue-names-hint", "queue-steps"], "#41", 1, undefined],
     );
     assert.deepEqual(buttons.map((button) => [button.props["aria-label"], button.props.title, Boolean(button.props.disabled)]), [["Back to the list", "Back to the list (Esc)", false], ["Previous item", "Previous item", true], ["Next item", "Next item", false]]);
     assert.equal(collectText(findNodes(head as RenderedNode, (node) => node.type === "h2")[0] as RenderedNode).replace(/\s+/g, " ").trim(), "Decision from glass-atrium (self-named)");
@@ -4639,10 +4689,8 @@ describe("the sheet's letterhead and record", () => {
     });
   }
 
-  // the foot names who the answer goes to in its sentences → a hyphenated name stays on one line
+  // a report's foot names who hears of it in its sentences → a hyphenated name stays on one line
   const footRows = [
-    { name: "a decision's", item: buildItem() },
-    { name: "an approval decision's", item: buildItem({ isApprovalClass: true }) },
     { name: "a report's", item: buildItem({ kind: "report" }) },
     { name: "a report's with an order typed", item: buildItem({ kind: "report" }), draft: { text: "Ship it" } },
   ];
@@ -5390,7 +5438,7 @@ describe("removing an item and sending its answer on", () => {
   }
 
   test("an open decision of an ended session offers Remove beside its answer; an open report keeps Mark as read as its one end", () => {
-    const buttonsOf = (item: unknown) => findNodes(byClass(renderSheet({ item, queue: buildQueue().queue }), "queue-compose-buttons")[0] as RenderedNode, (node) => node.type === "button").map(flat);
+    const buttonsOf = (item: unknown) => findNodes(byClass(renderSheet({ item, queue: buildQueue().queue }), "queue-compose-buttons")[0] as RenderedNode, (node) => node.type === "button").map(nameOf);
     assert.deepEqual([buttonsOf(buildItem({ canRemove: true })), buttonsOf(buildItem({ kind: "report" }))], [["Remove", "Send answer"], ["Mark as read", "Send order"]]);
   });
 
@@ -5469,6 +5517,19 @@ describe("removing an item and sending its answer on", () => {
     ]);
     const sentences = byClass(dialog.tree, "fs-body").map(getLineText);
     assert.deepEqual([getRadios(dialog.tree).map((radio) => radio.props.checked), sentences.length, getLongSentences(sentences)], [[false, false], 1, []]);
+  });
+
+  // the owner picks a receiver by its name here and the act cannot be undone → read in place, before the sentence on what follows
+  test("the send dialog prints once, as a plain line under the receivers, that names are unverified, with no ? in it", async () => {
+    const { ask } = await openActs(buildItem(ANSWERED));
+    const { tree } = ask("Send to another session")!;
+    const parts = findNodes(tree, (node) => node.type === "fieldset" || node.type === "p").filter((node) => node.type === "fieldset" || byClass(node, "fs-body").length > 0 || collectText(node) === SHORT_STATEMENT);
+    const [legend] = findNodes(tree, (node) => node.type === "legend");
+    const concealed = ["aria-hidden", "hidden", "title", "aria-live", "role"].filter((key) => parts[1]?.props?.[key] !== undefined);
+    assert.deepEqual(
+      { order: parts.map((node) => (node.type === "fieldset" ? "receivers" : collectText(node) === SHORT_STATEMENT ? "names line" : "what follows")), legend: collectText(legend as RenderedNode), hints: getHints(tree), concealed },
+      { order: ["receivers", "names line", "what follows"], legend: "Send it to", hints: [], concealed: [] },
+    );
   });
 
   test("Send with no session picked posts nothing and says what is missing; with one picked it posts exactly that session", async () => {

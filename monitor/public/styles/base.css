@@ -650,8 +650,8 @@ button.remote-banner-device {
 .queue-scope-trigger,
 .queue-orders-open,
 .queue-view-back,
-.queue-names-note,
-.card-bar:has(> .queue-names-note:only-child),
+.queue-names-hint,
+.card-head > div:has(> .queue-names-hint:only-child),
 .filter-trigger-root.queue-account-open {
 	display: none;
 }
@@ -661,12 +661,12 @@ button.remote-banner-device {
 	right: 0;
 }
 @media (max-width: 640px) {
-	/* the short statement on names (screens/queue.jsx → NamesNoteQ): the phone's alone; above 640 the rail's full one is always on screen;
-	   pretty wrapping → its last line never one word alone */
-	.queue-names-note,
-	.card-bar:has(> .queue-names-note:only-child) {
-		display: block;
-		text-wrap: pretty;
+	/* the "?" with the short statement on names (screens/queue.jsx → NamesHintQ): the phone's alone; above 640 the rail's own "?" is always on screen */
+	.queue-names-hint {
+		display: inline-flex;
+	}
+	.card-head > div:has(> .queue-names-hint:only-child) {
+		display: flex;
 	}
 	.queue-menu.btn.icon {
 		display: inline-flex;
@@ -700,10 +700,10 @@ button.remote-banner-device {
 		display: none;
 	}
 	/* the list head: the scope trigger in the plain title's place, the Account glyph and Orders at its end; no keys button, a phone has no
-	   keyboard (layout §2); the bar's Account trigger gives way to the glyph → the bar is the statement's line alone */
+	   keyboard (layout §2); the bar's Account trigger gives way to the glyph → no bar */
 	.queue-scope-title,
 	.queue-list > .card-head [aria-haspopup="dialog"],
-	.queue-list > .card-bar > .filter-bar {
+	.queue-list > .card-bar {
 		display: none;
 	}
 	.filter-trigger-root.queue-account-open {
@@ -1026,19 +1026,10 @@ button.remote-banner-device {
 	flex: 1 1 auto;
 	container: queue-orders / inline-size;
 }
-/* Orders' composer takes its form from the pane's width, never from the button's label → a tick that lengthens the label moves
-   nothing: the button under the box below a 420 pane, beside it from there (spec §3.2 / §4.5).
-   The label gives way, never the box: the button as wide as the label it shows, at most the row less --queue-box-min beside, the whole row under */
+/* Orders' composer takes its form from the pane's width, never from the button's words → a tick that adds the resume count moves
+   nothing: the button under the box below a 420 pane, beside it from there (spec §3.2 / §4.5) */
 .queue-orders-card .queue-compose-row > .queue-compose-box {
 	flex-basis: 100%;
-}
-.queue-orders-card .queue-compose-buttons {
-	flex: 0 1 auto;
-	min-width: 0;
-}
-.queue-orders-card .queue-compose-buttons > .btn {
-	min-width: 0;
-	max-width: 100%;
 }
 @container queue-orders (min-width: 420px) {
 	.queue-orders-card .queue-compose-row {
@@ -1865,8 +1856,11 @@ button.remote-banner-device {
 	font-weight: 600;
 	line-height: 24px;
 }
-.queue-answer-reference {
-	margin-top: var(--space-2);
+/* an approval's "?" beside the images it speaks of */
+.queue-answer-images {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
 }
 .queue-fold {
 	cursor: pointer;
@@ -2111,6 +2105,12 @@ button.remote-banner-device {
 	gap: var(--gap-control);
 	margin-inline-start: auto;
 }
+/* a send with no words beside its glyph → a square at the 40 tier */
+.btn.queue-send {
+	justify-content: center;
+	width: var(--ctl-h-lg);
+	padding-inline: 0;
+}
 /* one row where the face fits it; a wider face, or the owner's acts beside the commit, wrap it end-aligned, never past the foot's inset */
 .queue-sheet .queue-compose-buttons {
 	flex: 0 1 auto;
@@ -2132,6 +2132,13 @@ button.remote-banner-device {
 	}
 	.queue-sheet .queue-note {
 		min-height: var(--lh-row);
+	}
+	/* a note line with nothing to say and no later button beside it → no empty band between the box and the button row */
+	.queue-sheet .queue-note:has(> .queue-note-text:only-child > p:empty) {
+		display: none;
+	}
+	.btn.queue-send {
+		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
 	/* a box that takes images (§9.8): Add's 44 glyph in the box's end corner, the text one 44 line centred on it, its end clear of the glyph */
 	.queue-screen .queue-compose-box.has-images > .queue-compose-text {
@@ -2179,29 +2186,6 @@ button.remote-banner-device {
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
 	}
-}
-/* a send label in parts (queue.jsx → getSendPartsQ) on one line: only the session name gives way, down to 3ch;
-   a resume tail the button's room cannot hold (queue.jsx → getSendTailFitQ) is dropped whole, never cut (the whole label in the title) */
-.queue-send-label {
-	position: relative;
-	display: flex;
-	min-width: 0;
-	overflow: hidden;
-	white-space: pre;
-}
-.queue-send-label > span {
-	flex: none;
-}
-.queue-send-label > .queue-send-name {
-	flex: 0 1 auto;
-	min-width: 3ch;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-/* out of flow past the label's end → clipped, no width taken from the button; still laid out, so its width stays measurable */
-.queue-send-label > .queue-send-tail.is-dropped {
-	position: absolute;
-	inset-inline-start: 100%;
 }
 .queue-note {
 	display: flex;
@@ -2339,6 +2323,12 @@ button.remote-banner-device {
 }
 .queue-thumb-list {
 	display: contents;
+}
+/* the tray's "?" stays at the row's end while the images scroll under it */
+.queue-thumbs > .info-hint {
+	position: sticky;
+	inset-inline-end: 0;
+	background: rgb(var(--elev));
 }
 .queue-thumb {
 	position: relative;
@@ -3845,6 +3835,31 @@ a.prose-link:hover {
 	top: calc(100% + 4px);
 	right: 0;
 	min-width: 240px;
+}
+/* the "?" mark and its sentence (ui.jsx → InfoHint): the overlay surface at the meta size, in the top layer where the script places it.
+   No display here → the browser's own rule keeps a closed popover out of the page */
+.info-hint {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+}
+.info-hint-text {
+	position: fixed;
+	inset: auto;
+	margin: 0;
+	max-width: min(320px, calc(100vw - 32px));
+	padding: var(--space-2) var(--space-3);
+	background: rgb(var(--overlay-surface));
+	border: 1px solid rgb(var(--line));
+	border-radius: var(--radius-control);
+	box-shadow: var(--shadow-overlay);
+	font-size: var(--fs-meta);
+	font-weight: 400;
+	line-height: var(--lh-row);
+	letter-spacing: normal;
+	white-space: normal;
+	text-wrap: pretty;
+	color: rgb(var(--ink));
 }
 
 .detail-panel {

@@ -709,7 +709,7 @@ let unlockedOverflow = null;
 const inertHolds = new Map();
 
 // an ⓘ's name and its drawer's title, wherever the ⓘ sits — design.md §5.3
-//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = an empty state's sentence
+//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = one sentence, an empty state's or a "?" mark's
 const INFO_LABEL = { DEFAULT: 'How this is counted', DESCRIPTION: 'More information' };
 
 // the panel mounts only while open → a closed surface (a page at rest) never locks, traps or registers
@@ -1053,11 +1053,15 @@ function CardHead({ title, sub, mark, info, infoLabel = INFO_LABEL.DEFAULT, righ
   </div>;
 }
 
-// ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
-//   `title` = a tooltip other than the name: the sentence itself, where the drawer holds no more than that.
-function CardInfo({ label, title = label, describedBy, children }) {
+/**
+ * ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
+ * @param title - a tooltip other than the name: the sentence itself, where the drawer holds no more than that
+ * @param isHint - the "?" form, for one short sentence: shown in place beside the mark, no drawer (InfoHint)
+ */
+function CardInfo({ label = INFO_LABEL.DESCRIPTION, title = label, describedBy, isHint = false, children }) {
   const [isOpen, setOpen] = useState(false);
 
+  if (isHint) return <InfoHint label={label}>{children}</InfoHint>;
   return <>
     <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
@@ -1065,6 +1069,82 @@ function CardInfo({ label, title = label, describedBy, children }) {
     </button>
     {isOpen && <DetailSurface open title={label} onClose={() => setOpen(false)}>{children}</DetailSurface>}
   </>;
+}
+
+/**
+ * "?" mark whose sentence shows under the pointer, on focus and on a tap; Escape or a press elsewhere puts it away.
+ * The sentence is in the page at rest too → the mark is described by it, and it opens in the top layer → no card, scroller or dialog clips it.
+ */
+function InfoHint({ label, children }) {
+  const [isOpen, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const textRef = useRef(null);
+  const textId = useStableId('info-hint');
+  const close = () => setOpen(false);
+  // a focused mark keeps its sentence when the pointer leaves it
+  const onLeave = () => { if (!rootRef.current?.contains(document.activeElement)) close(); };
+
+  useHintPlace(isOpen, rootRef, textRef);
+  useHintEscape(isOpen, close);
+  useOutsidePress(rootRef, close);
+
+  return <span ref={rootRef} className="info-hint" onMouseEnter={() => setOpen(true)} onMouseLeave={onLeave}>
+    {/* title at rest alone → the browser's tooltip never covers the shown sentence */}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={isOpen ? undefined : label} aria-describedby={textId}
+      onFocus={() => setOpen(true)} onBlur={close} onClick={() => setOpen(true)}>
+      <Icon name="circle-help" size={16} />
+    </button>
+    <span ref={textRef} id={textId} role="tooltip" popover="manual" className="info-hint-text">{children}</span>
+  </span>;
+}
+
+// open → the sentence stands in the top layer and follows its mark through a scroll or a resize
+function useHintPlace(isOpen, rootRef, textRef) {
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    // a browser without the popover attribute draws the sentence in the page
+    if (!isOpen || typeof text?.showPopover !== 'function') return undefined;
+    const place = () => putHintPlace(rootRef.current, text);
+    text.showPopover();
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+      text.hidePopover();
+    };
+  }, [isOpen]);
+}
+
+// heard on the way down and stopped → one Escape puts the sentence away and leaves the surface under it open
+function useHintEscape(isOpen, onClose) {
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [isOpen]);
+}
+
+function putHintPlace(mark, text) {
+  const { clientWidth, clientHeight } = document.documentElement;
+  const { left, top } = getHintPlace(mark.getBoundingClientRect(), text.getBoundingClientRect(), { width: clientWidth, height: clientHeight });
+  text.style.left = `${left}px`;
+  text.style.top = `${top}px`;
+}
+
+const HINT_EDGE_PX = 8;
+
+/** Where a "?" sentence stands: under its mark from the mark's left edge, above it where the screen ends first, and never nearer a side edge than HINT_EDGE_PX. */
+function getHintPlace(mark, text, screen) {
+  const isUnder = mark.bottom + text.height + HINT_EDGE_PX <= screen.height;
+  const left = Math.max(HINT_EDGE_PX, Math.min(mark.left, screen.width - text.width - HINT_EDGE_PX));
+  return { left, top: isUnder ? mark.bottom : mark.top - text.height };
 }
 
 // S/M/L card slots — visible list rows and chart plot height; peers in one row share a slot so their ends align.

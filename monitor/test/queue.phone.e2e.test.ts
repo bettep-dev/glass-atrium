@@ -96,11 +96,10 @@ function getShownCount(locator: Locator): Promise<number> {
   return locator.evaluateAll((nodes) => nodes.filter((node) => node.getClientRects().length > 0).length);
 }
 
-// the statement on names (SR-3, SR-3b): the rail's sentence, the short form of every other view drawing names; both end alike
+// the statement on names (SR-3, SR-3b), behind a "?": the rail's sentence, the short form of every other view drawing names
 const STATEMENT = {
   FULL: "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.",
   SHORT: "Names are self-written and unverified. Only the id identifies a session.",
-  END: "Only the id identifies a session.",
 };
 
 const DECISION = getRestFixture().items.find((item) => item.id === 103)!;
@@ -384,15 +383,15 @@ describe("the Queue page on a phone", () => {
         assert.deepEqual({ ...facts, isNamed: tree.includes(`Remote device · ${DEVICE_LABEL}`) }, { height: 45, acts: [act, act], isInside: true, isNamed: true });
       });
 
-      // the owner's case: the Account filter in the list head, so the bar under it is the statement's line alone
-      test(`at ${viewport.width} under the remote banner with two accounts the list's bar holds its statement alone and the first row starts at 220 or above`, async () => {
+      // the owner's case: the Account filter in the list head, so no bar stands under it
+      test(`at ${viewport.width} under the remote banner with two accounts the list draws no bar and the first row starts at 220 or above`, async () => {
         harness.fixture = getTwoAccountFixture();
         const page = await openRemoteQueuePage(viewport);
-        const bar = await page.locator(".queue-list > .card-bar").evaluate((node) => (node as HTMLElement).innerText.trim());
+        const bars = await getShownCount(page.locator(".queue-list > .card-bar"));
         const firstRowTop = await page.locator(".queue-list .queue-row").first().evaluate((node) => node.getBoundingClientRect().top);
         await page.close();
 
-        assert.deepEqual({ bar, isFirstRowHigh: firstRowTop <= 220 }, { bar: STATEMENT.SHORT, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
+        assert.deepEqual({ bars, isFirstRowHigh: firstRowTop <= 220 }, { bars: 0, isFirstRowHigh: true }, `first row at ${firstRowTop}`);
       });
 
       test(`at ${viewport.width} the header is one 44 line at the top, the title and the menu on one centre, the menu glyph on the column of Sessions' and every sheet's back arrow`, async () => {
@@ -556,7 +555,7 @@ describe("the Queue page on a phone", () => {
     });
   });
 
-  // what a glyph can say is a glyph on the phone, its words its name and tooltip; statements, the self mark and tags keep their words
+  // what a glyph can say is a glyph on the phone, its words its name and tooltip; the self mark and tags keep their words
   describe("draws a glyph for each control a glyph can say, named and titled by its words", () => {
     const ACCOUNT = { name: /^Account: / };
     const SCOPE_WORDS_MIN = 64;
@@ -568,7 +567,7 @@ describe("the Queue page on a phone", () => {
       { name: "the viewer over a report's sheet", getFixture: () => getSessionImagesFixture(SESSION_IMAGES), open: openReportViewer },
     ];
     // each drawn glyph button's faults: no name, no tooltip, not 44 square, words drawn, its Lucide glyph unresolved
-    const getGlyphFaults = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".queue-screen .btn.icon")]
+    const getGlyphFaults = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".queue-screen :is(.btn.icon, .btn.queue-send)")]
       .filter((node) => node.getClientRects().length > 0)
       .flatMap((node) => {
         const box = node.getBoundingClientRect();
@@ -666,66 +665,73 @@ describe("the Queue page on a phone", () => {
     }
   });
 
-  // every view and every sheet states once, under its head, that names are unverified — the rail the full sentence, every other view and every sheet the short one
-  describe("states once in each view and each sheet that names are unverified, under its head", () => {
+  // one "?" on every view and every sheet says names are unverified — the rail the full sentence, every other view and every sheet the short one;
+  // the list's stands in the page's header, any other in its own head
+  describe("says once in each view and each sheet, behind a ? above its rows or text, that names are unverified", () => {
     const CLOSE_SHEET = ".queue-sheet-head .queue-back button";
     const PLACES = [
-      { name: "list", statement: STATEMENT.SHORT, open: VIEWS[0]!.open, close: async () => undefined },
-      { name: "Sessions", statement: STATEMENT.FULL, open: VIEWS[1]!.open, close: (page: Page) => page.locator(".queue-sessions").getByRole("button", BACK).tap() },
-      { name: "Orders", statement: STATEMENT.SHORT, open: VIEWS[2]!.open, close: (page: Page) => page.locator(".queue-orders").getByRole("button", BACK).tap() },
-      ...SHEETS.map((sheet) => ({ name: sheet.name, statement: STATEMENT.SHORT, open: (page: Page) => openRowSheet(page, sheet.row, sheet.ready), close: (page: Page) => page.locator(CLOSE_SHEET).tap() })),
+      { name: "list", head: "page", statement: STATEMENT.SHORT, open: VIEWS[0]!.open, close: async () => undefined },
+      { name: "Sessions", head: "pane", statement: STATEMENT.FULL, open: VIEWS[1]!.open, close: (page: Page) => page.locator(".queue-sessions").getByRole("button", BACK).tap() },
+      { name: "Orders", head: "pane", statement: STATEMENT.SHORT, open: VIEWS[2]!.open, close: (page: Page) => page.locator(".queue-orders").getByRole("button", BACK).tap() },
+      ...SHEETS.map((sheet) => ({ name: sheet.name, head: "pane", statement: STATEMENT.SHORT, open: (page: Page) => openRowSheet(page, sheet.row, sheet.ready), close: (page: Page) => page.locator(CLOSE_SHEET).tap() })),
     ];
-    // every drawn statement, measured before and after each drawn scroller is scrolled to its end
-    const getStatements = (page: Page) => page.evaluate((texts) => {
-      const nodes = [...document.querySelectorAll<HTMLElement>(".queue-screen *")].filter((node) => texts.includes(node.textContent ?? "") && node.childElementCount === 0 && node.getClientRects().length > 0);
-      const tops = nodes.map((node) => node.getBoundingClientRect().top);
-      // the words on the statement's last line, read by each word's own box
-      const getLastLineCount = (node: HTMLElement) => {
-        const text = node.firstChild!;
-        const wordTops = [...text.textContent!.matchAll(/\S+/g)].map((match) => {
-          const range = document.createRange();
-          range.setStart(text, match.index);
-          range.setEnd(text, match.index + match[0].length);
-          return range.getClientRects()[0]!.top;
-        });
-        return wordTops.filter((top) => Math.abs(top - Math.max(...wordTops)) < 0.5).length;
-      };
-      const lastLineCounts = nodes.map(getLastLineCount);
-      for (const scroller of document.querySelectorAll<HTMLElement>(".queue-screen .card-body, .queue-thread")) scroller.scrollTop = scroller.scrollHeight;
-      return nodes.map((node, index) => {
-        const [box, card] = [node.getBoundingClientRect(), node.closest(".card")!];
-        const [head, body] = [card.querySelector(":scope > .card-head")!.getBoundingClientRect(), card.querySelector(":scope > .card-body")!.getBoundingClientRect()];
+    // every statement of the page whose mark is drawn: which head holds it, and how its sentence stands now
+    const getStatements = (page: Page) => page.evaluate((texts) => [...document.querySelectorAll<HTMLElement>(".queue-screen [role=tooltip]")]
+      .filter((node) => texts.includes(node.textContent ?? "") && node.parentElement!.getClientRects().length > 0)
+      .map((node) => {
+        const box = node.getBoundingClientRect();
+        const isDrawn = node.getClientRects().length > 0;
         return {
-          text: node.textContent, element: `${node.tagName.toLowerCase()} ${["fs-meta", "text-dim"].filter((name) => node.classList.contains(name)).join(" ")}`,
-          isWhole: node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth && box.top >= 0 && box.bottom <= window.innerHeight,
-          isPlain: node.closest('[aria-hidden="true"], [hidden], [title], [aria-live], [role="status"], [role="log"], [role="alert"]') === null,
-          isBetweenHeadAndBody: box.top >= head.bottom - 0.5 && box.bottom <= body.top + 0.5, isFixed: Math.abs(box.top - tops[index]!) < 0.5,
-          isLastWordAccompanied: lastLineCounts[index]! >= 2,
+          text: node.textContent,
+          head: (node.closest(".page-head") !== null && "page") || (node.closest(".card-head") !== null && "pane"),
+          isDescription: node.parentElement!.querySelector("button")!.getAttribute("aria-describedby") === node.id,
+          isDrawn,
+          isWhole: isDrawn && node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth && box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight && box.right <= window.innerWidth,
+          isOnTop: isDrawn && node.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)),
         };
-      });
-    }, [STATEMENT.FULL, STATEMENT.SHORT]);
-    const getTreeCount = async (page: Page) => (await page.locator(".queue-screen").ariaSnapshot()).split(STATEMENT.END).length - 1;
+      }), [STATEMENT.FULL, STATEMENT.SHORT]);
+    const getMark = (page: Page, statement: string) => page.locator(".queue-screen .info-hint", { hasText: statement }).filter({ visible: true }).getByRole("button");
 
     for (const viewport of PHONES) {
-      test(`at ${viewport.width} each view and each sheet shows its one statement whole, plain and fixed, no word alone on its last line, and the decision's head still marks its name`, async () => {
+      test(`at ${viewport.width} each view and each sheet shows its one statement whole at a tap on its ?, away at rest and after a tap elsewhere, and the decision's head still marks its name`, async () => {
         harness.fixture = getEveryViewFixture();
         const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
         const shown: Record<string, unknown> = {};
         for (const place of PLACES) {
           await place.open(page);
-          shown[place.name] = { statements: await getStatements(page), treeCount: await getTreeCount(page) };
+          const atRest = await getStatements(page);
+          await getMark(page, place.statement).tap();
+          const tapped = await getStatements(page);
+          // past the title and the list's own mark → a press on no control
+          await page.locator(".queue-screen .page-head").tap({ position: { x: viewport.width - 40, y: 4 } });
+          shown[place.name] = { atRest, tapped, after: (await getStatements(page)).map((one) => one.isDrawn) };
           if (place.name === "a decision") shown["a decision head"] = (await page.locator(".queue-sheet-head").textContent())?.includes("(self-named)");
           await place.close(page);
         }
         await page.close();
 
-        const getExpected = (text: string) => ({ text, element: "p fs-meta text-dim", isWhole: true, isPlain: true, isBetweenHeadAndBody: true, isFixed: true, isLastWordAccompanied: true });
+        const getExpected = ({ statement, head }: { statement: string; head: string }, isDrawn: boolean) => [{ text: statement, head, isDescription: true, isDrawn, isWhole: isDrawn, isOnTop: isDrawn }];
         assert.deepEqual(shown, {
-          ...Object.fromEntries(PLACES.map((place) => [place.name, { statements: [getExpected(place.statement)], treeCount: 1 }])),
+          ...Object.fromEntries(PLACES.map((place) => [place.name, { atRest: getExpected(place, false), tapped: getExpected(place, true), after: [false] }])),
           "a decision head": true,
         });
       });
     }
+
+    // Escape takes the sentence alone away; the sheet it stands on closes on the next one
+    test("Escape puts an open ? away and leaves its sheet open, the next one closes the sheet", async () => {
+      const page = await openPhoneQueue(harness);
+      await openSheet(page, DECISION.id, DECISION.title);
+      await getMark(page, STATEMENT.SHORT).tap();
+      const steps = [];
+      for (const _ of [1, 2]) {
+        await page.keyboard.press("Escape");
+        steps.push({ statements: (await getStatements(page)).filter((one) => one.isDrawn).length, sheets: await page.locator(".queue-sheet").count() });
+      }
+      await page.close();
+
+      assert.deepEqual(steps, [{ statements: 0, sheets: 1 }, { statements: 0, sheets: 0 }]);
+    });
   });
 
   // layout §7 pin 5: the page and each drawn pane's body stay inside the screen; code and table boxes scroll inside themselves
@@ -906,7 +912,7 @@ describe("the Queue page on a phone", () => {
         assert.deepEqual({ sheet, viewer }, { sheet: { isPageInside: true, isBodyInside: true, tiles: 8 }, viewer: { isPlaceWhole: true, image: viewport.width, isSizeDrawn: false } });
       });
 
-      test(`at ${viewport.width} eight images leave the sheet's foot, its one names statement and the 44 row naming them as they are with none`, async () => {
+      test(`at ${viewport.width} eight images leave the sheet's foot, its one ? on names and the 44 row naming them as they are with none`, async () => {
         const getFacts = async (count: number) => {
           harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, count));
           const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
@@ -914,7 +920,7 @@ describe("the Queue page on a phone", () => {
           await openSheet(page, REPORT.id, REPORT.title);
           const sheet = await page.locator(".queue-sheet").evaluate((card) => ({
             foot: JSON.stringify(card.querySelector(":scope > .card-foot")!.getBoundingClientRect()),
-            notes: [...card.querySelectorAll(".queue-names-note")].filter((node) => node.getClientRects().length > 0).length,
+            notes: [...card.querySelectorAll(".queue-names-hint")].filter((node) => node.getClientRects().length > 0).length,
           }));
           await page.close();
           return { row, sheet };
@@ -1153,6 +1159,11 @@ describe("the Queue page on a phone", () => {
       { name: "a list row's number, title, name, self mark, tag and age", lines: ".queue-listbox .queue-row", cells: [":scope > .queue-row-id", ":scope > .queue-row-title", ".queue-row-name", ".queue-row-mark", ".queue-row-tag .pill", ".queue-row-kind", ":scope > .queue-row-age"] },
       { name: "a list band's label and its count or day", lines: ".queue-listbox .queue-band", cells: ["&", ":scope > *"] },
     ];
+    // an answer its live session never took: Remove and Resend answer, the one foot with two buttons in words on a line
+    const TWO_WORD_FOOT = { name: "an answer not received", row: "#queue-row-108", ready: "Resend answer" };
+    const withTwoWordFoot = (fixture: QueueFixture): QueueFixture => ({
+      ...fixture, items: fixture.items.map((item) => (item.id === 108 ? { ...item, status: "unacked" as const, deviation: "unacked" as const, canResend: true, canRemove: true } : item)),
+    });
     const SHEET_LINES: Line[] = [
       { name: "the letterhead's kind and name", lines: ".queue-sheet-head .queue-letter", cells: [":scope > .pill", ".queue-letter-name"] },
       { name: "a fact's label and value", lines: ".queue-sheet .scan-facts > dt", cells: ["&", "+"] },
@@ -1197,10 +1208,10 @@ describe("the Queue page on a phone", () => {
       });
 
       test(`at ${viewport.width} every sheet's letterhead, facts, side labels and foot buttons hold their texts on one baseline`, async () => {
-        harness.fixture = getEveryViewFixture();
+        harness.fixture = withTwoWordFoot(getEveryViewFixture());
         const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
         const spreads = [];
-        for (const sheet of SHEETS) {
+        for (const sheet of [...SHEETS, TWO_WORD_FOOT]) {
           await openRowSheet(page, sheet.row, sheet.ready);
           spreads.push(...(await getSpreads(page, SHEET_LINES)).filter((line) => line.isMeasured).map((line) => ({ ...line, sheet: sheet.name })));
           await page.locator(".queue-sheet-head .queue-back button").tap();
@@ -1314,10 +1325,11 @@ describe("the Queue page on a phone", () => {
 
     // the ruling's 45 free on the widest row at 360 (house face here) less 21 for a runner whose advances run wider → the floor every one-row foot keeps
     const FOOT_SLACK = { RULED: 45, TOLERANCE: 21 };
-    // the foot top to bottom: the box across the foot, its note line, then one row of buttons, later's glyph first, ending 16 from the screen's edge
+    // the foot top to bottom: the box across the foot, its note line where it says something, then one row of buttons, later's glyph first, ending 16 from the screen's edge
     const getFootRow = (page: Page) => page.locator(".queue-sheet > .card-foot").evaluate((foot) => {
       const box = foot.querySelector(".queue-compose-box")?.getBoundingClientRect();
-      const note = foot.querySelector(".queue-note-text")!.getBoundingClientRect();
+      const line = foot.querySelector<HTMLElement>(".queue-note-text")!;
+      const note = line.getClientRects().length > 0 ? line.getBoundingClientRect() : undefined;
       const buttons = [...foot.querySelectorAll<HTMLElement>(".queue-composer button")].filter((button) => !button.closest(".queue-compose-box"));
       const boxes = buttons.map((button) => button.getBoundingClientRect());
       const [later, ...commits] = buttons;
@@ -1325,22 +1337,24 @@ describe("the Queue page on a phone", () => {
       const commit = commits[0]!.getBoundingClientRect();
       return {
         boxWidth: box && Math.round(box.width),
-        isNoteUnderBox: !box || note.top >= box.bottom - 0.5,
+        isNoteUnderBox: !box || !note || note.top >= box.bottom - 0.5,
+        isEmptyLineDrawn: note !== undefined && line.innerText.trim() === "",
         labels: buttons.map((button) => (button.getAttribute("aria-label") ?? button.textContent!.trim()).replace(/^(Send answer).*/, "$1")),
         later: { words: later!.innerText.trim(), title: later!.title, hasGlyph: later!.querySelector("svg > *") !== null },
         isGlyphCentred: Math.abs((glyph.top + glyph.bottom) / 2 - (commit.top + commit.bottom) / 2) <= 0.5,
         heights: boxes.map((button) => button.height),
-        isOneRowUnderNote: Math.max(...boxes.map((button) => button.top)) - Math.min(...boxes.map((button) => button.top)) <= 1 && boxes[0]!.top >= note.bottom - 0.5,
+        isOneRowUnderNote: Math.max(...boxes.map((button) => button.top)) - Math.min(...boxes.map((button) => button.top)) <= 1 && boxes[0]!.top >= Math.max(note?.bottom ?? 0, box?.bottom ?? 0) - 0.5,
         endGap: Math.round(window.innerWidth - boxes.at(-1)!.right),
         slack: boxes[0]!.left - 16,
       };
     });
     const withResend = () => ({ ...getRestFixture(), items: getRestFixture().items.map((item) => (item.id === DECISION.id ? { ...item, canResend: true } : item)) });
     const REPORT = getRestFixture().items.find((item) => item.id === 101)!;
+    // `word` = the one button of a three-button row that draws its label
     const ROWS = [
       { name: "a decision", getFixture: getRestFixture, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Send answer"], hasBox: true },
-      { name: "a decision with Resend", getFixture: withResend, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Resend", "Send answer"], hasBox: true },
-      { name: "an open report", getFixture: getRestFixture, id: REPORT.id, ready: REPORT.title, labels: ["Read later", "Mark as read", "Send order"], hasBox: true },
+      { name: "a decision with Resend", getFixture: withResend, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Resend", "Send answer"], word: "Resend", hasBox: true },
+      { name: "an open report", getFixture: getRestFixture, id: REPORT.id, ready: REPORT.title, labels: ["Read later", "Mark as read", "Send order"], word: "Mark as read", hasBox: true },
       { name: "a secret approval", getFixture: () => getScanApprovalFixture(), id: SCAN_IDS.long, ready: LONG_SCAN_READY, labels: ["Answer later", "Send answer"], hasBox: false },
       { name: "a permission prompt", getFixture: () => getPermissionPromptFixture(), id: PROMPT_ID, ready: PROMPT_READY, labels: ["Read later", "Mark as read"], hasBox: false },
     ];
@@ -1354,7 +1368,7 @@ describe("the Queue page on a phone", () => {
           await page.close();
 
           assert.deepEqual({ ...foot, isSlackKept: slack >= FOOT_SLACK.RULED - FOOT_SLACK.TOLERANCE }, {
-            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, labels: row.labels, later: { words: "", title: row.labels[0], hasGlyph: true },
+            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, isEmptyLineDrawn: false, labels: row.labels, later: { words: "", title: row.labels[0], hasGlyph: true },
             isGlyphCentred: true, heights: row.labels.map(() => 44), isOneRowUnderNote: true, endGap: 16, isSlackKept: true,
           }, `slack ${slack}`);
         });
@@ -1374,9 +1388,10 @@ describe("the Queue page on a phone", () => {
         isEachWhole: buttons.every((button) => [button, ...button.querySelectorAll<HTMLElement>("*")].every((node) => node.scrollWidth <= node.clientWidth)),
       };
     });
-    const THREE_BUTTON_ROWS = ROWS.filter((each) => each.labels.length === 3);
+    // a row of glyphs alone has no letters a face could widen
+    const WORD_ROWS = ROWS.filter((each) => each.word !== undefined);
     // every label's text about 8 % wider, spread as letter-spacing over its characters → the margin a phone's own face may take
-    for (const row of THREE_BUTTON_ROWS) {
+    for (const row of WORD_ROWS) {
       test(`at 360 on ${row.name} with every label about 8 percent wider, the buttons still keep one row ending 16 from the edge`, async () => {
         harness.fixture = row.getFixture();
         const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
@@ -1398,12 +1413,17 @@ describe("the Queue page on a phone", () => {
     }
 
     for (const viewport of PHONES) {
-      for (const row of THREE_BUTTON_ROWS) {
+      for (const row of WORD_ROWS) {
         test(`at ${viewport.width} on ${row.name} set too wide for one row, the buttons wrap onto further 44 lines, each line ending 16 from the edge`, async () => {
           harness.fixture = row.getFixture();
           const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
           await openSheet(page, row.id, row.ready);
-          await page.addStyleTag({ content: ".queue-sheet .queue-compose-buttons > .btn { letter-spacing: 10px; }" });
+          // the word's letters spread over the row's free space and 20 more → the row no longer fits its line, the word button alone still does
+          await page.locator(".queue-sheet .queue-compose-buttons").evaluate((buttons, word) => {
+            const free = buttons.firstElementChild!.getBoundingClientRect().left - buttons.getBoundingClientRect().left;
+            const button = [...buttons.querySelectorAll<HTMLElement>(":scope > .btn")].find((node) => node.innerText.trim() === word)!;
+            button.style.letterSpacing = `${(free + 20) / word.length}px`;
+          }, row.word!);
           const wrapped = await getWrappedRow(page);
           await page.close();
 
@@ -1464,6 +1484,7 @@ describe("the Queue page on a phone", () => {
             isEachTall: rows.length === 3 && rows.every((row) => row.getBoundingClientRect().height >= 44),
           };
         });
+        const isNamesLineDrawn = await dialog.getByText(STATEMENT.SHORT, { exact: true }).isVisible();
         await dialog.getByText("meadow", { exact: true }).tap();
         await dialog.getByRole("button", { name: "Send", exact: true }).tap();
         const refusal = dialog.getByText("Refused: the receiver must be another live, listed session.");
@@ -1474,7 +1495,7 @@ describe("the Queue page on a phone", () => {
         });
         await page.close();
 
-        assert.deepEqual({ ...facts, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
+        assert.deepEqual({ ...facts, isNamesLineDrawn, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, isNamesLineDrawn: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
       });
 
       test(`at ${viewport.width} an order copy's Remove stands under its row in the thread, whole and 44 tall, ending where the row ends`, async () => {
@@ -1678,13 +1699,16 @@ describe("the Queue page on a phone", () => {
     const APPROVAL = getEdgeFixture().items.find((item) => item.id === EDGE_IDS.approval)!;
     const TYPED = "모바일 사진 첨부 라인 깨짐 문제";
     const FIELD_FEET = [
-      { name: "a decision", getFixture: getRestFixture, item: DECISION, field: `queue-text-${DECISION.id}` },
-      { name: "a report", getFixture: getRestFixture, item: REPORT, field: `queue-reply-${REPORT.id}` },
+      { name: "a decision", getFixture: getRestFixture, item: DECISION, field: `queue-text-${DECISION.id}`, underBox: ["button row"] },
+      { name: "a report", getFixture: getRestFixture, item: REPORT, field: `queue-reply-${REPORT.id}`, underBox: ["note", "button row"] },
     ];
-    const getBoxToNote = (page: Page) => page.locator(".queue-sheet .queue-composer").evaluate((composer) => ({
-      trayLines: [...composer.querySelectorAll(".queue-tray-line")].filter((node) => node.getClientRects().length > 0).length,
-      gap: composer.querySelector(".queue-note")!.getBoundingClientRect().top - composer.querySelector(".queue-compose-box")!.getBoundingClientRect().bottom,
-    }));
+    // the foot's parts drawn under the box, top to bottom, and how far the first stands off it
+    const getUnderBox = (page: Page) => page.locator(".queue-sheet .queue-composer").evaluate((composer) => {
+      const parts = [["tray line", ".queue-tray-line"], ["note", ".queue-note"], ["button row", ".queue-compose-buttons"]]
+        .flatMap(([name, selector]) => [...composer.querySelectorAll(selector!)].map((node) => ({ name: name!, top: node.getBoundingClientRect().top, isDrawn: node.getClientRects().length > 0 })))
+        .filter((part) => part.isDrawn).sort((a, b) => a.top - b.top);
+      return { names: parts.map((part) => part.name), gap: parts[0]!.top - composer.querySelector(".queue-compose-box")!.getBoundingClientRect().bottom };
+    });
     // images through the page's own file input, every upload stored, then a typed line
     const fillBox = async (page: Page, field: string, count: number) => {
       await setFiles(page, field, Array.from({ length: count }, (_, index) => getImageFile(index)));
@@ -1694,15 +1718,41 @@ describe("the Queue page on a phone", () => {
 
     for (const viewport of PHONES) {
       for (const foot of FIELD_FEET) {
-        test(`at ${viewport.width} on ${foot.name} with nothing attached no tray line is drawn and the note follows the box by 8`, async () => {
+        test(`at ${viewport.width} on ${foot.name} with nothing attached no tray line is drawn and the ${foot.underBox[0]} follows the box by 8`, async () => {
           const page = await openQueuePage(harness, viewport, getRestReadyText());
           await openSheet(page, foot.item.id, foot.item.title);
-          const { trayLines, gap } = await getBoxToNote(page);
+          const { names, gap } = await getUnderBox(page);
           await page.close();
 
-          assert.deepEqual({ trayLines, isGapEight: Math.abs(gap - 8) <= 1 }, { trayLines: 0, isGapEight: true }, `gap ${gap}`);
+          assert.deepEqual({ names, isGapEight: Math.abs(gap - 8) <= 1 }, { names: foot.underBox, isGapEight: true }, `gap ${gap}`);
         });
       }
+    }
+
+    // C-approval-line on a phone: the line's place and its one 20 line are the same with and without images, and it takes nothing from the button row
+    const getApprovalLine = (page: Page) => page.locator(".queue-sheet .queue-composer").evaluate((composer) => {
+      const line = composer.querySelector<HTMLElement>(".queue-approval-line");
+      if (line === null) return null;
+      const [own, label] = [line.getBoundingClientRect(), composer.querySelector(".field-label")!.getBoundingClientRect()];
+      return {
+        text: line.innerText.trim(), height: Math.round(own.height), isWhole: line.scrollWidth <= line.clientWidth && own.left >= 0 && own.right <= window.innerWidth,
+        isFirst: composer.firstElementChild === line, isAboveLabel: own.bottom <= label.top + 0.5,
+        buttons: [...composer.querySelectorAll(".queue-compose-buttons button")].map((button) => button.getAttribute("aria-label")),
+      };
+    });
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} an approval's line stands whole on one line above the box's label, with nothing attached and with an image, and its button row holds the two glyphs alone`, async () => {
+        harness.fixture = getEdgeFixture();
+        const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+        await openSheet(page, APPROVAL.id, APPROVAL.title);
+        const atRest = await getApprovalLine(page);
+        await fillBox(page, `queue-text-${APPROVAL.id}`, 1);
+        const withImage = await getApprovalLine(page);
+        await page.close();
+
+        const expected = { text: "ℹ Approves the action once. No terminal prompt.", height: 20, isWhole: true, isFirst: true, isAboveLabel: true, buttons: ["Answer later", "Send answer"] };
+        assert.deepEqual([atRest, withImage], [expected, expected]);
+      });
     }
 
     test("at 360 a decision's failed upload draws its tray line, an alert, under the box", async () => {

@@ -142,6 +142,31 @@ describe("card header", () => {
     assert.equal(alone.props.title, "How a change is counted");
   });
 
+  // the "?" form: one short sentence in place, in the page at rest too → its button is described by it
+  test("the ? form of the info trigger is one button, named and titled, described by its sentence, with no drawer", () => {
+    const tree = render("CardInfo", { isHint: true }, "Names are unverified.");
+    const buttons = findNodes(tree, (n) => n.type === "button");
+    const [sentence] = findNodes(tree, (n) => n.props?.role === "tooltip");
+
+    assert.deepEqual(buttons.map((n) => [n.props["aria-label"], n.props["aria-describedby"], n.props.title, n.props["aria-haspopup"]]), [["More information", sentence.props.id, "More information", undefined]]);
+    assert.deepEqual([Boolean(sentence.props.id), collectText(sentence), findNodes(buttons[0], (n) => n === sentence).length], [true, "Names are unverified.", 0]);
+  });
+
+  describe("a ? sentence stands beside its mark and inside the screen", () => {
+    const screen = { width: 360, height: 640 };
+    const text = { width: 200, height: 40 };
+    const markAt = (left: number, top: number) => ({ left, top, bottom: top + 32 });
+    const rows = [
+      { name: "under the mark, from its left edge", mark: markAt(100, 100), expected: { left: 100, top: 132 } },
+      { name: "above the mark where the screen ends first", mark: markAt(100, 600), expected: { left: 100, top: 560 } },
+      { name: "drawn in from the far edge", mark: markAt(320, 100), expected: { left: 152, top: 132 } },
+      { name: "never nearer the near edge than 8", mark: markAt(0, 100), expected: { left: 8, top: 132 } },
+    ];
+    for (const row of rows) {
+      test(row.name, () => assert.deepEqual({ ...(ui.getHintPlace as (...args: unknown[]) => object)(row.mark, text, screen) }, row.expected));
+    }
+  });
+
   const compactRows = [
     { name: "a compact header carries the compact modifier", isCompact: true, hasModifier: true },
     { name: "a default header carries none", isCompact: undefined, hasModifier: false },
