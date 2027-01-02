@@ -2741,7 +2741,7 @@ describe("page header freshness", () => {
   const readAt = () => new Date().toISOString();
   const list = (overrides: Record<string, unknown> = {}) => ({ status: "ready", data: { items: [] }, error: null, readAt: readAt(), ...overrides });
   const getHeader = (queue: Record<string, unknown>) => {
-    const [header] = findNodes(render("QueueHeaderQ", { queue: { reload: () => undefined, sessions: buildSessions(), ...queue } }), (node) => node.props?.atom === "PageHeader");
+    const [header] = findNodes(render("QueueHeaderQ", { queue: { ...buildQueue().queue, ...queue } }), (node) => node.props?.atom === "PageHeader");
     const freshness = header?.props.freshness as { props: Record<string, unknown> };
     const line = renderScreen(freshness) as RenderedNode;
     const stamp = collectText(line).replace(/\s+/g, " ");
@@ -2884,6 +2884,29 @@ describe("the rail's statement on names", () => {
 
 // every sheet states once, behind the "?" in its head, that names are unverified: its foot or body may draw the session's name away from the head's mark
 const SHORT_STATEMENT = "Names are self-written and unverified. Only the id identifies a session.";
+describe("the phone list's statement on names", () => {
+  const views = [
+    { name: "on the list", queue: { view: "list" }, hints: [SHORT_STATEMENT] },
+    { name: "on Sessions", queue: { view: "sessions" }, hints: [] },
+    { name: "on Orders", queue: { view: "orders" }, hints: [] },
+    { name: "with a sheet in the list's place", queue: { view: "list", sheet: { kind: "item", id: 41, item: buildItem() } }, hints: [] },
+  ];
+  for (const row of views) {
+    test(`${row.name} the page's header holds ${row.hints.length === 1 ? "the ? that says it" : "no ?, the view's own head has one"}`, () => {
+      const [header] = findNodes(render("QueueHeaderQ", { queue: buildQueue(row.queue).queue }), (node) => node.props?.atom === "PageHeader");
+      const status = header?.props.status;
+      assert.deepEqual(status ? getHints(renderScreen(status as never) as RenderedNode).map((hint) => hint.text) : [], row.hints);
+    });
+  }
+
+  // the list head's width is the scope words', the account's and Orders'
+  test("the list's own head holds no ?", () => {
+    const { queue } = buildQueue({ filter: { profile: null }, setFilter: () => undefined, setView: () => undefined });
+    const tree = render("ListHeadEndQ", { queue, items: [] });
+    assert.deepEqual([getHints(tree), buttonLabelled(tree, "Orders").length], [[], 1]);
+  });
+});
+
 describe("the sheet's statement on names", () => {
   const relaySender = withSenderKey({ sessionIdPrefix: "9d2f4c10", profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" });
   const rows = [

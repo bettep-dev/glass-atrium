@@ -843,14 +843,16 @@ function getPaneFocusQ(root, currentId) {
 }
 
 // one status line and no button: the page checks at each change (STREAM_Q), on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
-// the menu button shows on the phone layout alone (base.css → .queue-menu)
+// the menu button and the "?" show on the phone layout alone (base.css → .queue-menu, .queue-names-hint)
 function QueueHeaderQ({ queue, onOpenMenu }) {
+	// the list's "?" stands here: its own head has no width to give beside an applied account at 360
+	const isListShown = queue.view === "list" && queue.sheet.kind === "none";
 	const menu = (
 		<button type="button" className="btn ghost icon queue-menu" aria-label="Open the menu" title="Open the menu" onClick={onOpenMenu}>
 			<Icon name="menu" size={16} />
 		</button>
 	);
-	return <PageHeader title={QUEUE_TITLE_Q} back={menu} freshness={<QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} isStreamOpen={queue.isStreamOpen} />} />;
+	return <PageHeader title={QUEUE_TITLE_Q} back={menu} status={isListShown && <NamesHintQ />} freshness={<QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} isStreamOpen={queue.isStreamOpen} />} />;
 }
 
 /**
@@ -2041,7 +2043,6 @@ function ListHeadEndQ({ queue, items }) {
 	const { filter, setFilter } = queue;
 	return (
 		<>
-			<NamesHintQ />
 			{isAccountAxisShownQ(items, filter) && <FilterAxisTriggerQ axis="Account" options={getFilterOptionsQ(items, filter).profile} value={filter.profile} onPick={(profile) => setFilter({ ...filter, profile })} glyph={{ icon: "filter", isApplied: Boolean(filter.profile), className: "queue-account-open" }} />}
 			<button type="button" className="btn ghost icon queue-orders-open" aria-label="Orders" title="Orders" onClick={() => queue.setView("orders")}>
 				<Icon name="messages-square" size={16} />
@@ -2050,7 +2051,8 @@ function ListHeadEndQ({ queue, items }) {
 	);
 }
 
-// the statement on names behind the "?" in the head of every phone view but Sessions and of every sheet; drawn under 640 alone (base.css → .queue-names-hint)
+// the statement on names behind the "?" of every phone view but Sessions: the list's in the page header, Orders' and every sheet's in its own head;
+// drawn under 640 alone (base.css → .queue-names-hint)
 function NamesHintQ() {
 	return <span className="queue-names-hint"><CardInfo isHint>{SESSIONS_Q.STATEMENT.SHORT}</CardInfo></span>;
 }
