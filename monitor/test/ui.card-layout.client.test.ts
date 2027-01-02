@@ -142,13 +142,13 @@ describe("card header", () => {
     assert.equal(alone.props.title, "How a change is counted");
   });
 
-  // the "?" form: one short sentence in place, in the page at rest too → its button is described by it and needs no tooltip of its own
-  test("the ? form of the info trigger is one named button described by its sentence, with no drawer and no second tooltip", () => {
+  // the "?" form: one short sentence in place, in the page at rest too → its button is described by it
+  test("the ? form of the info trigger is one button, named and titled, described by its sentence, with no drawer", () => {
     const tree = render("CardInfo", { isHint: true, hintId: "hint-own" }, "Names are unverified.");
     const buttons = findNodes(tree, (n) => n.type === "button");
     const [sentence] = findNodes(tree, (n) => n.props?.role === "tooltip");
 
-    assert.deepEqual(buttons.map((n) => [n.props["aria-label"], n.props["aria-describedby"], n.props.title, n.props["aria-haspopup"]]), [["More information", "hint-own", undefined, undefined]]);
+    assert.deepEqual(buttons.map((n) => [n.props["aria-label"], n.props["aria-describedby"], n.props.title, n.props["aria-haspopup"]]), [["More information", "hint-own", "More information", undefined]]);
     assert.deepEqual([sentence.props.id, collectText(sentence), findNodes(buttons[0], (n) => n === sentence).length], ["hint-own", "Names are unverified.", 0]);
   });
 

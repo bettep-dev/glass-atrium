@@ -364,13 +364,15 @@ describe("the sentence behind a ?", () => {
     { name: "a press, and leaves at a press elsewhere", show: () => React.act(async () => getMark().click()), hide: () => fire(document.body, new window.Event("pointerdown", { bubbles: true })) },
   ];
   for (const row of rows) {
-    test(`shows at ${row.name}`, async () => {
+    test(`shows at ${row.name}, with no tooltip of the browser over it`, async () => {
+      const getFacts = () => ({ shown: [...shown], title: getMark().title });
       await openSheet();
-      const atRest = [...shown];
+      const atRest = getFacts();
       await row.show();
-      const opened = [...shown];
+      const opened = getFacts();
       await row.hide();
-      assert.deepEqual([atRest, opened, [...shown]], [[], [SHORT], []]);
+      const rest = { shown: [], title: "More information" };
+      assert.deepEqual([atRest, opened, getFacts()], [rest, { shown: [SHORT], title: "" }, rest]);
     });
   }
 

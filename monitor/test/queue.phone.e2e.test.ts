@@ -555,7 +555,7 @@ describe("the Queue page on a phone", () => {
     });
   });
 
-  // what a glyph can say is a glyph on the phone, its words its name and tooltip, a "?"'s tooltip its sentence; the self mark and tags keep their words
+  // what a glyph can say is a glyph on the phone, its words its name and tooltip; the self mark and tags keep their words
   describe("draws a glyph for each control a glyph can say, named and titled by its words", () => {
     const ACCOUNT = { name: /^Account: / };
     const SCOPE_WORDS_MIN = 64;
@@ -572,7 +572,7 @@ describe("the Queue page on a phone", () => {
       .flatMap((node) => {
         const box = node.getBoundingClientRect();
         const faults = [
-          !node.getAttribute("aria-label") && "no name", !(node.title || node.parentElement!.querySelector(":scope > [role=tooltip]")?.textContent) && "no tooltip", (Math.round(box.width) !== 44 || Math.round(box.height) !== 44) && `${box.width}x${box.height}`,
+          !node.getAttribute("aria-label") && "no name", !node.title && "no tooltip", (Math.round(box.width) !== 44 || Math.round(box.height) !== 44) && `${box.width}x${box.height}`,
           node.innerText.trim() !== "" && "words drawn", node.querySelector("svg > *") === null && "no glyph",
         ].filter(Boolean);
         return faults.length === 0 ? [] : [`${node.className} "${node.getAttribute("aria-label")}": ${faults.join(", ")}`];

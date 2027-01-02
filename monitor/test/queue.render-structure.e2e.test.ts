@@ -1681,8 +1681,7 @@ describe("queue page on the mockup fixtures", () => {
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
         ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled || atLimit.includes(look.name) ? tokens.faint : tokens.dim, isDrawn: true,
-        // a "?" has its sentence for a tooltip, every other glyph its name
-        title: look.name === "More information" ? "" : look.title.startsWith(look.name) ? look.title : `${look.name} …`,
+        title: look.title.startsWith(look.name) ? look.title : `${look.name} …`,
       }));
       assert.deepEqual(looks, expected);
       assert.ok(looks.some((look) => look.isDisabled), "a disabled icon button is read: Previous on the first sheet row");

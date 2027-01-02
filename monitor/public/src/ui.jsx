@@ -1091,7 +1091,8 @@ function InfoHint({ label, id, children }) {
   useOutsidePress(rootRef, close);
 
   return <span ref={rootRef} className="info-hint" onMouseEnter={() => setOpen(true)} onMouseLeave={onLeave}>
-    <button type="button" className="btn ghost sm icon" aria-label={label} aria-describedby={textId}
+    {/* title at rest alone → the browser's tooltip never covers the shown sentence */}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={isOpen ? undefined : label} aria-describedby={textId}
       onFocus={() => setOpen(true)} onBlur={close} onClick={() => setOpen(true)}>
       <Icon name="circle-help" size={16} />
     </button>
