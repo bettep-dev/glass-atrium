@@ -10,7 +10,7 @@ import { loadAgentRegistry } from "../agents/registry.js";
 import { type TtlCache, createTtlCache } from "../architecture/ttl-cache.js";
 import { logger } from "../logger.js";
 import { getListingTextOrThrow } from "./host-state.js";
-import { shownName } from "./waiting-line.js";
+import { shownProject } from "./waiting-line.js";
 
 /**
  * PATH: the system's folders, then Homebrew's for a jq or python3 the system lacks · TIMEOUT_MS: one call, start to end ·
@@ -28,7 +28,7 @@ export interface MachineState {
 }
 
 export interface RunningAgent {
-  /** null → the registry lists no such type; what stands there may be a teammate's own name. */
+  /** null → the registry lists no such type. */
   readonly type: string | null;
   /** The name of the folder its session started in. */
   readonly project: string | null;
@@ -56,8 +56,8 @@ export interface DeviceWorkPanel {
 const measured = z.number().nullable().catch(null);
 // every other field of an agent, its id, name, session and profile folder among them, is dropped here
 const agentSchema = z
-  .object({ type: z.string().nullable(), project: shownName.nullable(), started: measured })
-  .transform(({ type, project, started }) => ({ type, project: project || null, since: getTime(started) }));
+  .object({ type: z.string().nullable(), project: shownProject.nullable(), started: measured })
+  .transform(({ type, project, started }) => ({ type, project, since: getTime(started) }));
 const reportSchema = z.object({
   state: z.string().regex(/^[a-z-]+$/),
   reason: z.string(),
@@ -126,7 +126,7 @@ async function getParsedPanelOrThrow(text: string): Promise<WorkPanel> {
   const { state, reason, readings, agents } = reportSchema.parse(JSON.parse(text));
   const machine = { state, reason, usedPercent: readings };
   if (agents === null) return { machine, agents, failure: "agents_unread" };
-  // the script passes a name on unchecked when it cannot read the registry → only a type listed here leaves the server
+  // the script passes a teammate's own name on as its type when it cannot read the registry → only a type listed here leaves the server
   const registry = await loadAgentRegistry();
   return { machine, agents: agents.list.map((agent) => ({ ...agent, type: registry.has(agent.type ?? "") ? agent.type : null })), failure: null };
 }

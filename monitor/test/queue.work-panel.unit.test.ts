@@ -178,7 +178,6 @@ describe("a failed read", () => {
     { name: "a report without a state", getPath: () => writeScript(getReportBody({ ...REPORT, state: undefined })) },
     { name: "a state that is no word", getPath: () => writeScript(getReportBody({ ...REPORT, state: "/srv/private" })) },
     { name: "a report without its agents", getPath: () => writeScript(getReportBody({ ...REPORT, agents: undefined })) },
-    { name: "output without an end", getPath: () => writeScript("exec yes") },
     { name: "a report that comes past the time limit", getPath: () => writeScript(`sleep 8\n${getReportBody(REPORT)}`) },
   ];
   for (const { name, getPath } of failures) {

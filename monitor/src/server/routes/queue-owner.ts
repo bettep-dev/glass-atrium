@@ -228,7 +228,6 @@ function registerLineRaiseRoute(app: FastifyInstance, provider: WaitingLineProvi
   });
 }
 
-// A device the gate admitted is told counts and types alone; the whole panel stays on this Mac
 function registerWorkPanelRoute(app: FastifyInstance): void {
   const provider = new WorkPanelProvider(getMachineScriptPath(resolveAtriumRoot()));
   app.get("/api/queue/owner/work", async (request, reply) => {
