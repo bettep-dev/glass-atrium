@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- The install keeps, beside a running agent's tool-call counter, the numbers of
+  the monitor documents its task names as `clauded-docs/<number>`: the numbers
+  alone, in the order named, for as long as the counter stays. No page shows
+  them yet.
 - A session can leave a note for one of its running agents:
   `scripts/ga-agent-note.sh <agent id> <text>`. The agent sees it once, at its
   next tool call and not only after its turn, as information that approves
