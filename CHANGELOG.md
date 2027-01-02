@@ -16,8 +16,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Each compaction leaves one line in two logs in the install's data folder, one
   written before it (`logs/pre-compact.diag.log`) and one at the session start
   after it (`logs/inject-session-context.diag.log`): the names of the keys in
-  the hook's input and whether its transcript path is the session's. The lines
-  hold no value of the input.
+  the hook's input and whether its transcript file is named after the session.
+  The lines hold no value of the input.
 - A session can leave a note for one of its running agents:
   `scripts/ga-agent-note.sh <agent id> <text>`. The agent sees it once, at its
   next tool call and not only after its turn, as information that approves
