@@ -535,7 +535,7 @@ describe("queue page on the mockup fixtures", () => {
       await selectRow(page, SESSION_IMAGE_IDS.answered);
       await page.locator(".queue-sheet details.queue-kind > summary").click();
       const rows = await page.locator(".queue-sheet .queue-bubble-images").evaluateAll((nodes) => nodes.map((row) => ({
-        place: row.closest("details.queue-kind") !== null ? "question" : row.parentElement?.querySelector(":scope > .queue-label")?.textContent,
+        place: row.closest("details.queue-kind") !== null ? "question" : row.closest(":has(> .queue-label)")?.querySelector(":scope > .queue-label")?.textContent,
         opens: [...row.querySelectorAll(".queue-bubble-image")].map((tile) => tile.getAttribute("aria-label")),
       })));
       await page.close();
