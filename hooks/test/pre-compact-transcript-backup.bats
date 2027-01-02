@@ -2,6 +2,7 @@
 # pre-compact-transcript-backup.bats — the transcript copy pre-compact.sh keeps in compact-backups:
 # a tail bounded by PRECOMPACT_BACKUP_TAIL_BYTES that starts at a whole line, a retention step
 # bounded by both the copy count and the kind's total size, and the session ids it is named after.
+# Also the input record: one line of key names per compaction, which never costs a copy.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/pre-compact.sh"
@@ -24,8 +25,13 @@ teardown() {
 run_hook() {
   local payload
   payload="$(jq -nc --arg t "${1}" --arg s "${3:-sesBK}" '{session_id:$s, trigger:"auto", transcript_path:$t}')"
+  run_payload "${payload}" "${2}"
+}
+
+# Run the hook on input $1 with copy cap $2 bytes; DB read disabled, HOME sandboxed.
+run_payload() {
   run env -u GA_DATA_ROOT HOME="${PC_HOME}" PRECOMPACT_DB_DISABLE=1 PRECOMPACT_BACKUP_TAIL_BYTES="${2}" \
-    bash -c 'cd "$1" && exec bash "$2" <<<"$3"' _ "${PC_TMP}" "${HOOK_SH}" "${payload}"
+    bash -c 'cd "$1" && exec bash "$2" <<<"$3"' _ "${PC_TMP}" "${HOOK_SH}" "${1}"
 }
 
 # $2 JSON lines of about $3 bytes each into $1.
@@ -207,4 +213,63 @@ get_sandbox_state() {
       return 1
     }
   done
+}
+
+# Runs the hook on an input whose every value starts with `val-`, but for the event.
+# Args: $1=transcript file name $2=extra keys as a JSON object
+run_valued_input() {
+  local payload
+  payload="$(jq -cn --arg file "${1}" --argjson extra "${2}" \
+    '{session_id: "val-session", transcript_path: "/val-dir/\($file)", cwd: "/val-cwd", hook_event_name: "PreCompact",
+      trigger: "val-trigger"} + $extra')"
+  run_payload "${payload}" 1000
+}
+
+@test "each compaction adds one line of input key names and no value to the diagnostic log" {
+  local log="${PC_HOME}/.glass-atrium/logs/pre-compact.diag.log" row file extra want got
+  local rows=(
+    'val-session.jsonl|{"custom_instructions":"val-text"}|transcript_is_session=true keys=custom_instructions,cwd,hook_event_name,session_id,transcript_path,trigger'
+    'val-other.jsonl|{"agent_id":"val-id","agent_type":"val-type"}|transcript_is_session=false keys=agent_id,agent_type,cwd,hook_event_name,session_id,transcript_path,trigger'
+    'val-session.jsonl|{"odd key\nval":{"val-nested":1}}|transcript_is_session=true keys=cwd,hook_event_name,odd?key?val,session_id,transcript_path,trigger'
+  )
+  mkdir -p -- "${log%/*}"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r file extra want <<<"${row}"
+    : >"${log}"
+    run_valued_input "${file}" "${extra}"
+    got="$(cat -- "${log}")"
+    [[ "${status}" -eq 0 && "${got}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\ COMPACT-INPUT\ (.*)$ && "${BASH_REMATCH[1]}" == "${want}" ]] || {
+      printf 'status %s\nwant %s\ngot  %s\noutput %s\n' "${status}" "${want}" "${got}" "${output}"
+      return 1
+    }
+  done
+}
+
+@test "a diagnostic log that cannot be written costs neither the copy nor the packet, and the hook stays silent" {
+  local tr="${PC_TMP}/t.jsonl"
+  make_transcript "${tr}" 3 100
+  mkdir -p "${PC_HOME}/.glass-atrium"
+  printf 'a file where the folder belongs\n' >"${PC_HOME}/.glass-atrium/logs"
+
+  run_hook "${tr}" 1000
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  cmp -s "${tr}" "$(new_copy)" || {
+    echo "transcript not copied"
+    return 1
+  }
+  [ -n "$(find "${BACKUPS}" -maxdepth 1 -name '*_sesBK_survival.md' -size +0c -print)" ] || {
+    echo "no survival packet"
+    return 1
+  }
+}
+
+@test "a diagnostic log past its size cap is emptied before the next line" {
+  local log="${PC_HOME}/.glass-atrium/logs/pre-compact.diag.log"
+  mkdir -p -- "${log%/*}"
+  head -c 1048577 /dev/zero >"${log}"
+  run_valued_input val-session.jsonl '{}'
+  [[ "$(wc -c <"${log}")" -lt 1000 && "$(cat -- "${log}")" == *' COMPACT-INPUT '* ]]
 }
