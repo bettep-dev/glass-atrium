@@ -56,7 +56,7 @@ export interface RaisedEntry {
 }
 
 // a word of the owner's setting may hold a path → its last part alone leaves the server
-const shownName = z.string().transform((text) => getDisplayText(getCwdSegments(text).at(-1) ?? "", LINE_NAME_MAX));
+export const shownName = z.string().transform((text) => getDisplayText(getCwdSegments(text).at(-1) ?? "", LINE_NAME_MAX));
 const common = { lock: shownName.refine((name) => name !== ""), project: shownName.transform((name) => name || null), since: z.iso.datetime() };
 // every other field of a record, its process and its file among them, is dropped here
 const recordSchema = z.discriminatedUnion("state", [
