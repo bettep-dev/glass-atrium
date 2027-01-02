@@ -101,13 +101,13 @@ describe("queue page on the mockup fixtures", () => {
   });
 
   // spec §5 → One container (C-names-and-mimicry): the page's own parts never sit in, or dress as, the text a session wrote
-  test("the Options legend, the Recommended badge, the approval line and Your answer stand outside the prose container and take no prose class", async () => {
+  test("the Options legend, the Recommended badge, the approval's ? and Your answer stand outside the prose container and take no prose class", async () => {
     harness.fixture = getProseFixture();
     const read = async (id: number, parts: string[]) => {
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
       await selectProseRow(page, id);
       const found = await page.evaluate((names) => names.map((name) => {
-        const part = name === "Approval" ? document.querySelector(".queue-sheet .queue-approval-line")
+        const part = name === "Approval" ? document.querySelector(".queue-sheet .queue-compose-buttons .info-hint")
           : [...document.querySelectorAll(".queue-sheet *")].filter((node) => node.textContent?.trim() === name).at(-1);
         const classes = part ? [part, ...part.querySelectorAll("*")].flatMap((node) => [...node.classList]) : [];
         return { name, isFound: part !== undefined && part !== null, isInProse: part?.closest(".prose-text") != null, proseClasses: classes.filter((name) => name.startsWith("prose-")) };
@@ -1185,7 +1185,7 @@ describe("queue page on the mockup fixtures", () => {
     const read = () => page.evaluate(() => ({
       boxes: [...document.querySelectorAll<HTMLInputElement>(".queue-sessions .ctl-checkbox")].map((box) => `${box.getAttribute("aria-label")}=${box.checked}`),
       label: document.querySelector(".queue-orders .field-label")?.textContent,
-      send: [...document.querySelectorAll(".queue-orders .queue-compose-buttons .btn")].map((button) => button.textContent),
+      send: [...document.querySelectorAll(".queue-orders .queue-compose-buttons .btn")].map((button) => button.getAttribute("aria-label")),
     }));
     const before = await read();
     await selectRow(page, 103);
@@ -1259,7 +1259,7 @@ describe("queue page on the mockup fixtures", () => {
     const checked = () => page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".queue-rail-row .ctl-checkbox")].filter((box) => box.checked).map((box) => box.getAttribute("aria-label")));
     const master = page.getByLabel("Select all live sessions");
     await master.click();
-    const all = { boxes: await checked(), send: await page.locator(".queue-orders .queue-compose-buttons .btn").textContent() };
+    const all = { boxes: await checked(), send: await page.locator(".queue-orders .queue-compose-buttons .btn").getAttribute("aria-label") };
     await master.click();
     const cleared = await checked();
     await tickSessions(page, ["quartz"]);
@@ -1677,11 +1677,12 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Fit to window", "Next image", "Next item", "Previous image", "Previous item", "Zoom in", "Zoom out"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Fit to window", "More information", "Next image", "Next item", "Previous image", "Previous item", "Zoom in", "Zoom out"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
         ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled || atLimit.includes(look.name) ? tokens.faint : tokens.dim, isDrawn: true,
-        title: look.title.startsWith(look.name) ? look.title : `${look.name} …`,
+        // a "?" has its sentence for a tooltip, every other glyph its name
+        title: look.name === "More information" ? "" : look.title.startsWith(look.name) ? look.title : `${look.name} …`,
       }));
       assert.deepEqual(looks, expected);
       assert.ok(looks.some((look) => look.isDisabled), "a disabled icon button is read: Previous on the first sheet row");
@@ -1775,8 +1776,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.equal(isUnder, true, "the Orders button falls under its box");
   });
 
-  // spec §3.2 / §4.5 / §18.5: the pane's width decides the form — beside from a 420 pane, under below it — never the button's label,
-  // so a tick that lengthens the label moves nothing
+  // spec §3.2 / §4.5 / §18.5: the pane's width decides the form — beside from a 420 pane, under below it — never the button's words,
+  // so a tick that adds the resume count moves nothing
   test("the Orders send button stands beside its box from a 420 pane and under it below, the same with nothing ticked and with two sessions ticked", async () => {
     harness.fixture = getRestFixture();
     const rows: Array<{ width: number; ticked: number; label: string | null | undefined; isBeside: boolean; isWide: boolean }> = [];
@@ -1787,7 +1788,7 @@ describe("queue page on the mockup fixtures", () => {
         const facts = await page.evaluate(() => {
           const rect = (selector: string) => (document.querySelector(`.queue-orders ${selector}`) as HTMLElement).getBoundingClientRect();
           const pane = document.querySelector(".queue-orders-card") as HTMLElement;
-          return { label: document.querySelector(".queue-orders .queue-compose-buttons .btn")?.textContent, isBeside: rect(".queue-compose-buttons").top < rect(".queue-compose-box").bottom, pane: pane.clientWidth };
+          return { label: document.querySelector(".queue-orders .queue-compose-buttons .btn")?.getAttribute("aria-label"), isBeside: rect(".queue-compose-buttons").top < rect(".queue-compose-box").bottom, pane: pane.clientWidth };
         });
         await page.close();
         rows.push({ width: viewport.width, ticked: ticked.length, label: facts.label, isBeside: facts.isBeside, isWide: facts.pane >= 420 });
@@ -1800,12 +1801,13 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual([at(1440), at(1568), at(1728), at(2560)], [[false, false], [false, false], [true, true], [true, true]]);
   });
 
-  // spec §3.2 / §4.5: the label gives way, never the box — beside the button the box keeps its 220, under it the whole row;
-  // a 100-character name is cut inside the button, the whole label in its title. 1605 and 1645 put the pane at about 420 and 460
-  test("the Orders send label stays inside its row and leaves the box 220 beside it or the whole row under it, a 100-character name cut with the whole label in the title, from 1440 to 1920", async () => {
+  // spec §3.2 / §4.5: beside the button the box keeps its 220, under it the whole row; the button draws its glyph and, where an ended
+  // session is ticked, how many it resumes — whole at every width, never cut and never dropped. 1605 and 1645 put the pane at about 420 and 460
+  test("the Orders send button draws its glyph, the resume count whole beside it, its whole label in name and title, and leaves the box 220 beside it or the whole row under it, from 1440 to 1920", async () => {
     const ticks = [
-      { names: [EDGE_LONG_SESSION_NAME], label: `Send to ${EDGE_LONG_SESSION_NAME}`, isCut: true },
-      { names: ["harbor", "pebble"], label: "Send to 2 sessions · resumes 1 ended", isCut: false },
+      { names: [EDGE_LONG_SESSION_NAME], label: `Send to ${EDGE_LONG_SESSION_NAME}`, words: "" },
+      { names: ["pebble"], label: "Send to pebble · resumes 1 ended", words: "resumes 1 ended" },
+      { names: ["harbor", "pebble"], label: "Send to 2 sessions · resumes 1 ended", words: "resumes 1 ended" },
     ];
     const rows = [];
     for (const width of [1440, 1568, 1605, 1645, 1728, 1920]) {
@@ -1817,16 +1819,16 @@ describe("queue page on the mockup fixtures", () => {
           const rect = (selector: string) => (document.querySelector(`.queue-orders ${selector}`) as HTMLElement).getBoundingClientRect();
           const [row, box, button] = [rect(".queue-compose-row"), rect(".queue-compose-box"), rect(".queue-compose-buttons .btn")];
           const send = document.querySelector(".queue-orders .queue-compose-buttons .btn") as HTMLElement;
-          const name = document.querySelector(".queue-orders .queue-send-name") as HTMLElement | null;
           const isBeside = button.top < box.bottom;
           return {
             isWide: (document.querySelector(".queue-orders-card") as HTMLElement).clientWidth >= 420,
             isBeside,
             isBoxKept: isBeside ? box.width >= 220 : Math.abs(box.width - row.width) < 1,
             isInRow: button.left >= row.left - 0.5 && button.right <= row.right + 0.5,
-            label: send.textContent,
-            title: send.title,
-            isCut: name !== null && getComputedStyle(name).textOverflow === "ellipsis" && name.scrollWidth > name.clientWidth,
+            names: [send.getAttribute("aria-label"), send.title],
+            words: send.innerText.trim(),
+            isWhole: send.scrollWidth <= send.clientWidth && Math.round(button.height) === 40,
+            hasGlyph: send.querySelector("svg > *") !== null,
           };
         });
         await page.close();
@@ -1836,51 +1838,10 @@ describe("queue page on the mockup fixtures", () => {
 
     const expected = rows.map(({ width, isWide }, index) => {
       const tick = ticks[index % ticks.length]!;
-      return { width, isWide, isBeside: isWide, isBoxKept: true, isInRow: true, label: tick.label, title: tick.label, isCut: tick.isCut };
+      return { width, isWide, isBeside: isWide, isBoxKept: true, isInRow: true, names: [tick.label, tick.label], words: tick.words, isWhole: true, hasGlyph: true };
     });
     assert.deepEqual(new Set(rows.map((row) => row.isWide)), new Set([false, true]), "the sweep crosses the 420 pane");
     assert.deepEqual(rows, expected);
-  });
-
-  // a commit button never ends in a broken word nor in blank: the resume tail stays whole where the button's room (the row less
-  // the 220 box beside it, the whole row under it) holds it beside the head and the name at its 3ch floor, and a dropped tail
-  // leaves no width behind → the button ends where its shown label ends. pebble is the edge fixture's ended session
-  test("the Orders send button holds the label it shows: the resume tail whole where the button's room holds it beside the name at its floor, else dropped with no blank left, and the head whole, from 1440 to 1920", async () => {
-    const ticks = [["pebble"], ["harbor", "pebble"]];
-    const rows = [];
-    for (const width of [1440, 1568, 1605, 1645, 1690, 1728, 1920]) {
-      for (const names of ticks) {
-        const page = await openEdgePage(harness, { width, height: 900 });
-        await openEndedBand(page);
-        await tickSessions(page, names);
-        const facts = await page.evaluate(() => {
-          const element = (selector: string) => document.querySelector(`.queue-orders ${selector}`) as HTMLElement;
-          const [row, box, button, label] = [element(".queue-compose-row"), element(".queue-compose-box"), element(".queue-compose-buttons .btn"), element(".queue-send-label")];
-          const [head, tail] = [label.firstElementChild as HTMLElement, label.querySelector(".queue-send-tail") as HTMLElement];
-          const name = label.querySelector(".queue-send-name") as HTMLElement | null;
-          const [rowBox, boxBox, buttonBox, labelBox] = [row, box, button, label].map((node) => node.getBoundingClientRect());
-          const [headBox, tailBox, nameBox] = [head.getBoundingClientRect(), tail.getBoundingClientRect(), name?.getBoundingClientRect()];
-          const floor = name === null ? 0 : parseFloat(getComputedStyle(name).minWidth);
-          const style = getComputedStyle(button);
-          const [padStart, padEnd, edgeStart, edgeEnd] = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth].map(parseFloat);
-          const room = rowBox.width - (buttonBox.top < boxBox.bottom ? 220 + parseFloat(getComputedStyle(row).columnGap) : 0);
-          const isOnLine = tailBox.top < labelBox.bottom - 0.5 && tailBox.right <= labelBox.right + 0.5;
-          const isWhole = isOnLine && tail.scrollWidth <= tail.clientWidth;
-          const shownEnd = Math.max(headBox.right, nameBox?.right ?? 0, isWhole ? tailBox.right : 0);
-          return {
-            hasRoom: padStart + padEnd + edgeStart + edgeEnd + headBox.width + Math.min(name?.scrollWidth ?? 0, floor) + tailBox.width <= room + 0.5,
-            tail: isWhole ? "whole" : isOnLine ? "cut" : "dropped",
-            blankEnd: Math.round(buttonBox.right - edgeEnd - padEnd - shownEnd),
-            isHeadWhole: headBox.right <= labelBox.right + 0.5,
-          };
-        });
-        await page.close();
-        rows.push({ width, names: names.join(","), ...facts });
-      }
-    }
-
-    assert.deepEqual(new Set(rows.map((row) => row.hasRoom)), new Set([false, true]), "the sweep crosses the width where the tail fits");
-    assert.deepEqual(rows, rows.map((row) => ({ ...row, tail: row.hasRoom ? "whole" : "dropped", blankEnd: 0, isHeadWhole: true })));
   });
 
   // spec §4.5 / §12.5: Add images is a glyph inside the one bordered field → no edge of its own, at rest, hovered or held;
@@ -2523,7 +2484,7 @@ describe("queue page on the mockup fixtures", () => {
       const shown = await page.evaluate((id) => {
         const sheet = document.querySelector<HTMLElement>(".queue-sheet")!;
         const approve = document.getElementById(`queue-option-${id}-R1`) as HTMLInputElement;
-        const send = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Send answer")!;
+        const send = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === "Send answer")!;
         return {
           plates: sheet.querySelectorAll(".scan-plate").length,
           facts: [...sheet.querySelectorAll(".scan-facts dt")].map((label) => label.textContent),
@@ -2631,7 +2592,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual(shown, { codes: ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"], picked: 0, hasCount: true });
     });
 
-    test("an approval-class decision carries the Approval tag on its row and its date line, and its approval line says in ink after an info glyph, on one line, that an approving answer approves the stated action once", async () => {
+    test("an approval-class decision carries the Approval tag on its row and its date line, and the ? before its Send answer, on the button's own line, shows on focus that an approving answer approves the stated action once", async () => {
       const page = await openEdgePage(harness);
       // the space between `2 options` and the Approval tag on the date line
       const getGap = (selector: string) => page.evaluate((within) => {
@@ -2644,32 +2605,23 @@ describe("queue page on the mockup fixtures", () => {
       const row = await page.evaluate((id) => [...document.querySelectorAll(`#queue-row-${id} .queue-row-tag .pill--tag`)].map((badge) => badge.textContent), EDGE_IDS.approval);
       await selectRow(page, EDGE_IDS.approval);
       const dateGap = await getGap(".queue-sheet .queue-date-facts");
+      const hint = page.locator(".queue-sheet .queue-compose-buttons .info-hint");
+      const atRest = await hint.getByRole("tooltip", { includeHidden: true }).isVisible();
+      await hint.getByRole("button").focus();
       const shown = await page.evaluate(() => ({
         letterhead: [...document.querySelectorAll(".queue-sheet > .card-head .pill--tag, .queue-date-line .pill--tag")].map((badge) => badge.textContent),
-        note: document.querySelector(".queue-sheet .queue-approval-line")?.textContent ?? "",
-        lines: (() => {
-          const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
-          return Math.round(line.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight));
-        })(),
-        // the sentence's own colour against the ink and the glyph's against the info token
-        tones: (() => {
-          const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
-          const getToken = (name: string) => `rgb(${getComputedStyle(line).getPropertyValue(name).trim().split(/\s+/).join(", ")})`;
-          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-          let sentence: Node | null = walker.nextNode();
-          while (sentence !== null && !sentence.textContent?.startsWith("Approves")) sentence = walker.nextNode();
-          return {
-            text: sentence?.parentElement ? getComputedStyle(sentence.parentElement).color === getToken("--ink") : false,
-            glyph: getComputedStyle(line.querySelector("[aria-hidden]") as Element).color === getToken("--info"),
-          };
-        })(),
+        hint: (document.querySelector(".queue-sheet .queue-compose-buttons [role=tooltip]:popover-open") as HTMLElement | null)?.innerText ?? "",
+        centres: [".info-hint button", "[data-key=send]"].map((selector) => {
+          const box = document.querySelector(`.queue-sheet .queue-compose-buttons ${selector}`)!.getBoundingClientRect();
+          return Math.round((box.top + box.bottom) / 2);
+        }),
       }));
       await page.close();
 
       assert.deepEqual({ row, letterhead: shown.letterhead }, { row: ["Approval"], letterhead: ["Decision", "Approval"] });
       assert.equal(dateGap, 6, "the date line keeps 6 between the count and the tag");
-      assert.deepEqual([shown.note, shown.lines], ["ℹ Approves the action once. No terminal prompt.", 1]);
-      assert.deepEqual(shown.tones, { text: true, glyph: true }, "the sentence in ink, its glyph in info");
+      assert.deepEqual([atRest, shown.hint], [false, "Approves the action once. No terminal prompt."]);
+      assert.equal(shown.centres[0], shown.centres[1], "the ? on the send button's own line");
     });
 
     // spec §6 → Foot lines, §9.8 → On an answer: at the 1280 minimum eight images and a several-refused line leave the options their room
@@ -2688,8 +2640,8 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual(shown, { thumbRows: 1, trayHeight: 20, optionsOutOfView: 0 });
     });
 
-    // C-approval-line: a failed upload and a press with nothing picked land on their own lines, the approval line in view above them
-    test("an approval-class decision keeps its approval line in view, one 20 line, through a failed upload on the tray line and a missing answer on the note line", async () => {
+    // a failed upload and a press with nothing picked land on their own lines, the approval's ? in view beside the send
+    test("an approval-class decision keeps the ? that describes its Send answer in view, through a failed upload on the tray line and a missing answer on the note line", async () => {
       const page = await openEdgePage(harness);
       harness.refusals.set("upload", { status: 500, body: { error: "server" } });
       await selectRow(page, EDGE_IDS.approval);
@@ -2698,25 +2650,24 @@ describe("queue page on the mockup fixtures", () => {
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
       const shown = await page.evaluate(() => {
         const sheet = document.querySelector(".queue-sheet") as HTMLElement;
-        const line = sheet.querySelector(".queue-approval-line") as HTMLElement;
-        const rect = line.getBoundingClientRect();
+        const hint = sheet.querySelector(".queue-compose-buttons .info-hint") as HTMLElement;
+        const rect = hint.getBoundingClientRect();
         const text = (selector: string) => (sheet.querySelector(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
         return {
-          isInView: rect.top >= 0 && rect.bottom <= window.innerHeight,
-          height: Math.round(rect.height),
+          isInView: rect.height > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight,
           tray: text(".queue-tray-line"),
           note: text(".queue-note-text"),
-          description: sheet.querySelector(`#${CSS.escape(sheet.querySelector('[data-key="send"]')?.getAttribute("aria-describedby") ?? "")}`) === line,
+          description: sheet.querySelector(`#${CSS.escape(sheet.querySelector('[data-key="send"]')?.getAttribute("aria-describedby") ?? "")}`)?.textContent,
         };
       });
       harness.refusals.clear();
       await page.close();
 
       assert.deepEqual(shown, {
-        isInView: true, height: 20,
+        isInView: true,
         tray: "✕ queue-01.webp could not be uploaded: the monitor answered 500.Try again",
         note: "✕ Pick an option or write an answer, then send.",
-        description: true,
+        description: "Approves the action once. No terminal prompt.",
       });
     });
 
@@ -2774,18 +2725,24 @@ describe("queue page on the mockup fixtures", () => {
       );
     });
 
-    // the page cannot check a name → it says so where the names are listed, read in place by eye and by a reader
+    // the page cannot check a name → it says so where the names are listed, behind the head's ? for the eye and as its description for a reader
     // the phone's short form (SR-3b) is the phone's alone → at 1280 neither the list, Orders nor a relay's sheet draws it
-    test("at 1280 the rail's head shows the statement on names in full, in view, and in the accessibility tree, and the short form is nowhere", async () => {
+    test("at 1280 the ? in the rail's head, pointed at, shows the statement on names in full, in view over the cards, and the short form is nowhere", async () => {
       const statement = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
       const short = "Names are self-written and unverified. Only the id identifies a session.";
       harness.fixture = getRelayRowFixture();
       const page = await openQueuePage(harness, MIN_WINDOW, getRestReadyText(harness.fixture));
-      const shown = await page.locator(".queue-sessions > .card-bar").evaluate((bar) => {
-        const box = bar.getBoundingClientRect();
-        return { text: bar.textContent, isWhole: bar.scrollHeight <= bar.clientHeight && box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight, isConcealed: bar.closest("[aria-hidden='true'], [hidden]") !== null };
+      const hint = page.locator(".queue-sessions > .card-head .info-hint");
+      const getShown = () => hint.evaluate((mark) => {
+        const text = mark.querySelector("[role=tooltip]") as HTMLElement;
+        const box = text.getBoundingClientRect();
+        const isWhole = text.scrollHeight <= text.clientHeight && box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight && box.left >= 0 && box.right <= window.innerWidth;
+        return { text: text.textContent, isWhole, isOnTop: text.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)), isDescription: mark.querySelector("button")!.getAttribute("aria-describedby") === text.id };
       });
-      const tree = await page.locator(".queue-sessions").ariaSnapshot();
+      const bars = await page.locator(".queue-sessions > .card-bar").count();
+      const unpointed = (await getShown()).isWhole;
+      await hint.hover();
+      const shown = await getShown();
       const getShortShown = async () => [(await page.locator(".queue-screen").ariaSnapshot()).includes(short), await page.getByText(short, { exact: true }).evaluateAll((nodes) => nodes.filter((node) => node.getClientRects().length > 0).length)];
       const atRest = await getShortShown();
       await selectRow(page, RELAY_ROW_IDS.one);
@@ -2793,7 +2750,7 @@ describe("queue page on the mockup fixtures", () => {
       const inRelay = await getShortShown();
       await page.close();
 
-      assert.deepEqual([shown, tree.includes(statement), atRest, inRelay], [{ text: statement, isWhole: true, isConcealed: false }, true, [false, 0], [false, 0]]);
+      assert.deepEqual([bars, unpointed, shown, atRest, inRelay], [0, false, { text: statement, isWhole: true, isOnTop: true, isDescription: true }, [false, 0], [false, 0]]);
     });
 
     test("at 1280 two rail entries whose names differ only in case and a trailing space each show their 8-character id whole", async () => {

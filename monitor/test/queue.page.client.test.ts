@@ -3,7 +3,7 @@
 //
 // Runner: npx tsx --test test/queue.page.client.test.ts
 
-import test, { after, afterEach, describe } from "node:test";
+import test, { after, afterEach, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -333,6 +333,57 @@ function holdFirstSend(): () => Promise<void> {
   };
   return () => land(answer({ items: [{ id: 91 }] }, 201));
 }
+
+describe("the sentence behind a ?", () => {
+  const SHORT = "Names are self-written and unverified. Only the id identifies a session.";
+  // the browser draws a shown popover over the page; jsdom has none → the sentences standing there now
+  const shown = new Set<string>();
+  const popover = {
+    showPopover(this: HTMLElement) { shown.add(this.textContent ?? ""); },
+    hidePopover(this: HTMLElement) { shown.delete(this.textContent ?? ""); },
+  };
+  before(() => { Object.assign(window.HTMLElement.prototype, popover); });
+  after(() => { for (const name of Object.keys(popover)) Reflect.deleteProperty(window.HTMLElement.prototype, name); });
+  afterEach(() => shown.clear());
+
+  const isSaying = (one: Element) => document.getElementById(one.getAttribute("aria-describedby") ?? "")?.textContent === SHORT;
+  // the open sheet's own, the list behind it put away
+  const getMark = () => Array.from(document.querySelectorAll<HTMLElement>("button")).find((one) => isDrawn(one) && isSaying(one))!;
+  const fire = (target: EventTarget, event: Event) => React.act(async () => { target.dispatchEvent(event); });
+  const move = (type: "mouseover" | "mouseout") => fire(getMark(), new window.MouseEvent(type, { bubbles: true, relatedTarget: document.body }));
+  const pressEscape = () => fire(document.activeElement ?? document.body, new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  const isSheetOpen = () => getControls(/^Answer later$/).length > 0;
+  const openSheet = async () => {
+    await openPage();
+    await press(decision.title);
+  };
+
+  const rows = [
+    { name: "the pointer over it, and leaves with the pointer", show: () => move("mouseover"), hide: () => move("mouseout") },
+    { name: "focus, and leaves with it", show: () => React.act(async () => getMark().focus()), hide: () => React.act(async () => getMark().blur()) },
+    { name: "a press, and leaves at a press elsewhere", show: () => React.act(async () => getMark().click()), hide: () => fire(document.body, new window.Event("pointerdown", { bubbles: true })) },
+  ];
+  for (const row of rows) {
+    test(`shows at ${row.name}`, async () => {
+      await openSheet();
+      const atRest = [...shown];
+      await row.show();
+      const opened = [...shown];
+      await row.hide();
+      assert.deepEqual([atRest, opened, [...shown]], [[], [SHORT], []]);
+    });
+  }
+
+  test("leaves at one Escape with the sheet still open, and the next Escape closes the sheet", async () => {
+    await openSheet();
+    await React.act(async () => getMark().focus());
+    await pressEscape();
+    const first = [[...shown], isSheetOpen()];
+    await pressEscape();
+    await settle();
+    assert.deepEqual([first, [...shown], isSheetOpen()], [[[], true], [], false]);
+  });
+});
 
 describe("recipients ticked after an Account filter was left", () => {
   test("stay ticked when that account's session list lands late, and the order goes to all of them", async () => {

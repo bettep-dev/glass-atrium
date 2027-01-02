@@ -3,7 +3,7 @@
 // Every server field renders as React text, never as HTML.
 // "spec §N" in this file = the Queue desk design spec, kept outside the repo.
 import {
-  AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
+  AlertCard, Badge, Card, CardInfo, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
   formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatKstTimeOnDay, formatRelativeTime, getDayBefore,
@@ -160,12 +160,14 @@ const ANSWER_SIGNAL_LABEL_Q = {
 const OUTSIDE_ANSWER_LABEL_Q = "Answered outside the Queue page. The monitor has no record of it.";
 // an approval's images inform, never widen, what the approval covers: the item's text and the chosen option (spec §6, §7)
 const REFERENCE_LINE_Q = "Reference only — not part of the approval.";
+// the press is the approval, nobody asks again in a terminal → the "?" beside the send, and the send's description (spec §6)
+const APPROVAL_LINE_Q = "Approves the action once. No terminal prompt.";
 
 // targets per send: the send route refuses more (schemas.ts → messageBodySchema; the page test binds the two)
 const MESSAGE_Q = { MAX_TARGETS: 20 };
 const SESSIONS_Q = {
 	SOURCE: "the session list",
-	// the page checks no name → said once where the names are listed; the short form on every other phone view and every sheet (NamesNoteQ)
+	// the page checks no name → said behind the "?" where the names are listed; the short form on every other phone view, every phone sheet (NamesHintQ) and the send-on dialog
 	STATEMENT: {
 		FULL: "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.",
 		SHORT: "Names are self-written and unverified. Only the id identifies a session.",
@@ -1465,20 +1467,15 @@ function getSendTargetsQ(rows, selectedIds) {
 	return { ids: targets.map((row) => row.id), names: targets.map((row) => row.name), endedCount: targets.filter((row) => row.state === "exited").length };
 }
 
-// the send label whole, from its parts (getSendPartsQ) → the button's accessible name and title
-function getSendLabelQ(parts) {
-	return parts ?`${parts.head}${parts.name}${parts.tail}` : "Send order";
-}
-
 /**
- * The send label as the pieces the button cuts `{ head, name, tail }`; nothing ticked → null.
- * One target by name, several by count · an ended target is resumed to take the order → `tail` says how many before the owner sends.
- * Too narrow a row → only `name` gives way (base.css → .queue-send-label); `tail` shows whole or drops whole (getSendTailFitQ), `head` (the verb and a count) stays whole.
+ * The order send's words `{ label, tail }`: `label` whole is the glyph's accessible name and title, one target by name, several by count.
+ * An ended target is resumed to take the order → `tail` says how many in words beside the glyph, before the owner sends; none → null.
  */
 function getSendPartsQ({ ids, names, endedCount }) {
-	if (ids.length === 0) return null;
-	const tail = endedCount > 0 ? ` · resumes ${endedCount} ended` : "";
-	return ids.length === 1 ? { head: "Send to ", name: names[0], tail } : { head: `Send to ${ids.length} sessions`, name: "", tail };
+	if (ids.length === 0) return { label: "Send order", tail: null };
+	const head = `Send to ${ids.length === 1 ? names[0] : `${ids.length} sessions`}`;
+	const tail = endedCount > 0 ? `resumes ${endedCount} ended` : null;
+	return { label: tail === null ? head : `${head} · ${tail}`, tail };
 }
 
 /** What a send press lacks `{ message, focus }` — `focus` names the control that fixes it (`rail` / `box`); nothing missing → null. */
@@ -1491,7 +1488,7 @@ function getOrderInvalidQ(targets, text) {
 }
 
 /**
- * The composer's note at rest, null when it has nothing to add to the send button, which already names the recipients:
+ * The composer's note at rest, null when it has nothing to add to the label line, which already names the recipients:
  * no session takes an order, or a ticked one gets it at its next turn · `rows` null → the rail not read yet, so no claim that nobody takes an order (spec §10).
  */
 function getOrderNoteQ({ ids }, rows = null) {
@@ -1949,7 +1946,7 @@ function QueueListQ({ queue }) {
 		<Card className="queue-pane queue-list" title={<ScopeTitleQ scope={scope} onOpen={() => queue.setView("sessions")} />}
 			sub={queue.list.data === null ? null : `${visible.filter((item) => item.status === "open").length} waiting`}
 			right={<ListHeadEndQ queue={queue} items={loaded} />}
-			bar={<><NamesNoteQ />{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
+			bar={isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}
 			foot={<ListFootQ queue={queue} offView={offView} onShowNew={putNewRowInViewQ} />} isFlush>
 			<ListBodyQ queue={queue} items={items} />
 		</Card>
@@ -2044,6 +2041,7 @@ function ListHeadEndQ({ queue, items }) {
 	const { filter, setFilter } = queue;
 	return (
 		<>
+			<NamesHintQ />
 			{isAccountAxisShownQ(items, filter) && <FilterAxisTriggerQ axis="Account" options={getFilterOptionsQ(items, filter).profile} value={filter.profile} onPick={(profile) => setFilter({ ...filter, profile })} glyph={{ icon: "filter", isApplied: Boolean(filter.profile), className: "queue-account-open" }} />}
 			<button type="button" className="btn ghost icon queue-orders-open" aria-label="Orders" title="Orders" onClick={() => queue.setView("orders")}>
 				<Icon name="messages-square" size={16} />
@@ -2052,9 +2050,9 @@ function ListHeadEndQ({ queue, items }) {
 	);
 }
 
-// the statement on names under the head of every phone view but Sessions and of every sheet; drawn under 640 alone (base.css → .queue-names-note)
-function NamesNoteQ() {
-	return <p className="fs-meta text-dim queue-names-note">{SESSIONS_Q.STATEMENT.SHORT}</p>;
+// the statement on names behind the "?" in the head of every phone view but Sessions and of every sheet; drawn under 640 alone (base.css → .queue-names-hint)
+function NamesHintQ() {
+	return <span className="queue-names-hint"><CardInfo isHint>{SESSIONS_Q.STATEMENT.SHORT}</CardInfo></span>;
 }
 
 // the phone's one way back from Sessions or Orders (base.css → .queue-view-back)
@@ -2708,7 +2706,6 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 	return (
 		<div className="card queue-pane queue-sheet">
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
-			<div className="card-bar"><NamesNoteQ /></div>
 			<div className="card-body" tabIndex={-1}>
 				<SheetBodyQ item={item} copies={copies} busy={queue.busy} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>
@@ -2765,14 +2762,12 @@ function RelayFootQ({ copies, busy, onRedact, onReread, hasLeft = false, isDone 
 	);
 }
 
-// the row gone, then a redaction just done (until the sheet shows another item and the page has read it), then how it ended, else that it needs nothing;
-// one copy offered no more → no promise that it arrives
+// the row gone, then a redaction just done (until the sheet shows another item and the page has read it), then how it ended, else that it needs nothing
 function RelayNoteQ({ copies, hasLeft, isRedacted, isDone }) {
 	if (hasLeft) return <ToneLineQ tone="info"><span className="text-dim">This relay left the list.</span></ToneLineQ>;
 	if (isRedacted) return <ToneLineQ tone="ok"><span className="text-dim">Text redacted.</span></ToneLineQ>;
 	if (isDone) return <p className="fs-meta text-dim">{`${getRelayEndWordQ(copies, true)} · ${getEndTimeQ(getRelayEndAtQ(copies))}`}</p>;
-	if (copies.some((copy) => getMissedStateQ(copy) === "stopped")) return <p className="fs-meta text-dim">Read-only.</p>;
-	return <p className="fs-meta text-dim">{`Read-only. It reaches ${copies.length > 1 ? "each session" : copies[0].session.name} by itself.`}</p>;
+	return <p className="fs-meta text-dim">Read-only.</p>;
 }
 
 // the last copy's end
@@ -2800,6 +2795,7 @@ function SheetHeadQ({ queue, item = null, children }) {
 			</span>
 			{item !== null && <span className="queue-sheet-id"><MachineString>{getItemNumberQ(item)}</MachineString></span>}
 			<h2 className="card-title">{children}</h2>
+			<NamesHintQ />
 			<span className="queue-steps">
 				{steps.index >= 0 && <span className="fs-meta text-dim tabular-nums">{`${steps.index + 1} of ${steps.count}`}</span>}
 				<button type="button" className="btn ghost sm icon" aria-label="Previous item" title="Previous item" {...getStepProps(steps.prevId)}><Icon name="chevron-up" size={16} /></button>
@@ -3484,8 +3480,12 @@ function YourAnswerQ({ item, isDone = false }) {
 			<p className="queue-label">Your answer</p>
 			{picked !== null && <p className="queue-answer">{picked}</p>}
 			{item.answer?.text && <ItemProseQ item={item} text={item.answer.text} isOwnText isInDelivery={!isDone} />}
-			{images.length > 0 && <ImageRowQ images={images} onOpenImage={(_, index) => setViewer({ index })} />}
-			{item.isApprovalClass && images.length > 0 && <p className="fs-meta text-dim queue-answer-reference">{REFERENCE_LINE_Q}</p>}
+			{images.length > 0 && (
+				<div className="queue-answer-images">
+					<ImageRowQ images={images} onOpenImage={(_, index) => setViewer({ index })} />
+					{item.isApprovalClass && <CardInfo isHint>{REFERENCE_LINE_Q}</CardInfo>}
+				</div>
+			)}
 			{viewer && <ImageViewerQ images={images} index={viewer.index} onStep={(index) => setViewer({ index })} onClose={() => setViewer(null)} />}
 		</div>
 	);
@@ -3640,7 +3640,7 @@ function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	return <ComposerQ buttons={[...acts, ...resend]} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
 }
 
-// the report's tray on the box, its lines on a tray line of their own → the note line keeps the answer's words (spec §6 → Foot lines)
+// the report's tray on the box, its lines on a tray line of their own → the note line is the answer's alone: what is missing, or why it was refused (spec §6 → Foot lines)
 function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const fieldId = `queue-text-${item.id}`;
 	const box = getDraftBoxQ(queue, item.id, draft, "imageError");
@@ -3649,41 +3649,27 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
 	const resend = item.canResend ? [{ label: "Resend", onPress: () => putResendQ(item, queue.send) }] : [];
-	// the approval line names no one → the name the answer goes to reads as the letterhead's
-	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
-			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
-			buttons={[...acts, ...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
-			note={<ComposerNoteQ error={error ?? draft.error} rest={rest} />}
+			trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
+			buttons={[...acts, ...resend, { label: "Send answer", isSend: true, isInk: getAnswerBodyQ(draft) !== null, keyName: "send", hint: lines.approval, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
+			note={<ComposerNoteQ error={error ?? draft.error} />}
 			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
 }
 
 /**
- * A decision's own foot lines `{ head, trayNote, approvalId, tray }`: the approval line on an approval, the tray line wherever the box takes images.
+ * A decision's own foot parts `{ approval, tray, trayNote }`: on an approval the send's "?" and the tray's, the tray line wherever the box takes images.
  * @param isPhone - the tray line only while it has a line to say → no empty band between a phone's box and its note; wider, the line stays reserved
  */
 function getDecisionLinesQ(item, draft, tray, fieldId, isPhone) {
-	const approvalId = item.isApprovalClass ? `queue-approval-${item.id}` : undefined;
-	const reference = item.isApprovalClass && (tray?.shots.length ?? 0) > 0 ? <span className="text-dim">{REFERENCE_LINE_Q}</span> : null;
-	const hasLine = Boolean(draft.imageError) || reference !== null || (tray !== null && getImageNoteQ(tray.shots, tray.isOver) !== null);
+	const { isApprovalClass } = item;
+	const hasLine = Boolean(draft.imageError) || (tray !== null && getImageNoteQ(tray.shots, tray.isOver) !== null);
 	return {
-		head: approvalId ? <ApprovalLineQ id={approvalId} /> : null,
-		trayNote: tray && (hasLine || !isPhone) ? <ComposerNoteQ error={draft.imageError} tray={tray} fieldId={fieldId} rest={reference} /> : null,
-		approvalId,
-		tray,
+		approval: isApprovalClass ? { id: `queue-approval-${item.id}`, text: APPROVAL_LINE_Q } : undefined,
+		tray: tray && isApprovalClass ? { ...tray, hint: REFERENCE_LINE_Q } : tray,
+		trayNote: tray && (hasLine || !isPhone) ? <ComposerNoteQ error={draft.imageError} tray={tray} fieldId={fieldId} /> : null,
 	};
-}
-
-// the press is the approval, nobody asks again in a terminal → a line no image or refusal line replaces (spec §6 → Foot lines)
-function ApprovalLineQ({ id }) {
-	return (
-		<p id={id} className="fs-meta queue-approval-line">
-			<span aria-hidden="true" className="text-info">{`${TONE_GLYPH.info} `}</span>
-			<span className="text-ink">Approves the action once. No terminal prompt.</span>
-		</p>
-	);
 }
 
 // an option or a text is what the session acts on → images alone are no answer
@@ -3708,7 +3694,7 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 	return (
 		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}<NoWrap>{item.session.name}</NoWrap>{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
 			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
-			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
+			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isSend: true, isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}
 			later={{ label: "Read later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
@@ -3754,13 +3740,13 @@ function putInvalidQ(queue, id, message, targetId) {
  * One composer for every field the owner writes in: label, the box and its buttons on one row, the reserved note line.
  * Buttons are always enabled; while sending they read `Sending…` and carry aria-disabled. Cmd / Ctrl + Enter presses the ink button.
  * @param field - `{ id, label }` of the box; null → buttons alone
- * @param buttons - `{ label, isInk, keyName, onPress, parts, describedBy }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
- *   `parts` (getSendPartsQ) → the label may be cut to its row, the whole label in the button's title
+ * @param buttons - `{ label, isSend, isInk, keyName, onPress, tail, hint }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
+ *   `isSend` → drawn as the send glyph, `tail` its words beside it (getSendPartsQ); `hint` `{ id, text }` → a "?" before the button, which it describes
  * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, onPress }`
  * @param isLocked - as ComposeBoxQ's, for a file dropped anywhere on the composer too
- * @param head - a line above the label (a decision's approval line); `trayNote` - the image lines' own line under the field row (a decision's tray line)
+ * @param trayNote - the image lines' own line under the field row (a decision's tray line)
  */
-function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
+function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, trayNote = null, isInSheet = false }) {
 	const ink = buttons.find((button) => button.isInk);
 	// the send key presses the button keyed `send` where there is one, else the ink one
 	const keyed = buttons.find((button) => button.keyName === "send") ?? ink;
@@ -3774,7 +3760,6 @@ function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, 
 	const row = <ComposeButtonsQ buttons={buttons} isBusy={isBusy} later={isRowLast ? later : null} />;
 	return (
 		<div className="queue-composer" {...(tray && !isLocked ? zone : null)}>
-			{head}
 			{field && getFieldLabelQ(field)}
 			<div className="queue-compose-row">
 				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} isLocked={isLocked} />}
@@ -3811,13 +3796,25 @@ function ComposeButtonsQ({ buttons, isBusy, later }) {
 	return (
 		<div className="queue-compose-buttons">
 			{later && <LaterButtonQ later={later} isBusy={isBusy} isInRow />}
-			{buttons.map((button) => (
-				<button key={button.label} type="button" className={button.isInk ? "btn lg primary" : "btn lg"} data-key={button.keyName} aria-disabled={isBusy || undefined} aria-describedby={button.describedBy}
-					aria-busy={(isBusy && button.isInk) || undefined} title={button.parts ? button.label : undefined} onClick={isBusy ? undefined : button.onPress}>
-					{isBusy && button.isInk ? "Sending…" : getButtonTextQ(button)}
-				</button>
-			))}
+			{buttons.map((button) => <ComposeButtonQ key={button.label} button={button} isBusy={isBusy} />)}
 		</div>
+	);
+}
+
+// a word button, or a send: its glyph named and titled by the whole label; on its way the pressed one says so in words
+function ComposeButtonQ({ button, isBusy }) {
+	const { label, isInk, tail, hint } = button;
+	const isSending = isBusy && isInk;
+	const isGlyph = Boolean(button.isSend) && !isSending;
+	const className = ["btn lg", isInk && "primary", isGlyph && !tail && "queue-send"].filter(Boolean).join(" ");
+	return (
+		<>
+			{hint && <CardInfo isHint hintId={hint.id}>{hint.text}</CardInfo>}
+			<button type="button" className={className} data-key={button.keyName} aria-label={isGlyph ? label : undefined} title={isGlyph ? label : undefined} aria-describedby={hint?.id}
+				aria-disabled={isBusy || undefined} aria-busy={isSending || undefined} onClick={isBusy ? undefined : button.onPress}>
+				{isGlyph ? <><Icon name="send" size={16} />{tail && <span>{tail}</span>}</> : (isSending && "Sending…") || label}
+			</button>
+		</>
 	);
 }
 
@@ -3833,56 +3830,6 @@ function LaterButtonQ({ later, isBusy, isInRow = false }) {
 
 function getFieldLabelQ(field) {
 	return <label htmlFor={field.id} className="field-label">{field.label}</label>;
-}
-
-function getButtonTextQ({ label, parts }) {
-	return parts ? <SendLabelQ parts={parts} /> : label;
-}
-
-// a label in parts (getSendPartsQ) → one cut line inside the button; a dropped tail leaves the flow, never the text → the accessible name stays whole
-function SendLabelQ({ parts }) {
-	const [ref, isTailShown] = useSendTailQ(parts);
-	return (
-		<span ref={ref} className="queue-send-label">
-			<span>{parts.head}</span>
-			{parts.name && <span className="queue-send-name">{parts.name}</span>}
-			{parts.tail && <span className={`queue-send-tail${isTailShown ? "" : " is-dropped"}`}>{parts.tail}</span>}
-		</span>
-	);
-}
-
-// judged before paint, again whenever the row's width or the head's own width moves (a pane resize, a font arriving)
-function useSendTailQ(parts) {
-	const ref = useRefQ(null);
-	const [isTailShown, setTailShown] = useStateQ(true);
-	useLayoutEffectQ(() => {
-		const label = ref.current;
-		if (!label || !parts.tail) return undefined;
-		const judge = () => setTailShown(getSendTailFitQ(label));
-		judge();
-		if (typeof ResizeObserver === "undefined") return undefined;
-		const observer = new ResizeObserver(judge);
-		observer.observe(label.closest(".queue-compose-row"));
-		observer.observe(label.firstElementChild);
-		return () => observer.disconnect();
-	}, [parts.head, parts.name, parts.tail]);
-	return [ref, isTailShown];
-}
-
-/**
- * Whether the button's room holds the resume tail beside the head and the name at its 3ch floor (spec §4.5): the row less the box
- * floor and the gap while the button stands beside the box, the whole row under it → decided where the button's width is, so a
- * dropped tail takes none of it. Reads the same in either state: a dropped tail still lays out its own width, out of flow.
- */
-function getSendTailFitQ(label) {
-	const [button, row] = [label.closest(".btn"), label.closest(".queue-compose-row")];
-	const [box, name, tail] = [row.querySelector(".queue-compose-box"), label.querySelector(".queue-send-name"), label.querySelector(".queue-send-tail")];
-	const [rowStyle, buttonStyle] = [getComputedStyle(row), getComputedStyle(button)];
-	const isBeside = box !== null && button.getBoundingClientRect().top < box.getBoundingClientRect().bottom;
-	const room = row.getBoundingClientRect().width - (isBeside ? parseFloat(rowStyle.getPropertyValue("--queue-box-min")) + parseFloat(rowStyle.columnGap) : 0);
-	const chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, key) => sum + parseFloat(buttonStyle[key]), 0);
-	const floor = name === null ? 0 : Math.min(name.scrollWidth, parseFloat(getComputedStyle(name).minWidth));
-	return chrome + label.firstElementChild.getBoundingClientRect().width + floor + tail.getBoundingClientRect().width <= room;
 }
 
 /**
@@ -3931,6 +3878,7 @@ function ThumbsQ({ fieldId, tray }) {
 				{tray.shots.map((shot) => <ThumbQ key={shot.key} shot={shot} removeId={getRemoveIdQ(fieldId, shot.key)} onRemove={() => tray.onRemove(shot.key)} />)}
 			</ul>
 			<span className="queue-thumbs-count">{getImageCountLineQ(tray.shots)}</span>
+			{tray.hint && <CardInfo isHint>{tray.hint}</CardInfo>}
 		</div>
 	);
 }
@@ -4011,7 +3959,7 @@ function SessionsRegionQ({ queue }) {
 	const rows = view === "ready" ? sessions.region.data.sessions : [];
 	// no count in the head: the rows are the live sessions and the Ended band counts the rest
 	return (
-		<Card className="queue-pane queue-sessions" title={<><ViewBackQ queue={queue} />Sessions</>} bar={<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.FULL}</p>}
+		<Card className="queue-pane queue-sessions" title={<><ViewBackQ queue={queue} />Sessions</>} right={<CardInfo isHint>{SESSIONS_Q.STATEMENT.FULL}</CardInfo>}
 			foot={<RailFootQ queue={queue} />} isFlush>
 			{view === "loading" && <div className="queue-loading"><LoadingPlaceholder label="sessions" /></div>}
 			{view === "error" && <RegionUnavailable source={SESSIONS_Q.SOURCE} error={sessions.region.error} isBusy={sessions.region.busy} onRetry={sessions.read} />}
@@ -4187,7 +4135,7 @@ function OrdersViewQ({ queue }) {
 	const scope = names.length > 0 ? `to ${names.join(", ")}` : "to every session";
 	return (
 		<section className="queue-orders" aria-label="Orders" {...zone.handlers}>
-			<Card className="queue-orders-card" title={<><ViewBackQ queue={queue} />Orders</>} sub={<span className="queue-orders-scope" title={scope}>{scope}</span>} bar={<NamesNoteQ />}
+			<Card className="queue-orders-card" title={<><ViewBackQ queue={queue} />Orders</>} sub={<span className="queue-orders-scope" title={scope}>{scope}</span>} right={<NamesHintQ />}
 				foot={<OrderComposerQ queue={queue} targets={targets} rows={rows} box={box} tray={tray} isReady={sessions.region.data !== null} />} isFlush>
 				<ThreadQ queue={queue} names={names} pageNames={getPageNamesQ(queue)} />
 			</Card>
@@ -4764,7 +4712,6 @@ function OrderComposerQ({ queue, targets, rows = [], box, tray, isReady = true }
 	const { orders } = queue;
 	const [changed, setChanged] = useRecipientsNoteQ(targets, box, isReady);
 	const onText = (text) => { setChanged(null); box.setText(text); };
-	const parts = getSendPartsQ(targets);
 	const onSend = () => {
 		const invalid = getOrderInvalidQ(targets, box.text);
 		if (invalid === null) {
@@ -4778,7 +4725,7 @@ function OrderComposerQ({ queue, targets, rows = [], box, tray, isReady = true }
 	return (
 		<ComposerQ field={{ id: ORDERS_Q.BOX_ID, label: <OrderLabelQ rows={rows.filter((row) => targets.ids.includes(row.id))} /> }} tray={tray}
 			text={box.text} onText={onText} isBusy={box.isBusy}
-			buttons={[{ label: getSendLabelQ(parts), parts, isInk: box.text.trim() !== "" && targets.ids.length > 0, keyName: "send", onPress: onSend }]}
+			buttons={[{ ...getSendPartsQ(targets), isSend: true, isInk: box.text.trim() !== "" && targets.ids.length > 0, keyName: "send", onPress: onSend }]}
 			note={<ComposerNoteQ error={box.error} info={changed} tray={tray} fieldId={ORDERS_Q.BOX_ID} rest={getOrderNoteQ(targets, isReady ? rows : null)} />} />
 	);
 }
@@ -5224,12 +5171,11 @@ function SendOnConfirmQ({ item, queue, confirm }) {
 		<ConfirmQ title={`Send ${OWNER_WORD_Q[item.kind]} to another session?`} commit={{ label: "Send", busyLabel: "Sending…", onPress: send }} isBusy={confirm.isBusy} error={error} onCancel={confirm.cancel}>
 			<Stack gap="list">
 				<SendOnFactsQ item={item} />
-				<fieldset className="queue-options">
-					<legend>Send it to</legend>
+				<fieldset className="queue-options" aria-labelledby="queue-receivers-label">
+					<legend><span id="queue-receivers-label">Send it to</span><CardInfo isHint>{SESSIONS_Q.STATEMENT.SHORT}</CardInfo></legend>
 					{receivers.map((row) => <ReceiverRowQ key={row.id} row={row} isChecked={row.id === receiverId} onPick={() => setReceiverId(row.id)} />)}
 					{getReceiverNotesQ(receivers, queue).map((note) => <p key={note} className="fs-meta text-dim">{note}</p>)}
 				</fieldset>
-				<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.SHORT}</p>
 				<p className="fs-body text-dim">
 					<FootNameQ session={item.session} />
 					{` gets a notice, not ${OWNER_WORD_Q[item.kind]}. ${getReadBeforeQ(item)}If the receiving session ends first, the monitor may start it again. `}
@@ -5332,7 +5278,6 @@ function RefusedSheetQ({ refusal, queue }) {
 	return (
 		<div className="card queue-pane queue-sheet">
 			<SheetHeadQ queue={queue}><RelayLetterheadQ kind={DONE_KIND_Q.relay} from={who} to={toWho} /></SheetHeadQ>
-			<div className="card-bar"><NamesNoteQ /></div>
 			<div className="card-body" tabIndex={-1}>
 				<div className="queue-sheet-body">
 					<p className="queue-date-line">
