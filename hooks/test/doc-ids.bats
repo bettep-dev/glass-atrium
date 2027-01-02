@@ -9,8 +9,7 @@
 bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
-# The hooks under test: this tree's, or another copy's.
-HOOKS_DIR="${DOC_IDS_HOOKS_DIR:-${GA}/hooks}"
+HOOKS_DIR="${GA}/hooks"
 SIZE_EST='[SIZE-EST] bundles=1 tool_uses~=10 — small.'
 SCOPE_DECL='[SCOPE] files=hooks/a.sh · deliverable=bug-fix · out=none'
 

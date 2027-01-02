@@ -3405,9 +3405,7 @@ print_trailing_advisories() {
   if [[ "${dev_flag}" == "yes" ]] && ! printf '%s' "${script_src}" | drain_after grep -qF "${FIRST_LINK_LITERAL}"; then
     local ids first_link_plan_id
     # The first clauded-docs/<N> id in file order — the SHAPE, unanchored to any plan-ref token, so
-    # an earlier mention supplies it instead (header -> KNOWN FALSE NEGATIVES). No `head` in the pipe:
-    # a SIGPIPE'd grep under pipefail would trip the fail-open ERR trap, so the whole match set is
-    # captured and sliced in bash.
+    # an earlier mention supplies it instead (header -> KNOWN FALSE NEGATIVES).
     # shellcheck disable=SC2310,SC2311  # a reader that fails names no document
     ids="$(get_cited_doc_ids)" || ids=""
     first_link_plan_id="${ids%%$'\n'*}"
