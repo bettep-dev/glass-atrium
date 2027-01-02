@@ -7,8 +7,8 @@ Any other exit → no verdict. A heuristic over the text alone, so these pass:
   not name (docker top)
 - a program name or flags from a variable or a glob, an alias, an encoded text
 - a listing inside a script, a language runtime or a program's own language (awk ENVIRON, jq env, osascript)
-- a program behind a starter that PREFIXES does not hold (stdbuf, setsid, caffeinate, script, flock, su -c, parallel,
-  busybox, nocorrect, tmux), on a remote host, in an action of find or in the text of a trap
+- a program behind a starter that PREFIXES does not hold, unless a shell or the starter itself gets it as a text
+  (get_started), and the text of a trap
 - a text that a shell, eval or source gets from a pipe or a substitution, a text that zsh expands twice by its
   flag e, and options that xargs adds from its input
 - a substitution in braces instead of parentheses, and the zsh process substitution =(…) inside a ${…}
@@ -20,7 +20,10 @@ Any other exit → no verdict. A heuristic over the text alone, so these pass:
 Refused although it prints no value: a test inside another expansion of whether a secret-named variable is set.
 
 With the argument shell-lines it names no row: stdout is the lines that the command hands to a shell, those inside such
-a line included. Any exit but 0 → not read to the end, or out of time; stdout holds the lines read until then.
+a line included, each with an empty line behind it. A variable's name behind that argument leaves out the lines whose
+shell is given a value for it.
+Exit 0 → each of these texts was read to its end. 65 → one of them cannot be split, and what stands behind that place is
+not read. Any other → it failed or ran out of time. stdout holds the lines read until then.
 """
 
 import fnmatch
@@ -42,8 +45,9 @@ ROW = SimpleNamespace(
     DUMP="environment-dump",
     UNREADABLE="unreadable-listing",
 )
-# the argument that asks for the lines and not for a row; TUNE: the seconds their reading may take
-SHELL_LINES = SimpleNamespace(ARGUMENT="shell-lines", SECS=10)
+# the argument that asks for the lines and not for a row; TUNE: the seconds their reading may take; the exit status where a
+# text cannot be split
+SHELL_LINES = SimpleNamespace(ARGUMENT="shell-lines", SECS=10, UNSPLIT=65)
 # TUNE: levels of substitutions and inner shells that are followed; a deeper text counts as unreadable
 MAX_DEPTH = 24
 # stands for the output of a substitution in a word's text; no command text holds a NUL
@@ -154,6 +158,19 @@ PREFIXES["gtimeout"] = PREFIXES["timeout"]
 SPLIT_OPTION = re.compile(r"-[0iv]*S|--split-string")
 
 SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
+# programs that run a text of their call in a shell
+TEXT = SimpleNamespace(
+    # their operands, joined
+    JOINING=frozenset(("watch", "eval")),
+    # the words behind the host, joined; the options that take a value
+    REMOTE="ssh",
+    REMOTE_OPTIONS=Prefix("BbcDEeFIiJLlmOopQRSWw"),
+    # the value of an option
+    OPTION_PROGRAMS=frozenset(("su", "runuser", "flock", "script")),
+    OPTION=re.compile(r"(?:-[A-Za-z]*?c|--(?:session-)?c[a-z]*(?:=|$))(.*)", re.S),
+)
+# only a command that names one of them hands a text to a shell; hook-utils.sh → HOOK_LINE_STARTERS holds the same names
+LINE_STARTERS = SHELLS | TEXT.JOINING | TEXT.OPTION_PROGRAMS | {TEXT.REMOTE, "env"}
 CONTAINER = SimpleNamespace(
     OPTIONS=Prefix(
         "Hclfpns",
@@ -218,6 +235,8 @@ class Scanner:
         self.text, self.index, self.depth = text, 0, depth
         self.commands = [] if commands is None else commands
         self.command = Command()
+        # whether get_commands read the text to its end
+        self.is_whole = True
         self.heredocs, self.open_cases = [], 0
         # index behind the opening of a process substitution → its is_cut_off
         self.cut_offs = {}
@@ -592,24 +611,53 @@ class Scanner:
 Call = namedtuple("Call", "program words bodies place")
 
 
-def get_shell_lines(text, depth=0):
-    """The lines a command text hands to a shell, to eval or to watch, each followed by those inside it."""
-    for command in get_commands(Scanner(text, depth)):
-        words = get_call_words(command.words)
-        while words:
-            child = get_child(get_program(words[0]), words[1:], command.bodies)
-            for line in child.texts:
-                yield line
-                yield from get_shell_lines(line, depth + 1)
-            words = get_call_words(child.words)
+class LineReader:
+    """Reads the lines that a command text hands to a shell, but for those whose shell is given a value for the variable.
+
+    is_whole says whether each of these texts was read to its end.
+    """
+
+    def __init__(self, variable=""):
+        self.variable, self.is_whole = variable, True
+
+    def get_lines(self, text, depth=0, is_set=False):
+        """The lines of a text, each followed by those inside it; is_set: whether the variable has a value in all of them."""
+        scanner = Scanner(text, depth)
+        for command in get_commands(scanner):
+            for line, is_set_there in self.get_command_lines(command, is_set):
+                if not is_set_there:
+                    yield line
+                yield from self.get_lines(line, depth + 1, is_set_there)
+            is_set = is_set or self.is_exported(command)
+        self.is_whole = self.is_whole and scanner.is_whole
+
+    def get_command_lines(self, command, is_set):
+        """The texts that one simple command hands to a shell, each with whether the variable has a value there."""
+        words = command.words
+        while call := get_call_words(words):
+            started = get_started(get_program(call[0]), call[1:], command.bodies)
+            ahead = words[: max(0, len(words) - len(started.words or call))]
+            is_set = is_set or self.has_value(ahead)
+            for text in started.texts:
+                yield text, is_set
+            words = started.words
+
+    def is_exported(self, command):
+        call = get_call_words(command.words)
+        return bool(call) and get_program(call[0]) == "export" and self.has_value(call[1:])
+
+    def has_value(self, words):
+        """Whether one of the words gives the variable a value that is not empty."""
+        name = self.variable + "="
+        return bool(self.variable) and any(word.text.startswith(name) and word.text != name for word in words)
 
 
 def get_commands(scanner):
-    """The simple commands of a scanner's text, up to a place that cannot be read."""
+    """The simple commands of a scanner's text, up to a place that cannot be read; its is_whole says whether there is one."""
     try:
         scanner.read_list()
     except (ValueError, RecursionError):
-        pass  # a shell runs the commands ahead of the place that it cannot read
+        scanner.is_whole = False  # a shell runs the commands ahead of the place that it cannot read
     return scanner.commands
 
 
@@ -726,7 +774,7 @@ def is_value_apart(option, prefix):
 
 def get_child_row(call):
     """The row of what a program starts, empty for one that starts nothing."""
-    child = get_child(call.program, call.words, call.bodies)
+    child = get_started(call.program, call.words, call.bodies)
     rows = (get_inner_row(text, call.place) for text in child.texts)
     return get_program_row(child.words, call.bodies, call.place) or next(filter(None, rows), "")
 
@@ -747,9 +795,54 @@ def get_child(program, words, bodies):
         return Child()
     prefix = PREFIXES[program]
     operands = get_operands(words, prefix)[prefix.operands :]
-    if program in ("watch", "eval"):
+    if program in TEXT.JOINING:
         return Child(texts=[" ".join(word.text for word in operands)])
     return Child(operands)
+
+
+def get_started(program, words, bodies):
+    """What get_child names; for a program that it does not know, the text that this one or a shell among its words runs."""
+    started = Child()
+    if program == "env":
+        started = Child(get_split_words(words))
+    elif program == TEXT.REMOTE:
+        started = get_remote_child(words, bodies)
+    elif program in TEXT.OPTION_PROGRAMS:
+        started = Child(texts=get_option_texts(words))
+    if not any(started):
+        started = get_child(program, words, bodies)
+    return started if any(started) else get_started_shell(words, bodies)
+
+
+def get_remote_child(words, bodies):
+    """The words behind the host, which its shell gets as one text; without them it reads what stands on stdin."""
+    # options can stand on both sides of the host
+    operands = get_operands(get_operands(words, TEXT.REMOTE_OPTIONS)[1:], TEXT.REMOTE_OPTIONS)
+    return Child(operands, [" ".join(word.text for word in operands)]) if operands else Child(texts=bodies)
+
+
+def get_option_texts(words):
+    """The values of each TEXT.OPTION among the words."""
+    options = [(TEXT.OPTION.match(word.text), after.text) for word, after in zip(words, [*words[1:], Word()])]
+    return [option.group(1) or after for option, after in options if option]
+
+
+def get_split_words(words):
+    """The words that env -S makes of its text, with those behind them; [] without that option."""
+    operands = get_operands(words, PREFIXES["env"])
+    options = words[: len(words) - len(operands)]
+    splits = [(SPLIT_OPTION.match(word.text), word.text, after.text) for word, after in zip(options, [*options[1:], Word()])]
+    texts = [text[split.end() :].lstrip("=") or after for split, text, after in splits if split]
+    commands = get_commands(Scanner(" ".join(texts), 0))
+    return [word for command in commands for word in command.words] + operands if texts else []
+
+
+def get_started_shell(words, bodies):
+    """The first shell among the words that gets a text."""
+    for index, word in enumerate(words):
+        if get_program(word) in SHELLS and get_shell_child(words[index + 1 :], bodies).texts:
+            return Child(words[index:])
+    return Child()
 
 
 def get_env_row(call):
@@ -1060,10 +1153,9 @@ NAMED = re.compile(
 def main():
     try:
         text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").replace(MARK, "")
-        if sys.argv[1:] == [SHELL_LINES.ARGUMENT]:
-            put_shell_lines(text)
-        else:
-            put_row(text)
+        if sys.argv[1:2] == [SHELL_LINES.ARGUMENT]:
+            return put_shell_lines(text, *sys.argv[2:])
+        put_row(text)
     except Exception:  # no traceback: it could carry a part of the command
         return 1
     return 0
@@ -1077,14 +1169,24 @@ def put_row(text):
     sys.stdout.write(row)
 
 
-def put_shell_lines(text):
-    """Writes each line once it is read, so that a reading cut off later leaves it on stdout."""
+def put_shell_lines(text, variable=""):
+    """Writes each line once it is read, so that a reading cut off later leaves it on stdout; the exit status."""
     set_time_limit(SHELL_LINES.SECS)
-    for line in get_shell_lines(text):
+    reader, lines = LineReader(variable), []
+    for line in reader.get_lines(text):
         # a variable that the outer shell fills in stays as written, a substitution stands as $()
-        line = line.replace(MARK + "${", "${").replace(MARK, "$()") + "\n"
-        sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape"))
-        sys.stdout.buffer.flush()
+        lines.append(line.replace(MARK + "${", "${").replace(MARK, "$()"))
+        # the empty line takes the break that a last backslash escapes, so the next line stays one of its own
+        put_text(lines[-1] + "\n\n")
+    if any(line.endswith("\\") for line in lines):
+        # once more as one text, where such a line is joined with the next one
+        put_text("\n".join(lines) + "\n")
+    return 0 if reader.is_whole else SHELL_LINES.UNSPLIT
+
+
+def put_text(text):
+    sys.stdout.buffer.write(text.encode("utf-8", "surrogateescape"))
+    sys.stdout.buffer.flush()
 
 
 def set_time_limit(seconds):

@@ -703,25 +703,44 @@ hook_join_continued_lines() {
 
 # The lines a command hands to a shell, to eval or to watch, those inside such a line included: a guard that matches
 # text reads a command there with its own quotes and its own start and end, as it reads a bare one.
-# Read by lib/process_listing.py, whose head names what its reading does not see. A variable the outer shell fills in
-# stays as written, a substitution stands as $().
-# Args: $1=command text · stdout: the lines, each once it is read; nothing where the command shows them as its shell reads
-# them, or has none.
-# Non-zero when the reading failed or ran out of time; the lines read until then stand on stdout, and the failure in
+# Read by lib/process_listing.py, whose head names what its reading does not see and what its status says. A variable the
+# outer shell fills in stays as written, a substitution stands as $().
+# Args: $1=command text, $2=name of a variable, optional: leaves out the lines whose shell is given a value for it ·
+# stdout: the lines, each once it is read, with an empty line behind it, so that a last backslash draws no other line onto
+# its own; nothing where the command shows them as its shell reads them, or has none.
+# Non-zero when they were not all read to their end; those read until then stand on stdout, and the status in
 # shell-lines.log → a caller judges the command as typed first, so that no reading can take from that verdict.
 hook_get_shell_lines() {
   local rc=0
   # no quote and no backslash → every such line stands in the command as it is, and no interpreter is started
   [[ "${1}" == *[\"\'\\]* ]] || return 0
+  # shellcheck disable=SC2310  # a predicate
+  _hook_names_line_starter "${1}" || return 0
   # the group's own 2>: a reader stopped by its time limit is reported by the shell, not by python3
   {
-    printf '%s' "${1}" | python3 -I -S "${BASH_SOURCE[0]%/*}/lib/process_listing.py" shell-lines
+    printf '%s' "${1}" | python3 -I -S "${BASH_SOURCE[0]%/*}/lib/process_listing.py" shell-lines ${2:+"${2}"}
   } 2>/dev/null || rc=$?
   ((rc == 0)) || _hook_put_unread_record "${rc}"
   return "${rc}"
 }
 
-# One line per failed reading of hook_get_shell_lines: time, guard and the reader's status, never a part of the command.
+# lib/process_listing.py → LINE_STARTERS, which a test holds equal to this list.
+HOOK_LINE_STARTERS='sh bash zsh dash ksh watch eval ssh su runuser flock script env'
+
+# Whether a command text can hold the name of a program that hands a line to a shell, as a word or the last part of a
+# path. Looser than the reader: quotes, backslashes, line breaks and a $ inside a name do not hide it.
+# The C locale: in any other one a byte that is no character ends the search without a match. Args: $1=command text
+_hook_names_line_starter() {
+  local LC_ALL=C IFS=' ' cut=$'[\'"\\$\n]*' name names="" letters i
+  for name in ${HOOK_LINE_STARTERS}; do
+    letters="${name:0:1}"
+    for ((i = 1; i < ${#name}; i++)); do letters+="${cut}${name:i:1}"; done
+    names+="${names:+|}${letters}"
+  done
+  [[ "${1}" =~ (^|[^A-Za-z0-9_.-])(${names})([^A-Za-z0-9_.-]|$) ]]
+}
+
+# One line per incomplete reading of hook_get_shell_lines: time, guard and the reader's status, no part of the command.
 # A record that cannot be written changes no verdict. Args: $1=exit status of the reader
 # ponytail: grows while a reader stays broken; rotate it once something reads it
 _hook_put_unread_record() {

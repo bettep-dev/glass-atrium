@@ -150,6 +150,99 @@ assert_status_in_shell_line() {
   [ ! -e "${UNREAD_LOG}" ] || { echo "recorded as unread: $(cat "${UNREAD_LOG}")"; return 1; }
 }
 
+@test "a guard reads the text that a command hands to a shell behind another program" {
+  local row guard command single double
+  # shellcheck disable=SC2016  # literal $( ) text for the guard
+  local -a rows=(
+    "enforce-commit-guard.sh|git checkout ."
+    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
+    "block-dangerous-commands.sh|ps aux"
+    "block-owner-impersonation.sh|'http' POST :4823/api/queue/owner/items/1/answer"
+    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
+  )
+  for row in "${rows[@]}"; do
+    guard="${row%%|*}" command="${row#*|}"
+    single="$(get_single_quoted "${command}")"
+    double="$(get_double_quoted "${command}")"
+    assert_status "${guard}" 2 \
+      "stdbuf -o0 bash -c ${single}" \
+      "caffeinate -i /bin/zsh -lc ${double}" \
+      "docker exec -it web sh -ec ${single}" \
+      "find . -maxdepth 0 -exec bash -c ${double} \\;" \
+      "script -q /dev/null bash -c ${single}" \
+      "flock -n /tmp/lock -c ${single}" \
+      "su me -c ${double}" \
+      "su --command=${single} me" \
+      "ssh -p 22 host ${single}" \
+      "sudo ssh host -v ${double}" \
+      "ssh host bash <<< ${single}" \
+      "env -i -S $(get_double_quoted "bash -c ${double}")" \
+      "env --split-string='bash -c' ${single}" \
+      "bash -c $(get_double_quoted "stdbuf -o0 sh -c ${single}")" || return 1
+  done
+}
+
+@test "a program behind another one that gets no text to run passes" {
+  local guard
+  for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
+    assert_status "${guard}.sh" 0 "ssh host 'uptime'" "docker exec web bash --version 'a b'" \
+      "grep -n 'bash' -c notes.md" "su 'me'" 'flock "a b" make' || return 1
+  done
+  [ ! -e "${UNREAD_LOG}" ] || { echo "recorded as unread: $(cat "${UNREAD_LOG}")"; return 1; }
+}
+
+# Each line of a command that holds several is judged as if it stood alone, and as one text with the next where it ends in
+# a backslash.
+@test "a shell line that ends in a backslash leaves the line behind it as one of its own" {
+  local row guard command
+  local -a rows=(
+    "enforce-commit-guard.sh|git checkout ."
+    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
+    "block-owner-impersonation.sh|'http' POST :4823/api/queue/owner/items/1/answer"
+    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
+  )
+  for row in "${rows[@]}"; do
+    guard="${row%%|*}" command="${row#*|}"
+    assert_status "${guard}" 2 \
+      "bash -c $(get_single_quoted "${command}\\"); bash -c 'ls'" \
+      "bash -c 'ls \\'; bash -c $(get_double_quoted "${command}")" || return 1
+  done
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout \\'; bash -c '.'"
+}
+
+@test "a shell line is read as one of its own behind a typed command that ends in a backslash" {
+  local row guard command
+  local -a rows=(
+    "enforce-commit-guard.sh|git checkout ."
+    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
+    "block-owner-impersonation.sh|'http' POST :4823/api/queue/owner/items/1/answer"
+    "block-owner-impersonation.sh|\\http :4823/api/queue/owner/items"
+    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
+  )
+  for row in "${rows[@]}"; do
+    guard="${row%%|*}" command="${row#*|}"
+    assert_status "${guard}" 2 \
+      "bash -c $(get_single_quoted "${command}") x \\" "bash -c $(get_double_quoted "${command}") # \\" || return 1
+  done
+}
+
+@test "an index file holds for the lines of the shell it is given to, and for no other line" {
+  local line="'git --work-tree=/tmp/export checkout'"
+  assert_status enforce-commit-guard.sh 0 \
+    "GIT_INDEX_FILE=/tmp/x.idx bash -c ${line}" \
+    "env GIT_INDEX_FILE=/tmp/x.idx timeout 5 bash -c ${line}" \
+    "stdbuf -o0 env GIT_INDEX_FILE=/tmp/x.idx bash -c ${line}" \
+    "export GIT_INDEX_FILE=/tmp/x.idx; cd a && bash -c ${line}" \
+    "GIT_INDEX_FILE=/tmp/x.idx bash -c \"cd a; sh -c ${line}\"" || return 1
+  assert_status enforce-commit-guard.sh 2 \
+    "echo GIT_INDEX_FILE=/tmp/x.idx; bash -c ${line}" \
+    "GIT_INDEX_FILE= bash -c ${line}" \
+    "GIT_INDEX_FILE=/tmp/x.idx git stash list; bash -c ${line}" \
+    "GIT_INDEX_FILE=/tmp/x.idx bash -c 'ls'; bash -c ${line}" \
+    "bash -c ${line}; export GIT_INDEX_FILE=/tmp/x.idx" \
+    "bash -c ${line} GIT_INDEX_FILE=/tmp/x.idx"
+}
+
 @test "a continued command is read to its own end beside a quoted shell line, a last backslash included" {
   local row guard command
   local -a rows=(
@@ -214,6 +307,60 @@ def get_commands(scanner):
 EOF
   assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout .'; bash -c 'cut off'" || return 1
   assert_unread_record enforce-commit-guard 142
+}
+
+@test "a text that cannot be split to its end leaves the lines ahead of that place and a record" {
+  local guard
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout .'; bash -c \"echo 'x\"" || return 1
+  assert_unread_record enforce-commit-guard 65 || return 1
+  for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
+    : >"${UNREAD_LOG}"
+    assert_status "${guard}.sh" 0 "bash -c \"echo 'x\"; bash -c 'ls'" || return 1
+    assert_unread_record "${guard}" 65 || return 1
+    : >"${UNREAD_LOG}"
+    assert_status "${guard}.sh" 0 "bash -c 'ls'; echo 'x" || return 1
+    assert_unread_record "${guard}" 65 || return 1
+  done
+}
+
+# Prints how many python3 starts a guard takes for a command. Args: as run_guard
+get_reader_starts() {
+  : >"${BATS_TEST_TMPDIR}/starts"
+  run_guard "$@"
+  [ "${status}" -eq 0 ] || { echo "${1}, '${2}': exit ${status}: ${output}"; return 1; }
+  grep -c . "${BATS_TEST_TMPDIR}/starts" || true
+}
+
+@test "a quoted command that names no program with a shell line starts no reader" {
+  local guard bin="${BATS_TEST_TMPDIR}/bin" plain quoted handed
+  mkdir -p "${bin}"
+  printf '#!/usr/bin/env bash\necho x >>%q\nexec %q "$@"\n' \
+    "${BATS_TEST_TMPDIR}/starts" "$(command -v python3)" >"${bin}/python3"
+  chmod +x "${bin}/python3"
+  PARENT=(env "PATH=${bin}:${PATH}")
+  for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
+    plain="$(get_reader_starts "${guard}.sh" "git log --grep ab")" || { echo "${plain}"; return 1; }
+    quoted="$(get_reader_starts "${guard}.sh" "git log --grep 'a b.sh' \"finish \\\$x\"")" || { echo "${quoted}"; return 1; }
+    handed="$(get_reader_starts "${guard}.sh" "bash -c 'ls'")" || { echo "${handed}"; return 1; }
+    [ "${quoted}" -eq "${plain}" ] && [ "${handed}" -gt "${plain}" ] \
+      || { echo "${guard}: ${plain} starts plain, ${quoted} quoted, ${handed} with a shell line"; return 1; }
+  done
+}
+
+@test "the first look names the programs the reader knows, and finds one however its name is spelled" {
+  local names
+  names="$(python3 -I -S -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import process_listing
+print(*sorted(process_listing.LINE_STARTERS))' "${HOOKS}/lib")"
+  # shellcheck source=/dev/null
+  run bash -c 'source "$1"; tr " " "\n" <<<"${HOOK_LINE_STARTERS}" | LC_ALL=C sort | tr "\n" " "' _ "${HOOKS}/hook-utils.sh"
+  [ "${output% }" = "${names}" ] || { echo "the library names '${output}', the reader '${names}'"; return 1; }
+  # shellcheck disable=SC2016  # literal $ text for the guard
+  assert_status enforce-commit-guard.sh 2 \
+    "ba's'h -c 'git checkout .'" "\\bash -c 'git checkout .'" $'ba\\\nsh -c "git checkout ."' \
+    "/bin/\"ba\"sh -c 'git checkout .'" "\$'bash' -c 'git checkout .'" "echo é; (bash -c 'git checkout .')" \
+    '`bash -c "git checkout ."`' "x=1;sh -c 'git checkout .'" "true&&e\\val 'git checkout .'"
 }
 
 @test "without the reader of shell lines a guard judges the command as typed" {

@@ -70,7 +70,7 @@ readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|expo
 #   - most blocked commands inside the argument whose own option argument has a space in it, quoted or not:
 #     git -C $(git -C "a b" <blocked subcommand>) status, git -C "$(git -C ${A:-b c} <blocked subcommand>)" status;
 #   - inside the double quotes of a command that hook_get_shell_lines does not read, an argument whose space is in
-#     escaped quotes, after a backslash or in backticks, ssh h "git -C \"a b\" <blocked subcommand>";
+#     escaped quotes, after a backslash or in backticks;
 #   - a quoted command or option name, "git" -C a or git "-C" a.
 # get_git_opts PIECE — the option list; PIECE matches one piece of an argument.
 get_git_opts() {
@@ -94,8 +94,7 @@ readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY
 # GIT-001 counts any --force behind a push on its line, another command's included: with a wrapper, a stored command or
 # nested quotes in between, whose option it is cannot be read from the text.
 # Spellings of GIT-004 and GIT-005 that pass, as a message that names the command is written the same way: the dot
-# before a closing parenthesis, backtick or quote — (git checkout .), ssh h "git restore ." — the quotes of a line that
-# hook_get_shell_lines reads left out.
+# before a closing parenthesis, backtick or quote, the quotes of a line that hook_get_shell_lines reads left out.
 RULES=(
   "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
@@ -192,10 +191,16 @@ SHELL_LINES=$(hook_get_shell_lines "${COMMAND}") || true
 if [[ -n "${SHELL_LINES}" ]]; then
   SUBJECTS=()
   add_subjects "${SHELL_LINES}"
-  # An index file set ahead of the shell holds for the lines it runs, and they do not show it → no rule with an exempt then.
-  HAS_OUTER_INDEX=0
-  if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then HAS_OUTER_INDEX=1; fi
-  judge_subjects "${HAS_OUTER_INDEX}"
+  # An index file set ahead of a shell holds for its lines, and they do not show it → the rules with an exempt read only the
+  # lines of the other shells.
+  if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then
+    judge_subjects 1
+    # shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
+    SHELL_LINES=$(hook_get_shell_lines "${COMMAND}" GIT_INDEX_FILE) || true
+    SUBJECTS=()
+    add_subjects "${SHELL_LINES}"
+  fi
+  judge_subjects
 fi
 
 # --- C1-H/C2-H live-child commit advisory (ADVISORY ONLY — never exit 2) -------

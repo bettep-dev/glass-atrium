@@ -463,6 +463,8 @@ judge_command
 SHELL_LINES=$(hook_get_shell_lines "${CMD}") || true
 if [[ -n "${SHELL_LINES}" ]]; then
   # as further lines of the command: a row can need a part of each
+  # a last backslash of the command takes one line break → there they stand behind an empty line too
+  if [[ "${CMD}" == *\\ ]]; then CMD+=$'\n'"${SHELL_LINES}"$'\n'; fi
   CMD+=$'\n'"${SHELL_LINES}"
   judge_command
 fi
