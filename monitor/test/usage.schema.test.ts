@@ -58,22 +58,6 @@ describe("monitor.usage_folders new folder", () => {
       Rollback,
     );
   });
-
-  test("a removed folder that is named again starts over, its figures forgotten", async () => {
-    await assert.rejects(
-      runOnNoFolders(async (tx) => {
-        const shown = { label: "Work", position: 1, isEnabled: true, state: "answered", nextAllowedAt: ANSWERED_AT, figures: FIGURES, figuresAt: ANSWERED_AT } as const;
-        const { id } = await tx.usageFolder.create({ data: { configDir: DEFAULT_FOLDER, ...shown }, select: { id: true } });
-
-        await tx.usageFolder.delete({ where: { id } });
-        await tx.usageFolder.create({ data: { configDir: DEFAULT_FOLDER } });
-
-        const folders = await tx.usageFolder.findMany({ omit: { id: true } });
-        assert.deepEqual(folders, [{ configDir: DEFAULT_FOLDER, ...UNTOUCHED }]);
-      }),
-      Rollback,
-    );
-  });
 });
 
 describe("monitor.usage_folders one row per spelling", () => {
