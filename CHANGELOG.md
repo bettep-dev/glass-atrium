@@ -1387,7 +1387,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The same guards read each shell line of a command by itself, and also a text
   that another program hands to a shell, as in `ssh <host> '<line>'`. A line
   that cannot be read to its end is recorded in `logs/shell-lines.log` as well.
-  A quoted command that names no such program starts no reader.
+  A quoted command that names no such program starts no reader. A command that
+  the check for process listings cannot judge in time is refused.
 - `scripts/pii-scan.sh` prints only the path and line number of each hit in a
   file, credential or machine pattern, in the tracked tree as in a directory. It
   reads file names and lines as bytes, whatever the locale. It uses this machine's
