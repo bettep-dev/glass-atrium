@@ -8,7 +8,7 @@ import { setNoStoreHeader } from "../response-headers.js";
 import { DEVICE_PARAMS_SCHEMA, type DeviceActDeps, type DeviceParams, getDeviceList, revokeAll, revokeOne } from "./admin-routes.js";
 import { recordEvent } from "./gate.js";
 import { WindowLimiter, buildWindowLimitHook } from "./limits.js";
-import { EMPTY_BODY_LIMIT_BYTES, hasBody } from "./request-body.js";
+import { EMPTY_BODY_LIMIT_BYTES, refuseBody } from "./request-body.js";
 
 export const REMOTE_CLI_PATH = {
   DEVICES: "/api/remote/cli/devices",
@@ -56,10 +56,6 @@ async function refuseUnlessCli(request: FastifyRequest, reply: FastifyReply): Pr
   if (request.headers[REMOTE_CLI_HEADER.NAME] !== REMOTE_CLI_HEADER.VALUE) return reply.code(403).send({ error: "not_cli" });
   if (!isLoopbackHost(request.socket.remoteAddress ?? "")) return reply.code(403).send({ error: "not_loopback" });
   return undefined;
-}
-
-async function refuseBody(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
-  return hasBody(request) ? reply.code(400).send({ error: "body_not_allowed" }) : undefined;
 }
 
 async function listDevices(request: FastifyRequest, deps: RemoteCliDeps): Promise<{ devices: Record<string, string>[] }> {

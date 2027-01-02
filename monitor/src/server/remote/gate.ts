@@ -72,8 +72,8 @@ const SIGN_IN_PAGE = "/sign-in.html";
 const ACTOR_MAX_LENGTH = 64;
 // an unmatched path is caller-chosen → bounded before it reaches the audit payload
 const ROUTE_MAX_LENGTH = 256;
-// reduce-only closes → they run even when their intent row cannot be written
-const REDUCE_ONLY_ROUTES = new Set(["POST /api/remote/off", "POST /api/remote/logout"]);
+// reduce-only: each only closes or deletes what the caller holds → it runs even when its intent row cannot be written
+const REDUCE_ONLY_ROUTES = new Set(["POST /api/remote/off", "POST /api/remote/logout", "POST /api/remote/push/unsubscribe"]);
 // request → admitted device; a WeakMap, not a decoration → nothing outside this module can mark a request registered
 const ADMITTED = new WeakMap<FastifyRequest, DeviceState>();
 
@@ -198,7 +198,7 @@ async function writeAuditIntent(request: FastifyRequest, reply: FastifyReply, au
     state.auditId = await audit.insertIntent({ actor, method: request.method, route, targetId: extractTargetId(request) });
   } catch (error) {
     if (REDUCE_ONLY_ROUTES.has(`${request.method} ${route}`)) {
-      request.log.warn({ err: error, method: request.method, route }, "remote close runs without its audit intent row");
+      request.log.warn({ err: error, method: request.method, route }, "remote reduce-only request runs without its audit intent row");
       return undefined;
     }
     request.log.error({ err: error, method: request.method, route }, "remote mutation refused: audit intent row not written");
@@ -255,6 +255,19 @@ function getRequestedRoute(request: FastifyRequest): string {
 /** The device the gate admitted this request for; null on loopback, pre-auth and refused requests. */
 export function getAdmittedDevice(request: FastifyRequest): DeviceSummary | null {
   return ADMITTED.get(request)?.device ?? null;
+}
+
+/** For a route behind the gate, which admits every request its handler sees → a missing device is a wiring fault, never a client state. */
+export function getAdmittedDeviceOrThrow(request: FastifyRequest): DeviceSummary {
+  const device = getAdmittedDevice(request);
+  if (device === null) throw new Error(`remote route reached without an admitted device: ${request.routeOptions.url ?? ""}`);
+  return device;
+}
+
+/** onRequest hook of a read of the device's own state: a read passes the gate without a CSRF value, so fetch metadata, when sent, must name the page itself. */
+export async function refuseOtherOrigin(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
+  const site = request.headers["sec-fetch-site"];
+  return site === undefined || site === "same-origin" ? undefined : refuse(reply, 403, "not_page_origin");
 }
 
 /** `remote:<device id | ->@<source address>` → fits audit_log.actor (64) for an IPv4 source. */

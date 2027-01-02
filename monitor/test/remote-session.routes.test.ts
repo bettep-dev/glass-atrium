@@ -20,6 +20,8 @@ import { createDevice, findActiveDevice, revokeAllDevices, revokeDevice } from "
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
+import { subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 
@@ -67,6 +69,8 @@ before(async () => {
     device: {
       revoke: (id) => revokeDevice(db, id),
       revokeAll: () => (failures.isRevokeDown ? Promise.reject(new Error("device store unavailable")) : revokeAllDevices(db)),
+      // told before the removal → remote-access-state.unit.test.ts
+      markOff: () => undefined,
       turnOff: () => {
         turnOffCount += 1;
       },
@@ -93,6 +97,7 @@ function runRolledBack(work: () => Promise<void>): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         db = tx;
         try {
@@ -159,9 +164,11 @@ describe("logging out", () => {
     await runRolledBack(async () => {
       const other = await addDevice("Owner iPad");
       const caller = await addDevice("Owner iPhone");
+      const readSubscribed = await subscribeDevices(db, [other.id, caller.id]);
       const response = await app.inject({ method: "POST", url: `/api/remote/logout?id=${other.id}`, remoteAddress: PHONE, headers: asPageMutation(caller.presented) });
       assert.equal(response.statusCode, 200, response.body);
       assert.deepEqual([await findActiveDevice(db, caller.presented), (await findActiveDevice(db, other.presented))?.id], [null, other.id]);
+      assert.deepEqual(await readSubscribed(), [null, other.id]);
       assert.deepEqual(getEventRows(), [[`remote:${caller.id}@${PHONE}`, "remote.revoke", "success", caller.id]]);
     });
   });
@@ -198,7 +205,9 @@ describe("turning remote access off", () => {
     await runRolledBack(async () => {
       const other = await addDevice("Owner iPad");
       const caller = await addDevice("Owner iPhone");
+      const readSubscribed = await subscribeDevices(db, [other.id, caller.id]);
       const response = await app.inject({ method: "POST", url: "/api/remote/off", remoteAddress: PHONE, headers: asPageMutation(caller.presented) });
+      assert.deepEqual(await readSubscribed(), [null]);
       assert.equal(response.statusCode, 200, response.body);
       assert.deepEqual([await findActiveDevice(db, caller.presented), await findActiveDevice(db, other.presented), turnOffCount], [null, null, 1]);
       assert.deepEqual(getEventRows(), [[`remote:${caller.id}@${PHONE}`, "remote.off", "success", caller.id]]);

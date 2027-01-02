@@ -3,6 +3,26 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 // a meta CSP cannot carry frame-ancestors → a framed page would send same-origin owner actions a neighbour page could click into
 export const FRAME_DENY_HEADERS = { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" } as const;
 
+/**
+ * The notification worker, by its exact path below the public folder: its own folder holds no page → it controls none.
+ * SECURITY: its requests would carry the owner's session and count as same-origin, and the page's policy does not reach it →
+ * a policy of its own allows it none. Never send Service-Worker-Allowed, which would widen what it controls.
+ */
+export const PUSH_WORKER = {
+  FILE: "push/worker.js",
+  HEADERS: {
+    ...FRAME_DENY_HEADERS,
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-cache",
+  },
+} as const;
+
+/** @param file - path below the public folder */
+export function getStaticHeaders(file: string): Readonly<Record<string, string>> {
+  return file === PUSH_WORKER.FILE ? PUSH_WORKER.HEADERS : FRAME_DENY_HEADERS;
+}
+
 // RFC 5987 attr-char excludes the sub-delims encodeURIComponent leaves raw → escaped too, so the ext-value stays token-safe
 const RFC5987_EXTRA_ESCAPE: ReadonlyMap<string, string> = new Map([
   ["!", "%21"],

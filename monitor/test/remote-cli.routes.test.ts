@@ -20,6 +20,8 @@ import { DeviceConnections } from "../src/server/remote/connections.js";
 import { createDevice, findActiveDevice, listActiveDevices, revokeAllDevices, revokeDevice } from "../src/server/remote/devices.js";
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
+import { subscribeDevices } from "./lib/push-fixtures.js";
 
 const PORT = 16198;
 // the contract the shell CLI sends (lib/ga-remote.sh → GA_REMOTE_CLI_HEADER)
@@ -98,6 +100,7 @@ function runRolledBack(work: () => Promise<void>): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         db = tx;
         try {
@@ -274,8 +277,9 @@ describe("revoking one device", () => {
       const target = await addDevice("Lost iPhone");
       const other = await addDevice("Owner iPad");
       const socket = await trackOpenSocket(target.id);
+      const readSubscribed = await subscribeDevices(db, [target.id, other.id]);
       const response = await callCli({ method: "DELETE", url: `${REMOTE_CLI_PATH.DEVICES}/${target.id}` });
-      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [200, { revoked: 1 }]);
+      assert.deepEqual([response.statusCode, JSON.parse(response.body), await readSubscribed()], [200, { revoked: 1 }, [null, other.id]]);
       assert.deepEqual(
         [socket.destroyed, await findActiveDevice(db, target.presented), (await findActiveDevice(db, other.presented))?.id],
         [true, null, other.id],
@@ -318,8 +322,9 @@ describe("revoking every device", () => {
       const first = await addDevice("Owner iPhone");
       const second = await addDevice("Owner iPad");
       const sockets = [await trackOpenSocket(first.id), await trackOpenSocket(second.id)];
+      const readSubscribed = await subscribeDevices(db, [first.id, second.id]);
       const response = await callCli({ method: "POST", url: REMOTE_CLI_PATH.REVOKE_ALL });
-      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [200, { revoked: 2 }]);
+      assert.deepEqual([response.statusCode, JSON.parse(response.body), await readSubscribed()], [200, { revoked: 2 }, [null]]);
       assert.deepEqual(
         [sockets.map((socket) => socket.destroyed), await findActiveDevice(db, first.presented), await findActiveDevice(db, second.presented)],
         [[true, true], null, null],

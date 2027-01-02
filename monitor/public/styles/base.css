@@ -536,6 +536,31 @@ label.ctl-checkbox-hit {
 	height: calc(100dvh - 2 * var(--gap-page));
 	min-height: 608px;
 }
+/* the notification switch (screens/queue.jsx → PushSwitchQ, PushNotesQ): how it stands and its button in the head's actions, right-aligned as
+   that group is; its lines between the head and the desk on the desk's own left edge, each text with its button right after it */
+.queue-push-switch,
+.queue-push-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1) var(--space-3);
+	min-width: 0;
+}
+.queue-push-switch {
+	justify-content: flex-end;
+}
+.queue-push {
+	flex: none;
+	margin-block-end: var(--space-4);
+}
+.queue-push-line {
+	min-height: var(--ctl-min-h);
+}
+.queue-push-question {
+	display: grid;
+	gap: var(--space-2);
+	max-width: var(--measure-prose);
+}
 /* the machine's waiting line (screens/queue-line.jsx) — one folded card line between the header and the desk; opened, its rows and the answer to a
    press share four rows and the edge of a fifth, and the list scrolls inside them → the desk keeps its room */
 .queue-line {
@@ -802,6 +827,10 @@ button.remote-banner-device {
 	}
 	.queue-menu.btn.icon {
 		margin-inline-start: calc(-1 * var(--space-3));
+	}
+	/* the on state's words and their chevron need the gap a cadence line out of sight would keep → at 360 the switch stays on the header's line */
+	.queue-screen .page-head-cluster:has(.queue-cadence):has(.queue-push-switch .disclosure) {
+		column-gap: 0;
 	}
 	/* a failed check's line (spec §4.4) on its own line under the title */
 	.queue-screen .page-head-cluster:not(:has(.queue-cadence)) {

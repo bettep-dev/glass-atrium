@@ -595,6 +595,8 @@ function registerFixtureRoutes(app: FastifyInstance, harness: Harness): void {
     return { sessions: harness.fixture.sessions.filter((row) => includeHidden || !row.isHidden), hasMore: false };
   });
   app.get("/api/queue/owner/resumes", async () => ({ resumes: harness.fixture.resumes }));
+  // no notification state → the head draws no switch, so these suites measure the desk alone; the switch: queue.push.e2e.test.ts
+  app.get("/api/queue/owner/push", async (_request, reply) => reply.code(503).send({ error: "database_unavailable" }));
   app.get("/api/queue/owner/line", async (_request, reply) => {
     const { line = EMPTY_LINE } = harness.fixture;
     return line ?? reply.code(500).send({ error: "queue_environment_failure" });

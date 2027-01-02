@@ -144,6 +144,9 @@ const OPEN_ROUTES: ReadonlyArray<{ route: string; reason: string }> = [
   { route: "POST /api/remote/access/on", reason: "Mac page gate (remote/admin-routes.ts)" },
   { route: "POST /api/remote/access/off", reason: "Mac page gate (remote/admin-routes.ts)" },
   { route: "POST /api/remote/access/trust", reason: "Mac page gate (remote/admin-routes.ts)" },
+  // browser notifications, the Mac page: behind that same gate
+  { route: "POST /api/queue/owner/push/subscribe", reason: "Mac page gate (remote/admin-routes.ts)" },
+  { route: "POST /api/queue/owner/push/unsubscribe", reason: "Mac page gate (remote/admin-routes.ts)" },
   // remote access, the glass-atrium CLI: its fixed header, no browser header, loopback socket (not_cli, not_loopback)
   { route: "DELETE /api/remote/cli/devices/:id", reason: "CLI gate (remote/cli-routes.ts)" },
   { route: "POST /api/remote/cli/devices/revoke-all", reason: "CLI gate (remote/cli-routes.ts)" },
@@ -151,6 +154,8 @@ const OPEN_ROUTES: ReadonlyArray<{ route: string; reason: string }> = [
   { route: "POST /api/remote/register", reason: "remote gate, pre-auth code entry (remote/gate.ts)" },
   { route: "POST /api/remote/logout", reason: "remote gate, registered device (remote/gate.ts)" },
   { route: "POST /api/remote/off", reason: "remote gate, registered device (remote/gate.ts)" },
+  { route: "POST /api/remote/push/subscribe", reason: "remote gate, registered device (remote/gate.ts)" },
+  { route: "POST /api/remote/push/unsubscribe", reason: "remote gate, registered device (remote/gate.ts)" },
 ];
 
 describe("every live state-changing route", () => {

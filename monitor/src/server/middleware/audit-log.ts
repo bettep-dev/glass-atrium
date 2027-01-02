@@ -81,6 +81,9 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name
   ["/api/queue/sessions/register", "queue-session"],
   ["/api/queue/sessions/deregister", "queue-session"],
+  // Browser notifications on and off: the row names the subscription's number, a fixed refusal code or the counts of an "off in all", never an address or a key
+  ["/api/queue/owner/push/subscribe", "queue-push"],
+  ["/api/queue/owner/push/unsubscribe", "queue-push"],
 ]);
 
 // Covered routes a session calls, never the page: the row's actor is `session:<id>` of the session the parsed input names.
@@ -96,8 +99,14 @@ export const SESSION_ACTOR_ROUTES: ReadonlySet<string> = new Set([
   "/api/queue/attachments",
 ]);
 
-// Routes whose handler writes files with no transaction to roll back → the trail must hold the attempt before the write
-export const AWAITED_INTENT_ROUTES: ReadonlySet<string> = new Set(["/api/model-config/agents", "/api/queue/owner/line/raise"]);
+// Routes whose effect no later rollback takes back → the trail must hold the attempt first: the files a handler writes with no transaction
+// (the agent files, a raise in the machine's waiting line), and the messages a new push subscription makes the monitor send.
+// Turning notifications off is no such route → it runs even when no row can be written.
+export const AWAITED_INTENT_ROUTES: ReadonlySet<string> = new Set([
+  "/api/model-config/agents",
+  "/api/queue/owner/line/raise",
+  "/api/queue/owner/push/subscribe",
+]);
 
 /** Curated identifiers of what a mutation acted on (ids, names, changed field names) → never a body or credential value. */
 export type AuditTarget = Readonly<Record<string, unknown>>;

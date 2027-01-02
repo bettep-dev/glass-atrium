@@ -43,6 +43,8 @@ import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 import { askForNoOwnerSession, getOwnerCookie } from "./lib/owner-session.js";
+import { shareDeviceRows } from "./lib/device-rows-lock.js";
+import { subscribeDevices } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -185,6 +187,7 @@ function runRolledBack(work: () => Promise<void>): Promise<void> {
   return assert.rejects(
     getPrisma().$transaction(
       async (tx) => {
+        await shareDeviceRows(tx);
         await tx.remoteDevice.deleteMany({});
         db = tx;
         try {
@@ -449,13 +452,15 @@ describe("listing devices", () => {
 });
 
 describe("revoking one device", () => {
-  test("closes its open sockets, stops its cookie admitting, leaves other devices and audits the revoke", async () => {
+  test("closes its open sockets, stops its cookie admitting, ends its notifications, leaves other devices and audits the revoke", async () => {
     await runRolledBack(async () => {
       const target = await addDevice("Lost iPhone");
       const other = await addDevice("Owner iPad");
       const socket = await trackOpenSocket(target.id);
+      const readSubscribed = await subscribeDevices(db, [target.id, other.id]);
       const response = await callAdmin({ method: "DELETE", url: `${REMOTE_ADMIN_PATH.DEVICES}/${target.id}` });
       assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual(await readSubscribed(), [null, other.id]);
       assert.deepEqual(
         [socket.destroyed, await findActiveDevice(db, target.presented), (await findActiveDevice(db, other.presented))?.id],
         [true, null, other.id],
@@ -498,8 +503,9 @@ describe("revoking every device", () => {
       const first = await addDevice("Owner iPhone");
       const second = await addDevice("Owner iPad");
       const sockets = [await trackOpenSocket(first.id), await trackOpenSocket(second.id)];
+      const readSubscribed = await subscribeDevices(db, [first.id, second.id]);
       const response = await callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.REVOKE_ALL });
-      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [200, { revoked: 2 }]);
+      assert.deepEqual([response.statusCode, JSON.parse(response.body), await readSubscribed()], [200, { revoked: 2 }, [null]]);
       assert.deepEqual(
         [sockets.map((socket) => socket.destroyed), await findActiveDevice(db, first.presented), await findActiveDevice(db, second.presented)],
         [[true, true], null, null],
@@ -614,8 +620,9 @@ describe("turning access off from the Mac page", () => {
     await runRolledBack(async () => {
       const device = await addDevice("Owner iPhone");
       const socket = await trackOpenSocket(device.id);
+      const readSubscribed = await subscribeDevices(db, [device.id]);
       const response = await callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
-      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [200, { revoked: 1 }]);
+      assert.deepEqual([response.statusCode, JSON.parse(response.body), await readSubscribed()], [200, { revoked: 1 }, [null]]);
       assert.deepEqual(trail, ["act close", "row remote.access_requested", "act off", "row remote.revoke", "row remote.access_disabled"]);
       assert.deepEqual([socket.destroyed, await findActiveDevice(db, device.presented)], [true, null]);
     });
@@ -638,11 +645,13 @@ describe("turning access off from the Mac page", () => {
     access.hold = new Promise((resolve) => {
       release = resolve;
     });
-    const on = callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_ON });
-    await new Promise((resolve) => setImmediate(resolve));
-    const off = callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
-    release();
-    assert.deepEqual([(await on).statusCode, (await off).statusCode], [200, 200]);
+    await runRolledBack(async () => {
+      const on = callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_ON });
+      await new Promise((resolve) => setImmediate(resolve));
+      const off = callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
+      release();
+      assert.deepEqual([(await on).statusCode, (await off).statusCode], [200, 200]);
+    });
     assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act on", "act close", "act off"]);
   });
 
@@ -797,13 +806,15 @@ describe("a remote-admin answer that is not a success", () => {
   ];
   for (const row of rows) {
     test(`${row.name} answers a fixed error code, never an internal message, path or stack`, async () => {
-      await row.arrange?.();
-      const response = await callAdmin(row.request);
-      const body = JSON.parse(response.body) as Record<string, unknown>;
-      const extraKeys = Object.keys(body).filter((key) => !["error", "failed", "revoked"].includes(key));
-      const isFixedCode = typeof body.error === "string" && /^[a-z_]+$/.test(body.error);
-      const isLeaking = /[/\\]|Error|ENOENT|must|message|stack/.test(response.body);
-      assert.deepEqual([response.statusCode, extraKeys, isFixedCode, isLeaking], [row.status, [], true, false], response.body);
+      await runRolledBack(async () => {
+        await row.arrange?.();
+        const response = await callAdmin(row.request);
+        const body = JSON.parse(response.body) as Record<string, unknown>;
+        const extraKeys = Object.keys(body).filter((key) => !["error", "failed", "revoked"].includes(key));
+        const isFixedCode = typeof body.error === "string" && /^[a-z_]+$/.test(body.error);
+        const isLeaking = /[/\\]|Error|ENOENT|must|message|stack/.test(response.body);
+        assert.deepEqual([response.statusCode, extraKeys, isFixedCode, isLeaking], [row.status, [], true, false], response.body);
+      });
     });
   }
 });

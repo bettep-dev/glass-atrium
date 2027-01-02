@@ -16,14 +16,18 @@ import { probeBrowserLaunch, SANDBOX_FAIL_REASON } from "./clauded-docs/browser-
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { PUSH_KEY } from "./queue/push-key.js";
+import { PushSender, getPushSenderDeps } from "./queue/push-sender.js";
 import { clearRefusedNames } from "./queue/registry.js";
 import { type QueueScheduler, getSweepDeps, startQueueScheduler } from "./queue/scheduler.js";
 import { DeviceConnections } from "./remote/connections.js";
 import { listActiveDevices, revokeAllDevices, revokeDevice } from "./remote/devices.js";
 import { buildRemoteAuditWriter } from "./middleware/audit-log.js";
+import { getRemotePushParts } from "./remote/push-routes.js";
 import { RegistrationCodes } from "./remote/registration-code.js";
 import { getRemoteSettings } from "./remote/settings.js";
 import { buildRemoteAccessSwitch } from "./remote/start.js";
+import { getPushRouteDeps } from "./routes/queue-push.js";
 import { attachShutdown } from "./shutdown.js";
 
 const HOST = process.env.ATRIUM_MONITOR_HOST ?? "127.0.0.1";
@@ -54,6 +58,9 @@ let queueScheduler: QueueScheduler | null = null;
 const deviceConnections = new DeviceConnections();
 // one owner → the Mac's loopback page opens the code the remote code POST consumes
 const registrationCodes = new RegistrationCodes();
+// a clock of its own → a slow push service never holds up the queue sweep
+// typed → the sender asks the switch below for its state, and the switch hands the sender to its device routes
+const pushSender: PushSender = new PushSender(getPushSenderDeps(() => remoteAccess.state));
 // one owner of the feature state → the boot record, the listener, the Mac page's view and its acts agree
 const remoteAccess = buildRemoteAccessSwitch({
   settings: getRemoteSettings(process.env, PORT),
@@ -61,6 +68,7 @@ const remoteAccess = buildRemoteAccessSwitch({
   connections: deviceConnections,
   codes: registrationCodes,
   log: logger,
+  push: getRemotePushParts(pushSender, PUSH_KEY.DIR),
 });
 
 async function main(): Promise<void> {
@@ -72,11 +80,12 @@ async function main(): Promise<void> {
       audit: buildRemoteAuditWriter(),
       access: remoteAccess,
     },
+    push: getPushRouteDeps(pushSender, PUSH_KEY.DIR),
   });
   const localhostListeners = buildLocalhostListeners(app);
   attachShutdown(app, {
     stopQueue: async () => {
-      await queueScheduler?.stop();
+      await Promise.all([queueScheduler?.stop(), pushSender.stop()]);
     },
     stopRemote: () => remoteAccess.stop(),
     disconnect: () => disconnectPrisma(),
@@ -123,8 +132,10 @@ async function main(): Promise<void> {
   queueScheduler = startQueueScheduler(getSweepDeps());
 
   // after the loopback listener → a remote failure never takes the Mac's own page down
+  const remoteBoot = remoteAccess.boot();
+  void pushSender.start(remoteBoot);
   try {
-    await remoteAccess.boot();
+    await remoteBoot;
   } catch (error) {
     app.log.error({ err: error }, "remote access start failed — remote listener stays closed");
   }

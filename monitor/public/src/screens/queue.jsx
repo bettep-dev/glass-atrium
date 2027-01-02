@@ -7,7 +7,7 @@ import {
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
   formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatKstTimeOnDay, formatRelativeTime, getDayBefore,
-  getErrorCopy, getLimitedAnswer, getProseBlocks, getRegionView, isSessionRefusal,
+  getErrorCopy, getLimitedAnswer, getProseBlocks, getRegionView, isRemotePage, isSessionRefusal,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 import { WaitingLine, useWaitingLine } from "./queue-line.js";
@@ -213,6 +213,81 @@ const PROMPT_Q = {
 	READ: "Mark as read closes this item. It answers nothing in the terminal.",
 };
 const EMPTY_SCAN_READ_Q = Object.freeze({ status: "loading", data: null });
+// a notification's click on an item that was handled meanwhile
+const CLOSED_ITEM_Q = "This item is already closed.";
+// the notification switch, on this computer's page and on a registered device's alike; what only one of them says or calls → PUSH_SIDE_Q
+const PUSH_Q = {
+	WORKER: "/push/worker.js",
+	UNSEEN_ID: "queue-push-unseen",
+	REST_MS: 60_000,
+	ACT_REST: Object.freeze({ isBusy: false, refusal: null, isTest: false, publicKey: null }),
+	// the browser drops a refused address → its next press brings a new one
+	ADDRESS_REFUSALS: new Set(["address_invalid", "host_refused", "keys_invalid", "address_conflict"]),
+	LABEL: { ask: "Turn on notifications", turnOn: "Turn on", cancel: "Cancel", turnOff: "Turn off", turnOffAll: "Turn off in all", sendAgain: "Send it again" },
+	STATE: {
+		on: { text: "Notifications on" },
+		stopped: { tone: "warn", text: "Notifications stopped in this browser. Turn them on again." },
+		blocked: { tone: "warn", text: "Notifications are blocked for this page. Allow them in the browser's site settings." },
+	},
+	// a refused act's line; `act` names the button beside it
+	REFUSAL: {
+		failed: { tone: "crit", text: "Notifications are not on. Try again in a minute." },
+		full: { tone: "warn", text: "Not turned on: notifications are already on in 10 browsers. Turn them off in all, then try again.", act: "turnOffAll" },
+		stillOn: { tone: "crit", text: "Notifications are still on. Try again in a minute." },
+		notSent: { tone: "crit", text: "The test was not sent. Try again in a minute." },
+	},
+	RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
+	NEW_KEY: { key: "newKey", text: "Turning them on here makes a new key. Any other browser that had notifications must turn them on again." },
+};
+/**
+ * What the switch says and calls on one side alone.
+ * QUESTION → what the owner reads before turning on · UNSEEN → what to do when none appears
+ * isUnseenFolded → UNSEEN stands behind the words of the on state, which a phone's head holds in one line
+ * send(path, body) → one request to the side's own three routes, as sendOwnerRequestQ
+ * getServer(data) → the state read as the switch holds it: `{ key, count, browsers, isPaused }`, null when it is none
+ * createKey() → the key a browser subscribes with, made at this call when there is none; undefined when it cannot be had
+ * getOffBody(subscription) → what names this browser to the turning off
+ */
+const PUSH_SIDE_Q = {
+	// server: routes/queue-push.ts; a browser keeps a subscription per address and this computer has three → one address alone, else each item shows twice
+	computer: {
+		HOST: "127.0.0.1",
+		QUESTION: [
+			"A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. Chrome must be running to show it.",
+			"macOS must allow notifications from Chrome as well. If nothing appears, allow Chrome in the macOS notification settings and check that no Focus is on.",
+		],
+		STATE: {
+			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal." },
+			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this computer." },
+		},
+		UNSEEN: "No notification? Allow Chrome in the macOS notification settings and check that no Focus is on.",
+		isUnseenFolded: false,
+		send: (path, body) => sendOwnerRequestQ(`/push${path}`, body, { pageHeaders: { "x-glass-atrium-page": "remote-access" } }),
+		getServer: (data) => (Array.isArray(data?.browsers) ? data : null),
+		createKey: async () => (await PUSH_SIDE_Q.computer.send("?makeKey=true")).data?.key?.publicKey,
+		getOffBody: (subscription) => ({ address: subscription.endpoint }),
+	},
+	// server: remote/push-routes.ts, which knows the device by its session → no request names one, and it is told of no other browser
+	device: {
+		QUESTION: [
+			"A notification shows the kind and number of waiting items, never their text, and may appear on a locked screen. It goes encrypted through Google's push service. Google sees when one is sent, to which browser and from which internet address, not what it says. It arrives on any network, but the Queue opens only on the Mac's Wi-Fi.",
+		],
+		STATE: {
+			keyRefused: { tone: "warn", text: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal on the Mac." },
+			unsupported: { text: "Notifications do not work in this browser. Use Chrome on this phone and register it with a new code from the Mac." },
+			unserved: { text: "Notifications do not work on this device yet." },
+			paused: { text: "None is sent until remote access is turned on again on the Mac." },
+			withheld: { text: "Notifications need remote access. Turn it on again on the Mac." },
+		},
+		UNSEEN: "No notification? Allow Chrome in the phone's notification settings and check that Do Not Disturb is off.",
+		isUnseenFolded: true,
+		send: (path, body) => sendOwnerRequestQ(path, body, { root: "/api/remote/push" }),
+		// a device is sent nothing and turned on nowhere while remote access is not known to be on
+		getServer: (data) => (data?.key ? { key: data.key, count: null, browsers: data.subscription ? [data.subscription] : [], isPaused: data.remoteAccess !== "on" } : null),
+		createKey: createDevicePushKeyQ,
+		getOffBody: () => null,
+	},
+};
 const COMPOSER_ERROR_Q = {
 	noAnswer: "Pick an option or write an answer, then send.",
 	noOrder: "Write the order, then send.",
@@ -280,14 +355,19 @@ function getCountBadgesQ(countState) {
 /**
  * One owner request; never rejects on an HTTP status.
  * A 2xx whose body breaks off reads as no answer (status 0) → a cut send is never taken for a sent one.
- * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice
+ * @param body - given → a send, which has no time limit: one cut off here may have arrived and would be sent twice · null → a send without content
+ * @param root - what the path stands under
+ * @param pageHeaders - what a route asks of this page beyond its session
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
-async function sendOwnerRequestQ(path, body) {
-	const init = body === undefined
-		? { headers: { Accept: "application/json" } }
-		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) };
-	const ask = async (signal) => getAnswerQ(await fetch(`${OWNER_API_Q}${path}`, { ...init, signal }));
+async function sendOwnerRequestQ(path, body, { root = OWNER_API_Q, pageHeaders = {} } = {}) {
+	const hasContent = body !== undefined && body !== null;
+	const init = {
+		headers: { Accept: "application/json", ...(hasContent && { "Content-Type": "application/json" }), ...pageHeaders },
+		...(body !== undefined && { method: "POST" }),
+		...(hasContent && { body: JSON.stringify(body) }),
+	};
+	const ask = async (signal) => getAnswerQ(await fetch(`${root}${path}`, { ...init, signal }));
 	try {
 		return await (body === undefined ? getLimitedAnswer(ask) : ask());
 	} catch (error) {
@@ -726,6 +806,7 @@ function ScreenQueue({ onRetryHarness, onReadQueueCount, onOpenMenu }) {
 		<div className="queue-screen">
 			<TypeScaleStyle />
 			<QueueHeaderQ queue={queue} onOpenMenu={onOpenMenu} />
+			{queue.push && <PushNotesQ push={queue.push} />}
 			<WaitingLine line={queue.line} getAge={getRowAgeQ} />
 			<QueueDeskQ queue={queue} />
 		</div>
@@ -840,7 +921,7 @@ function getPaneFocusQ(root, currentId) {
 	return root?.querySelector(PANE_Q.SHEET_BODY) ?? root?.getElementById(`${ROW_ID_PREFIX_Q}${currentId}`) ?? root?.querySelector(PANE_Q.TAB_STOP);
 }
 
-// one status line and no button: the page checks at each change (STREAM_Q), on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
+// one status line and no read button: the page checks at each change (STREAM_Q), on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
 // the menu button shows on the phone layout alone (base.css → .queue-menu)
 function QueueHeaderQ({ queue, onOpenMenu }) {
 	const menu = (
@@ -848,7 +929,354 @@ function QueueHeaderQ({ queue, onOpenMenu }) {
 			<Icon name="menu" size={16} />
 		</button>
 	);
-	return <PageHeader title={QUEUE_TITLE_Q} back={menu} freshness={<QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} isStreamOpen={queue.isStreamOpen} />} />;
+	const freshness = <QueueFreshnessQ list={queue.list} failedChecks={queue.failedChecks} isStreamOpen={queue.isStreamOpen} />;
+	return <PageHeader title={QUEUE_TITLE_Q} back={menu} actions={queue.push && <PushSwitchQ push={queue.push} />} freshness={freshness} />;
+}
+
+// the head's part of the notification switch: how they stand, and the one button that turns them on or off
+function PushSwitchQ({ push }) {
+	const { kind, publicKey } = push;
+	return (
+		<div className="queue-push-switch">
+			<div role="status" tabIndex={-1}><PushStateQ push={push} /></div>
+			{isPushOffQ(kind) && <PushButtonQ push={push} act="ask" isExpanded={publicKey !== null} onPress={publicKey === null ? push.ask : push.cancel} />}
+			{isPushOnQ(kind) && <PushButtonQ push={push} act="turnOff" />}
+		</div>
+	);
+}
+
+function PushStateQ({ push }) {
+	const { kind, side } = push;
+	if (kind === "elsewhere") return <PushAddressQ />;
+	if (isPushSentQ(kind) && side.isUnseenFolded) {
+		const controls = push.isUnseenOpen ? PUSH_Q.UNSEEN_ID : undefined;
+		return <DisclosureButton isOpen={push.isUnseenOpen} onToggle={push.toggleUnseen} label={PUSH_Q.STATE.on.text} controls={controls} className="fs-meta" />;
+	}
+	return (
+		<>
+			<PushTextQ {...PUSH_Q.STATE[isPushOnQ(kind) ? "on" : kind] ?? side.STATE[kind]} />
+			{kind === "paused" && <PushTextQ {...side.STATE.paused} />}
+		</>
+	);
+}
+
+function PushAddressQ() {
+	const { port } = window.location;
+	const origin = `http://${PUSH_SIDE_Q.computer.HOST}${port ? `:${port}` : ""}`;
+	return <p className="fs-meta">To turn on notifications, open this page at <a className="prose-link" href={`${origin}/#queue`}>{origin}</a>.</p>;
+}
+
+// no text → nothing drawn: off is said by its button alone
+function PushTextQ({ tone, text = null, role }) {
+	if (text === null) return null;
+	if (tone === undefined) return <p className="fs-meta">{text}</p>;
+	return <ToneLineQ tone={tone} role={role} isTextToned={tone === "crit"}>{text}</ToneLineQ>;
+}
+
+// not to be pressed now → still focusable, so the focus keeps its place
+function PushButtonQ({ push, act, rank = "ghost", isExpanded, onPress = push[act] }) {
+	const isResting = push.isBusy || (act === "sendAgain" && push.isTestResting);
+	return (
+		<button type="button" className={`btn ${rank} sm`} aria-disabled={isResting || undefined} aria-expanded={isExpanded} onClick={isResting ? undefined : onPress}>
+			{PUSH_Q.LABEL[act]}
+		</button>
+	);
+}
+
+// under the head: the question before turning on, then one line per thing to know, each with its button
+function PushNotesQ({ push }) {
+	const isAsking = push.publicKey !== null && isPushOffQ(push.kind);
+	const notes = getPushNotesQ(push);
+	if (!isAsking && notes.length === 0) return null;
+	return (
+		<div className="queue-push">
+			{isAsking && <PushQuestionQ push={push} />}
+			{notes.map(({ key, id, act, ...text }) => (
+				<div key={key} id={id} className="queue-push-line"><PushTextQ {...text} />{act && <PushButtonQ push={push} act={act} />}</div>
+			))}
+		</div>
+	);
+}
+
+function PushQuestionQ({ push }) {
+	return (
+		<div role="group" aria-label={PUSH_Q.LABEL.ask} className="queue-push-question">
+			{push.side.QUESTION.map((text) => <p key={text} className="fs-meta">{text}</p>)}
+			<div className="queue-push-line"><PushButtonQ push={push} act="turnOn" rank="primary" /><PushButtonQ push={push} act="cancel" /></div>
+		</div>
+	);
+}
+
+/**
+ * The lines under the head, in order: a refused act, a notification not sent, what the press on turning on ends elsewhere, how many browsers get them,
+ * and — while on, unless folded — what to do when none appears.
+ * @param isKeyAbsent - the next press makes a key, which deletes every stored subscription
+ */
+function getPushNotesQ({ kind, side, refusal, isTest, count, isKeyAbsent, isUnseenOpen }) {
+	const refused = getPushRefusalQ({ kind, refusal, isTest });
+	return [
+		refused && { key: "refused", role: "alert", ...refused },
+		kind === "retrying" && PUSH_Q.RETRYING,
+		isPushOffQ(kind) && isKeyAbsent && PUSH_Q.NEW_KEY,
+		getPushCountNoteQ(count, refused?.act === "turnOffAll"),
+		isPushSentQ(kind) && isUnseenOpen && { key: "unseen", id: PUSH_Q.UNSEEN_ID, text: side.UNSEEN, act: "sendAgain" },
+	].filter(Boolean);
+}
+
+/**
+ * How many browsers get notifications, from two on; registered devices among them are named, since the one button ends theirs too.
+ * @param count - `{ all, device }`, null on a registered device's page, which is told of itself alone
+ * @param hasButton - the line above has that button already → the devices' line stands without a second one, any other not at all
+ */
+function getPushCountNoteQ(count, hasButton) {
+	if (count === null || count.all < 2 || (count.device === 0 && hasButton)) return null;
+	const devices = count.device === 1 ? "one of them on a registered device" : `${count.device} of them on registered devices`;
+	const text = `Notifications are on in ${count.all} browsers${count.device === 0 ? "" : `, ${devices}`}.`;
+	return { key: "several", text, act: hasButton ? undefined : "turnOffAll" };
+}
+
+/**
+ * The line of the last act's refusal; none when the state's own words already explain it (blocked, key file, browser).
+ * @param isTest - while they are on, a failed test alone has a line; a failed turning on may read as on later, once the monitor sends again by itself
+ */
+function getPushRefusalQ({ kind, refusal, isTest }) {
+	if (refusal === "stillOn") return PUSH_Q.REFUSAL.stillOn;
+	if (isPushOffQ(kind) || kind === "withheld") return PUSH_Q.REFUSAL[refusal];
+	return isPushOnQ(kind) && isTest && refusal !== null ? PUSH_Q.REFUSAL.notSent : undefined;
+}
+
+const isPushSentQ = (kind) => kind === "on" || kind === "retrying";
+const isPushOnQ = (kind) => isPushSentQ(kind) || kind === "paused";
+const isPushOffQ = (kind) => kind === "off" || kind === "stopped";
+
+/**
+ * The page's own notification switch: its state and the owner's acts on it; null until the monitor has answered once.
+ * Nothing here is told whether a notification was seen, so nothing says so.
+ * @param readAt - the list's last good read → the state is read with it, so a page left open shows a stop
+ */
+function usePushQ(readAt) {
+	const site = getPushSiteQ(window);
+	const side = PUSH_SIDE_Q[isRemotePage(window.location) ? "device" : "computer"];
+	const [state, setState] = useStateQ(null);
+	const [act, setAct] = useStateQ(PUSH_Q.ACT_REST);
+	const [isUnseenOpen, setUnseenOpen] = useStateQ(!side.isUnseenFolded);
+	const { isTestResting, startRest } = useTestRestQ();
+	const markPressed = usePushFocusQ(act.isBusy);
+	// an act overtakes a read in flight, whose answer is then dropped
+	const turn = useRefQ(0);
+	useEffectQ(() => {
+		if (site !== "here" || readAt === null || act.isBusy) return;
+		const own = ++turn.current;
+		getPushStateQ(side).then((next) => { if (next !== null && own === turn.current) setState(next); });
+	}, [readAt]);
+	// a refusal may tell of a state changed since → read again before the page says anything of it
+	const run = async (work) => {
+		turn.current += 1;
+		markPressed();
+		setAct({ ...PUSH_Q.ACT_REST, publicKey: act.publicKey, isBusy: true });
+		const outcome = await work();
+		const next = await getPushStateQ(side);
+		if (next !== null) setState(next);
+		setAct({ ...PUSH_Q.ACT_REST, ...outcome });
+	};
+	if (site === "here" && state === null) return null;
+	const kind = state === null ? site : getPushKindQ(state, act.refusal);
+	return {
+		...act, side, isTestResting, kind, count: state?.server.count ?? null, isKeyAbsent: state?.server.key.state === "absent",
+		isUnseenOpen, toggleUnseen: () => setUnseenOpen((isOpen) => !isOpen),
+		ask: () => run(() => askPushQ(side)),
+		cancel: () => { markPressed(); setAct(PUSH_Q.ACT_REST); },
+		turnOn: () => { setUnseenOpen(!side.isUnseenFolded); return run(() => turnOnPushQ(side, state.server, act.publicKey)); },
+		turnOff: () => run(() => turnOffPushQ(side, side.getOffBody(state.browser.subscription))),
+		turnOffAll: () => run(() => turnOffPushQ(side, { all: true })),
+		sendAgain: () => { startRest(); return run(async () => ({ ...(await putPushQ(side, state.browser.subscription, true)), isTest: true })); },
+	};
+}
+
+/** The test's button rests after each press, a failed one included. */
+function useTestRestQ() {
+	const [isTestResting, setResting] = useStateQ(false);
+	useEffectQ(() => {
+		if (!isTestResting) return;
+		const timer = setTimeout(() => setResting(false), PUSH_Q.REST_MS);
+		return () => clearTimeout(timer);
+	}, [isTestResting]);
+	return { isTestResting, startRest: () => setResting(true) };
+}
+
+/**
+ * A pressed button that left the page hands its focus to the switch: to its own button, never the fold in its words, and to those words when it has
+ * none. Without a press nothing moves the focus.
+ * @returns markPressed()
+ */
+function usePushFocusQ(isBusy) {
+	const isPressed = useRefQ(false);
+	useEffectQ(() => {
+		if (!isPressed.current || isBusy) return;
+		isPressed.current = false;
+		if (document.activeElement !== document.body) return;
+		const target = document.querySelector(".queue-push-switch > button") ?? document.querySelector(".queue-push-switch > [role=status]");
+		target?.focus({ preventScroll: true });
+	});
+	return () => { isPressed.current = true; };
+}
+
+/**
+ * Whether the switch has its place on this page: `here` · `elsewhere` another address of this computer · `unserved` a registered device that is no
+ * Android phone · `unsupported` a browser without push, on a phone any browser but Chrome.
+ */
+function getPushSiteQ({ location, navigator, Notification, PushManager }) {
+	const isRemote = isRemotePage(location);
+	if (!isRemote && location.hostname !== PUSH_SIDE_Q.computer.HOST) return "elsewhere";
+	if (isRemote && !/\bAndroid\b/.test(navigator.userAgent)) return "unserved";
+	const canPush = navigator.serviceWorker && Notification && PushManager;
+	return canPush && (!isRemote || isChromeQ(navigator)) ? "here" : "unsupported";
+}
+
+/**
+ * By the brand: every Android browser of the same engine carries Chrome's name in its user agent.
+ * What a browser says of itself chooses the words alone → the monitor takes or refuses its push host.
+ */
+function isChromeQ({ userAgentData }) {
+	return userAgentData?.brands.some(({ brand }) => brand === "Google Chrome") === true;
+}
+
+/**
+ * How the notifications stand, from what the monitor and this browser each hold. While the monitor sends a registered device nothing: `paused` its
+ * notifications are kept until then · `withheld` it has none, and turning on would be refused.
+ * @param refusal - the last act's; `unsupported` = the browser's push host was refused
+ */
+function getPushKindQ({ server, browser, permission }, refusal) {
+	if (server.key.state === "refused") return "keyRefused";
+	if (refusal === "unsupported") return "unsupported";
+	if (permission === "denied") return "blocked";
+	const own = getOwnPushQ(server, browser.digest);
+	const isLive = server.key.state === "ready" && own !== undefined && own.trouble !== "stopped";
+	if (server.isPaused) return isLive ? "paused" : "withheld";
+	if (isLive) return own.trouble ?? "on";
+	// the worker is there from turning on to turning off → one without a working row is a stop, not an off
+	return own !== undefined || browser.registration !== null ? "stopped" : "off";
+}
+
+function getOwnPushQ(server, digest) {
+	return server.browsers.find((one) => one.digest === digest);
+}
+
+// the monitor's part and the browser's at one moment; no answer from the monitor → null
+async function getPushStateQ(side) {
+	const answer = await side.send("");
+	const server = isOkAnswerQ(answer) ? side.getServer(answer.data) : null;
+	if (server === null) return null;
+	return { server, browser: await getBrowserPushQ(), permission: window.Notification.permission };
+}
+
+// a browser that does not let its workers be read holds nothing
+async function getBrowserPushQ() {
+	try {
+		const registration = (await window.navigator.serviceWorker.getRegistration(PUSH_Q.WORKER)) ?? null;
+		const subscription = (await registration?.pushManager.getSubscription()) ?? null;
+		return { registration, subscription, digest: subscription && await getAddressDigestQ(subscription.endpoint) };
+	} catch {
+		return { registration: null, subscription: null, digest: null };
+	}
+}
+
+// SHA-256 as lower-case hex: the monitor's name for an address it never sends back (push-subscriptions.ts → getAddressDigest)
+async function getAddressDigestQ(address) {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
+	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// the key is made and read at this press → the next one can put the browser's question at once
+async function askPushQ(side) {
+	const publicKey = await side.createKey();
+	return publicKey === undefined ? { refusal: "failed" } : { publicKey };
+}
+
+// a key that is there already is read, never asked for again → the press takes nothing from the few switches a minute a device has
+async function createDevicePushKeyQ() {
+	const { send, getServer } = PUSH_SIDE_Q.device;
+	const server = getServer((await send("")).data);
+	if (server === null || server.isPaused) return undefined;
+	if (server.key.state !== "absent") return server.key.publicKey;
+	return (await send("/subscribe", { makeKey: true })).data?.publicKey;
+}
+
+/** Turning on in this browser: nothing is awaited before the browser's question, so it follows the press. A failure leaves no worker behind. */
+async function turnOnPushQ(side, server, publicKey) {
+	const permission = await window.Notification.requestPermission();
+	if (permission !== "granted") return { refusal: "failed" };
+	try {
+		const registration = await window.navigator.serviceWorker.register(PUSH_Q.WORKER);
+		await waitForWorkerQ(registration);
+		const isKnown = await deleteDeadPushQ(side, server, publicKey);
+		return await putPushQ(side, await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey }), isKnown);
+	} catch {
+		await deleteBrowserPushQ();
+		return { refusal: "failed" };
+	}
+}
+
+// a browser subscribes through an active worker alone
+function waitForWorkerQ(registration) {
+	if (registration.active) return Promise.resolve();
+	const worker = registration.installing ?? registration.waiting;
+	return new Promise((resolve, reject) => {
+		worker.addEventListener("statechange", () => {
+			if (worker.state === "activated") resolve();
+			if (worker.state === "redundant") reject(new Error("the worker was dropped"));
+		});
+	});
+}
+
+/**
+ * Drops, on both sides, a subscription the browser holds that the monitor does not know or that belongs to another key: subscribing again would hand
+ * the same dead one back.
+ * @returns whether the one the browser holds goes on
+ */
+async function deleteDeadPushQ(side, server, publicKey) {
+	const { subscription, digest } = await getBrowserPushQ();
+	if (subscription === null) return false;
+	const isKnown = getOwnPushQ(server, digest) !== undefined;
+	if (isKnown && isSubscribedToQ(subscription, publicKey)) return true;
+	if (isKnown) await side.send("/unsubscribe", side.getOffBody(subscription));
+	await subscription.unsubscribe();
+	return false;
+}
+
+// the browser gives its key as bytes, the monitor as base64url
+function isSubscribedToQ({ options }, publicKey) {
+	const text = window.btoa(String.fromCharCode(...new Uint8Array(options.applicationServerKey)));
+	return text.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "") === publicKey;
+}
+
+/**
+ * Hands the subscription to the monitor, which then sends the test.
+ * @param isKnown - the monitor holds its row already → a refusal that is not the address's own leaves it on
+ */
+async function putPushQ(side, subscription, isKnown) {
+	const { p256dh, auth } = subscription.toJSON().keys;
+	const answer = await side.send("/subscribe", { address: subscription.endpoint, keys: { p256dh, auth } });
+	if (isOkAnswerQ(answer)) return {};
+	const error = answer.data?.error;
+	if (!isKnown || PUSH_Q.ADDRESS_REFUSALS.has(error)) await deleteBrowserPushQ();
+	if (error === "list_full") return { refusal: "full" };
+	return { refusal: error === "host_refused" ? "unsupported" : "failed" };
+}
+
+// a row that is gone already is off
+async function turnOffPushQ(side, body) {
+	const answer = await side.send("/unsubscribe", body);
+	if (!isOkAnswerQ(answer) && answer.data?.error !== "not_subscribed") return { refusal: "stillOn" };
+	await deleteBrowserPushQ();
+	return {};
+}
+
+// removing the worker ends its subscription too → a first step that fails is made good by the second
+async function deleteBrowserPushQ() {
+	const { registration, subscription } = await getBrowserPushQ();
+	await subscription?.unsubscribe().catch(() => false);
+	await registration?.unregister().catch(() => false);
 }
 
 /**
@@ -874,7 +1302,9 @@ function QueueFreshnessQ({ list, failedChecks = 0, isStreamOpen = false }) {
 
 /** Page state: the loaded list, its bands and selection, per-item drafts kept across re-reads, and the owner actions. */
 function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
-	const [list, setList] = useStateQ(EMPTY_LIST_Q);
+	const [loaded, setList] = useStateQ(EMPTY_LIST_Q);
+	const landed = useLandedItemQ(loaded);
+	const list = getListWithLandedQ(loaded, landed);
 	const [drafts, setDrafts] = useStoredStateQ(DRAFT_STORE_Q.ITEMS, {}, getKeptDraftsQ);
 	const [filter, setFilter] = useFilterQ();
 	const [status, setStatus] = useStateQ("");
@@ -882,15 +1312,15 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const done = useThreadQ({ selectedIds: sessions.selectedIds, kind: "item", profile: filter.profile });
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
 	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread, listEnd: getListEndQ(list.data) }, filter, sessions.selectedIds);
-	const { sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
-	const readList = useListReadQ(list, setList);
+	const { openId, sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
+	const readList = useListReadQ(loaded, setList, landed?.id);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
 	const reload = useCallbackQ(() => {
 		readList();
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
-	const more = useMoreQ(list, setList);
+	const more = useMoreQ(loaded, setList);
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
 	const reloadWithDone = useCallbackQ(() => { reload(); done.reread(); }, [reload, done.reread]);
@@ -910,9 +1340,13 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const setSeen = useCallbackQ((id) => setList((prev) => (prev.newIds.includes(id) ? { ...prev, newIds: prev.newIds.filter((other) => other !== id) } : prev)), []);
 	const selectRow = useCallbackQ((id) => { openItem(id); setSeen(id); }, [openItem, setSeen]);
 	const [view, setView] = useDeskViewQ();
-	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
+	// an order is never the landed item → the loaded rows alone, whose object stays the same between reads
+	const openOrderRow = useOrderRowQ({ list: loaded, setCurrentId, sessions, orders, setView });
+	const push = usePushQ(loaded.readAt);
+	const isDoneLanded = useDoneLandedQ({ openId, sheet, groups, doneItems: done.thread.items });
+	const isLandedClosed = isDoneLanded || (landed !== null && landed.status !== "open" && openId === String(landed.id) && sheet.kind === "none" && isThreadSettledQ(done.thread));
 	return {
-		list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
+		push, isLandedClosed, list, done, relays, sessions, orders, line, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
@@ -968,16 +1402,17 @@ function setStoredQ(storage, key, value) {
 
 /**
  * One list read at a time (getQueuedReadQ), merged into the list as it stands when the answer lands.
+ * @param list - the loaded rows alone, without the landed one (useLandedItemQ)
  * @returns the read; `isReturn` → it waits for none asked before it, which may never answer, and those land as long as none asked later has
  */
-function useListReadQ(list, setList) {
-	const latestList = useRefQ(list);
-	latestList.current = list;
+function useListReadQ(list, setList, landedId) {
+	const latest = useRefQ(null);
+	latest.current = { list, landedId };
 	const latestFlight = useRefQ({ current: null });
 	const [startRead] = useStateQ(createReadOrder);
 	return useCallbackQ((isReturn = false) => {
 		if (isReturn) latestFlight.current = { current: null };
-		return getQueuedReadQ(latestFlight.current, () => getListQ({ setList, getList: () => latestList.current, read: startRead() }));
+		return getQueuedReadQ(latestFlight.current, () => getListQ({ setList, getList: () => latest.current.list, getLandedId: () => latest.current.landedId, read: startRead() }));
 	}, [setList, startRead]);
 }
 
@@ -1330,7 +1765,53 @@ function useSheetQ(groups, ids) {
 	useLayoutEffectQ(() => {
 		if (wasShown && sheet.kind === "none" && openId !== "") { setMove("scroll"); putOpenId(""); }
 	}, [ids.join(",")]);
-	return { sheet, steps, currentId, setCurrentId, openItem, closeSheet };
+	return { openId, sheet, steps, currentId, setCurrentId, openItem, closeSheet };
+}
+
+/**
+ * The item the address names at the page's load (a notification's click leads to one), while the loaded rows leave it out: read by itself, again with
+ * each read of the list, until it is closed. Kept apart from the loaded rows → no read of theirs vouches for its state or counts it.
+ * A registered device is refused this read → its page never asks.
+ * @returns the item as last read, null while the loaded rows hold it or no read of it has landed
+ */
+function useLandedItemQ(list) {
+	const [id] = useStateQ(() => getHashStateQ().item);
+	const [landed, setLanded] = useStateQ(null);
+	const isLoaded = list.data !== null && list.data.items.some((item) => String(item.id) === id);
+	const isAsked = /^\d+$/.test(id) && !isRemotePage(window.location) && list.data !== null && !isLoaded && (landed === null || landed.status === "open");
+	useEffectQ(() => {
+		if (isLoaded) setLanded(null);
+		if (!isAsked) return;
+		let isLatest = true;
+		getItemQ(id).then((item) => { if (isLatest && item !== null) setLanded(item); });
+		return () => { isLatest = false; };
+	}, [list.data, isAsked]);
+	return landed;
+}
+
+/**
+ * On a registered device, whether the loaded Done rows hold the item the address named at the page's load: all its page can know of a closed one
+ * (useLandedItemQ), said on the sheet it opens. It ends with the first item the owner opens or leaves, so one he handles here himself is never told so.
+ */
+function useDoneLandedQ({ openId, sheet, groups, doneItems }) {
+	const landing = useRefQ(openId);
+	if (landing.current !== openId) landing.current = null;
+	if (landing.current === null || !isRemotePage(window.location)) return false;
+	const isDrawn = sheet.kind === "none" || (sheet.kind === "item" && getRowQ(groups, sheet.id)?.isDone === true);
+	return isDrawn && doneItems.some((item) => String(item.id) === openId);
+}
+
+// an open landed item stands behind the loaded rows
+function getListWithLandedQ(list, landed) {
+	if (landed?.status !== "open") return list;
+	return { ...list, data: { ...list.data, items: putNextPageQ(list.data.items, [landed]) } };
+}
+
+// one item as the list would hold it; not read, or unknown → null
+async function getItemQ(id) {
+	const readStartedAt = Date.now();
+	const answer = await sendOwnerRequestQ(`/items/${id}`);
+	return isOkAnswerQ(answer) && Number.isInteger(answer.data?.id) ? { ...answer.data, readStartedAt } : null;
 }
 
 /**
@@ -1757,10 +2238,11 @@ function useFilterQ() {
  * One read of the list, merged by item id into the list as it stands when the answer lands (getMergedDataQ).
  * A failure with rows loaded keeps them and their read time; with none loaded it is the list's error state.
  * @param getList - the list now; absent → nothing loaded
+ * @param getLandedId - the landed item's id (useLandedItemQ): on the page already, so no arrival when a read reaches it
  * @param read - its place among the list's reads (createReadOrder) → passed, its answer or its failure is left out
  * @returns `{ isGood, arrived, turned }` — `arrived` the items this read tracks as arrivals, in server order; `turned` as getMergedDataQ
  */
-async function getListQ({ setList, getList = () => EMPTY_LIST_Q, read = LONE_READ_Q }) {
+async function getListQ({ setList, getList = () => EMPTY_LIST_Q, getLandedId = () => undefined, read = LONE_READ_Q }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
 	const answers = await getListAnswersQ(getList().data);
 	if (read.isPassed()) return { isGood: false, arrived: [], turned: [] };
@@ -1768,7 +2250,8 @@ async function getListQ({ setList, getList = () => EMPTY_LIST_Q, read = LONE_REA
 	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
 	if (failed === undefined) {
 		read.putLanded();
-		const { data, arrived, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
+		const { data, arrived: entered, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
+		const arrived = entered.filter((item) => item.id !== getLandedId());
 		const kept = (prev.newIds ?? []).filter((id) => data.items.some((item) => item.id === id));
 		setList({ status: "ready", data, error: null, readAt: new Date().toISOString(), newIds: [...kept, ...arrived.map((item) => item.id)] });
 		return { isGood: true, arrived, turned };
@@ -1949,11 +2432,16 @@ function QueueListQ({ queue }) {
 		<Card className="queue-pane queue-list" title={<ScopeTitleQ scope={scope} onOpen={() => queue.setView("sessions")} />}
 			sub={queue.list.data === null ? null : `${visible.filter((item) => item.status === "open").length} waiting`}
 			right={<ListHeadEndQ queue={queue} items={loaded} />}
-			bar={<><NamesNoteQ />{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
+			bar={<><NamesNoteQ />{queue.sheet.kind === "none" && <LandedClosedQ queue={queue} />}{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
 			foot={<ListFootQ queue={queue} offView={offView} onShowNew={putNewRowInViewQ} />} isFlush>
 			<ListBodyQ queue={queue} items={items} />
 		</Card>
 	);
+}
+
+// above the list, or above the text of the sheet that stands in its place
+function LandedClosedQ({ queue }) {
+	return queue.isLandedClosed ? <p role="status" className="fs-meta">{CLOSED_ITEM_Q}</p> : null;
 }
 
 /**
@@ -2708,7 +3196,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 	return (
 		<div className="card queue-pane queue-sheet">
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
-			<div className="card-bar"><NamesNoteQ /></div>
+			<div className="card-bar"><NamesNoteQ /><LandedClosedQ queue={queue} /></div>
 			<div className="card-body" tabIndex={-1}>
 				<SheetBodyQ item={item} copies={copies} busy={queue.busy} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>
@@ -3019,7 +3507,8 @@ function useScanReadQ(item, onGone) {
 	return { ...read, retry: () => setAttempt((count) => count + 1) };
 }
 
-// the route answers private, no-store, and the page keeps no service worker → no cache holds the reply
+// the route answers private, no-store, and the one service worker, the notification worker (public/push/worker.js), handles no request and controls no page
+// → it neither sees nor keeps the reply, and no cache holds it
 async function readScanLinesQ(id) {
 	const answer = await sendOwnerRequestQ(`/items/${id}/scan-approval`);
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.lines)) return { status: "ready", data: answer.data };
