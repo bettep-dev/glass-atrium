@@ -101,13 +101,13 @@ describe("queue page on the mockup fixtures", () => {
   });
 
   // spec §5 → One container (C-names-and-mimicry): the page's own parts never sit in, or dress as, the text a session wrote
-  test("the Options legend, the Recommended badge, the approval's ? and Your answer stand outside the prose container and take no prose class", async () => {
+  test("the Options legend, the Recommended badge, the approval line and Your answer stand outside the prose container and take no prose class", async () => {
     harness.fixture = getProseFixture();
     const read = async (id: number, parts: string[]) => {
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
       await selectProseRow(page, id);
       const found = await page.evaluate((names) => names.map((name) => {
-        const part = name === "Approval" ? document.querySelector(".queue-sheet .queue-compose-buttons .info-hint")
+        const part = name === "Approval" ? document.querySelector(".queue-sheet .queue-approval-line")
           : [...document.querySelectorAll(".queue-sheet *")].filter((node) => node.textContent?.trim() === name).at(-1);
         const classes = part ? [part, ...part.querySelectorAll("*")].flatMap((node) => [...node.classList]) : [];
         return { name, isFound: part !== undefined && part !== null, isInProse: part?.closest(".prose-text") != null, proseClasses: classes.filter((name) => name.startsWith("prose-")) };
@@ -315,9 +315,10 @@ describe("queue page on the mockup fixtures", () => {
         rowGaps: [...surface.querySelectorAll(".queue-option")].map((row) => [Math.round(getBox(row).left - inner.left), Math.round(inner.right - getBox(row).right)]),
       };
     });
+    const isNamesLineDrawn = await dialog.getByText("Names are self-written and unverified. Only the id identifies a session.", { exact: true }).isVisible();
     await page.close();
 
-    assert.deepEqual(found, { focused: "Cancel", offCentre: 0, isBodyWide: false, rowGaps: [[0, 0], [0, 0], [0, 0]] });
+    assert.deepEqual({ ...found, isNamesLineDrawn }, { focused: "Cancel", offCentre: 0, isBodyWide: false, rowGaps: [[0, 0], [0, 0], [0, 0]], isNamesLineDrawn: true });
   });
 
   test("the redaction dialog draws its body at the body size and Cancel then Redact text at the foot's end", async () => {
@@ -2591,7 +2592,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual(shown, { codes: ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"], picked: 0, hasCount: true });
     });
 
-    test("an approval-class decision carries the Approval tag on its row and its date line, and the ? before its Send answer, on the button's own line, shows on focus that an approving answer approves the stated action once", async () => {
+    test("an approval-class decision carries the Approval tag on its row and its date line, and its approval line says in ink after an info glyph, on one line, that an approving answer approves the stated action once", async () => {
       const page = await openEdgePage(harness);
       // the space between `2 options` and the Approval tag on the date line
       const getGap = (selector: string) => page.evaluate((within) => {
@@ -2604,23 +2605,32 @@ describe("queue page on the mockup fixtures", () => {
       const row = await page.evaluate((id) => [...document.querySelectorAll(`#queue-row-${id} .queue-row-tag .pill--tag`)].map((badge) => badge.textContent), EDGE_IDS.approval);
       await selectRow(page, EDGE_IDS.approval);
       const dateGap = await getGap(".queue-sheet .queue-date-facts");
-      const hint = page.locator(".queue-sheet .queue-compose-buttons .info-hint");
-      const atRest = await hint.getByRole("tooltip", { includeHidden: true }).isVisible();
-      await hint.getByRole("button").focus();
       const shown = await page.evaluate(() => ({
         letterhead: [...document.querySelectorAll(".queue-sheet > .card-head .pill--tag, .queue-date-line .pill--tag")].map((badge) => badge.textContent),
-        hint: (document.querySelector(".queue-sheet .queue-compose-buttons [role=tooltip]:popover-open") as HTMLElement | null)?.innerText ?? "",
-        centres: [".info-hint button", "[data-key=send]"].map((selector) => {
-          const box = document.querySelector(`.queue-sheet .queue-compose-buttons ${selector}`)!.getBoundingClientRect();
-          return Math.round((box.top + box.bottom) / 2);
-        }),
+        note: document.querySelector(".queue-sheet .queue-approval-line")?.textContent ?? "",
+        lines: (() => {
+          const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
+          return Math.round(line.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight));
+        })(),
+        // the sentence's own colour against the ink and the glyph's against the info token
+        tones: (() => {
+          const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
+          const getToken = (name: string) => `rgb(${getComputedStyle(line).getPropertyValue(name).trim().split(/\s+/).join(", ")})`;
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          let sentence: Node | null = walker.nextNode();
+          while (sentence !== null && !sentence.textContent?.startsWith("Approves")) sentence = walker.nextNode();
+          return {
+            text: sentence?.parentElement ? getComputedStyle(sentence.parentElement).color === getToken("--ink") : false,
+            glyph: getComputedStyle(line.querySelector("[aria-hidden]") as Element).color === getToken("--info"),
+          };
+        })(),
       }));
       await page.close();
 
       assert.deepEqual({ row, letterhead: shown.letterhead }, { row: ["Approval"], letterhead: ["Decision", "Approval"] });
       assert.equal(dateGap, 6, "the date line keeps 6 between the count and the tag");
-      assert.deepEqual([atRest, shown.hint], [false, "Approves the action once. No terminal prompt."]);
-      assert.equal(shown.centres[0], shown.centres[1], "the ? on the send button's own line");
+      assert.deepEqual([shown.note, shown.lines], ["ℹ Approves the action once. No terminal prompt.", 1]);
+      assert.deepEqual(shown.tones, { text: true, glyph: true }, "the sentence in ink, its glyph in info");
     });
 
     // spec §6 → Foot lines, §9.8 → On an answer: at the 1280 minimum eight images and a several-refused line leave the options their room
@@ -2639,8 +2649,8 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual(shown, { thumbRows: 1, trayHeight: 20, optionsOutOfView: 0 });
     });
 
-    // a failed upload and a press with nothing picked land on their own lines, the approval's ? in view beside the send
-    test("an approval-class decision keeps the ? that describes its Send answer in view, through a failed upload on the tray line and a missing answer on the note line", async () => {
+    // C-approval-line: a failed upload and a press with nothing picked land on their own lines, the approval line in view above them
+    test("an approval-class decision keeps its approval line in view, one 20 line, through a failed upload on the tray line and a missing answer on the note line", async () => {
       const page = await openEdgePage(harness);
       harness.refusals.set("upload", { status: 500, body: { error: "server" } });
       await selectRow(page, EDGE_IDS.approval);
@@ -2649,24 +2659,25 @@ describe("queue page on the mockup fixtures", () => {
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
       const shown = await page.evaluate(() => {
         const sheet = document.querySelector(".queue-sheet") as HTMLElement;
-        const hint = sheet.querySelector(".queue-compose-buttons .info-hint") as HTMLElement;
-        const rect = hint.getBoundingClientRect();
+        const line = sheet.querySelector(".queue-approval-line") as HTMLElement;
+        const rect = line.getBoundingClientRect();
         const text = (selector: string) => (sheet.querySelector(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
         return {
-          isInView: rect.height > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight,
+          isInView: rect.top >= 0 && rect.bottom <= window.innerHeight,
+          height: Math.round(rect.height),
           tray: text(".queue-tray-line"),
           note: text(".queue-note-text"),
-          description: sheet.querySelector(`#${CSS.escape(sheet.querySelector('[data-key="send"]')?.getAttribute("aria-describedby") ?? "")}`)?.textContent,
+          description: sheet.querySelector(`#${CSS.escape(sheet.querySelector('[data-key="send"]')?.getAttribute("aria-describedby") ?? "")}`) === line,
         };
       });
       harness.refusals.clear();
       await page.close();
 
       assert.deepEqual(shown, {
-        isInView: true,
+        isInView: true, height: 20,
         tray: "✕ queue-01.webp could not be uploaded: the monitor answered 500.Try again",
         note: "✕ Pick an option or write an answer, then send.",
-        description: "Approves the action once. No terminal prompt.",
+        description: true,
       });
     });
 

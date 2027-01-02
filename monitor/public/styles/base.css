@@ -1876,12 +1876,6 @@ button.remote-banner-device {
 .queue-options > legend {
 	margin-bottom: var(--space-2);
 }
-/* the "?" overhangs the legend's one line, adding no height */
-.queue-options > legend:has(> .info-hint) {
-	display: flex;
-	align-items: center;
-	height: var(--lh-row);
-}
 /* an option row bleeds to the card's edges as a list row does; the radio and text stay on the sheet's column */
 .queue-option {
 	display: grid;
@@ -2207,7 +2201,11 @@ button.remote-banner-device {
 	flex: 1 1 auto;
 	min-width: 0;
 }
-/* a decision's image lines, on a reserved line of their own (spec §6 → Foot lines) */
+/* a decision's foot lines (spec §6 → Foot lines): the approval line above the label, the image lines on a reserved line of their own */
+.queue-composer > .queue-approval-line {
+	margin-bottom: var(--gap-label);
+	line-height: var(--lh-row);
+}
 .queue-tray-line {
 	min-height: var(--lh-row);
 	margin-top: var(--space-2);

@@ -1355,7 +1355,7 @@ describe("the Queue page on a phone", () => {
       { name: "a decision", getFixture: getRestFixture, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Send answer"], hasBox: true },
       { name: "a decision with Resend", getFixture: withResend, id: DECISION.id, ready: DECISION.title, labels: ["Answer later", "Resend", "Send answer"], word: "Resend", hasBox: true },
       { name: "an open report", getFixture: getRestFixture, id: REPORT.id, ready: REPORT.title, labels: ["Read later", "Mark as read", "Send order"], word: "Mark as read", hasBox: true },
-      { name: "a secret approval", getFixture: () => getScanApprovalFixture(), id: SCAN_IDS.long, ready: LONG_SCAN_READY, labels: ["Answer later", "More information", "Send answer"], hasBox: false },
+      { name: "a secret approval", getFixture: () => getScanApprovalFixture(), id: SCAN_IDS.long, ready: LONG_SCAN_READY, labels: ["Answer later", "Send answer"], hasBox: false },
       { name: "a permission prompt", getFixture: () => getPermissionPromptFixture(), id: PROMPT_ID, ready: PROMPT_READY, labels: ["Read later", "Mark as read"], hasBox: false },
     ];
     for (const viewport of PHONES) {
@@ -1484,6 +1484,7 @@ describe("the Queue page on a phone", () => {
             isEachTall: rows.length === 3 && rows.every((row) => row.getBoundingClientRect().height >= 44),
           };
         });
+        const isNamesLineDrawn = await dialog.getByText(STATEMENT.SHORT, { exact: true }).isVisible();
         await dialog.getByText("meadow", { exact: true }).tap();
         await dialog.getByRole("button", { name: "Send", exact: true }).tap();
         const refusal = dialog.getByText("Refused: the receiver must be another live, listed session.");
@@ -1494,7 +1495,7 @@ describe("the Queue page on a phone", () => {
         });
         await page.close();
 
-        assert.deepEqual({ ...facts, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
+        assert.deepEqual({ ...facts, isNamesLineDrawn, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, isNamesLineDrawn: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
       });
 
       test(`at ${viewport.width} an order copy's Remove stands under its row in the thread, whole and 44 tall, ending where the row ends`, async () => {
@@ -1726,6 +1727,32 @@ describe("the Queue page on a phone", () => {
           assert.deepEqual({ names, isGapEight: Math.abs(gap - 8) <= 1 }, { names: foot.underBox, isGapEight: true }, `gap ${gap}`);
         });
       }
+    }
+
+    // C-approval-line on a phone: the line's place and its one 20 line are the same with and without images, and it takes nothing from the button row
+    const getApprovalLine = (page: Page) => page.locator(".queue-sheet .queue-composer").evaluate((composer) => {
+      const line = composer.querySelector<HTMLElement>(".queue-approval-line");
+      if (line === null) return null;
+      const [own, label] = [line.getBoundingClientRect(), composer.querySelector(".field-label")!.getBoundingClientRect()];
+      return {
+        text: line.innerText.trim(), height: Math.round(own.height), isWhole: line.scrollWidth <= line.clientWidth && own.left >= 0 && own.right <= window.innerWidth,
+        isFirst: composer.firstElementChild === line, isAboveLabel: own.bottom <= label.top + 0.5,
+        buttons: [...composer.querySelectorAll(".queue-compose-buttons button")].map((button) => button.getAttribute("aria-label")),
+      };
+    });
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} an approval's line stands whole on one line above the box's label, with nothing attached and with an image, and its button row holds the two glyphs alone`, async () => {
+        harness.fixture = getEdgeFixture();
+        const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+        await openSheet(page, APPROVAL.id, APPROVAL.title);
+        const atRest = await getApprovalLine(page);
+        await fillBox(page, `queue-text-${APPROVAL.id}`, 1);
+        const withImage = await getApprovalLine(page);
+        await page.close();
+
+        const expected = { text: "ℹ Approves the action once. No terminal prompt.", height: 20, isWhole: true, isFirst: true, isAboveLabel: true, buttons: ["Answer later", "Send answer"] };
+        assert.deepEqual([atRest, withImage], [expected, expected]);
+      });
     }
 
     test("at 360 a decision's failed upload draws its tray line, an alert, under the box", async () => {

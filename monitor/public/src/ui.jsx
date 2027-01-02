@@ -1057,12 +1057,11 @@ function CardHead({ title, sub, mark, info, infoLabel = INFO_LABEL.DEFAULT, righ
  * ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
  * @param title - a tooltip other than the name: the sentence itself, where the drawer holds no more than that
  * @param isHint - the "?" form, for one short sentence: shown in place beside the mark, no drawer (InfoHint)
- * @param hintId - id of the "?" form's sentence, where another control is described by it too
  */
-function CardInfo({ label = INFO_LABEL.DESCRIPTION, title = label, describedBy, isHint = false, hintId, children }) {
+function CardInfo({ label = INFO_LABEL.DESCRIPTION, title = label, describedBy, isHint = false, children }) {
   const [isOpen, setOpen] = useState(false);
 
-  if (isHint) return <InfoHint label={label} id={hintId}>{children}</InfoHint>;
+  if (isHint) return <InfoHint label={label}>{children}</InfoHint>;
   return <>
     <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
@@ -1076,12 +1075,11 @@ function CardInfo({ label = INFO_LABEL.DESCRIPTION, title = label, describedBy, 
  * "?" mark whose sentence shows under the pointer, on focus and on a tap; Escape or a press elsewhere puts it away.
  * The sentence is in the page at rest too → the mark is described by it, and it opens in the top layer → no card, scroller or dialog clips it.
  */
-function InfoHint({ label, id, children }) {
+function InfoHint({ label, children }) {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
   const textRef = useRef(null);
-  const ownId = useStableId('info-hint');
-  const textId = id ?? ownId;
+  const textId = useStableId('info-hint');
   const close = () => setOpen(false);
   // a focused mark keeps its sentence when the pointer leaves it
   const onLeave = () => { if (!rootRef.current?.contains(document.activeElement)) close(); };

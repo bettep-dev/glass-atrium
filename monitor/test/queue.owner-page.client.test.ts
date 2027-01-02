@@ -201,8 +201,8 @@ const getAsSentTexts = (tree: RenderedNode) => byClass(tree, "prose-text--as-sen
 // a button's name as assistive technology reads it: its label where it draws a glyph, else its words
 const nameOf = (button: RenderedNode) => String(button.props["aria-label"] ?? collectText(button)).replace(/\s+/g, " ").trim();
 const buttonLabelled = (tree: RenderedNode, label: string) => findNodes(tree, (node) => node.type === "button" && nameOf(node) === label);
-// the "?" marks of a part `{ text, id }` in drawn order: the sentence behind each, never printed beside it
-const getHints = (tree: RenderedNode) => findNodes(tree, (node) => node.props?.atom === "CardInfo" && node.props.isHint === true).map((node) => ({ text: collectText(node), id: node.props.hintId }));
+// the sentences behind the "?" marks of a part, in drawn order, never printed beside them
+const getHints = (tree: RenderedNode) => findNodes(tree, (node) => node.props?.atom === "CardInfo" && node.props.isHint === true).map((node) => collectText(node));
 
 describe("queue nav slot", () => {
   const ready = (awaiting: number, deviations: number) => ({ status: "ready", data: { awaiting, deviations, oldestAgeSeconds: 120 } });
@@ -490,15 +490,14 @@ describe("sheet state lines", () => {
     assert.doesNotMatch(text, /Answered|Replied|Sent as/);
   });
 
-  test("behind the ? before an approval's Send answer stands that an approving answer approves the stated action once, with no terminal step, and it describes the button", () => {
+  test("an approval-class decision's approval line says an approving answer approves the stated action once, with no terminal step, and describes Send answer", () => {
     const foot = (item: unknown) => render("SheetFootQ", { item, draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
     const tree = foot(buildItem({ isApprovalClass: true }));
-    const row = byClass(tree, "queue-compose-buttons")[0] as RenderedNode;
-    const parts = findNodes(row, (node) => node.type === "button" || node.props?.atom === "CardInfo").map((node) => (node.type === "button" ? nameOf(node) : "?"));
-    const [hint] = getHints(row);
-    assert.deepEqual([parts, hint?.text], [["?", "Send answer"], "Approves the action once. No terminal prompt."]);
+    const [line] = byClass(tree, "queue-approval-line");
+    const [send] = buttonLabelled(tree, "Send answer");
+    assert.equal(getLineText(line as RenderedNode), "ℹ Approves the action once. No terminal prompt.");
     assert.doesNotMatch(collectText(tree), /confirm once more/);
-    assert.deepEqual([buttonLabelled(tree, "Send answer")[0]?.props["aria-describedby"], getHints(foot(buildItem()))], [hint?.id, []]);
+    assert.deepEqual([send?.props["aria-describedby"], byClass(foot(buildItem()), "queue-approval-line").length], [(line as RenderedNode).props.id, 0]);
   });
 });
 
@@ -1095,8 +1094,7 @@ describe("queue filter bar", () => {
     });
   }
 
-  // one account and no account filter → nothing to choose: no Account filter in the bar, which holds the phone's statement on names alone,
-  // nor its phone glyph in the head
+  // one account and no account filter → nothing to choose: no Account filter in the bar, nor its phone glyph in the head
   const cardRows = [
     { name: "open items of two accounts draw the Account filter", open: items, done: [], filter: { profile: "" }, hasFilter: true },
     { name: "an open and a done item of two accounts draw the Account filter", open: [items[0]], done: [{ ...items[1], id: 3, status: "seen", closedAt: "2026-11-10T07:00:00.000Z" }], filter: { profile: "" }, hasFilter: true },
@@ -2877,7 +2875,7 @@ describe("the rail's statement on names", () => {
       const [card] = findNodes(render("SessionsRegionQ", { queue: withList(queue, []) }), (node) => node.props?.atom === "Card");
       const head = renderScreen(card?.props.right) as RenderedNode;
       const concealed = findNodes(head, (node) => ["aria-hidden", "hidden"].some((key) => node.props?.[key] !== undefined));
-      assert.deepEqual([getHints(head).map((hint) => hint.text), collectText(head), concealed.length, card?.props.bar], [[RAIL_STATEMENT], RAIL_STATEMENT, 0, undefined]);
+      assert.deepEqual([getHints(head), collectText(head), concealed.length, card?.props.bar], [[RAIL_STATEMENT], RAIL_STATEMENT, 0, undefined]);
     });
   }
 });
@@ -2895,7 +2893,7 @@ describe("the phone list's statement on names", () => {
     test(`${row.name} the page's header holds ${row.hints.length === 1 ? "the ? that says it" : "no ?, the view's own head has one"}`, () => {
       const [header] = findNodes(render("QueueHeaderQ", { queue: buildQueue(row.queue).queue }), (node) => node.props?.atom === "PageHeader");
       const status = header?.props.status;
-      assert.deepEqual(status ? getHints(renderScreen(status as never) as RenderedNode).map((hint) => hint.text) : [], row.hints);
+      assert.deepEqual(status ? getHints(renderScreen(status as never) as RenderedNode) : [], row.hints);
     });
   }
 
@@ -2920,7 +2918,7 @@ describe("the sheet's statement on names", () => {
       const tree = renderSheet({ item: row.item, queue: buildQueue().queue, isDone: row.isDone });
       const [head] = byClass(tree, "card-head");
       assert.deepEqual(
-        { hints: getHints(head as RenderedNode).map((hint) => hint.text), said: collectText(tree).split(SHORT_STATEMENT).length - 1, bars: byClass(tree, "card-bar").length },
+        { hints: getHints(head as RenderedNode), said: collectText(tree).split(SHORT_STATEMENT).length - 1, bars: byClass(tree, "card-bar").length },
         { hints: [SHORT_STATEMENT], said: 1, bars: 0 },
       );
     });
@@ -4159,18 +4157,18 @@ describe("images in a composer", () => {
     assert.deepEqual(getPlain(calls).filter(([name]) => name === "setDraft"), [["setDraft", 41, { imageError: "Up to 8 images per answer: 1 was not added." }]]);
   });
 
-  // no image, upload or refusal line ever takes the place of the approval's "?" or of the images'; at rest neither line says anything
+  // C-approval-line: no image, upload or refusal line ever takes the approval line's place; at rest the tray line and the note line say nothing
   const approvalRows = [
     { name: "an upload in flight and a missing answer", draft: { images: [shot(0, { status: "uploading" })], error: "Pick an option or write an answer, then send." }, tray: "Uploading 1 image…", note: "✕ Pick an option or write an answer, then send." },
     { name: "an image refused at the door", draft: { imageError: "plan.pdf was not added: only PNG, JPEG, WebP or GIF images." }, tray: "✕ plan.pdf was not added: only PNG, JPEG, WebP or GIF images.", note: "" },
     { name: "a stored image at rest", draft: { code: "R1", images: [shot(0)] }, tray: "", note: "" },
   ];
   for (const row of approvalRows) {
-    test(`an approval-class decision with ${row.name} keeps the send's ? and the tray's beside their own, the tray line and the note line apart`, () => {
+    test(`an approval-class decision with ${row.name} shows the approval line, the tray line and the note line apart, the images' ? beside them`, () => {
       const { lines, tree } = decision({ isApprovalClass: true }, row.draft);
-      const hintsIn = (name: string) => byClass(tree, name).flatMap((part) => getHints(part).map((hint) => hint.text));
       const reference = "images" in row.draft ? ["Reference only — not part of the approval."] : [];
-      assert.deepEqual([hintsIn("queue-compose-buttons"), hintsIn("queue-thumbs"), lines("queue-tray-line"), lines("queue-note-text")], [["Approves the action once. No terminal prompt."], reference, [row.tray], [row.note]]);
+      assert.deepEqual([lines("queue-approval-line"), getHints(tree), byClass(tree, "queue-thumbs").flatMap(getHints), lines("queue-tray-line"), lines("queue-note-text")],
+        [["ℹ Approves the action once. No terminal prompt."], reference, reference, [row.tray], [row.note]]);
     });
   }
 
@@ -4205,7 +4203,7 @@ describe("images in a composer", () => {
     });
   }
 
-  test("a plain decision carries no ? with a stored image: both hints are the approval's alone", () => {
+  test("a plain decision carries no ? with a stored image: the reference hint is the approval's alone", () => {
     const { lines, tree } = decision({}, { code: "R1", images: [shot(0)] });
     assert.deepEqual([lines("queue-tray-line"), getHints(tree)], [[""], []]);
   });
@@ -4342,7 +4340,7 @@ describe("images on an answer", () => {
     test(`under Your answer: ${row.name}`, () => {
       const tree = render("YourAnswerQ", { item: row.item, isDone: row.isDone });
       const opens = findNodes(tree, (node) => node.type === "button" && /^Open image /.test(String(node.props["aria-label"])));
-      assert.deepEqual([opens.map((node) => node.props["aria-label"]), findNodes(tree, (node) => node.type === "img").map((node) => node.props.src), byClass(tree, "queue-answer-images").flatMap(getHints).map((hint) => hint.text)],
+      assert.deepEqual([opens.map((node) => node.props["aria-label"]), findNodes(tree, (node) => node.type === "img").map((node) => node.props.src), byClass(tree, "queue-answer-images").flatMap(getHints)],
         [row.opens, row.opens.map((_, index) => `/api/queue/owner/images/${IMAGE_ID[index]}`), row.hasReference ? [reference] : []]);
     });
   }
@@ -5517,12 +5515,21 @@ describe("removing an item and sending its answer on", () => {
       `quartz (self-named) ${NEAR_ID.slice(0, 8)} · work-dev · git/glass-atrium · Live`,
       `meadow (self-named) ${LIVE_ID.slice(0, 8)} · personal · git/meadow · Live`,
     ]);
-    const [choice] = findNodes(dialog.tree, (node) => node.type === "fieldset");
-    const [name] = findNodes(choice as RenderedNode, (node) => node.props?.id === choice?.props["aria-labelledby"]);
-    const [legend] = findNodes(choice as RenderedNode, (node) => node.type === "legend");
-    assert.deepEqual([flat(name as RenderedNode), getHints(legend as RenderedNode).map((hint) => hint.text)], ["Send it to", [SHORT_STATEMENT]], "the group's name is its words alone, the statement on names behind the ? beside them");
     const sentences = byClass(dialog.tree, "fs-body").map(getLineText);
     assert.deepEqual([getRadios(dialog.tree).map((radio) => radio.props.checked), sentences.length, getLongSentences(sentences)], [[false, false], 1, []]);
+  });
+
+  // the owner picks a receiver by its name here and the act cannot be undone → read in place, before the sentence on what follows
+  test("the send dialog prints once, as a plain line under the receivers, that names are unverified, with no ? in it", async () => {
+    const { ask } = await openActs(buildItem(ANSWERED));
+    const { tree } = ask("Send to another session")!;
+    const parts = findNodes(tree, (node) => node.type === "fieldset" || node.type === "p").filter((node) => node.type === "fieldset" || byClass(node, "fs-body").length > 0 || collectText(node) === SHORT_STATEMENT);
+    const [legend] = findNodes(tree, (node) => node.type === "legend");
+    const concealed = ["aria-hidden", "hidden", "title", "aria-live", "role"].filter((key) => parts[1]?.props?.[key] !== undefined);
+    assert.deepEqual(
+      { order: parts.map((node) => (node.type === "fieldset" ? "receivers" : collectText(node) === SHORT_STATEMENT ? "names line" : "what follows")), legend: collectText(legend as RenderedNode), hints: getHints(tree), concealed },
+      { order: ["receivers", "names line", "what follows"], legend: "Send it to", hints: [], concealed: [] },
+    );
   });
 
   test("Send with no session picked posts nothing and says what is missing; with one picked it posts exactly that session", async () => {

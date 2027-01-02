@@ -144,12 +144,12 @@ describe("card header", () => {
 
   // the "?" form: one short sentence in place, in the page at rest too → its button is described by it
   test("the ? form of the info trigger is one button, named and titled, described by its sentence, with no drawer", () => {
-    const tree = render("CardInfo", { isHint: true, hintId: "hint-own" }, "Names are unverified.");
+    const tree = render("CardInfo", { isHint: true }, "Names are unverified.");
     const buttons = findNodes(tree, (n) => n.type === "button");
     const [sentence] = findNodes(tree, (n) => n.props?.role === "tooltip");
 
-    assert.deepEqual(buttons.map((n) => [n.props["aria-label"], n.props["aria-describedby"], n.props.title, n.props["aria-haspopup"]]), [["More information", "hint-own", "More information", undefined]]);
-    assert.deepEqual([sentence.props.id, collectText(sentence), findNodes(buttons[0], (n) => n === sentence).length], ["hint-own", "Names are unverified.", 0]);
+    assert.deepEqual(buttons.map((n) => [n.props["aria-label"], n.props["aria-describedby"], n.props.title, n.props["aria-haspopup"]]), [["More information", sentence.props.id, "More information", undefined]]);
+    assert.deepEqual([Boolean(sentence.props.id), collectText(sentence), findNodes(buttons[0], (n) => n === sentence).length], [true, "Names are unverified.", 0]);
   });
 
   describe("a ? sentence stands beside its mark and inside the screen", () => {

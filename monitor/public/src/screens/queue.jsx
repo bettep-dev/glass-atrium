@@ -160,14 +160,12 @@ const ANSWER_SIGNAL_LABEL_Q = {
 const OUTSIDE_ANSWER_LABEL_Q = "Answered outside the Queue page. The monitor has no record of it.";
 // an approval's images inform, never widen, what the approval covers: the item's text and the chosen option (spec §6, §7)
 const REFERENCE_LINE_Q = "Reference only — not part of the approval.";
-// the press is the approval, nobody asks again in a terminal → the "?" beside the send, and the send's description (spec §6)
-const APPROVAL_LINE_Q = "Approves the action once. No terminal prompt.";
 
 // targets per send: the send route refuses more (schemas.ts → messageBodySchema; the page test binds the two)
 const MESSAGE_Q = { MAX_TARGETS: 20 };
 const SESSIONS_Q = {
 	SOURCE: "the session list",
-	// the page checks no name → said behind the "?" where the names are listed; the short form on every other phone view, every phone sheet (NamesHintQ) and the send-on dialog
+	// the page checks no name → said behind the "?" where the names are listed; the short form behind the "?" of every other phone view and every phone sheet (NamesHintQ), and printed in the send-on dialog
 	STATEMENT: {
 		FULL: "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.",
 		SHORT: "Names are self-written and unverified. Only the id identifies a session.",
@@ -3653,25 +3651,36 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const resend = item.canResend ? [{ label: "Resend", onPress: () => putResendQ(item, queue.send) }] : [];
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
-			trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
-			buttons={[...acts, ...resend, { label: "Send answer", isSend: true, isInk: getAnswerBodyQ(draft) !== null, keyName: "send", hint: lines.approval, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
+			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
+			buttons={[...acts, ...resend, { label: "Send answer", isSend: true, isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
 			note={<ComposerNoteQ error={error ?? draft.error} />}
 			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
 }
 
 /**
- * A decision's own foot parts `{ approval, tray, trayNote }`: on an approval the send's "?" and the tray's, the tray line wherever the box takes images.
+ * A decision's own foot parts `{ head, approvalId, tray, trayNote }`: on an approval its line and the tray's "?", the tray line wherever the box takes images.
  * @param isPhone - the tray line only while it has a line to say → no empty band between a phone's box and its note; wider, the line stays reserved
  */
 function getDecisionLinesQ(item, draft, tray, fieldId, isPhone) {
-	const { isApprovalClass } = item;
+	const approvalId = item.isApprovalClass ? `queue-approval-${item.id}` : undefined;
 	const hasLine = Boolean(draft.imageError) || (tray !== null && getImageNoteQ(tray.shots, tray.isOver) !== null);
 	return {
-		approval: isApprovalClass ? { id: `queue-approval-${item.id}`, text: APPROVAL_LINE_Q } : undefined,
-		tray: tray && isApprovalClass ? { ...tray, hint: REFERENCE_LINE_Q } : tray,
+		head: approvalId ? <ApprovalLineQ id={approvalId} /> : null,
+		approvalId,
+		tray: tray && approvalId ? { ...tray, hint: REFERENCE_LINE_Q } : tray,
 		trayNote: tray && (hasLine || !isPhone) ? <ComposerNoteQ error={draft.imageError} tray={tray} fieldId={fieldId} /> : null,
 	};
+}
+
+// the press is the approval, nobody asks again in a terminal → a line no image or refusal line replaces (spec §6 → Foot lines)
+function ApprovalLineQ({ id }) {
+	return (
+		<p id={id} className="fs-meta queue-approval-line">
+			<span aria-hidden="true" className="text-info">{`${TONE_GLYPH.info} `}</span>
+			<span className="text-ink">Approves the action once. No terminal prompt.</span>
+		</p>
+	);
 }
 
 // an option or a text is what the session acts on → images alone are no answer
@@ -3742,13 +3751,13 @@ function putInvalidQ(queue, id, message, targetId) {
  * One composer for every field the owner writes in: label, the box and its buttons on one row, the reserved note line.
  * Buttons are always enabled; while sending they read `Sending…` and carry aria-disabled. Cmd / Ctrl + Enter presses the ink button.
  * @param field - `{ id, label }` of the box; null → buttons alone
- * @param buttons - `{ label, isSend, isInk, keyName, onPress, tail, hint }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
- *   `isSend` → drawn as the send glyph, `tail` its words beside it (getSendPartsQ); `hint` `{ id, text }` → a "?" before the button, which it describes
+ * @param buttons - `{ label, isSend, isInk, keyName, onPress, tail, describedBy }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
+ *   `isSend` → drawn as the send glyph, `tail` its words beside it (getSendPartsQ)
  * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, onPress }`
  * @param isLocked - as ComposeBoxQ's, for a file dropped anywhere on the composer too
- * @param trayNote - the image lines' own line under the field row (a decision's tray line)
+ * @param head - a line above the label (a decision's approval line); `trayNote` - the image lines' own line under the field row (a decision's tray line)
  */
-function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, trayNote = null, isInSheet = false }) {
+function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
 	const ink = buttons.find((button) => button.isInk);
 	// the send key presses the button keyed `send` where there is one, else the ink one
 	const keyed = buttons.find((button) => button.keyName === "send") ?? ink;
@@ -3762,6 +3771,7 @@ function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, 
 	const row = <ComposeButtonsQ buttons={buttons} isBusy={isBusy} later={isRowLast ? later : null} />;
 	return (
 		<div className="queue-composer" {...(tray && !isLocked ? zone : null)}>
+			{head}
 			{field && getFieldLabelQ(field)}
 			<div className="queue-compose-row">
 				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} isLocked={isLocked} />}
@@ -3805,19 +3815,16 @@ function ComposeButtonsQ({ buttons, isBusy, later }) {
 
 // a word button, or a send: its glyph named and titled by the whole label; on its way the pressed one says so in words
 function ComposeButtonQ({ button, isBusy }) {
-	const { label, isSend, isInk, tail, hint } = button;
+	const { label, isSend, isInk, tail } = button;
 	const isSending = isBusy && isInk;
 	const isGlyph = isSend && !isSending;
 	const name = isGlyph ? label : undefined;
 	const className = ["btn lg", isInk && "primary", isGlyph && !tail && "queue-send"].filter(Boolean).join(" ");
 	return (
-		<>
-			{hint && <CardInfo isHint hintId={hint.id}>{hint.text}</CardInfo>}
-			<button type="button" className={className} data-key={button.keyName} aria-label={name} title={name} aria-describedby={hint?.id}
-				aria-disabled={isBusy || undefined} aria-busy={isSending || undefined} onClick={isBusy ? undefined : button.onPress}>
-				{isGlyph ? <><Icon name="send" size={16} />{tail && <span>{tail}</span>}</> : (isSending && "Sending…") || label}
-			</button>
-		</>
+		<button type="button" className={className} data-key={button.keyName} aria-label={name} title={name} aria-describedby={button.describedBy}
+			aria-disabled={isBusy || undefined} aria-busy={isSending || undefined} onClick={isBusy ? undefined : button.onPress}>
+			{isGlyph ? <><Icon name="send" size={16} />{tail && <span>{tail}</span>}</> : (isSending && "Sending…") || label}
+		</button>
 	);
 }
 
@@ -5174,11 +5181,12 @@ function SendOnConfirmQ({ item, queue, confirm }) {
 		<ConfirmQ title={`Send ${OWNER_WORD_Q[item.kind]} to another session?`} commit={{ label: "Send", busyLabel: "Sending…", onPress: send }} isBusy={confirm.isBusy} error={error} onCancel={confirm.cancel}>
 			<Stack gap="list">
 				<SendOnFactsQ item={item} />
-				<fieldset className="queue-options" aria-labelledby="queue-receivers-label">
-					<legend><span id="queue-receivers-label">Send it to</span><CardInfo isHint>{SESSIONS_Q.STATEMENT.SHORT}</CardInfo></legend>
+				<fieldset className="queue-options">
+					<legend>Send it to</legend>
 					{receivers.map((row) => <ReceiverRowQ key={row.id} row={row} isChecked={row.id === receiverId} onPick={() => setReceiverId(row.id)} />)}
 					{getReceiverNotesQ(receivers, queue).map((note) => <p key={note} className="fs-meta text-dim">{note}</p>)}
 				</fieldset>
+				<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.SHORT}</p>
 				<p className="fs-body text-dim">
 					<FootNameQ session={item.session} />
 					{` gets a notice, not ${OWNER_WORD_Q[item.kind]}. ${getReadBeforeQ(item)}If the receiving session ends first, the monitor may start it again. `}
