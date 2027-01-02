@@ -187,6 +187,69 @@ get_pointer_quote() {
   }
 }
 
+# Runs the hook on a SessionStart envelope whose every value starts with `val-`, but for the event and the source.
+# Args: $1=source $2=transcript file name $3=extra keys as a JSON object
+run_valued_source() {
+  local envelope
+  envelope="$(jq -cn --arg source "${1}" --arg file "${2}" --argjson extra "${3}" \
+    '{session_id: "val-session", transcript_path: "/val-dir/\($file)", cwd: "/val-cwd", hook_event_name: "SessionStart",
+      source: $source} + $extra')"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" bash "${HOOK_SH}" <<<"${envelope}"
+}
+
+@test "a compact start adds one line of input key names and no value to the diagnostic log; no other source writes one" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  local log="${FAKE_HOME}/.glass-atrium/logs/inject-session-context.diag.log"
+  local source row file extra want got
+  for source in startup resume clear fork; do
+    run_valued_source "${source}" val-session.jsonl '{"note": "compact"}'
+    [[ "${status}" -eq 0 && ! -e "${log}" ]] || {
+      echo "${source}: status ${status}, or a line was written"
+      return 1
+    }
+  done
+  local rows=(
+    'val-session.jsonl|{"model":"val-model"}|transcript_is_session=true keys=cwd,hook_event_name,model,session_id,source,transcript_path'
+    'val-other.jsonl|{"agent_id":"val-id","agent_type":"val-type"}|transcript_is_session=false keys=agent_id,agent_type,cwd,hook_event_name,session_id,source,transcript_path'
+    'val-session.jsonl|{"odd key\nval":{"val-nested":1}}|transcript_is_session=true keys=cwd,hook_event_name,odd?key?val,session_id,source,transcript_path'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r file extra want <<<"${row}"
+    mkdir -p -- "${log%/*}"
+    : >"${log}"
+    run_valued_source compact "${file}" "${extra}"
+    got="$(cat -- "${log}")"
+    [[ "${status}" -eq 0 && "${got}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\ COMPACT-INPUT\ (.*)$ && "${BASH_REMATCH[1]}" == "${want}" ]] || {
+      printf 'status %s\nwant %s\ngot  %s\n' "${status}" "${want}" "${got}"
+      return 1
+    }
+  done
+}
+
+@test "a diagnostic log that cannot be written changes nothing of a compact start's context" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  local logs="${FAKE_HOME}/.glass-atrium/logs" written
+  run_valued_source compact val-session.jsonl '{}'
+  written="${output}"
+  [[ "${status}" -eq 0 && -s "${logs}/inject-session-context.diag.log" && "${written}" == *'[WIKI]'* ]] || {
+    echo "no line on a writable log, or no context"
+    return 1
+  }
+  mv -- "${logs}" "${logs}.kept"
+  printf 'a file where the folder belongs\n' >"${logs}"
+  run_valued_source compact val-session.jsonl '{}'
+  [[ "${status}" -eq 0 && "${output}" == "${written}" ]]
+}
+
+@test "a diagnostic log past its size cap is emptied before the next line" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  local log="${FAKE_HOME}/.glass-atrium/logs/inject-session-context.diag.log"
+  mkdir -p -- "${log%/*}"
+  head -c 1048577 /dev/zero >"${log}"
+  run_valued_source compact val-session.jsonl '{}'
+  [[ "$(wc -c <"${log}")" -lt 1000 && "$(cat -- "${log}")" == *' COMPACT-INPUT '* ]]
+}
+
 @test "emission: session-start envelope → orchestrator + wiki context on stdout, exit 0" {
   run_hook
   [[ "${status}" -eq 0 ]] || return 1
