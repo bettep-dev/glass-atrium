@@ -164,7 +164,7 @@ assert_judged() {
     'nothing@@'
 }
 
-@test "a heavy command counts behind the same starters as a listing judged by process_listing.py" {
+@test "a heavy command counts behind the starters of get_child in process_listing.py, as a listing does" {
   local row form expected listing verdict
   for row in '0|CI=1 %' '0|if ! %; then exit 1; fi' '0|command -p %' '1|command -v %' '1|command -pV %' \
     '0|sudo -u build %' '0|timeout -k 5 60 %' '0|env CI=1 %' '0|xargs -n 1 %' '0|eval "%"' '0|watch -n 5 %' \
