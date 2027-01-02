@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- The install keeps, beside a running agent's tool-call counter, the numbers of
+  the monitor documents its task names as `clauded-docs/<number>`: the numbers
+  alone, in the order named, for as long as the counter stays. No page shows
+  them yet.
 - Each compaction leaves one line in two logs in the install's data folder, one
   written before it (`logs/pre-compact.diag.log`) and one at the session start
   after it (`logs/inject-session-context.diag.log`): the names of the keys in
