@@ -210,6 +210,11 @@
   - You can attach up to 8 images (10 MB each) to an order or a report reply (button · drag and drop · paste).
     - Images are stored in the monitor's data folder, and the receiving session reads them through the local file paths that `scripts/atrium-queue.sh get` prints after the item.
   - The screen re-reads itself periodically, so newly arrived items show without a refresh.
+  - You can be notified of new items while the screen is closed. That works in Chrome on this computer and on a registered Android phone. This is off by default and nothing is sent until you turn it on with **Turn on notifications** on the Queue screen of each device.
+    - A notification shows only the kind and number of waiting items, never a title or text. It may appear on a locked screen.
+    - It goes encrypted through Google's push service. The push service sees when one is sent, to which browser and from which internet address, not what it says.
+    - No account or Firebase project is needed. On this computer Chrome must be running to show it.
+    - A phone gets notifications on any network, but the Queue opens only on the trusted Wi-Fi. Removing a device ends its notifications.
   - It opens like any other screen, with no login or prior setup.
   - Requests from other websites are refused.
   - Answers and orders that pass through the monitor are recorded with when and by which route they arrived, and an answer the monitor did not record (written outside the monitor) is flagged on the screen.

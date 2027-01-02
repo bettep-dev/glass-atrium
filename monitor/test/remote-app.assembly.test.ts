@@ -19,9 +19,12 @@ import { heldCalls } from "../src/server/queue/held-calls.js";
 import { putPromptItem, takeDeny } from "../src/server/queue/items.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
+import { REMOTE_PUSH_PATH } from "../src/server/remote/push-routes.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { REVIEWED_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
+import { PUSH_PATH, getPushRouteDeps } from "../src/server/routes/queue-push.js";
+import { IDLE_REMOTE_PUSH } from "./lib/push-fixtures.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
@@ -56,7 +59,13 @@ before(async () => {
       audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
     },
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+    device: {
+      revoke: async () => false,
+      revokeAll: async () => [],
+      markOff: () => undefined,
+      turnOff: () => undefined,
+      push: { ...IDLE_REMOTE_PUSH, getRemoteState: () => "on" },
+    },
     queue: {
       port: 16145,
       homeDir: path.join(fixtureRoot, "home"),
@@ -143,6 +152,23 @@ describe("routes owned by the loopback listener", () => {
     ];
     const present = macPageRoutes.filter((route) => app.hasRoute(route)).map((route) => `${route.method} ${route.url}`);
     assert.deepEqual(present, []);
+  });
+
+  // named by path, not by class → each listener's notification switch stays its own, whatever a row of the table says
+  test("each listener has its own three notification routes and none of the other's, HEAD included", async () => {
+    const loopback = await buildApp(16145, { push: getPushRouteDeps(IDLE_REMOTE_PUSH.sender, path.join(fixtureRoot, "web-push")) });
+    try {
+      await loopback.ready();
+      const getPresent = (listener: FastifyInstance, { STATE, SUBSCRIBE, UNSUBSCRIBE }: Record<keyof typeof PUSH_PATH, string>) => [
+        ...(["GET", "HEAD"] as const).map((method) => listener.hasRoute({ method, url: STATE })),
+        ...[SUBSCRIBE, UNSUBSCRIBE].map((url) => listener.hasRoute({ method: "POST", url })),
+      ];
+      const [all, none] = [Array<boolean>(4).fill(true), Array<boolean>(4).fill(false)];
+      assert.deepEqual({ own: getPresent(loopback, PUSH_PATH), other: getPresent(loopback, REMOTE_PUSH_PATH) }, { own: all, other: none }, "loopback");
+      assert.deepEqual({ own: getPresent(app, REMOTE_PUSH_PATH), other: getPresent(app, PUSH_PATH) }, { own: all, other: none }, "remote");
+    } finally {
+      await loopback.close();
+    }
   });
 
   test("the loopback app registers none of the remote-pre-auth or remote-device routes", async () => {

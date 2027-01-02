@@ -5,7 +5,7 @@ import type { z } from "zod";
 
 import { respondDbFailure } from "../db-failure.js";
 import { setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
-import { QueueEnvironmentError, QueueRequestError } from "../queue/errors.js";
+import { PushKeyError, QueueEnvironmentError, QueueRequestError } from "../queue/errors.js";
 import { IMAGE_BYTES_MAX, type ImageView, UPLOAD_CONTENT_TYPES } from "../queue/images.js";
 import { parseIdParam } from "../route-params.js";
 
@@ -101,6 +101,11 @@ export async function handleQueueRequest<R>(request: FastifyRequest, reply: Fast
       request.log.error({ err: error, route: spec.route }, "queue environment read failed");
       reply.code(500);
       return { error: "queue_environment_failure" };
+    }
+    if (error instanceof PushKeyError) {
+      request.log.error({ err: error, route: spec.route }, "push key file not made");
+      reply.code(503);
+      return { error: "key_not_made" };
     }
     return respondDbFailure(request, reply, spec.route, error, "queue request failed");
   }

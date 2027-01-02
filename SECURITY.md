@@ -216,6 +216,11 @@ and `glass-atrium update` never turns it on.
   checks the key modes, the exclusion, the leaf's host name, address and
   expiry, the listener's bound address against the trusted network, and the
   firewall state (read-only).
+- **Notifications** — off until the owner turns them on in a browser. The
+  monitor then calls Google's push service and no other host for them. A message
+  is encrypted and holds kinds and counts, never a title or text. Revoking a
+  device deletes its subscription; a message already handed over can still
+  arrive for up to a day.
 - **Loopback stays login-free** — a request on the remote listener is never
   judged as loopback.
 - **Uninstall** removes the keys and the device rows; remove the CA trust on
