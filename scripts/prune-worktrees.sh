@@ -415,7 +415,7 @@ check_foreign_processes() {
   local pid account count=0 named=""
   # shellcheck disable=SC2310  # the listing verdict is branched on
   if ! get_foreign_descendants; then
-    PART_FACT='cannot list the processes of other accounts (ps failed or does not show them)'
+    PART_FACT="cannot list the processes of other accounts (${LISTING_FAULT})"
     return 1
   fi
   while IFS="${SEP}" read -r pid account; do
@@ -433,12 +433,10 @@ check_foreign_processes() {
 }
 
 # Sets FOREIGN_DESCENDANTS to a "pid<US>account" line per process of another account with one of this account
-# among its ancestors; rc 1 = no listing, or one without process 1, which hides other accounts (Linux hidepid).
-# Real user, not effective: on macOS every terminal's login, and ps itself, run as root under this account.
+# among its ancestors; on rc 1, LISTING_FAULT says why there is no verdict.
 get_foreign_descendants() {
-  local listing
-  listing="$(LC_ALL=C ps -A -o pid= -o ppid= -o ruid= -o ruser= 2>/dev/null)" || return 1
-  [[ $'\n'"${listing}" =~ $'\n'[[:blank:]]*1[[:blank:]] ]] || return 1
+  # shellcheck disable=SC2310  # the listing verdict is branched on
+  get_process_rows || return 1
   # Hops capped at the line count: a listing is no atomic snapshot, so its parent links may loop.
   FOREIGN_DESCENDANTS="$(awk -v own="${UID}" -v OFS="${SEP}" '
     { listed[NR] = $1; parent[$1] = $2; uid[$1] = $3; account[$1] = $4 }
@@ -448,7 +446,33 @@ get_foreign_descendants() {
         for (hops = 0; hops < NR && (up in uid) && uid[up] != own; hops++) up = parent[up]
         if (uid[listed[n]] != own && (up in uid) && uid[up] == own) print listed[n], account[listed[n]]
       }
-    }' <<<"${listing}")" || return 1
+    }' <<<"${PROCESS_ROWS%$'\n'}")" || {
+    LISTING_FAULT="awk ended with status $?"
+    return 1
+  }
+}
+
+# Sets PROCESS_ROWS to a "pid ppid uid account" line per process; on rc 1, LISTING_FAULT says what went wrong: ps
+# failed, or its list lacks process 1, as one that hides other accounts does (Linux hidepid).
+# Real user, not effective: on macOS every terminal's login, and ps itself, run as root under this account.
+# What ps says comes after the rows, behind a separator: a warning can neither break a row nor pass for one.
+get_process_rows() {
+  local answer said status=0 fault=""
+  answer="$(
+    trap - ERR
+    ended=0
+    { words="$(LC_ALL=C ps -A -o pid= -o ppid= -o ruid= -o ruser= 2>&1 >&3)" || ended=$?; } 3>&1
+    printf '%s%s' "${SEP}" "${words}"
+    exit "${ended}"
+  )" || status=$?
+  PROCESS_ROWS="${answer%%"${SEP}"*}"
+  said="${answer#*"${SEP}"}"
+  said="${said//$'\n'/ }"
+  [[ $'\n'"${PROCESS_ROWS}" =~ $'\n'[[:blank:]]*1[[:blank:]] ]] || fault='ps listed no process 1, so it hides other accounts'
+  ((status == 0)) || fault="ps ended with status ${status}"
+  [[ -n "${fault}" ]] || return 0
+  LISTING_FAULT="${fault}; ps said: ${said:-nothing}"
+  return 1
 }
 
 # Unread = no answer, or a path under /proc: the link Linux lsof names in place of a cwd it may not read.

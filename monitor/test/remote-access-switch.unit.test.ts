@@ -1,7 +1,7 @@
 // The Mac page's on, off and trust in this process: the shell step writes, the switch applies the settings it wrote.
 // Runner: npx tsx --test test/remote-access-switch.unit.test.ts
 
-import test, { type TestContext, after, before, describe } from "node:test";
+import test, { type TestContext, after, afterEach, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -65,6 +65,8 @@ const OFF: RemoteSettings = { enabled: false, port: 16443, trusted: [] };
 const ON: RemoteSettings = { enabled: true, port: 16443, trusted: [HOME_NETWORK] };
 // the switch's bound on a listener close or open; a hung one is waited on no longer
 const WAIT_TIMEOUT_MS = 50;
+// below the rows' own timeout → a marker that never comes fails its row with that reason
+const MARKER_TIMEOUT_MS = 4_000;
 const MAC_PAGE = { "sec-fetch-site": "same-origin", [MAC_PAGE_HEADER.NAME]: MAC_PAGE_HEADER.VALUE };
 
 /** closes · stops listening but never finishes closing (sockets held past the grace) · never stops listening */
@@ -247,6 +249,15 @@ function getDeviceActs(listener: StandInController | undefined, dataDir: string,
 /** A registered device's off as its route runs it. */
 function turnOffByDevice(listener: StandInController | undefined, dataDir: string): void {
   getDeviceActs(listener, dataDir).turnOff();
+}
+
+/** Returns once a device's off has written its marker to dataDir; the off itself waits for no write. */
+async function waitForMarker(dataDir: string): Promise<void> {
+  const until = performance.now() + MARKER_TIMEOUT_MS;
+  while ((await readDeviceOff(dataDir)) !== true) {
+    assert.ok(performance.now() < until, `no device-off marker within ${MARKER_TIMEOUT_MS} ms`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 /** A wait the test ends itself, by calling release. */
@@ -662,11 +673,12 @@ describe("turning access off from the Mac page", () => {
 });
 
 describe("a registered device turning access off", () => {
+  // one folder per row → a marker found in it is that row's own, and no other row's write is due at its removal
   let dataDir = "";
-  before(async () => {
+  beforeEach(async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), "device-off-"));
   });
-  after(() => deleteDirectory(dataDir));
+  afterEach(() => deleteDirectory(dataDir));
 
   for (const act of ["turnOn", "trust"] as const) {
     test(`while ${act} is opening the new listener leaves that listener closed too`, { timeout: 5_000 }, async () => {
@@ -677,6 +689,7 @@ describe("a registered device turning access off", () => {
       turnOffByDevice(opened[0], dataDir);
       hold.release();
       await running;
+      await waitForMarker(dataDir);
       assert.deepEqual([opened.map((controller) => controller.isListening), access.isListening], [[false, false], false]);
     });
   }
@@ -690,6 +703,7 @@ describe("a registered device turning access off", () => {
       },
     });
     await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
+    await waitForMarker(dataDir);
     assert.deepEqual([built.steps, built.opened.map((controller) => controller.isListening), built.access.isListening], [["on", "device-off marker"], [false], false]);
   });
 
@@ -719,6 +733,7 @@ describe("a registered device turning access off", () => {
     turnOffByDevice(opened[0], dataDir);
     await confirmThen(access, (confirm) => access.turnOn(confirm));
     await confirmThen(access, (confirm) => access.trust(confirm));
+    await waitForMarker(dataDir);
     assert.deepEqual(opened.map((controller) => controller.isListening), [false, false, true]);
   });
 
@@ -821,6 +836,7 @@ describe("a registered device turning access off", () => {
       const closed = once(server, "close");
       const answer = await pressOff().answer;
       await closed;
+      await waitForMarker(dataDir);
       assert.deepEqual([answer, wasOffAtAnswer], [row.answer, [true]]);
     });
   }
@@ -845,6 +861,7 @@ describe("a registered device turning access off", () => {
     hold.release();
     for (let turn = 0; turn < 100 && !held.isTurnedOff; turn += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(held.isTurnedOff, true);
+    await waitForMarker(dataDir);
   });
 });
 
@@ -1200,6 +1217,8 @@ describe("the Mac page's off overtaking a pending close or open", () => {
 // a listener that closes, or never opens, away from the trusted network → queue.push-sender.unit.test.ts, on the real controller
 describe("whether remote access is off, as this process knows it", () => {
   const dirs: string[] = [];
+  // an off finds no folder to write in → it leaves no file, and no write of it is due at a removal
+  const missingDir = path.join(tmpdir(), "no-such-directory");
   after(() => {
     for (const dir of dirs) deleteDirectory(dir);
   });
@@ -1279,7 +1298,7 @@ describe("whether remote access is off, as this process knows it", () => {
   test("a registered device's whole off that left no file holds over a trust, in the state and with no listener open", async () => {
     const built = await buildSwitch({ booted: ON, written: ON });
     built.flag.setOff();
-    turnOffByDevice(built.opened[0], await createDataDir(null));
+    turnOffByDevice(built.opened[0], missingDir);
     await trust(built);
     assert.deepEqual([built.access.state, built.opened.map((controller) => controller.isListening), built.access.isListening], ["off", [false], false]);
   });
@@ -1289,7 +1308,7 @@ describe("whether remote access is off, as this process knows it", () => {
     built.flag.setOff();
     await turnOn(built);
     const between = built.access.state;
-    turnOffByDevice(built.opened[0], await createDataDir(null));
+    turnOffByDevice(built.opened[0], missingDir);
     assert.deepEqual([between, built.access.state, built.opened.map((controller) => controller.isListening)], ["on", "off", [false, false]]);
   });
 
@@ -1387,8 +1406,7 @@ describe("the setup facts", () => {
     try {
       const { access, opened } = await buildSwitch({ booted: ON, dataDir });
       turnOffByDevice(opened[0], dataDir);
-      // the device's route waits for no marker → the read below does
-      while ((await readDeviceOff(dataDir)) !== true) await new Promise((resolve) => setImmediate(resolve));
+      await waitForMarker(dataDir);
       const { enabled, isOffByDevice, listenReason, isAnswering } = await access.getSetupFacts();
       assert.deepEqual({ enabled, isOffByDevice, listenReason, isAnswering }, { enabled: false, isOffByDevice: true, listenReason: "disabled", isAnswering: false });
     } finally {

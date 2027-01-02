@@ -19,7 +19,7 @@ setup() {
   export GA_DATA_ROOT="${PW_TMP}/ga"
   LIVE_DIR="${GA_DATA_ROOT}/data/live-children"
   unset WORKTREE_LOCK_TTL_SECS
-  leave_out_foreign_processes
+  stand_in_process_list
   STARTED_PIDS=()
   # A shell that waits for input for good, with no child of its own.
   mkfifo "${PW_TMP}/silent"
@@ -144,17 +144,19 @@ mark_live_agent() {
   printf '%s\n' "${LIVE_DIR}/${1}"
 }
 
-# Puts a ps in front of the real one for every test: the process list leaves out what other accounts run on the
-# machine under test, process 1 aside. A root program below this account's own, as a check runner has, would keep
-# every worktree here; a test that wants such a row names it in foreign.ps.
-leave_out_foreign_processes() {
+# Puts a ps in front of the real one for every test: the list of all processes is made up, process 1 and the shell
+# under test, so no row depends on what else the machine runs or on its ps reading a table that changes meanwhile.
+# A question about one process goes to the real ps. The rows fit one request: any other for all processes fails.
+stand_in_process_list() {
   mkdir -p "${PW_TMP}/host"
   cat >"${PW_TMP}/host/ps" <<SHIM
 #!/usr/bin/env bash
-[[ "\$*" == *ruid=* ]] || exec "$(command -v ps)" "\$@"
-set -o pipefail
-# The real user is asked for again as the last column: the choice holds whatever columns the caller named.
-"$(command -v ps)" "\$@" -o ruid= | awk -v own="\${UID}" '\$NF == own || \$1 == 1 { \$NF = ""; print }'
+[[ "\$1" == -A ]] || exec "$(command -v ps)" "\$@"
+if [[ "\$*" != '-A -o pid= -o ppid= -o ruid= -o ruser=' ]]; then
+  echo "stand-in ps: no rows for the request \$*" >&2
+  exit 2
+fi
+printf '%s\n' '1 0 0 root' '$$ 1 ${UID} owner'
 SHIM
   chmod +x "${PW_TMP}/host/ps"
   export PATH="${PW_TMP}/host:${PATH}"
@@ -381,15 +383,18 @@ is_registered() {
   done
 }
 
-@test "--apply keeps a worktree when the process list fails or leaves out the processes of other accounts" {
-  local row name answer wt n=0
+@test "--apply keeps a worktree when the process list fails or leaves out the processes of other accounts, and says why" {
+  local row name answer reason wt n=0
   local -a table=(
-    'the list fails|exit 1'
-    'only this account is listed|printf "%s 1 %s owner\n" "$$" "${UID}"'
+    'the list fails|echo "ps: made-up trouble" >&2; exit 3|ps ended with status 3; ps said: ps: made-up trouble'
+    'the list fails after its first rows|echo "1 0 0 root"; printf "one\ntwo\n" >&2; exit 1|ps ended with status 1; ps said: one two'
+    'the list fails without a word|exit 1|ps ended with status 1; ps said: nothing'
+    'only this account is listed|echo "$$ 1 ${UID} owner"|ps listed no process 1, so it hides other accounts; ps said: nothing'
+    'only this account is listed, with a word on it|echo "$$ 1 ${UID} owner"; echo "ps: made-up limit" >&2|ps listed no process 1, so it hides other accounts; ps said: ps: made-up limit'
   )
   mkdir -p "${PW_TMP}/shim"
   for row in "${table[@]}"; do
-    IFS='|' read -r name answer <<<"${row}"
+    IFS='|' read -r name answer reason <<<"${row}"
     n=$((n + 1))
     wt="$(add_worktree "row${n}")"
     printf '#!/usr/bin/env bash\n[[ "$*" == *ruid=* ]] || exec "%s" "$@"\n%s\n' "$(command -v ps)" "${answer}" \
@@ -400,8 +405,9 @@ is_registered() {
     [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
 
     [ -d "${wt}" ] || { echo "${name}: removed: ${output}"; return 1; }
-    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot list the processes of other accounts"* ]] \
+    [[ "${output}" == *"kept: ${wt} — processes: fail (cannot list the processes of other accounts (${reason}))"* ]] \
       || { echo "${name}: reason missing: ${output}"; return 1; }
+    [[ $'\n'"${output}" != *$'\n'ERROR* ]] || { echo "${name}: ERROR line for a handled answer: ${output}"; return 1; }
   done
 }
 
