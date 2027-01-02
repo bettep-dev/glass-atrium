@@ -21,9 +21,33 @@ if [[ ! -t 0 ]]; then
   IFS= read -r -d '' _envelope 2>/dev/null || true # EOF before a NUL is the normal end of the envelope
 fi
 
+# Compaction input record — one line per start with source compact
+#   · the host runs this hook at a subagent's own compaction too, under the main session's id and transcript path, and
+#     no input key is known to tell the two apart → the line names the keys, to be read beside the host's own
+#     compaction records of the same second
+#   · key names and one true/false only, never a value; any failure writes nothing and changes no output
+readonly COMPACT_INPUT_LOG="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs/inject-session-context.diag.log"
+readonly COMPACT_INPUT_LOG_MAX_BYTES=1048576 # emptied past it, like the other hooks' diagnostic logs
+append_compact_input_line() {
+  local facts size stamp
+  [[ "${_envelope}" == *compact* ]] || return 0
+  facts="$(jq -r 'select(type == "object" and .source == "compact")
+    | "transcript_is_session=\((.transcript_path | tostring | split("/") | last) == "\(.session_id).jsonl")"
+      + " keys=\(keys | map(gsub("[^A-Za-z0-9_.-]"; "?")) | join(","))"' <<<"${_envelope}")" || return 0
+  [[ -n "${facts}" ]] || return 0
+  mkdir -p -- "${COMPACT_INPUT_LOG%/*}" || return 0
+  size="$(wc -c <"${COMPACT_INPUT_LOG}")" || size=0 # no log yet
+  ((size <= COMPACT_INPUT_LOG_MAX_BYTES)) || : >"${COMPACT_INPUT_LOG}"
+  stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 0
+  printf '%s COMPACT-INPUT %s\n' "${stamp}" "${facts}" >>"${COMPACT_INPUT_LOG}"
+}
+# shellcheck disable=SC2310  # the record is best effort: a failed write never ends the start
+append_compact_input_line 2>/dev/null || true
+
 # Orchestrator core — scoped/ read in place from the store, like scripts/ below (hooks/ and scoped/ are sibling store dirs)
 #   · SoT of the orchestrator banner: its figures and token grammars are re-verified there, not here
-#   · main session only: a subagent receives no SessionStart output (host-channel delivery SoT: core-compliance-matrix.md -> "### Membership vs. Delivery")
+#   · written for the main session, printed to a subagent too at its own compaction (why: the compaction input record above;
+#     host-channel delivery SoT: core-compliance-matrix.md -> "### Membership vs. Delivery")
 readonly CORE_FILE="${HOME}/.glass-atrium/scoped/orchestrator-core.md"
 _core=""
 if [[ -r "${CORE_FILE}" ]]; then

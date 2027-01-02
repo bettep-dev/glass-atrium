@@ -1773,3 +1773,58 @@ model RemoteDevice {
   @@map("remote_devices")
   @@schema("monitor")
 }
+
+// What the last ask for a folder's figures came to: a fixed code, never another program's own words
+enum UsageFolderState {
+  answered
+  no_sign_in
+  expired
+  unusable
+  // This system cannot give the figures, or asks a person first
+  unavailable
+  refused
+  rate_limited
+  no_answer
+
+  @@schema("monitor")
+}
+
+/// One Claude config folder the sessions of this machine named, with its last plan-limit figures; no history.
+/// Removing a folder = deleting its row → the figures go with it.
+/// Raw SQL only (migration 20270102000000_add_usage_store):
+///   - unique index usage_folders_config_dir_key ON (config_dir or '') → one row per spelling, and one for no folder named
+///   - CHECKs: config_dir absolute when present · figures a JSON array, present ⇔ figures_at
+/// How many folders are listed or switched on is no constraint here → the server's limits.
+model UsageFolder {
+  // The page's handle on a folder → the path stays in the server
+  id            BigInt            @id @default(autoincrement())
+  // As the session spelled it, never resolved; NULL = the session named none, a row apart from the default folder named.
+  // A path of the user → in no log line and no error text
+  configDir     String?           @map("config_dir")
+  // NULL → no person named it; length → what the page's header shows in full; character set → the label route's validator
+  label         String?           @db.VarChar(8)
+  // NULL → no person placed it, listed last by id
+  position      Int?
+  isEnabled     Boolean           @default(false) @map("is_enabled")
+  // NULL → never asked
+  state         UsageFolderState?
+  // NULL → may be asked at once
+  nextAllowedAt DateTime?         @map("next_allowed_at") @db.Timestamptz(6)
+  // Limit rows of the last answer, each its kind, percent used, reset time and model name; a row the answer lacks is absent, never 0
+  figures       Json?
+  figuresAt     DateTime?         @map("figures_at") @db.Timestamptz(6)
+
+  @@map("usage_folders")
+  @@schema("monitor")
+}
+
+/// The usage display's main switch and the notice behind it: one row for the machine, written by the migration.
+/// CHECKs (migration raw SQL only): id = 1 → never a second row · is_enabled only beside notice_accepted_at.
+model UsageSettings {
+  id               Int       @id @default(1) @db.SmallInt
+  isEnabled        Boolean   @default(false) @map("is_enabled")
+  noticeAcceptedAt DateTime? @map("notice_accepted_at") @db.Timestamptz(6)
+
+  @@map("usage_settings")
+  @@schema("monitor")
+}
