@@ -612,7 +612,7 @@ _ga_remote_drop_key_dir() {
   fi
   while IFS=$'\x1f' read -r link target; do
     [[ -z "${link}" || -L "${link}" ]] \
-      || printf 'uninstall: warn: %s: only the link %s was removed, what it leads to (%s) was left — remove a key there by hand\n' "${name}" "${link}" "${target}" >&2
+      || printf 'uninstall: warn: %s: only the link %s was removed, not what it led to (%s) — if a key is still there, remove it by hand\n' "${name}" "${link}" "${target}" >&2
   done <<<"${links}"
 }
 

@@ -258,7 +258,7 @@ run_tui_install_panel() {
 }
 
 link_line() {
-  printf 'uninstall: warn: notification key folder: only the link %s was removed, what it leads to (%s) was left — remove a key there by hand\n' "$1" "$2"
+  printf 'uninstall: warn: notification key folder: only the link %s was removed, not what it led to (%s) — if a key is still there, remove it by hand\n' "$1" "$2"
 }
 
 @test "uninstall removes the notification signing key with its folder, never what a link leads to, and says which went" {
