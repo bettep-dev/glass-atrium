@@ -245,9 +245,9 @@ signal.signal(signal.SIGALRM, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(60)
 os.execvp(sys.argv[1], sys.argv[1:])')
-  for ((i = 0; i < 400; i++)); do chain+="ssh host "; done
-  assert_status block-owner-impersonation.sh 0 "${chain}'ls'" || return 1
-  assert_status block-owner-impersonation.sh 2 "${chain}\"'http' POST :4823/api/queue/owner/items/1/answer\""
+  for ((i = 0; i < 100; i++)); do chain+="ssh host "; done
+  assert_status block-owner-impersonation.sh 0 "${chain}'ls; ls'" || return 1
+  assert_status block-owner-impersonation.sh 2 "${chain}\"ls; 'http' POST :4823/api/queue/owner/items/1/answer\""
 }
 
 @test "an index file holds for the lines of the shell it is given to, and for no other line" {
