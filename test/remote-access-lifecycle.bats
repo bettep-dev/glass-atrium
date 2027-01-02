@@ -257,18 +257,32 @@ run_tui_install_panel() {
   }
 }
 
-@test "uninstall removes the notification signing key with its folder, never what a link leads to, and says so" {
+link_line() {
+  printf 'uninstall: warn: notification key folder: only the link %s was removed, what it leads to (%s) was left — remove a key there by hand\n' "$1" "$2"
+}
+
+@test "uninstall removes the notification signing key with its folder, never what a link leads to, and says which went" {
   local rows=('a key in its folder|folder' 'the key file is a link|file-link' 'the folder is a link|folder-link' 'a link that leads nowhere|dead-link')
-  local row name state aside="${SANDBOX}/aside" aside_before
+  local row name state want aside="${SANDBOX}/aside" aside_before
   mkdir "${aside}"
   printf 'a document\n' >"${SANDBOX}/monitor/data/kept.html"
   for row in "${rows[@]}"; do
     IFS='|' read -r name state <<<"${row}"
     create_notification_key
+    want="uninstall: removed the notification key folder (${PUSH_DIR})"
     case "${state}" in
-      file-link) mv -- "${PUSH_KEY}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_KEY}" ;;
-      folder-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_DIR}" ;;
-      dead-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/gone" "${PUSH_DIR}" ;;
+      file-link)
+        mv -- "${PUSH_KEY}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_KEY}"
+        want+=$'\n'"$(link_line "${PUSH_KEY}" "${aside}/${state}")"
+        ;;
+      folder-link)
+        mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_DIR}"
+        want="$(link_line "${PUSH_DIR}" "${aside}/${state}")"
+        ;;
+      dead-link)
+        mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/gone" "${PUSH_DIR}"
+        want="$(link_line "${PUSH_DIR}" "${aside}/gone")"
+        ;;
       *) ;;
     esac
     aside_before="$(find "${aside}" -type f -exec cksum {} + | sort)"
@@ -281,7 +295,28 @@ run_tui_install_panel() {
       echo "${name}: a file outside the folder changed"
       return 1
     }
-    [[ "${output}" == *"removed the notification key folder (${PUSH_DIR})"* ]] || {
+    [[ "$(grep 'key folder' <<<"${output}")" == "${want}" ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a link in a key folder that stays is named as removed only once it is gone" {
+  local rows=('the folder is locked, the link stays|web-push|0' 'the folder above is locked, the link goes|.|1')
+  local row name locked count
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name locked count <<<"${row}"
+    create_notification_key
+    ln -sf "${SANDBOX}/elsewhere.key" "${PUSH_KEY}"
+    chmod 500 "${SANDBOX}/monitor/data/${locked}"
+    run ga_remote_uninstall
+    chmod 700 "${SANDBOX}/monitor/data/${locked}"
+    [[ "${status}" -eq 0 && -d "${PUSH_DIR}" && "${output}" == *"could not remove the notification key folder (${PUSH_DIR})"* ]] || {
+      echo "${name}: ${status} ${output}"
+      return 1
+    }
+    [[ "$(grep -Fxc "$(link_line "${PUSH_KEY}" "${SANDBOX}/elsewhere.key")" <<<"${output}")" == "${count}" ]] || {
       echo "${name}: ${output}"
       return 1
     }

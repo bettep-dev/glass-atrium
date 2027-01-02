@@ -597,17 +597,34 @@ ga_remote_uninstall() {
     '  Settings → Security → Encryption & credentials → User credentials).' >&2
 }
 
-# One key dir of the uninstall: gone, or named as still there. A linked dir loses its link, never what it leads to.
+# One key dir of the uninstall: gone, or named as still there. A linked dir or file loses its link, never what it
+# leads to → each link gone is named with its target, which nothing else records.
 _ga_remote_drop_key_dir() {
-  local dir="$1" name="$2"
+  local dir="$1" name="$2" links link target
   [[ -e "${dir}" || -L "${dir}" ]] || return 0
+  links="$(_ga_remote_get_link_rows "${dir}")"
   # shellcheck disable=SC2310  # the dir still being there is the verdict, whatever kept it
   _ga_remote_drop_work_dir "${dir}" || true
   if [[ -e "${dir}" || -L "${dir}" ]]; then
     printf 'uninstall: warn: could not remove the %s (%s) — remove it by hand\n' "${name}" "${dir}" >&2
-  else
+  elif [[ "${links}" != "${dir}"$'\x1f'* ]]; then
     printf 'uninstall: removed the %s (%s)\n' "${name}" "${dir}" >&2
   fi
+  while IFS=$'\x1f' read -r link target; do
+    [[ -z "${link}" || -L "${link}" ]] \
+      || printf 'uninstall: warn: %s: only the link %s was removed, what it leads to (%s) was left — remove a key there by hand\n' "${name}" "${link}" "${target}" >&2
+  done <<<"${links}"
+}
+
+# "<link>\x1f<target>" per link at or below a dir; none followed, no file opened.
+_ga_remote_get_link_rows() {
+  local links link target
+  links="$(find "$1" -type l)" || true # a dir it cannot read cannot be deleted either, and is named as such
+  while IFS= read -r link; do
+    [[ -n "${link}" ]] || continue
+    target="$(readlink "${link}")" || target=""
+    printf '%s\x1f%s\n' "${link}" "${target}"
+  done <<<"${links}"
 }
 
 # Doctor rows, one "<ok|warn|FAIL>|<text>" per line; reads only, never repairs.
