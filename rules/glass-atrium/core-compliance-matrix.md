@@ -54,7 +54,7 @@ One scope file per scope; ORCHESTRATOR is the one exception, a tightly coupled f
 | `scoped/scope-wiki.md` | WIKI |
 
 - **ORCHESTRATOR delivery companions** — files serving the pair without joining the row:
-  - `scoped/orchestrator-core.md` — the pair's control-plane core, printed to the main session at SessionStart; a subagent receives no SessionStart output.
+  - `scoped/orchestrator-core.md` — the pair's control-plane core, printed to the main session at SessionStart; a subagent receives it after its own compaction, never at its start.
   - `skills/glass-atrium-ops-orchestrator-role.md` — the full text behind the `rules/glass-atrium/orchestrator-role.md` pointer stub; an on-demand reference the main session Reads by path, outside this matrix's skill jurisdiction (`## Skills Registry (Reference)`).
 
 ### Tier 3 — Cross-cutting (conditional inheritance)
@@ -153,7 +153,7 @@ Tier membership — which rules a scope *should* load — is distinct from deliv
 | Tier 3 — unconditional `shared-*` members | the part slots, from `rules.shared` | YES in inline mode. In reference mode (the default): the file's core section and a member of at most 2,000 units arrive whole, the rest as an index line the agent opens by path. |
 | Tier 3 — conditional `scoped/` members (footnote or `subset` rows) | path pointer only | NO body — selection cannot key on a task at spawn |
 | `rules/glass-atrium/` members without `paths:` frontmatter, and the ALL column | HOST project-instructions | YES — the part slots skip them, to avoid delivering them twice |
-| `scoped/orchestrator-core.md` | SessionStart hook output (`hooks/inject-session-context.sh`) | YES to the main session, whole · NO to a spawned subagent |
+| `scoped/orchestrator-core.md` | SessionStart hook output (`hooks/inject-session-context.sh`) | YES to the main session, whole · NO to a subagent at its start · YES to a subagent after its own compaction, whole |
 | `rules/glass-atrium/` members with `paths:` frontmatter | HOST project-instructions, on a matching Read only | UNMEASURED — **Path-scoped delivery** below |
 
 - **A subagent's own Tier-2 scope body is not delivered by the HOST channel.** What a spawned subagent receives there is the set the main session holds — the Tier-1 files and the ORCHESTRATOR Tier-2 pair — whatever the subagent's own scope.
