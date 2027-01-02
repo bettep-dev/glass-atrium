@@ -8,7 +8,7 @@ import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { getPrisma } from "../db.js";
-import { classifyDbFailure } from "../db-failure.js";
+import { getErrorFacts } from "../errno.js";
 import { insertAudit, setAuditRecorded, setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { getCallerSignal } from "../page-reads.js";
@@ -147,14 +147,13 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
   );
 }
 
-/** Never rejects. The error stays out of the log: its text can name the folder, a path of the user. */
+/** Never rejects. The error's text can name the folder → only its facts are logged. */
 async function putSessionFolder(request: FastifyRequest, configDir: string | null): Promise<void> {
   try {
     const isListed = await getPrisma().$transaction((tx) => putUsageFolder(tx, configDir));
     if (!isListed) request.log.info("session's config folder not listed for the usage display: the list is full");
   } catch (error) {
-    const { kind, sqlState } = classifyDbFailure(error);
-    request.log.warn({ sqlstate: sqlState, db_failure_kind: kind }, "session's config folder not listed for the usage display: the store failed; its next start tries again");
+    request.log.warn(getErrorFacts(error), "session's config folder not listed for the usage display: the store failed; its next start tries again");
   }
 }
 
