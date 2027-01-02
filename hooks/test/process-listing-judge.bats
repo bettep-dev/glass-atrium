@@ -335,6 +335,10 @@ assert_judged() {
     "behind the run form by a path with a blank@@'/opt/my tools/scripts/ga-wait.sh' run build -- ps aux"
     'behind three wrappers@@sudo nohup timeout 5 ps aux'
     'in a container@@docker exec web ps aux'
+    'in a shell behind a program without a rule@@stdbuf -oL bash -c "ps aux"'
+    'in a shell of an action of find@@find . -maxdepth 0 -exec sh -c "ps aux" ";"'
+    'as the text of a remote shell@@ssh -p 22 host "ps aux"'
+    'as the text of su@@su -c "ps aux" me'
   )
   assert_judged process-arguments "${rows[@]}"
 }
@@ -580,13 +584,11 @@ assert_judged() {
     'a language runtime@@python3 -c "import os; print(os.environ)"'
     'the environment in awk@@awk "BEGIN { for (name in ENVIRON) print ENVIRON[name] }"'
     'the environment in jq@@jq -n env'
-    'a remote shell@@ssh host "ps aux"'
     'behind stdbuf@@stdbuf -oL ps aux'
     'behind setsid@@setsid ps aux'
     'behind caffeinate@@caffeinate -i ps aux'
     'behind script@@script -q /dev/null ps aux'
     'behind flock@@flock /tmp/lock ps aux'
-    'behind su@@su -c "ps aux" me'
     'behind parallel@@parallel ps ::: aux'
     'behind busybox@@busybox ps aux'
     'behind nocorrect@@nocorrect ps aux'
