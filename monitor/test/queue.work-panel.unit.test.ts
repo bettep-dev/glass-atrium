@@ -110,8 +110,11 @@ async function buildLocalApp(scriptBody: string): Promise<FastifyInstance> {
   return app;
 }
 
-/** The same routes behind the remote gate, which admits one device; the route's class is given here, never read from the signed table. */
-async function buildRemoteApp(scriptBody: string): Promise<{ app: FastifyInstance; device: Record<string, string> }> {
+/**
+ * The same routes behind the remote gate, which admits one device; the route's class is given here, never read from the signed table.
+ * @param preAuthRoutes - routes the gate lets a request reach with no device
+ */
+async function buildRemoteApp(scriptBody: string, preAuthRoutes: ReadonlySet<string> = new Set()): Promise<{ app: FastifyInstance; device: Record<string, string> }> {
   writeScript(scriptBody, path.join(WORK_DIR, "scripts", "machine-state.sh"));
   const app = Fastify({ logger: false });
   const presented = randomBytes(32).toString("base64url");
@@ -121,7 +124,7 @@ async function buildRemoteApp(scriptBody: string): Promise<{ app: FastifyInstanc
     ...names,
     findDevice: async (candidate) => (candidate === presented ? { id: 1n, label: "device 1" } : null),
     getRouteClass: () => "page",
-    preAuthRoutes: new Set(),
+    preAuthRoutes,
     connections: new DeviceConnections(),
     audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
   });
@@ -187,6 +190,7 @@ test("the call carries the one fixed argument, the home folder and a fixed path,
 describe("a failed read", () => {
   const failures: Array<{ name: string; getPath: () => string }> = [
     { name: "a script that fails, whatever it printed", getPath: () => writeScript(`${getReportBody(REPORT)}\nexit 4`) },
+    { name: "a script that fails and says why in its error output", getPath: () => writeScript("echo 'cannot read /srv/clients/harbor' >&2\nexit 4") },
     { name: "no script", getPath: () => path.join(WORK_DIR, "no-such-script") },
     { name: "text that is no report", getPath: () => writeScript("echo /srv/private: broken") },
     { name: "a report without a state", getPath: () => writeScript(getReportBody({ ...REPORT, state: undefined })) },
@@ -207,6 +211,18 @@ describe("a failed read", () => {
   test("agents the script could not read leave the machine's state standing, with a code of their own", async () => {
     assert.deepEqual(await readReport({ ...REPORT, agents: null }), { machine: MACHINE, agents: null, failure: "agents_unread" });
   });
+
+  const unlisted = [
+    { name: "agents that run are not read, never agents of no registered type", list: REPORT.agents.list, expected: { machine: MACHINE, agents: null, failure: "agents_unread" } },
+    { name: "a machine on which nobody runs stays an empty list", list: [], expected: { machine: MACHINE, agents: [], failure: null } },
+  ];
+  for (const { name, list, expected } of unlisted) {
+    test(`with a registry that cannot be read, ${name}`, async (t) => {
+      process.env.AGENT_REGISTRY_PATH = path.join(WORK_DIR, "no-such-registry.json");
+      t.after(() => delete process.env.AGENT_REGISTRY_PATH);
+      assert.deepEqual(await readReport({ ...REPORT, agents: { list } }), expected);
+    });
+  }
 });
 
 describe("how long an answer is kept", () => {
@@ -263,6 +279,15 @@ describe("the owner route", () => {
       assert.deepEqual([read.statusCode, read.json(), read.headers["cache-control"]], [200, expected, "no-store"]);
     });
   }
+
+  test("tells a request that came to the remote listener without a device the counts alone", async (t) => {
+    // the gate lets a pre-auth route pass → the wiring fault that would bring such a request to the handler
+    const { app } = await buildRemoteApp(getReportBody(REPORT), new Set([`GET ${URL_PATH}`]));
+    t.after(() => app.close());
+    const read = await app.inject({ method: "GET", url: URL_PATH, headers: { host: REMOTE_HOST, "sec-fetch-site": "same-origin" }, remoteAddress: "203.0.113.7" });
+    const agentTypes = ["glass-atrium-dev-node", "glass-atrium-qa-debugger", null].map((type) => ({ type, count: 1 }));
+    assert.deepEqual([read.statusCode, read.json()], [200, { agentTypes, failure: null }]);
+  });
 });
 
 test("the repository's own script over a marker folder with three agents gives their types, projects and starts, and this machine's state with its readings", async () => {

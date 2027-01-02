@@ -38,7 +38,7 @@ export interface RunningAgent {
   readonly since: string | null;
 }
 
-/** panel_unread → nothing could be read · agents_unread → the machine's state stands, the agents could not be read. */
+/** panel_unread → nothing could be read · agents_unread → the machine's state stands, the agents or the registry of their types could not be read. */
 export type WorkPanelFailure = "panel_unread" | "agents_unread";
 
 /** What the page on this Mac is told. */
@@ -49,7 +49,7 @@ export interface WorkPanel {
   readonly failure: WorkPanelFailure | null;
 }
 
-/** What a registered device is told. */
+/** What a registered device is told, and any caller not known to be the page on this Mac. */
 export interface DeviceWorkPanel {
   readonly agentTypes: ReadonlyArray<{ readonly type: string | null; readonly count: number }> | null;
   readonly failure: WorkPanelFailure | null;
@@ -131,6 +131,8 @@ async function getParsedPanelOrThrow(text: string): Promise<WorkPanel> {
   if (agents === null) return { machine, agents, failure: "agents_unread" };
   // the script passes a teammate's own name on as its type when it cannot read the registry → only a type listed here leaves the server
   const registry = await loadAgentRegistry();
+  // empty → the registry was not read, and every agent would pass for one of no registered type
+  if (registry.size === 0 && agents.list.length > 0) return { machine, agents: null, failure: "agents_unread" };
   return { machine, agents: agents.list.map((agent) => ({ ...agent, type: registry.has(agent.type ?? "") ? agent.type : null })), failure: null };
 }
 

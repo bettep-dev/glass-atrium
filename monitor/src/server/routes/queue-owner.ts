@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
+import { isLoopbackHost } from "../host-guard.js";
 import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
@@ -239,10 +240,15 @@ function registerWorkPanelRoute(app: FastifyInstance): void {
       input: request.query,
       work: async () => {
         const panel = await provider.getPanel();
-        return getAdmittedDevice(request) === null ? panel : getDevicePanel(panel);
+        return isFromThisMac(request) ? panel : getDevicePanel(panel);
       },
     });
   });
+}
+
+/** By the connection itself: no admitted device alone would also hold for a request the remote gate failed to mark. */
+function isFromThisMac(request: FastifyRequest): boolean {
+  return isLoopbackHost(request.socket.remoteAddress ?? "") && getAdmittedDevice(request) === null;
 }
 
 function registerRelayRoutes(app: FastifyInstance): void {
