@@ -410,9 +410,9 @@ read_command() {
   # keeps its parts on the same match line. A line end is a blank of its own kind there, for COMMAND_START.
   FLAT="$(printf '%s' "${CMD}" | tr '\n\r' "${LINE_BREAK}${LINE_BREAK}")"
   FLAT_BARE="$(printf '%s' "${FLAT}" | print_unquoted)"
-  IS_PLAIN_READ=0
+  # asked until the answer is no: more lines never make it a yes, and bash 3.2 takes minutes over a long text
   # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
-  if is_plain_read; then IS_PLAIN_READ=1; fi
+  if [[ "${IS_PLAIN_READ}" -eq 1 ]] && ! is_plain_read; then IS_PLAIN_READ=0; fi
   if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
     # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
     CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
@@ -458,6 +458,7 @@ judge_command() {
   done
 }
 
+IS_PLAIN_READ=1
 judge_command
 # shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
 SHELL_LINES=$(hook_get_shell_lines "${CMD}") || true

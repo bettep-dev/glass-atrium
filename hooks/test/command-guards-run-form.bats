@@ -166,8 +166,10 @@ assert_status_in_shell_line() {
       "caffeinate -i /bin/zsh -lc ${double}" \
       "docker exec -it web sh -ec ${single}" \
       "find . -maxdepth 0 -exec bash -c ${double} \\;" \
-      "script -q /dev/null bash -c ${single}" \
+      "find . -exec bash -c true \\; -exec bash -c ${double} \\;" \
+      "script -q /dev/null bash -c -- ${single}" \
       "flock -n /tmp/lock -c ${single}" \
+      "flock -n /tmp/lock sh -ce ${single}" \
       "su me -c ${double}" \
       "su --command=${single} me" \
       "ssh -p 22 host ${single}" \
@@ -175,6 +177,8 @@ assert_status_in_shell_line() {
       "ssh host bash <<< ${single}" \
       "env -i -S $(get_double_quoted "bash -c ${double}")" \
       "env --split-string='bash -c' ${single}" \
+      "env -S bash -c ${double}" \
+      "env -S 'stdbuf -o0' watch ${single}" \
       "bash -c $(get_double_quoted "stdbuf -o0 sh -c ${single}")" || return 1
   done
 }
@@ -210,7 +214,40 @@ assert_status_in_shell_line() {
       "bash -c ${double} # \\" || return 1
   done
   # the line that ends in one is read as one text with the next as well
-  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout \\'; bash -c '.'"
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout \\'; bash -c '.'" \
+    "bash -c 'git checkout \\'; ssh host ls; bash -c '.'"
+}
+
+@test "a long chain of hosts costs no verdict on what stands behind it" {
+  local row guard single chain="" i
+  local -a rows=(
+    "enforce-commit-guard.sh|git checkout ."
+    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
+    "block-dangerous-commands.sh|echo \$DEPLOY_TOKEN"
+    "block-owner-impersonation.sh|'http' POST :4823/api/queue/owner/items/1/answer"
+    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
+  )
+  for ((i = 0; i < 20; i++)); do chain+="ssh host "; done
+  for row in "${rows[@]}"; do
+    guard="${row%%|*}" single="$(get_single_quoted "${row#*|}")"
+    assert_status "${guard}" 0 "${chain}'ls'" || return 1
+    assert_status "${guard}" 2 "${chain}${single}" "${chain}'ls'; bash -c ${single}" \
+      "${chain}'ls'; stdbuf -o0 bash -c ${single}" || return 1
+  done
+  [ ! -e "${UNREAD_LOG}" ] || { echo "recorded as unread: $(cat "${UNREAD_LOG}")"; return 1; }
+}
+
+@test "the owner guard judges the many lines of a long chain of hosts in time" {
+  local chain="" i
+  # a guard that takes longer ends with 142
+  PARENT=(python3 -I -S -c 'import os, signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+signal.alarm(60)
+os.execvp(sys.argv[1], sys.argv[1:])')
+  for ((i = 0; i < 400; i++)); do chain+="ssh host "; done
+  assert_status block-owner-impersonation.sh 0 "${chain}'ls'" || return 1
+  assert_status block-owner-impersonation.sh 2 "${chain}\"'http' POST :4823/api/queue/owner/items/1/answer\""
 }
 
 @test "an index file holds for the lines of the shell it is given to, and for no other line" {
@@ -296,17 +333,47 @@ EOF
   assert_unread_record enforce-commit-guard 142
 }
 
+@test "the line of a shell at a known place is read before the time goes to what other programs start" {
+  use_copy
+  change_reader <<'EOF'
+def get_started(program, words, bodies):
+    signal.raise_signal(signal.SIGALRM)
+EOF
+  assert_status enforce-commit-guard.sh 2 "stdbuf -o0 bash -c 'ls'; bash -c 'git checkout .'" || return 1
+  assert_unread_record enforce-commit-guard 142
+}
+
+@test "a command that the listing judge cannot judge in time is refused, whatever it names" {
+  use_copy
+  change_reader <<'EOF'
+import time
+
+
+def get_commands_row(commands, place):
+    time.sleep(60)
+EOF
+  assert_status block-dangerous-commands.sh 2 'ls' || return 1
+  [ "$(grep -c '"row":"unreadable-listing"' <<<"${output}")" -eq 1 ] || { echo "${output}"; return 1; }
+}
+
 @test "a text that cannot be split to its end leaves the lines ahead of that place and a record" {
-  local guard
-  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout .'; bash -c \"echo 'x\"" || return 1
+  local guard command
+  mkdir -p "${UNREAD_LOG%/*}"
+  for command in "bash -c 'git checkout .'; bash -c \"echo 'x\"" \
+    "env -S \"bash -c 'git checkout .' )\"" "env -S \"x '\" bash -c 'git checkout .'"; do
+    : >"${UNREAD_LOG}"
+    assert_status enforce-commit-guard.sh 2 "${command}" || return 1
+    assert_unread_record enforce-commit-guard 65 || return 1
+  done
+  : >"${UNREAD_LOG}"
+  assert_status enforce-commit-guard.sh 0 "env -S \"bash -c 'ls' \\\`\"" || return 1
   assert_unread_record enforce-commit-guard 65 || return 1
   for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
-    : >"${UNREAD_LOG}"
-    assert_status "${guard}.sh" 0 "bash -c \"echo 'x\"; bash -c 'ls'" || return 1
-    assert_unread_record "${guard}" 65 || return 1
-    : >"${UNREAD_LOG}"
-    assert_status "${guard}.sh" 0 "bash -c 'ls'; echo 'x" || return 1
-    assert_unread_record "${guard}" 65 || return 1
+    for command in "bash -c \"echo 'x\"; bash -c 'ls'" "bash -c 'ls'; echo 'x"; do
+      : >"${UNREAD_LOG}"
+      assert_status "${guard}.sh" 0 "${command}" || return 1
+      assert_unread_record "${guard}" 65 || return 1
+    done
   done
 }
 

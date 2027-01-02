@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """process_listing.py — names the row of a command that can print environments, or the arguments of processes nobody picked by number.
 
-Reads the command on stdin. Exit 0 → judged: stdout is one name of ROW, empty for a pass, never a part of the command.
-Any other exit → no verdict. A heuristic over the text alone, so these pass:
+Reads the command on stdin. Exit 0 → judged: stdout is one name of ROW, empty for a pass, never a part of the command; a
+command that takes longer than JUDGE_SECS is unreadable. Any other exit → no verdict.
+A heuristic over the text alone, so these pass:
 - a program without a rule of its own, container programs included, and a verb that the rule of its program does
   not name (docker top)
 - a program name or flags from a variable or a glob, an alias, an encoded text
@@ -48,6 +49,9 @@ ROW = SimpleNamespace(
 # the argument that asks for the lines and not for a row; TUNE: the seconds their reading may take; the exit status where a
 # text cannot be split
 SHELL_LINES = SimpleNamespace(ARGUMENT="shell-lines", SECS=10, UNSPLIT=65)
+# TUNE: the seconds the row of a command may take, a slower one counts as unreadable; fewer than LISTING_JUDGE_SECS of
+# block-dangerous-commands.sh, past which the guard has no answer and lets pass what names no listing program
+JUDGE_SECS = 5
 # TUNE: levels of substitutions and inner shells that are followed; a deeper text counts as unreadable
 MAX_DEPTH = 24
 # stands for the output of a substitution in a word's text; no command text holds a NUL
@@ -614,11 +618,12 @@ Call = namedtuple("Call", "program words bodies place")
 class LineReader:
     """Reads the lines that a command text hands to a shell, but for those whose shell is given a value for the variable.
 
-    is_whole says whether each of these texts was read to its end.
+    follow names what a program starts: get_started, or get_child. is_whole says whether each of these texts was read to
+    its end.
     """
 
-    def __init__(self, variable=""):
-        self.variable, self.is_whole = variable, True
+    def __init__(self, follow, variable=""):
+        self.follow, self.variable, self.is_whole = follow, variable, True
 
     def get_lines(self, text, depth=0, is_set=False):
         """The lines of a text, each followed by those inside it; is_set: whether the variable has a value in all of them."""
@@ -635,9 +640,9 @@ class LineReader:
         """The texts that one simple command hands to a shell, each with whether the variable has a value there."""
         words = command.words
         while call := get_call_words(words):
-            started = get_started(get_program(call[0]), call[1:], command.bodies)
-            ahead = words[: max(0, len(words) - len(started.words or call))]
-            is_set = is_set or self.has_value(ahead)
+            started = self.follow(get_program(call[0]), call[1:], command.bodies)
+            is_set = is_set or self.has_value([*words[: len(words) - len(call)], *started.ahead])
+            self.is_whole = self.is_whole and not started.is_cut
             for text in started.texts:
                 yield text, is_set
             words = started.words
@@ -780,8 +785,9 @@ def get_child_row(call):
 
 
 # what a program starts: the words of one command, the texts it runs as commands of their own, and the named lock
-# that the command waits for
-Child = namedtuple("Child", "words texts lock", defaults=((), (), ""))
+# that the command waits for; the words ahead of the first shell that gets a text, and whether a text that the program
+# splits into words could not be read to its end
+Child = namedtuple("Child", "words texts lock ahead is_cut", defaults=((), (), "", (), False))
 
 
 def get_child(program, words, bodies):
@@ -801,46 +807,76 @@ def get_child(program, words, bodies):
 
 
 def get_started(program, words, bodies):
-    """What get_child names; for a program that it does not know, the text that this one or a shell among its words runs."""
+    """What get_child names; for a program that it does not know, the texts that this one and the shells among its words
+    run. Words or texts, never both, and no text twice: two ways to one text would double the reading at each level."""
     started = Child()
     if program == "env":
-        started = Child(get_split_words(words))
+        started = get_split_child(words)
     elif program == TEXT.REMOTE:
         started = get_remote_child(words, bodies)
-    elif program in TEXT.OPTION_PROGRAMS:
-        started = Child(texts=get_option_texts(words, TEXT.OPTION))
     if not any(started):
         started = get_child(program, words, bodies)
-    return started if any(started) else get_started_shell(words, bodies)
+    return started if any(started) else get_text_child(program, words, bodies)
+
+
+def get_split_child(words):
+    """The env call with the words it makes of the text of env -S in the place of that option; empty without one."""
+    operands = get_operands(words, PREFIXES["env"])
+    options, made, scanners = iter(words[: len(words) - len(operands)]), [], []
+    for word in options:
+        option = SPLIT_OPTION.match(word.text)
+        if not option:
+            made.append(word)
+            continue
+        scanners.append(Scanner(option.group(1) or next(options, Word()).text, 0))
+        # to env no command ends at a place that the scanner cannot read → the words of the unfinished one count too
+        commands = [*get_commands(scanners[-1]), scanners[-1].command]
+        made += [word for command in commands for word in command.words]
+    is_cut = not all(scanner.is_whole for scanner in scanners)
+    return Child([Word("env"), *made, *operands], is_cut=is_cut) if scanners else Child()
 
 
 def get_remote_child(words, bodies):
-    """The words behind the host, which its shell gets as one text; without them it reads what stands on stdin."""
-    # options can stand on both sides of the host
-    operands = get_operands(get_operands(words, TEXT.REMOTE_OPTIONS)[1:], TEXT.REMOTE_OPTIONS)
-    return Child(operands, [" ".join(word.text for word in operands)]) if operands else Child(texts=bodies)
+    """The words behind the host, which its shell gets as one text, and stdin where a shell reads it: that of the last
+    host when no word stands behind it, or one among those words."""
+    command = get_remote_words(words)
+    hosts = [index for index, word in enumerate(command) if get_program(word) == TEXT.REMOTE]
+    last = get_remote_words(command[hosts[-1] + 1 :]) if hosts else command
+    is_read = not last or any(texts == bodies for _, texts in get_shell_texts(last, bodies))
+    return Child(texts=[*([" ".join(word.text for word in command)] if command else []), *(bodies if is_read else [])])
 
 
-def get_option_texts(words, pattern):
-    """The value of each word that the option's pattern matches: its group, or else the next word."""
-    options = [(pattern.match(word.text), after.text) for word, after in zip(words, [*words[1:], Word()])]
+def get_remote_words(words):
+    """The words behind the host; options can stand on both sides of it."""
+    return get_operands(get_operands(words, TEXT.REMOTE_OPTIONS)[1:], TEXT.REMOTE_OPTIONS)
+
+
+def get_text_child(program, words, bodies):
+    """What a program unknown to get_child starts: the texts of its option, and of every shell among its words."""
+    shells = list(get_shell_texts(words, bodies))
+    texts = [text for _, found in shells for text in found]
+    if program in TEXT.OPTION_PROGRAMS:
+        texts += get_option_texts(words)
+    return Child(texts=list(dict.fromkeys(texts)), ahead=words[: shells[0][0]] if shells else ())
+
+
+def get_shell_texts(words, bodies):
+    """Where each shell among the words stands that gets a text, with its texts."""
+    index = 0
+    while index < len(words):
+        start, index = index, index + 1
+        if get_program(words[start]) in SHELLS:
+            index = get_shell_options(words, index)[1]
+            # its options and the word behind them alone name the text; all of the rest would be copied for each shell
+            texts = get_shell_child(words[start + 1 : index + 1], bodies).texts
+            if texts:
+                yield start, texts
+
+
+def get_option_texts(words):
+    """The value of each option that brings a text: what is attached to it, or else the next word."""
+    options = [(TEXT.OPTION.match(word.text), after.text) for word, after in zip(words, [*words[1:], Word()])]
     return [option.group(1) or after for option, after in options if option]
-
-
-def get_split_words(words):
-    """The words that env -S makes of its text, with those behind them; [] without that option."""
-    operands = get_operands(words, PREFIXES["env"])
-    texts = get_option_texts(words[: len(words) - len(operands)], SPLIT_OPTION)
-    commands = get_commands(Scanner(" ".join(texts), 0))
-    return [word for command in commands for word in command.words] + operands if texts else []
-
-
-def get_started_shell(words, bodies):
-    """The first shell among the words that gets a text."""
-    for index, word in enumerate(words):
-        if get_program(word) in SHELLS and get_shell_child(words[index + 1 :], bodies).texts:
-            return Child(words[index:])
-    return Child()
 
 
 def get_env_row(call):
@@ -862,9 +898,9 @@ def get_run_form_child(words):
     return Child(words[end + 1 :], lock=texts[end - 1])
 
 
-def get_shell_options(words):
-    """The letters of a shell's own options, and the words behind them."""
-    letters, index = "", 0
+def get_shell_options(words, index=0):
+    """The letters of a shell's own options, which start at the index, and the index behind them."""
+    letters = ""
     while index < len(words) and words[index].text[:1] in ("-", "+"):
         option = words[index].text
         is_long = option.startswith("--")
@@ -872,12 +908,13 @@ def get_shell_options(words):
         index += 2 if option in ("--rcfile", "--init-file") or (not is_long and option[-1] in "oO") else 1
         if option == "--":
             break
-    return letters, words[index:]
+    return letters, index
 
 
 def get_shell_child(words, bodies):
     """A shell: the text behind -c, else the script it is given, else what it reads on stdin."""
-    letters, operands = get_shell_options(words)
+    letters, end = get_shell_options(words)
+    operands = words[end:]
     if "c" in letters:
         return Child(texts=[word.text for word in operands[:1]])
     if operands and "s" not in letters:
@@ -1160,9 +1197,12 @@ def main():
 
 
 def put_row(text):
+    set_time_limit(JUDGE_SECS, raise_time_out)
     try:
         row = get_row(text, Place(0, sys.platform != "darwin"))
-    except RecursionError:  # what lies deeper than the interpreter follows is unknown, a secret's echo included
+        signal.alarm(0)
+    # what lies deeper than the interpreter follows, or was not reached in time, is unknown, a secret's echo included
+    except (RecursionError, TimeoutError):
         row = ROW.UNREADABLE
     sys.stdout.write(row)
 
@@ -1170,16 +1210,37 @@ def put_row(text):
 def put_shell_lines(text, variable=""):
     """Writes each line once it is read, so that a reading cut off later leaves it on stdout; the exit status."""
     set_time_limit(SHELL_LINES.SECS)
-    reader, lines = LineReader(variable), []
-    for line in reader.get_lines(text):
-        # a variable that the outer shell fills in stays as written, a substitution stands as $()
-        lines.append(line.replace(MARK + "${", "${").replace(MARK, "$()"))
-        # the empty line takes the break that a last backslash escapes, so the next line stays one of its own
-        put_text(lines[-1] + "\n\n")
-    if any(line.endswith("\\") for line in lines):
-        # once more as one text, where such a line is joined with the next one
-        put_text("\n".join(lines) + "\n")
-    return 0 if reader.is_whole else SHELL_LINES.UNSPLIT
+    printed, is_whole = set(), True
+    # the lines that get_child leads to come first: no reading of the others can cost one of them or stand between two
+    for follow in (get_child, get_started):
+        reader, known = LineReader(follow, variable), frozenset(printed)
+        lines = map(get_shown_line, reader.get_lines(text))
+        for line in get_joined_lines(line for line in lines if line not in known):
+            # the empty line takes the break that a last backslash escapes, so the next line stays one of its own
+            put_text(line + "\n\n")
+            printed.add(line)
+        is_whole = is_whole and reader.is_whole
+    return 0 if is_whole else SHELL_LINES.UNSPLIT
+
+
+def get_shown_line(line):
+    """A variable that the outer shell fills in stays as written, a substitution stands as $()."""
+    return line.replace(MARK + "${", "${").replace(MARK, "$()")
+
+
+def get_joined_lines(lines):
+    """The lines, and behind those that end in a backslash and the next one all of these once more, as one text."""
+    joined = []
+    for line in lines:
+        yield line
+        joined.append(line)
+        if line.endswith("\\"):
+            continue
+        if len(joined) > 1:
+            yield "\n".join(joined)
+        joined = []
+    if len(joined) > 1:
+        yield "\n".join(joined)
 
 
 def put_text(text):
@@ -1187,12 +1248,16 @@ def put_text(text):
     sys.stdout.buffer.flush()
 
 
-def set_time_limit(seconds):
-    """Has the alarm signal end this process also where the parent ignores or blocks that signal: a child inherits both,
-    and the limit would do nothing."""
-    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+def set_time_limit(seconds, action=signal.SIG_DFL):
+    """Has the alarm signal end this process, or take the action, also where the parent ignores or blocks that signal: a
+    child inherits both, and the limit would do nothing."""
+    signal.signal(signal.SIGALRM, action)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.alarm(seconds)
+
+
+def raise_time_out(*_):
+    raise TimeoutError
 
 
 if __name__ == "__main__":

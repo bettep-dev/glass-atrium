@@ -93,7 +93,7 @@ for row in "${DANGEROUS_PATTERNS[@]}"; do
   PATTERN="${PATTERN:+${PATTERN}|}${row#*=}"
 done
 
-# TUNE: seconds the listing judge may take; a longer run counts as no verdict
+# TUNE: seconds the listing judge may take, more than its own JUDGE_SECS; a longer run counts as no verdict
 readonly LISTING_JUDGE_SECS=10
 # The match without a verdict: the programs the listing judge knows to list something (its LISTERS and BUILTINS), and the
 # process folder. echo, printf and print, which it judges too, are left out: a refusal by name would stop most scripts.
