@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
+import { isLoopbackHost } from "../host-guard.js";
 import { resolveAtriumRoot } from "../install-root.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
@@ -33,6 +34,7 @@ import {
   sendOnBodySchema,
 } from "../queue/schemas.js";
 import { WaitingLineProvider, getWaitScriptPath } from "../queue/waiting-line.js";
+import { WorkPanelProvider, getDevicePanel, getMachineScriptPath } from "../queue/work-panel.js";
 import { getAdmittedDevice } from "../remote/gate.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
@@ -48,7 +50,7 @@ const IMAGE_SERVE_HEADERS = {
   "content-security-policy": "default-src 'none'; sandbox",
   "cache-control": "private, max-age=31536000, immutable",
 } as const;
-// a captured line or a held call may hold a real secret, the machine's waiting line a client's folder name → no cache on the Mac, the phone or between them keeps a copy
+// a captured line or a held call may hold a real secret, the machine's waiting line and work panel a client's folder name → no cache on the Mac, the phone or between them keeps a copy
 const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
 
 type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
@@ -66,6 +68,7 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   const line = new WaitingLineProvider(getWaitScriptPath(resolveAtriumRoot()));
   registerLineRoute(app, line);
   registerLineRaiseRoute(app, line);
+  registerWorkPanelRoute(app);
   registerRelayRoutes(app);
   registerAnswerRoutes(app);
   registerSessionRoutes(app);
@@ -224,6 +227,28 @@ function registerLineRaiseRoute(app: FastifyInstance, provider: WaitingLineProvi
       },
     });
   });
+}
+
+function registerWorkPanelRoute(app: FastifyInstance): void {
+  const provider = new WorkPanelProvider(getMachineScriptPath(resolveAtriumRoot()));
+  app.get("/api/queue/owner/work", async (request, reply) => {
+    // set before the query check → its 400 carries it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/work",
+      schema: emptyBodySchema,
+      input: request.query,
+      work: async () => {
+        const panel = await provider.getPanel();
+        return isFromThisMac(request) ? panel : getDevicePanel(panel);
+      },
+    });
+  });
+}
+
+/** By the connection itself: no admitted device alone would also hold for a request the remote gate failed to mark. */
+function isFromThisMac(request: FastifyRequest): boolean {
+  return isLoopbackHost(request.socket.remoteAddress ?? "") && getAdmittedDevice(request) === null;
 }
 
 function registerRelayRoutes(app: FastifyInstance): void {

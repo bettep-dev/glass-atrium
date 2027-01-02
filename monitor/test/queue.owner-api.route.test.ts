@@ -274,6 +274,7 @@ describe("request validation", () => {
       { route: `GET /api/queue/owner/orders?kind=item&${key}=1`, body: undefined },
       { route: `GET /api/queue/owner/sessions?${key}=1`, body: undefined },
       { route: `GET /api/queue/owner/line?${key}=1`, body: undefined },
+      { route: `GET /api/queue/owner/work?${key}=1`, body: undefined },
       { route: `POST /api/queue/owner/items/${itemId}/redact`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/answer`, body: { code: "R1" } },
       { route: `POST /api/queue/owner/items/${itemId}/reply`, body: { text: "Hold it." } },
