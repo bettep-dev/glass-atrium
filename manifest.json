@@ -3194,7 +3194,7 @@
     "test/recovery-snapshot-staleness.bats": "d370ad4d32afc1af146bdbe0da61c5fceb03f69f7db95ce7ccd1d6e37d9b3d40",
     "test/reload-launchd.bats": "221035efd42f82a83d91f55f2f3b2816b921e45ff760e422f57177c9ac0f9c9c",
     "test/remote-access-cli.bats": "a0909173fcec7cc9294d974b677a1533d52bf36e76b6e42a2f80c7a9d6b573b5",
-    "test/remote-access-lifecycle.bats": "93274349c88fcd336842cf25e52b585ee37bcebf909d796ed70716daa783bffe",
+    "test/remote-access-lifecycle.bats": "6306dc6db0552e90622c129eb996da82a43e578d670fb2a88929ec3e519a7f0d",
     "test/render-launchd-plists.bats": "7e4eae67d6fa763f26f58e003af828d966629f3f21b030232bd8c7168b867fbc",
     "test/retire-hook-binding.bats": "9ce72c8474ffe19bcbf0e98f01709082974fd1e0abc942a76567db988eec7811",
     "test/retire-launchd-jobs.bats": "ef86a219d5d10c663f1887b52e2a0413dc4dc3f00de5ce61917aee4fbf4c4538",

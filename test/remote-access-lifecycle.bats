@@ -10,7 +10,7 @@ setup() {
   load 'lib/bats-db-seal'
   ga_bats_db_seal
   SANDBOX="$(mktemp -d "${BATS_TEST_TMPDIR}/install.XXXXXX")"
-  export GA_ROOT="${SANDBOX}" HOME="${SANDBOX}"
+  export GA_ROOT="${SANDBOX}" HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium"
   unset ATRIUM_CONFIG_TOML
   KEY_DIR="${SANDBOX}/monitor/data/remote-access"
   CALLS="${SANDBOX}/calls.log"
