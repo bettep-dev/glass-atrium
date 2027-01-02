@@ -400,7 +400,7 @@ else
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n input script_b64 script_src plan_refs ids
+export -n input script_b64 script_src ids
 
 # DEV-set — core-compliance-matrix.md Scope Legend canonical DEV agents. Space-separated tokens for
 # bash 3.2 (no declare -A). AUTO-SYNCED from the scope-dev.md DEV roster by agent_lifecycle (the
@@ -1120,13 +1120,25 @@ print_first_link_advisory() {
   return 0
 }
 
+# get_cited_doc_ids — prints the numbers of the documents the script names (lib/doc-ids.sh), nothing when the
+# reader cannot be loaded. Called in a command substitution: bash 3.2 ends the shell on a library that does not
+# parse, and then that is the substitution's shell, not the gate's.
+get_cited_doc_ids() {
+  local lib="${BASH_SOURCE%/*}/lib/doc-ids.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source=lib/doc-ids.sh
+  source "${lib}" || return 0
+  get_doc_ids "${script_src}"
+}
+
 # get_unstarted_plan_id — sets UNSTARTED_PLAN_ID and returns 0 when the first planner-authored document
 # the script cites is still at doc_review; rc 1 otherwise, every uncertainty included (header -> NINTH
 # ADVISORY PASS). Called directly so its reads share get_monitor_doc's memo.
 get_unstarted_plan_id() {
   local ids id base doc_fields author stage
   UNSTARTED_PLAN_ID=""
-  ids="$(printf '%s\n' "${script_src}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
+  # shellcheck disable=SC2310,SC2311  # a reader that fails names no document
+  ids="$(get_cited_doc_ids)" || ids=""
   [[ -n "${ids}" ]] || return 1
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
@@ -3391,14 +3403,12 @@ print_trailing_advisories() {
   # Predicate + full fail-open list: header -> SEVENTH ADVISORY PASS.
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if [[ "${dev_flag}" == "yes" ]] && ! printf '%s' "${script_src}" | drain_after grep -qF "${FIRST_LINK_LITERAL}"; then
-    local plan_refs first_link_plan_id
+    local ids first_link_plan_id
     # The first clauded-docs/<N> id in file order — the SHAPE, unanchored to any plan-ref token, so
-    # an earlier mention supplies it instead (header -> KNOWN FALSE NEGATIVES). No `head` in the pipe:
-    # a SIGPIPE'd grep under pipefail would trip the fail-open ERR trap, so the whole match set is
-    # captured and sliced in bash.
-    plan_refs="$(printf '%s' "${script_src}" | grep -oE 'clauded-docs/[0-9]+' || true)"
-    first_link_plan_id="${plan_refs%%$'\n'*}"
-    first_link_plan_id="${first_link_plan_id##*/}"
+    # an earlier mention supplies it instead (header -> KNOWN FALSE NEGATIVES).
+    # shellcheck disable=SC2310,SC2311  # a reader that fails names no document
+    ids="$(get_cited_doc_ids)" || ids=""
+    first_link_plan_id="${ids%%$'\n'*}"
     # shellcheck disable=SC2310
     #   Predicate call — the exit status IS the answer (chain resolved vs fail-open).
     if [[ -n "${first_link_plan_id}" ]] && get_supersede_chain "${first_link_plan_id}" \
