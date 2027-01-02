@@ -18,7 +18,7 @@ CREATE TYPE "monitor"."UsageFolderState" AS ENUM (
 CREATE TABLE "monitor"."usage_folders" (
     "id" BIGSERIAL NOT NULL,
     "config_dir" TEXT,
-    "label" VARCHAR(32),
+    "label" VARCHAR(8),
     "position" INTEGER,
     "is_enabled" BOOLEAN NOT NULL DEFAULT false,
     "state" "monitor"."UsageFolderState",

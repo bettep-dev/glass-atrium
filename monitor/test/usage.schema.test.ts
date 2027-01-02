@@ -106,6 +106,21 @@ describe("monitor.usage_folders one row per spelling", () => {
   }
 });
 
+describe("monitor.usage_folders label", () => {
+  // a character of three bytes → the cap counts characters, not bytes
+  const labels: readonly { name: string; label: string; isAccepted: boolean }[] = [
+    { name: "accepts a label at the 8-character cap", label: "가".repeat(8), isAccepted: true },
+    { name: "rejects a label past 8 characters", label: "가".repeat(9), isAccepted: false },
+  ];
+
+  for (const row of labels) {
+    test(row.name, async () => {
+      const work = runOnNoFolders((tx) => tx.usageFolder.create({ data: { configDir: DEFAULT_FOLDER, label: row.label } }));
+      await assert.rejects(work, row.isAccepted ? Rollback : /value too long|too long for the column/);
+    });
+  }
+});
+
 describe("monitor.usage_folders last figures and state", () => {
   const rows: readonly { name: string; folder: Partial<Prisma.UsageFolderCreateInput>; isAccepted: boolean }[] = [
     { name: "accepts figures with their time", folder: { figures: FIGURES, figuresAt: ANSWERED_AT }, isAccepted: true },

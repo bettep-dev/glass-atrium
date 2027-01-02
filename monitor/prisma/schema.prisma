@@ -1777,8 +1777,8 @@ model UsageFolder {
   // As the session spelled it, never resolved; NULL = the session named none, a row apart from the default folder named.
   // A path of the user → in no log line and no error text
   configDir     String?           @map("config_dir")
-  // NULL → no person named it; character set → the label route's validator
-  label         String?           @db.VarChar(32)
+  // NULL → no person named it; length → what the page's header shows in full; character set → the label route's validator
+  label         String?           @db.VarChar(8)
   // NULL → no person placed it, listed last by id
   position      Int?
   isEnabled     Boolean           @default(false) @map("is_enabled")
