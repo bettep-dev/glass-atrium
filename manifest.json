@@ -1898,7 +1898,7 @@
     "hooks/enforce-verification-gate.sh": "3ddf128bbf2ed1d59c15c98978e9c3782079bb4f22df420dc23f97b63b84fa3f",
     "hooks/enforce-workflow-verify-stage.sh": "638f5d242306394bc4986aa64164d3969a493e15080c637393b3985aa292a648",
     "hooks/ga_paths.py": "605029dc9143dbc17e0e3e2515d8dbbd6b49b2eeab63de059a7e389cdae76b16",
-    "hooks/hook-utils.sh": "108e1a22c2a463bedba1a759128236da63c3b6d7c758be5915603fa4023bbd28",
+    "hooks/hook-utils.sh": "ee9b4f20e1ee7233b1f8dfab3ca531895612eca1a483d7769901774659657705",
     "hooks/inject-reply-language.sh": "5a4d8bafe2618d786ef296adcf3d261c63368992007a929edf89f9383730b94c",
     "hooks/inject-scope-part-01.sh": "7f0689e31238c5a625caaed22b08b37783b609966e1752342aa9cacedb2daa34",
     "hooks/inject-scope-part-02.sh": "7f0689e31238c5a625caaed22b08b37783b609966e1752342aa9cacedb2daa34",

@@ -731,7 +731,8 @@ HOOK_LINE_STARTERS='sh bash zsh dash ksh watch eval ssh su runuser flock script 
 # path. Looser than the reader: quotes, backslashes, line breaks and a $ inside a name do not hide it.
 # The C locale: in any other one a byte that is no character ends the search without a match. Args: $1=command text
 _hook_names_line_starter() {
-  local LC_ALL=C IFS=' ' cut=$'[\'"\\$\n]*' name names="" letters i
+  # no \' in the $'…': the scope walk of autoagent/test/test_aa_scope_coverage.py would end the quote there
+  local LC_ALL=C IFS=' ' cut="['\"\\\$"$'\n'"]*" name names="" letters i
   for name in ${HOOK_LINE_STARTERS}; do
     letters="${name:0:1}"
     for ((i = 1; i < ${#name}; i++)); do letters+="${cut}${name:i:1}"; done
