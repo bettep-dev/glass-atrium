@@ -7,13 +7,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import fastifyStatic from "@fastify/static";
-import Fastify from "fastify";
 import { parse as parseHtml, type HTMLElement } from "node-html-parser";
 
 const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
@@ -117,32 +114,9 @@ describe("the shell loads nothing from another origin", () => {
     assert.deepEqual(refs.filter((path) => !existsSync(resolve(PUBLIC_ROOT, path))), []);
   });
 
-  // the server answers each request for a file by its content (an entity tag, no age) → a value kept by hand on a link only goes stale
+  // the server answers each request for a file by its content (an entity tag, no age: app-assembly.unit.test.ts) → a value kept by hand on a link only goes stale
   test("no stylesheet link carries a value of its own beside the file it names", () => {
     assert.deepEqual(getStylesheetHrefs().filter((href) => /[?#]/.test(href)), []);
-  });
-
-  // the plugin's own caching, as the app registers it (src/server/app.ts) → tried on a folder whose bytes can change
-  test("a stylesheet is answered 'not modified' until its bytes change, then sent anew", async (t) => {
-    const folder = mkdtempSync(join(tmpdir(), "shell-sheets-"));
-    const file = join(folder, "base.css");
-    const app = Fastify({ logger: false });
-    await app.register(fastifyStatic, { root: folder, prefix: "/styles/" });
-    t.after(async () => {
-      await app.close();
-      unlinkSync(file);
-      rmdirSync(folder);
-    });
-    const get = (headers = {}) => app.inject({ method: "GET", url: "/styles/base.css", headers });
-
-    writeFileSync(file, "/* first */");
-    const first = await get();
-    const held = { "if-none-match": String(first.headers.etag) };
-    const again = await get(held);
-    writeFileSync(file, "/* changed since */");
-    const changed = await get(held);
-
-    assert.deepEqual([first.statusCode, again.statusCode, changed.statusCode, changed.body], [200, 304, 200, "/* changed since */"]);
   });
 
   test("a script carrying an integrity attribute names the sha384 of the bytes on disk", () => {

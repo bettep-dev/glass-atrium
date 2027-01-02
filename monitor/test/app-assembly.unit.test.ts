@@ -49,6 +49,22 @@ test("the shell and its assets are served with framing denied, so no other page 
   }
 });
 
+// the shell links its stylesheets by name alone → the browser has to ask for them on each load and be told when the bytes are the ones it holds
+test("a stylesheet carries no age and is answered 'not modified' to its own entity tag alone", async () => {
+  const { buildApp } = await import("../src/server/app.js");
+  const app = await buildApp();
+  const get = (headers = {}) => app.inject({ method: "GET", url: "/styles/base.css", headers: { host: "127.0.0.1:16145", ...headers } });
+  try {
+    const first = await get();
+    const again = await get({ "if-none-match": String(first.headers.etag) });
+    const changed = await get({ "if-none-match": '"the tag of other bytes"' });
+    assert.match(String(first.headers["cache-control"]), /\bmax-age=0\b/);
+    assert.deepEqual([first.statusCode, again.statusCode, changed.statusCode, changed.body === first.body], [200, 304, 200, true]);
+  } finally {
+    await app.close();
+  }
+});
+
 test("every loopback route refuses a Host outside the loopback names at the monitor port", async () => {
   const { buildApp } = await import("../src/server/app.js");
   const app = await buildApp();
