@@ -1941,29 +1941,28 @@ describe("a relay on its way", () => {
 
   // a relay has no Remove → its line names none; offered no more to a session, no line says that it still arrives, and the foot promises nothing either way
   const LAST_MISS = "2026-11-12 13:05 KST";
-  const READ_ONLY = "Read-only. Redact text";
   const STOPPED = { status: "unacked", ...buildMisses(3) };
   const missedRows = [
-    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], foot: READ_ONLY, isPromised: true },
-    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], foot: READ_ONLY, isPromised: true },
-    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: READ_ONLY, isPromised: false },
+    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], isPromised: true },
+    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], isPromised: true },
+    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], isPromised: false },
     {
       name: "offered no more to one of several", copies: toThree().map((copy, index) => (index === 1 ? { ...copy, ...STOPPED } : copy)),
-      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: READ_ONLY, isPromised: false,
+      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], isPromised: false,
     },
     {
       name: "its session ended and the last delivery is over but not settled",
       copies: toMeadow({ status: "delivering", isDeliveryWindowOpen: false, ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }),
-      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], foot: READ_ONLY, isPromised: false,
+      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], isPromised: false,
     },
-    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], foot: READ_ONLY, isPromised: false },
+    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], isPromised: false },
   ];
   for (const row of missedRows) {
     test(`a missed relay's sheet: ${row.name}`, () => {
       const tree = renderSheet({ item: row.copies[0], copies: row.copies, queue: buildQueue().queue });
       const lines = findNodes(tree, (node) => node.type === "p").map(getLineText).filter((line) => line.includes(" missed "));
       const isPromised = /by itself|next try|being delivered|next turn|picks up/.test(flat(tree));
-      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: row.foot, isPromised: row.isPromised });
+      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: "Read-only. Redact text", isPromised: row.isPromised });
     });
   }
 

@@ -3803,14 +3803,15 @@ function ComposeButtonsQ({ buttons, isBusy, later }) {
 
 // a word button, or a send: its glyph named and titled by the whole label; on its way the pressed one says so in words
 function ComposeButtonQ({ button, isBusy }) {
-	const { label, isInk, tail, hint } = button;
+	const { label, isSend, isInk, tail, hint } = button;
 	const isSending = isBusy && isInk;
-	const isGlyph = Boolean(button.isSend) && !isSending;
+	const isGlyph = isSend && !isSending;
+	const name = isGlyph ? label : undefined;
 	const className = ["btn lg", isInk && "primary", isGlyph && !tail && "queue-send"].filter(Boolean).join(" ");
 	return (
 		<>
 			{hint && <CardInfo isHint hintId={hint.id}>{hint.text}</CardInfo>}
-			<button type="button" className={className} data-key={button.keyName} aria-label={isGlyph ? label : undefined} title={isGlyph ? label : undefined} aria-describedby={hint?.id}
+			<button type="button" className={className} data-key={button.keyName} aria-label={name} title={name} aria-describedby={hint?.id}
 				aria-disabled={isBusy || undefined} aria-busy={isSending || undefined} onClick={isBusy ? undefined : button.onPress}>
 				{isGlyph ? <><Icon name="send" size={16} />{tail && <span>{tail}</span>}</> : (isSending && "Sending…") || label}
 			</button>

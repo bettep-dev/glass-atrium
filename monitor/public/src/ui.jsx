@@ -709,7 +709,7 @@ let unlockedOverflow = null;
 const inertHolds = new Map();
 
 // an ⓘ's name and its drawer's title, wherever the ⓘ sits — design.md §5.3
-//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = an empty state's sentence
+//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = one sentence, an empty state's or a "?" mark's
 const INFO_LABEL = { DEFAULT: 'How this is counted', DESCRIPTION: 'More information' };
 
 // the panel mounts only while open → a closed surface (a page at rest) never locks, traps or registers
