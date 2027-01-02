@@ -53,16 +53,14 @@ create_keys() {
   ga_remote_issue_leaf "${KEY_DIR}"
 }
 
-# A key at the place the monitor declares: a folder moved there turns the uninstall tests red.
+# In the folder the monitor declares: a folder moved there turns the uninstall tests red.
 create_notification_key() {
-  local source="${GA}/monitor/src/server/queue/push-key.ts" folder name
-  folder="$(sed -n 's/^  DIR: .*"\.\.", "\([a-z-]*\)", "\([a-z-]*\)"),$/\1\/\2/p' "${source}")"
-  name="$(sed -n 's/^  FILE: "\([a-z.]*\)",$/\1/p' "${source}")"
-  [[ -n "${folder}" && -n "${name}" ]] || return 1
+  local folder
+  folder="$(sed -n 's/^  DIR: .*"\.\.", "\([a-z-]*\)", "\([a-z-]*\)"),$/\1\/\2/p' "${GA}/monitor/src/server/queue/push-key.ts")"
+  [[ -n "${folder}" ]] || return 1
   PUSH_DIR="${SANDBOX}/monitor/${folder}"
-  PUSH_KEY="${PUSH_DIR}/${name}"
-  mkdir -m 700 "${PUSH_DIR}"
-  (umask 077 && /usr/bin/openssl ecparam -name prime256v1 -genkey -noout | /usr/bin/openssl pkcs8 -topk8 -nocrypt >"${PUSH_KEY}")
+  PUSH_KEY="${PUSH_DIR}/signing.key"
+  (umask 077 && mkdir -p "${PUSH_DIR}" && printf 'a dummy, never read as a key\n' >"${PUSH_KEY}")
 }
 
 turn_on_config() {
@@ -251,20 +249,26 @@ run_tui_install_panel() {
   [[ ! -e "${KEY_DIR}" ]] || return 1
 }
 
-@test "uninstall removes the notification signing key with its folder, never what a link leads to, and says so only when there was one" {
-  local rows=('a key in its folder|folder|removed' 'the key file is a link|file-link|removed' 'the folder is a link|folder-link|removed'
-    'a link that leads nowhere|dead-link|removed' 'notifications never turned on|absent|silent')
-  local row name state expected aside="${SANDBOX}/aside" aside_before
+@test "uninstall names no key folder when there was none" {
+  run ga_remote_uninstall
+  [[ "${status}" -eq 0 && "${output}" != *"key folder"* ]] || {
+    echo "${status} ${output}"
+    return 1
+  }
+}
+
+@test "uninstall removes the notification signing key with its folder, never what a link leads to, and says so" {
+  local rows=('a key in its folder|folder' 'the key file is a link|file-link' 'the folder is a link|folder-link' 'a link that leads nowhere|dead-link')
+  local row name state aside="${SANDBOX}/aside" aside_before
   mkdir "${aside}"
   printf 'a document\n' >"${SANDBOX}/monitor/data/kept.html"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name state expected <<<"${row}"
+    IFS='|' read -r name state <<<"${row}"
     create_notification_key
     case "${state}" in
       file-link) mv -- "${PUSH_KEY}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_KEY}" ;;
       folder-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/${state}" "${PUSH_DIR}" ;;
       dead-link) mv -- "${PUSH_DIR}" "${aside}/${state}" && ln -s "${aside}/gone" "${PUSH_DIR}" ;;
-      absent) mv -- "${PUSH_DIR}" "${aside}/${state}" ;;
       *) ;;
     esac
     aside_before="$(find "${aside}" -type f -exec cksum {} + | sort)"
@@ -277,8 +281,7 @@ run_tui_install_panel() {
       echo "${name}: a file outside the folder changed"
       return 1
     }
-    [[ "${expected}" == "removed" && "${output}" == *"removed the notification key folder (${PUSH_DIR})"* ]] \
-      || [[ "${expected}" == "silent" && "${output}" != *"notification key"* ]] || {
+    [[ "${output}" == *"removed the notification key folder (${PUSH_DIR})"* ]] || {
       echo "${name}: ${output}"
       return 1
     }
@@ -288,12 +291,10 @@ run_tui_install_panel() {
 @test "a key folder that cannot be removed is named, the other one still goes and the uninstall runs on" {
   local rows=('remote access|KEY_DIR|PUSH_DIR|remote access key folder' 'notifications|PUSH_DIR|KEY_DIR|notification key folder')
   local row name stuck other words
-  create_keys
-  create_notification_key
   for row in "${rows[@]}"; do
     IFS='|' read -r name stuck other words <<<"${row}"
-    [[ -d "${KEY_DIR}" ]] || create_keys
-    [[ -d "${PUSH_DIR}" ]] || create_notification_key
+    create_keys
+    create_notification_key
     chmod 500 "${!stuck}"
     run bash -c 'set -Eeuo pipefail; source "$1/scripts/lib/atrium-config.sh"; source "$1/lib/ga-remote.sh"; ga_remote_uninstall; echo ran-on' _ "${GA}"
     chmod 700 "${!stuck}"
