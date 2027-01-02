@@ -155,7 +155,7 @@ PREFIXES = {
     "repeat": Prefix(operands=1),
 }
 PREFIXES["gtimeout"] = PREFIXES["timeout"]
-SPLIT_OPTION = re.compile(r"-[0iv]*S|--split-string")
+SPLIT_OPTION = re.compile(r"(?:-[0iv]*S|--split-string)=*(.*)", re.S)
 
 SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
 # programs that run a text of their call in a shell
@@ -808,7 +808,7 @@ def get_started(program, words, bodies):
     elif program == TEXT.REMOTE:
         started = get_remote_child(words, bodies)
     elif program in TEXT.OPTION_PROGRAMS:
-        started = Child(texts=get_option_texts(words))
+        started = Child(texts=get_option_texts(words, TEXT.OPTION))
     if not any(started):
         started = get_child(program, words, bodies)
     return started if any(started) else get_started_shell(words, bodies)
@@ -821,18 +821,16 @@ def get_remote_child(words, bodies):
     return Child(operands, [" ".join(word.text for word in operands)]) if operands else Child(texts=bodies)
 
 
-def get_option_texts(words):
-    """The values of each TEXT.OPTION among the words."""
-    options = [(TEXT.OPTION.match(word.text), after.text) for word, after in zip(words, [*words[1:], Word()])]
+def get_option_texts(words, pattern):
+    """The value of each word that the option's pattern matches: its group, or else the next word."""
+    options = [(pattern.match(word.text), after.text) for word, after in zip(words, [*words[1:], Word()])]
     return [option.group(1) or after for option, after in options if option]
 
 
 def get_split_words(words):
     """The words that env -S makes of its text, with those behind them; [] without that option."""
     operands = get_operands(words, PREFIXES["env"])
-    options = words[: len(words) - len(operands)]
-    splits = [(SPLIT_OPTION.match(word.text), word.text, after.text) for word, after in zip(options, [*options[1:], Word()])]
-    texts = [text[split.end() :].lstrip("=") or after for split, text, after in splits if split]
+    texts = get_option_texts(words[: len(words) - len(operands)], SPLIT_OPTION)
     commands = get_commands(Scanner(" ".join(texts), 0))
     return [word for command in commands for word in command.words] + operands if texts else []
 

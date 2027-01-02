@@ -117,15 +117,15 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
-SUBJECTS=()
-# Adds a text to SUBJECTS as typed, and with its continued lines joined: one copy joins every line, one leaves a line with
+# Sets SUBJECTS to a text as typed, and with its continued lines joined: one copy joins every line, one leaves a line with
 # a comment alone. A failed join leaves the typed copy alone.
 # Each of these again with git's global options cut, once per reading of their arguments, so
 # `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the spellings
 # and on these copies, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
 # Args: $1=text
-add_subjects() {
+set_subjects() {
   local skip_comments git_opts
+  SUBJECTS=()
   SPELLINGS=("${1}")
   if [[ "${1}" == *\\$'\n'* ]]; then
     for skip_comments in 0 1; do
@@ -184,21 +184,19 @@ judge_subjects() {
   done
 }
 
-add_subjects "${COMMAND}"
+set_subjects "${COMMAND}"
 judge_subjects
 # shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
 SHELL_LINES=$(hook_get_shell_lines "${COMMAND}") || true
 if [[ -n "${SHELL_LINES}" ]]; then
-  SUBJECTS=()
-  add_subjects "${SHELL_LINES}"
+  set_subjects "${SHELL_LINES}"
   # An index file set ahead of a shell holds for its lines, and they do not show it → the rules with an exempt read only the
   # lines of the other shells.
   if [[ "${COMMAND}" == *GIT_INDEX_FILE=* && "${SHELL_LINES}" != *GIT_INDEX_FILE=* ]]; then
     judge_subjects 1
     # shellcheck disable=SC2310  # a failed reading leaves its record and the lines read so far
     SHELL_LINES=$(hook_get_shell_lines "${COMMAND}" GIT_INDEX_FILE) || true
-    SUBJECTS=()
-    add_subjects "${SHELL_LINES}"
+    set_subjects "${SHELL_LINES}"
   fi
   judge_subjects
 fi

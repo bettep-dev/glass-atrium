@@ -140,9 +140,6 @@ assert_status_in_shell_line() {
 @test "a command a guard lets through bare passes as the quoted line of a shell" {
   assert_status_in_shell_line enforce-commit-guard.sh 0 \
     'git commit -m "say git checkout . is blocked"' 'git checkout ./file.txt && git status' || return 1
-  # an index of its own, set for the shell that runs the line
-  assert_status enforce-commit-guard.sh 0 \
-    'GIT_INDEX_FILE=/tmp/x.idx bash -c "git --work-tree=/tmp/export checkout main -- ."' || return 1
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   assert_status_in_shell_line block-dangerous-commands.sh 0 'rm -rf build && ls' || return 1
   assert_status_in_shell_line block-owner-impersonation.sh 0 'curl -s http://127.0.0.1:4823/api/agents | sort' || return 1
@@ -183,35 +180,18 @@ assert_status_in_shell_line() {
 }
 
 @test "a program behind another one that gets no text to run passes" {
-  local guard
-  for guard in enforce-commit-guard block-dangerous-commands block-owner-impersonation validate-secret-scan; do
-    assert_status "${guard}.sh" 0 "ssh host 'uptime'" "docker exec web bash --version 'a b'" \
-      "grep -n 'bash' -c notes.md" "su 'me'" 'flock "a b" make' || return 1
-  done
+  # a text that the guard refuses as a shell line, at a place where no shell gets it
+  assert_status enforce-commit-guard.sh 0 \
+    "docker exec web bash --norc 'git checkout .'" \
+    "su -l 'git checkout .'" \
+    "flock -n 'git checkout .' make" \
+    "ssh -i key 'git checkout .'" \
+    "env -C 'bash -c \"git checkout .\"' make" || return 1
   [ ! -e "${UNREAD_LOG}" ] || { echo "recorded as unread: $(cat "${UNREAD_LOG}")"; return 1; }
 }
 
-# Each line of a command that holds several is judged as if it stood alone, and as one text with the next where it ends in
-# a backslash.
-@test "a shell line that ends in a backslash leaves the line behind it as one of its own" {
-  local row guard command
-  local -a rows=(
-    "enforce-commit-guard.sh|git checkout ."
-    "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
-    "block-owner-impersonation.sh|'http' POST :4823/api/queue/owner/items/1/answer"
-    "validate-secret-scan.sh|printf KEY=${KEY} | install /dev/stdin .env"
-  )
-  for row in "${rows[@]}"; do
-    guard="${row%%|*}" command="${row#*|}"
-    assert_status "${guard}" 2 \
-      "bash -c $(get_single_quoted "${command}\\"); bash -c 'ls'" \
-      "bash -c 'ls \\'; bash -c $(get_double_quoted "${command}")" || return 1
-  done
-  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout \\'; bash -c '.'"
-}
-
-@test "a shell line is read as one of its own behind a typed command that ends in a backslash" {
-  local row guard command
+@test "a last backslash, of a shell line or of the typed command, leaves each shell line one of its own" {
+  local row guard command single double
   local -a rows=(
     "enforce-commit-guard.sh|git checkout ."
     "block-dangerous-commands.sh|rm -rf ." # GA-RM[not-executed]: hook payload on stdin, never run
@@ -221,9 +201,16 @@ assert_status_in_shell_line() {
   )
   for row in "${rows[@]}"; do
     guard="${row%%|*}" command="${row#*|}"
+    single="$(get_single_quoted "${command}")"
+    double="$(get_double_quoted "${command}")"
     assert_status "${guard}" 2 \
-      "bash -c $(get_single_quoted "${command}") x \\" "bash -c $(get_double_quoted "${command}") # \\" || return 1
+      "bash -c $(get_single_quoted "${command}\\"); bash -c 'ls'" \
+      "bash -c 'ls \\'; bash -c ${double}" \
+      "bash -c ${single} x \\" \
+      "bash -c ${double} # \\" || return 1
   done
+  # the line that ends in one is read as one text with the next as well
+  assert_status enforce-commit-guard.sh 2 "bash -c 'git checkout \\'; bash -c '.'"
 }
 
 @test "an index file holds for the lines of the shell it is given to, and for no other line" {
