@@ -223,6 +223,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- On the monitor's Queue page the lines that explain stand behind a "?" mark,
+  shown under the pointer, on focus and on a tap, and a send is an icon that
+  keeps its words as name and title. How many ended sessions a send resumes
+  stays in words beside it.
 - After an update that changes a rule file loaded at session start,
   `glass-atrium update` ends by saying what a session that was running keeps:
   the rule text it loaded, for itself and the subagents it starts, until it is
