@@ -18,15 +18,6 @@ const FIGURES = [
   { kind: "session", percent: 12.5, resetsAt: "2027-01-02T05:00:00.000Z", modelName: null },
   { kind: "weekly_scoped", percent: 67, resetsAt: "2027-01-06T00:00:00.000Z", modelName: "Example Large" },
 ];
-const UNTOUCHED = {
-  label: null,
-  position: null,
-  isEnabled: false,
-  state: null,
-  nextAllowedAt: null,
-  figures: null,
-  figuresAt: null,
-};
 
 after(async () => {
   await disconnectPrisma();
@@ -53,7 +44,7 @@ describe("monitor.usage_folders new folder", () => {
     await assert.rejects(
       runOnNoFolders(async (tx) => {
         const folder = await tx.usageFolder.create({ data: { configDir: DEFAULT_FOLDER }, omit: { id: true } });
-        assert.deepEqual(folder, { configDir: DEFAULT_FOLDER, ...UNTOUCHED });
+        assert.deepEqual(folder, { configDir: DEFAULT_FOLDER, label: null, position: null, isEnabled: false, state: null, nextAllowedAt: null, figures: null, figuresAt: null });
       }),
       Rollback,
     );
@@ -132,13 +123,10 @@ describe("monitor.usage_folders last figures and state", () => {
     });
   }
 
-  // Raw SQL → the text reaches Postgres instead of stopping at the typed client.
+  // Raw SQL → the text reaches Postgres instead of stopping at the typed client; no cast → the column's own type refuses it.
   test("rejects free text as a state", async () => {
     await assert.rejects(
-      runOnNoFolders(async (tx) => {
-        const { id } = await tx.usageFolder.create({ data: { configDir: DEFAULT_FOLDER }, select: { id: true } });
-        await tx.$executeRaw`UPDATE "monitor"."usage_folders" SET "state" = ${"connection reset by peer"}::"monitor"."UsageFolderState" WHERE "id" = ${id}`;
-      }),
+      runOnNoFolders((tx) => tx.$executeRaw`INSERT INTO "monitor"."usage_folders" ("state") VALUES ('connection reset by peer')`),
       /invalid input value for enum/,
     );
   });
